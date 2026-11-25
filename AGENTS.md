@@ -34,10 +34,14 @@ changes, read the binding ADRs for your area in `docs/adr/`.
   those tunings in the PR description.
 - **Climb before you build** (need → repo → stdlib → platform → dependency →
   minimum). **Root cause, not symptom.** Grep every caller.
+- **Prefer no comments; solve the problem.** Restating code, deferring work
+  (`TODO`/`FIXME`/`for now`), or excusing a skip fails CI (ruff FIX/ERA/PGH,
+  `scripts/check_comments.py`). Keep only what code cannot express.
 - **`ponytail:`** marks a deliberate simplification; name the ceiling and
-  upgrade path in the comment.
+  upgrade path in the comment — never a deferral.
 - **Never simplified away:** trust-boundary validation, fail-soft Fact paths,
   SPDX headers, and anything the builder named.
+
 
 ## Communication
 
