@@ -450,16 +450,15 @@ def _require_head_revision(engine: Engine, operation: str) -> None:
         )
 
 
-_SESSION_FACT_TABLES = frozenset(
-    {
-        FactTable.INFERENCE_CALLS,
-        FactTable.DEVELOPER_DECISIONS,
-        FactTable.EDIT_OBSERVATIONS,
-        FactTable.REJECTED_EDITS,
-        FactTable.RETRY_LINKAGES,
-        FactTable.COMPUTE_ALLOCATIONS,
-    }
+_SESSION_FACT_TABLE_ORDER = (
+    FactTable.INFERENCE_CALLS,
+    FactTable.DEVELOPER_DECISIONS,
+    FactTable.EDIT_OBSERVATIONS,
+    FactTable.REJECTED_EDITS,
+    FactTable.RETRY_LINKAGES,
+    FactTable.COMPUTE_ALLOCATIONS,
 )
+_SESSION_FACT_TABLES = frozenset(_SESSION_FACT_TABLE_ORDER)
 _FACT_PRIMARY_KEYS = {
     FactTable.REPOSITORY_RENAMES: repository_renames.c.rename_id,
     FactTable.INFERENCE_CALLS: inference_calls.c.inference_call_id,
@@ -2047,14 +2046,7 @@ class FactStore:
                         include_quarantined=False,
                     ),
                 }
-                for table in (
-                    FactTable.INFERENCE_CALLS,
-                    FactTable.DEVELOPER_DECISIONS,
-                    FactTable.EDIT_OBSERVATIONS,
-                    FactTable.REJECTED_EDITS,
-                    FactTable.RETRY_LINKAGES,
-                    FactTable.COMPUTE_ALLOCATIONS,
-                )
+                for table in _SESSION_FACT_TABLE_ORDER
             }
 
     def quarantine_fact(

@@ -212,14 +212,11 @@ def _store_session_commit_observations(
     duplicate_count = 0
     try:
         stored_flags = store.store_session_commit_observations(observations)
-    except SQLAlchemyError:
-        logger.error(
-            "session_commit_observation_database_unavailable repo=%s",
-            push.repo,
-        )
-        return
     except Exception:
-        # One contradictory edge must not drop the rest of the Push delivery.
+        # Batch insert is one transaction. A contradictory edge or a
+        # row-level IntegrityError rolls the whole delivery back; fall back
+        # per edge so a committed prefix still survives (same fail-soft as
+        # the pre-batch loop). A total outage fails again on the first edge.
         logger.exception(
             "session_commit_observation_batch_error repo=%s; falling back per edge",
             push.repo,

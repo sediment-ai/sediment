@@ -33,6 +33,7 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
     TextPart,
 )
 from sediment_derive import MirrorManager
@@ -666,6 +667,115 @@ def test_blocked_observation_store_does_not_hold_the_mirror_lock(
         allow_store.set()
         refresh_thread.join(timeout=5)
         snapshot_thread.join(timeout=5)
+
+
+def test_batch_observation_integrity_error_keeps_committed_prefix(
+    postgres_store, postgres_engine, caplog
+) -> None:
+    """A row-level IntegrityError in the batch path must not drop good edges.
+
+    ``store_session_commit_observations`` commits one transaction; on failure
+    forge falls back per edge so earlier observations still land — the same
+    fail-soft the pre-batch loop provided.
+    """
+    push = Push(
+        push_id="prefix-push",
+        org_id=settings.org_id,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        clone_url="https://example.test/acme/backend.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+    )
+    postgres_store.store_push(push)
+    good = SessionCommitObservation(
+        observation_id="prefix-good",
+        org_id=settings.org_id,
+        repo=REPO,
+        commit_sha="a" * 40,
+        session_id="session-good",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
+    )
+    blocked = SessionCommitObservation(
+        observation_id="prefix-blocked",
+        org_id=settings.org_id,
+        repo=REPO,
+        commit_sha="b" * 40,
+        session_id="session-blocked",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 1, tzinfo=UTC),
+    )
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "ALTER TABLE session_commit_observations "
+            "ADD CONSTRAINT reject_blocked_session "
+            "CHECK (session_id <> 'session-blocked')"
+        )
+    caplog.set_level(logging.ERROR, logger="sediment.api.forge")
+    try:
+        forge._store_session_commit_observations(push, [good, blocked], postgres_store)
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE session_commit_observations "
+                "DROP CONSTRAINT reject_blocked_session"
+            )
+
+    stored = postgres_store.read_session_commit_observations(settings.org_id)
+    assert [row.observation_id for row in stored] == ["prefix-good"]
+    assert any(
+        "session_commit_observation_batch_error" in record.message
+        for record in caplog.records
+    )
+
+
+def test_batch_observation_identity_conflict_keeps_sibling_edges(
+    postgres_store, caplog
+) -> None:
+    push = Push(
+        push_id="conflict-push",
+        org_id=settings.org_id,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        clone_url="https://example.test/acme/backend.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="12345",
+    )
+    postgres_store.store_push(push)
+    good = SessionCommitObservation(
+        observation_id="conflict-good",
+        org_id=settings.org_id,
+        repo=REPO,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="12345",
+        commit_sha="a" * 40,
+        session_id="session-good",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
+    )
+    bad = SessionCommitObservation(
+        observation_id="conflict-bad",
+        org_id=settings.org_id,
+        repo=REPO,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="99999",
+        commit_sha="b" * 40,
+        session_id="session-bad",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 1, tzinfo=UTC),
+    )
+    caplog.set_level(logging.ERROR, logger="sediment.api.forge")
+    forge._store_session_commit_observations(push, [good, bad], postgres_store)
+    stored = postgres_store.read_session_commit_observations(settings.org_id)
+    assert [row.observation_id for row in stored] == ["conflict-good"]
 
 
 @pytest.mark.parametrize("identified", [False, True])

@@ -13,8 +13,10 @@
   RetryLinkages (matching `store_decisions`). OTLP still commits those Facts
   one at a time so a later storage failure can leave a committed prefix.
   Push Session-commit observation edges store in one transaction with shared
-  source Push lookups. `GET /v1/facts` and `GET /v1/facts/session/{id}` run
-  their COUNT fan-out on one database connection.
+  source Push lookups; Push ingest falls back per edge when the batch raises
+  so a contradictory edge or row-level IntegrityError keeps the committed
+  prefix. `GET /v1/facts` and `GET /v1/facts/session/{id}` run their COUNT
+  fan-out on one database connection.
 
 ### Capture
 

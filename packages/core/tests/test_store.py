@@ -733,6 +733,109 @@ def test_postgres_fact_inventory_counts_match_individual_counts(
             "acme", FactTable.EDIT_OBSERVATIONS, "session-observation"
         ),
     }
+    assert list(session_inventory) == [
+        table.value for table in store_module._SESSION_FACT_TABLE_ORDER
+    ]
+
+
+def test_postgres_batched_session_commit_observations_share_push_lookup(
+    postgres_store: FactStore,
+    postgres_engine,
+) -> None:
+    from sediment_core import RepositoryIdentityConflict
+
+    identity = {
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "12345",
+    }
+    postgres_store.store_push(
+        _push(
+            push_id="batch-source",
+            repo="acme/service",
+            after_sha="a" * 40,
+            **identity,
+        )
+    )
+    first = _session_commit_observation(
+        observation_id="batch-obs-1",
+        source_push_id="batch-source",
+        session_id="session-a",
+        **identity,
+    )
+    second = _session_commit_observation(
+        observation_id="batch-obs-2",
+        source_push_id="batch-source",
+        session_id="session-b",
+        commit_sha="b" * 40,
+        **identity,
+    )
+    duplicate = _session_commit_observation(
+        observation_id="batch-obs-1-redelivery",
+        source_push_id="batch-source",
+        session_id="session-a",
+        **identity,
+    )
+    push_lookups = {"count": 0}
+
+    def count_push_selects(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.decode() if isinstance(statement, bytes) else statement
+        if "FROM pushes" in sql and "push_id" in sql:
+            push_lookups["count"] += 1
+
+    event.listen(postgres_engine, "before_cursor_execute", count_push_selects)
+    try:
+        assert postgres_store.store_session_commit_observations(
+            [first, second, duplicate]
+        ) == [True, True, False]
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", count_push_selects)
+    assert push_lookups["count"] == 1
+    assert {
+        row.observation_id
+        for row in postgres_store.read_session_commit_observations("acme")
+    } >= {"batch-obs-1", "batch-obs-2"}
+    with pytest.raises(RepositoryIdentityConflict):
+        postgres_store.store_session_commit_observations(
+            [
+                first.model_copy(
+                    update={
+                        "observation_id": "batch-obs-conflict",
+                        "session_id": "session-conflict",
+                        "repository_id": "99999",
+                    }
+                )
+            ]
+        )
+    assert postgres_store.store_session_commit_observations([]) == []
+
+
+def test_postgres_fact_inventory_releases_connection_on_error(
+    postgres_store: FactStore, monkeypatch
+) -> None:
+    closed = {"count": 0}
+    original_connect = postgres_store._engine.connect
+
+    def connect():
+        connection = original_connect()
+        original_close = connection.close
+
+        def close():
+            closed["count"] += 1
+            return original_close()
+
+        connection.close = close  # type: ignore[method-assign]
+        connection.execute = (  # type: ignore[method-assign]
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                RuntimeError("inventory boom")
+            )
+        )
+        return connection
+
+    monkeypatch.setattr(postgres_store._engine, "connect", connect)
+    with pytest.raises(RuntimeError, match="inventory boom"):
+        postgres_store.count_fact_inventory("acme")
+    assert closed["count"] == 1
 
 
 def test_postgres_edit_observation_allows_same_call_across_files(
