@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Performance
+
+- Speed up commit investigation and repository-identity population with
+  migration `0015_api_lookup_indexes`:
+  `ix_session_commit_observations_org_commit` on `(org_id, commit_sha)`,
+  `ix_pushes_org_time` on `(org_id, captured_at, push_id)`, and
+  `ix_ci_outcomes_org_time` on `(org_id, captured_at, outcome_id)`.
+- Add batched `FactStore` inserts for Edit observations, RejectedEdits, and
+  RetryLinkages (matching `store_decisions`). OTLP still commits those Facts
+  one at a time so a later storage failure can leave a committed prefix.
+  Push Session-commit observation edges store in one transaction with shared
+  source Push lookups; Push ingest falls back per edge when the batch raises
+  so a contradictory edge or row-level IntegrityError keeps the committed
+  prefix. SQLAlchemy batch failures log only a credential-free unavailable
+  line (no statement text, bound params, or driver DETAIL). `GET /v1/facts`
+  and `GET /v1/facts/session/{id}` run their COUNT fan-out on one database
+  connection.
+
 ### Capture
 
 - Pair Claude Code `NotebookEdit` and legacy `MultiEdit` transcript tool calls

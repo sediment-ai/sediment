@@ -33,6 +33,7 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
     TextPart,
 )
 from sediment_derive import MirrorManager
@@ -638,15 +639,15 @@ def test_blocked_observation_store_does_not_hold_the_mirror_lock(
     store_entered = threading.Event()
     allow_store = threading.Event()
     snapshot_acquired = threading.Event()
-    original_store = postgres_store.store_session_commit_observation
+    original_store = postgres_store.store_session_commit_observations
 
-    def store_observation(observation):
+    def store_observations(observations):
         store_entered.set()
         assert allow_store.wait(timeout=5)
-        return original_store(observation)
+        return original_store(observations)
 
     monkeypatch.setattr(
-        postgres_store, "store_session_commit_observation", store_observation
+        postgres_store, "store_session_commit_observations", store_observations
     )
     refresh_thread = threading.Thread(
         target=forge._refresh_mirror, args=(push, postgres_store)
@@ -666,6 +667,168 @@ def test_blocked_observation_store_does_not_hold_the_mirror_lock(
         allow_store.set()
         refresh_thread.join(timeout=5)
         snapshot_thread.join(timeout=5)
+
+
+def test_batch_observation_integrity_error_keeps_committed_prefix(
+    postgres_store, postgres_engine, caplog
+) -> None:
+    """A row-level IntegrityError in the batch path must not drop good edges.
+
+    ``store_session_commit_observations`` commits one transaction; on failure
+    forge falls back per edge so earlier observations still land — the same
+    fail-soft the pre-batch loop provided.
+    """
+    push = Push(
+        push_id="prefix-push",
+        org_id=settings.org_id,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        clone_url="https://example.test/acme/backend.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+    )
+    postgres_store.store_push(push)
+    good = SessionCommitObservation(
+        observation_id="prefix-good",
+        org_id=settings.org_id,
+        repo=REPO,
+        commit_sha="a" * 40,
+        session_id="session-good",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
+    )
+    blocked = SessionCommitObservation(
+        observation_id="prefix-blocked",
+        org_id=settings.org_id,
+        repo=REPO,
+        commit_sha="b" * 40,
+        session_id="session-blocked",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 1, tzinfo=UTC),
+    )
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "ALTER TABLE session_commit_observations "
+            "ADD CONSTRAINT reject_blocked_session "
+            "CHECK (session_id <> 'session-blocked')"
+        )
+    caplog.set_level(logging.ERROR, logger="sediment.api.forge")
+    try:
+        forge._store_session_commit_observations(push, [good, blocked], postgres_store)
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE session_commit_observations "
+                "DROP CONSTRAINT reject_blocked_session"
+            )
+
+    stored = postgres_store.read_session_commit_observations(settings.org_id)
+    assert [row.observation_id for row in stored] == ["prefix-good"]
+    assert any(
+        "session_commit_observation_batch_database_unavailable" in record.message
+        for record in caplog.records
+    )
+    assert "session_blocked" not in caplog.text
+    assert "DETAIL" not in caplog.text
+
+
+def test_batch_observation_sqlalchemy_error_does_not_log_driver_diagnostics(
+    postgres_store, monkeypatch, caplog
+) -> None:
+    push = Push(
+        push_id="diag-push",
+        org_id=settings.org_id,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        clone_url="https://example.test/acme/backend.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+    )
+    postgres_store.store_push(push)
+    observation = SessionCommitObservation(
+        observation_id="diag-obs",
+        org_id=settings.org_id,
+        repo=REPO,
+        commit_sha="a" * 40,
+        session_id="session-diag",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
+    )
+    sentinel = "sentinel-driver-diagnostic"
+    statement = "INSERT INTO session_commit_observations VALUES (:secret)"
+    params = {"secret": sentinel}
+    original_batch = postgres_store.store_session_commit_observations
+    calls = {"count": 0}
+
+    def fail_batch_once(observations):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OperationalError(statement, params, Exception(f"DETAIL: {sentinel}"))
+        return original_batch(observations)
+
+    monkeypatch.setattr(
+        postgres_store, "store_session_commit_observations", fail_batch_once
+    )
+    with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
+        forge._store_session_commit_observations(push, [observation], postgres_store)
+
+    assert "session_commit_observation_batch_database_unavailable" in caplog.text
+    assert "falling back per edge" in caplog.text
+    assert sentinel not in caplog.text
+    assert statement not in caplog.text
+    assert "DETAIL" not in caplog.text
+    assert "OperationalError" not in caplog.text
+    stored = postgres_store.read_session_commit_observations(settings.org_id)
+    assert [row.observation_id for row in stored] == ["diag-obs"]
+
+
+def test_batch_observation_identity_conflict_keeps_sibling_edges(
+    postgres_store, caplog
+) -> None:
+    push = Push(
+        push_id="conflict-push",
+        org_id=settings.org_id,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        clone_url="https://example.test/acme/backend.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="12345",
+    )
+    postgres_store.store_push(push)
+    good = SessionCommitObservation(
+        observation_id="conflict-good",
+        org_id=settings.org_id,
+        repo=REPO,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="12345",
+        commit_sha="a" * 40,
+        session_id="session-good",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
+    )
+    bad = SessionCommitObservation(
+        observation_id="conflict-bad",
+        org_id=settings.org_id,
+        repo=REPO,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="99999",
+        commit_sha="b" * 40,
+        session_id="session-bad",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 1, tzinfo=UTC),
+    )
+    caplog.set_level(logging.ERROR, logger="sediment.api.forge")
+    forge._store_session_commit_observations(push, [good, bad], postgres_store)
+    stored = postgres_store.read_session_commit_observations(settings.org_id)
+    assert [row.observation_id for row in stored] == ["conflict-good"]
 
 
 @pytest.mark.parametrize("identified", [False, True])

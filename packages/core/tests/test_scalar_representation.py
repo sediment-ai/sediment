@@ -631,9 +631,13 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
         with engine.connect() as connection:
             config = _alembic_config()
             config.attributes["connection"] = connection
+            # Head may include index-only revisions that downgrade; the chain
+            # still stops at the forward-only EditObservation identity change.
             with pytest.raises(RuntimeError, match="forward-only"):
                 command.downgrade(config, "0008_session_commit_observations")
-        assert inspect_revision(url).state is RevisionState.AT_HEAD
+        inspection = inspect_revision(url)
+        assert inspection.database_revision == "0014_edit_obs_part_index"
+        assert inspection.state is RevisionState.BEHIND
     finally:
         engine.dispose()
 
