@@ -638,15 +638,15 @@ def test_blocked_observation_store_does_not_hold_the_mirror_lock(
     store_entered = threading.Event()
     allow_store = threading.Event()
     snapshot_acquired = threading.Event()
-    original_store = postgres_store.store_session_commit_observation
+    original_store = postgres_store.store_session_commit_observations
 
-    def store_observation(observation):
+    def store_observations(observations):
         store_entered.set()
         assert allow_store.wait(timeout=5)
-        return original_store(observation)
+        return original_store(observations)
 
     monkeypatch.setattr(
-        postgres_store, "store_session_commit_observation", store_observation
+        postgres_store, "store_session_commit_observations", store_observations
     )
     refresh_thread = threading.Thread(
         target=forge._refresh_mirror, args=(push, postgres_store)

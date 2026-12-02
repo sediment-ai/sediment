@@ -658,6 +658,12 @@ Index(
     ci_outcomes.c.captured_at,
     ci_outcomes.c.outcome_id,
 )
+Index(
+    "ix_ci_outcomes_org_time",
+    ci_outcomes.c.org_id,
+    ci_outcomes.c.captured_at,
+    ci_outcomes.c.outcome_id,
+)
 
 pushes = Table(
     "pushes",
@@ -715,6 +721,12 @@ Index(
     pushes.c.org_id,
     pushes.c.repo,
     pushes.c.after_sha,
+    pushes.c.captured_at,
+    pushes.c.push_id,
+)
+Index(
+    "ix_pushes_org_time",
+    pushes.c.org_id,
     pushes.c.captured_at,
     pushes.c.push_id,
 )
@@ -781,6 +793,11 @@ Index(
     session_commit_observations.c.org_id,
     session_commit_observations.c.captured_at,
     session_commit_observations.c.observation_id,
+)
+Index(
+    "ix_session_commit_observations_org_commit",
+    session_commit_observations.c.org_id,
+    session_commit_observations.c.commit_sha,
 )
 
 pull_request_merges = Table(

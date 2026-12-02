@@ -108,7 +108,12 @@ def _store_translated_facts(
     rejected: list,
     retry_linkages: list,
 ) -> tuple[int, int, int, int]:
-    """Store one translated OTLP request outside the event loop."""
+    """Store one translated OTLP request outside the event loop.
+
+    Decisions stay one batched transaction. Edit observations, RejectedEdits,
+    and RetryLinkages each commit separately so a later storage failure can
+    leave a committed prefix that replay deduplicates.
+    """
     stored = sum(store.store_decisions(decisions))
     observations_stored = sum(
         store.store_edit_observation(observation) for observation in observations

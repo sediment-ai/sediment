@@ -210,24 +210,41 @@ def _store_session_commit_observations(
     """Persist collected observations after releasing the mirror lock."""
     stored_count = 0
     duplicate_count = 0
-    for observation in observations:
-        try:
-            stored = store.store_session_commit_observation(observation)
-        except SQLAlchemyError:
-            logger.error(
-                "session_commit_observation_database_unavailable repo=%s",
-                push.repo,
-            )
-            return
-        except Exception:
-            logger.exception(
-                "session_commit_observation_error repo=%s commit_sha=%s",
-                push.repo,
-                observation.commit_sha,
-            )
-            continue
-        stored_count += int(stored)
-        duplicate_count += int(not stored)
+    try:
+        stored_flags = store.store_session_commit_observations(observations)
+    except SQLAlchemyError:
+        logger.error(
+            "session_commit_observation_database_unavailable repo=%s",
+            push.repo,
+        )
+        return
+    except Exception:
+        # One contradictory edge must not drop the rest of the Push delivery.
+        logger.exception(
+            "session_commit_observation_batch_error repo=%s; falling back per edge",
+            push.repo,
+        )
+        for observation in observations:
+            try:
+                stored = store.store_session_commit_observation(observation)
+            except SQLAlchemyError:
+                logger.error(
+                    "session_commit_observation_database_unavailable repo=%s",
+                    push.repo,
+                )
+                return
+            except Exception:
+                logger.exception(
+                    "session_commit_observation_error repo=%s commit_sha=%s",
+                    push.repo,
+                    observation.commit_sha,
+                )
+                continue
+            stored_count += int(stored)
+            duplicate_count += int(not stored)
+    else:
+        stored_count = sum(stored_flags)
+        duplicate_count = len(stored_flags) - stored_count
     logger.info(
         "session_commit_observations_captured repo=%s stored=%d duplicates=%d",
         push.repo,

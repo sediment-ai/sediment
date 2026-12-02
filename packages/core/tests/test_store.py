@@ -667,6 +667,74 @@ def test_postgres_edit_observation_round_trip_and_session_upsert(
     assert session.user_id is None
 
 
+def test_postgres_batched_edit_rejected_and_retry_stores(
+    postgres_store: FactStore,
+) -> None:
+    observations = [
+        _observation(observation_id="batch-edit-1", call_id="batch-edit-1"),
+        _observation(observation_id="batch-edit-2", call_id="batch-edit-2"),
+        _observation(observation_id="batch-edit-1", call_id="batch-edit-1"),
+    ]
+    rejected = [
+        _rejected_edit(rejection_id="batch-rej-1", call_id="batch-rej-1"),
+        _rejected_edit(rejection_id="batch-rej-2", call_id="batch-rej-2"),
+    ]
+    retries = [
+        _retry_linkage(
+            retry_linkage_id="batch-retry-1",
+            rejected_call_id="batch-rej-1",
+            accepted_call_id="batch-acc-1",
+        ),
+        _retry_linkage(
+            retry_linkage_id="batch-retry-1",
+            rejected_call_id="batch-rej-1",
+            accepted_call_id="batch-acc-1",
+        ),
+    ]
+
+    assert postgres_store.store_edit_observations(observations) == [True, True, False]
+    assert postgres_store.store_rejected_edits(rejected) == [True, True]
+    assert postgres_store.store_retry_linkages(retries) == [True, False]
+    assert {
+        item.observation_id for item in postgres_store.read_edit_observations("acme")
+    } >= {"batch-edit-1", "batch-edit-2"}
+    assert len(postgres_store.read_rejected_edits("acme")) >= 2
+    assert {
+        item.retry_linkage_id for item in postgres_store.read_retry_linkages("acme")
+    } >= {"batch-retry-1"}
+
+
+def test_postgres_fact_inventory_counts_match_individual_counts(
+    postgres_store: FactStore,
+) -> None:
+    postgres_store.store_edit_observation(_observation())
+    postgres_store.store_rejected_edit(_rejected_edit())
+    inventory = postgres_store.count_fact_inventory("acme")
+    assert inventory["sessions"] == postgres_store.count_sessions("acme")
+    assert inventory["quarantine_revision"] == postgres_store.quarantine_revision(
+        "acme"
+    )
+    for table, counts in inventory["tables"].items():
+        assert counts["total"] == postgres_store.count_facts(
+            "acme", FactTable(table), include_quarantined=True
+        )
+        assert counts["visible"] == postgres_store.count_facts("acme", FactTable(table))
+    session_inventory = postgres_store.count_session_fact_inventory(
+        "acme", "session-observation"
+    )
+    assert session_inventory["edit_observations"] == {
+        "total": postgres_store.count_session_facts(
+            "acme",
+            FactTable.EDIT_OBSERVATIONS,
+            "session-observation",
+            include_quarantined=True,
+        ),
+        "visible": postgres_store.count_session_facts(
+            "acme", FactTable.EDIT_OBSERVATIONS, "session-observation"
+        ),
+    }
+
+
 def test_postgres_edit_observation_allows_same_call_across_files(
     postgres_engine,
 ) -> None:

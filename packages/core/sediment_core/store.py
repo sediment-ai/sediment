@@ -1122,33 +1122,48 @@ class FactStore:
             )
 
     def store_edit_observation(self, observation: EditObservation) -> bool:
-        observation, redaction_counts = redact_fact(observation)
-        values = observation.model_dump(
-            exclude={"applied_text", "observed_file_text", "raw"}, mode="python"
-        )
-        values.update(
-            applied_text=_serialize(observation.applied_text),
-            observed_file_text=_serialize(observation.observed_file_text),
-            raw=_serialize(observation.raw),
-        )
-        statement = (
-            insert(edit_observations)
-            .values(**values)
-            .on_conflict_do_nothing()
-            .returning(edit_observations.c.observation_id)
-        )
+        return self.store_edit_observations([observation])[0]
+
+    def store_edit_observations(
+        self, observations: list[EditObservation]
+    ) -> list[bool]:
+        if not observations:
+            return []
+        redacted = [redact_fact(observation) for observation in observations]
+        input_values = [
+            _edit_observation_values(observation) for observation, _counts in redacted
+        ]
+        rows_per_statement = 60_000 // len(input_values[0])
+        stored: list[bool] = []
         with self._engine.begin() as connection:
-            stored = connection.execute(statement).scalar_one_or_none() is not None
-            if stored:
-                connection.execute(
-                    _session_upsert(observation, observation.captured_at)
+            for offset in range(0, len(input_values), rows_per_statement):
+                chunk = input_values[offset : offset + rows_per_statement]
+                statement = (
+                    insert(edit_observations)
+                    .values(chunk)
+                    .on_conflict_do_nothing()
+                    .returning(edit_observations.c.observation_id)
                 )
-        _log_redaction(
-            table=FactTable.EDIT_OBSERVATIONS,
-            fact_id=observation.observation_id,
-            counts=redaction_counts,
-            stored=stored,
-        )
+                returned = Counter(row[0] for row in connection.execute(statement))
+                for values in chunk:
+                    oid = values["observation_id"]
+                    did_store = returned[oid] > 0
+                    stored.append(did_store)
+                    if did_store:
+                        returned[oid] -= 1
+            for metadata in _session_metadata(
+                observation
+                for (observation, _), did_store in zip(redacted, stored)
+                if did_store
+            ):
+                connection.execute(_session_upsert_values(metadata))
+        for (observation, counts), did_store in zip(redacted, stored, strict=True):
+            _log_redaction(
+                table=FactTable.EDIT_OBSERVATIONS,
+                fact_id=observation.observation_id,
+                counts=counts,
+                stored=did_store,
+            )
         return stored
 
     def read_edit_observations(
@@ -1173,28 +1188,42 @@ class FactStore:
             )
 
     def store_rejected_edit(self, rejected: RejectedEdit) -> bool:
-        rejected, redaction_counts = redact_fact(rejected)
-        values = rejected.model_dump(exclude={"proposed", "raw"}, mode="python")
-        values.update(
-            proposed=_serialize(rejected.proposed),
-            raw=_serialize(rejected.raw),
-        )
-        statement = (
-            insert(rejected_edits)
-            .values(**values)
-            .on_conflict_do_nothing()
-            .returning(rejected_edits.c.rejection_id)
-        )
+        return self.store_rejected_edits([rejected])[0]
+
+    def store_rejected_edits(self, rejected: list[RejectedEdit]) -> list[bool]:
+        if not rejected:
+            return []
+        redacted = [redact_fact(item) for item in rejected]
+        input_values = [_rejected_edit_values(item) for item, _counts in redacted]
+        rows_per_statement = 60_000 // len(input_values[0])
+        stored: list[bool] = []
         with self._engine.begin() as connection:
-            stored = connection.execute(statement).scalar_one_or_none() is not None
-            if stored:
-                connection.execute(_session_upsert(rejected, rejected.captured_at))
-        _log_redaction(
-            table=FactTable.REJECTED_EDITS,
-            fact_id=rejected.rejection_id,
-            counts=redaction_counts,
-            stored=stored,
-        )
+            for offset in range(0, len(input_values), rows_per_statement):
+                chunk = input_values[offset : offset + rows_per_statement]
+                statement = (
+                    insert(rejected_edits)
+                    .values(chunk)
+                    .on_conflict_do_nothing()
+                    .returning(rejected_edits.c.rejection_id)
+                )
+                returned = Counter(row[0] for row in connection.execute(statement))
+                for values in chunk:
+                    rid = values["rejection_id"]
+                    did_store = returned[rid] > 0
+                    stored.append(did_store)
+                    if did_store:
+                        returned[rid] -= 1
+            for metadata in _session_metadata(
+                item for (item, _), did_store in zip(redacted, stored) if did_store
+            ):
+                connection.execute(_session_upsert_values(metadata))
+        for (item, counts), did_store in zip(redacted, stored, strict=True):
+            _log_redaction(
+                table=FactTable.REJECTED_EDITS,
+                fact_id=item.rejection_id,
+                counts=counts,
+                stored=did_store,
+            )
         return stored
 
     def read_rejected_edits(
@@ -1204,25 +1233,44 @@ class FactStore:
             return _read_rejected_edits(connection, org_id, include_quarantined)
 
     def store_retry_linkage(self, linkage: RetryLinkage) -> bool:
-        linkage, redaction_counts = redact_fact(linkage)
-        values = linkage.model_dump(exclude={"raw"}, mode="python")
-        values["raw"] = _serialize(linkage.raw)
-        statement = (
-            insert(retry_linkages)
-            .values(**values)
-            .on_conflict_do_nothing()
-            .returning(retry_linkages.c.retry_linkage_id)
-        )
+        return self.store_retry_linkages([linkage])[0]
+
+    def store_retry_linkages(self, linkages: list[RetryLinkage]) -> list[bool]:
+        if not linkages:
+            return []
+        redacted = [redact_fact(linkage) for linkage in linkages]
+        input_values = [_retry_linkage_values(linkage) for linkage, _counts in redacted]
+        rows_per_statement = 60_000 // len(input_values[0])
+        stored: list[bool] = []
         with self._engine.begin() as connection:
-            stored = connection.execute(statement).scalar_one_or_none() is not None
-            if stored:
-                connection.execute(_session_upsert(linkage, linkage.captured_at))
-        _log_redaction(
-            table=FactTable.RETRY_LINKAGES,
-            fact_id=linkage.retry_linkage_id,
-            counts=redaction_counts,
-            stored=stored,
-        )
+            for offset in range(0, len(input_values), rows_per_statement):
+                chunk = input_values[offset : offset + rows_per_statement]
+                statement = (
+                    insert(retry_linkages)
+                    .values(chunk)
+                    .on_conflict_do_nothing()
+                    .returning(retry_linkages.c.retry_linkage_id)
+                )
+                returned = Counter(row[0] for row in connection.execute(statement))
+                for values in chunk:
+                    rid = values["retry_linkage_id"]
+                    did_store = returned[rid] > 0
+                    stored.append(did_store)
+                    if did_store:
+                        returned[rid] -= 1
+            for metadata in _session_metadata(
+                linkage
+                for (linkage, _), did_store in zip(redacted, stored)
+                if did_store
+            ):
+                connection.execute(_session_upsert_values(metadata))
+        for (linkage, counts), did_store in zip(redacted, stored, strict=True):
+            _log_redaction(
+                table=FactTable.RETRY_LINKAGES,
+                fact_id=linkage.retry_linkage_id,
+                counts=counts,
+                stored=did_store,
+            )
         return stored
 
     def read_retry_linkages(
@@ -1452,37 +1500,58 @@ class FactStore:
     def store_session_commit_observation(
         self, observation: SessionCommitObservation
     ) -> bool:
+        return self.store_session_commit_observations([observation])[0]
+
+    def store_session_commit_observations(
+        self, observations: list[SessionCommitObservation]
+    ) -> list[bool]:
+        """Store Session-commit observations in one transaction.
+
+        Identified observations share source Push lookups by
+        ``(org_id, source_push_id)`` so a Push delivery that emits many Git-note
+        edges does not re-query the same Push per edge.
+        """
+        if not observations:
+            return []
+        stored: list[bool] = []
         with self._engine.begin() as connection:
-            if observation.repository_id is not None:
-                source = (
-                    connection.execute(
-                        select(pushes).where(
-                            pushes.c.org_id == observation.org_id,
-                            pushes.c.push_id == observation.source_push_id,
+            source_cache: dict[tuple[str, str], Mapping[str, object] | None] = {}
+            for observation in observations:
+                if observation.repository_id is not None:
+                    key = (observation.org_id, observation.source_push_id)
+                    if key not in source_cache:
+                        source_cache[key] = (
+                            connection.execute(
+                                select(pushes).where(
+                                    pushes.c.org_id == observation.org_id,
+                                    pushes.c.push_id == observation.source_push_id,
+                                )
+                            )
+                            .mappings()
+                            .one_or_none()
                         )
-                    )
-                    .mappings()
-                    .one_or_none()
+                    source = source_cache[key]
+                    if source is None or any(
+                        source[name] != getattr(observation, name)
+                        for name in _REPOSITORY_COMPONENTS
+                    ):
+                        raise RepositoryIdentityConflict(
+                            "observation source Push identity is absent or "
+                            "contradictory"
+                        )
+                receipt = _repository_receipt(
+                    connection,
+                    observation,
+                    session_commit_observations,
+                    "observation_id",
+                    observation.model_dump(mode="python"),
                 )
-                if source is None or any(
-                    source[name] != getattr(observation, name)
-                    for name in _REPOSITORY_COMPONENTS
-                ):
-                    raise RepositoryIdentityConflict(
-                        "observation source Push identity is absent or contradictory"
+                stored.append(receipt.stored)
+                if receipt.stored:
+                    connection.execute(
+                        _session_upsert(observation, observation.captured_at)
                     )
-            receipt = _repository_receipt(
-                connection,
-                observation,
-                session_commit_observations,
-                "observation_id",
-                observation.model_dump(mode="python"),
-            )
-            if receipt.stored:
-                connection.execute(
-                    _session_upsert(observation, observation.captured_at)
-                )
-        return receipt.stored
+        return stored
 
     def read_session_commit_observations(
         self,
@@ -1898,14 +1967,10 @@ class FactStore:
         include_quarantined: bool = False,
     ) -> int:
         fact_table = FactTable(fact_table)
-        table = _FACT_TABLES[fact_table]
-        statement = (
-            select(func.count())
-            .select_from(table)
-            .where(*_fact_conditions(org_id, fact_table, include_quarantined))
-        )
         with self._engine.connect() as connection:
-            return int(connection.execute(statement).scalar_one())
+            return _count_facts(
+                connection, org_id, fact_table, include_quarantined=include_quarantined
+            )
 
     def count_session_facts(
         self,
@@ -1918,26 +1983,79 @@ class FactStore:
         fact_table = FactTable(fact_table)
         if fact_table not in _SESSION_FACT_TABLES:
             raise ValueError(f"{fact_table.value} is not a session-scoped fact table")
-        table = _FACT_TABLES[fact_table]
-        statement = (
-            select(func.count())
-            .select_from(table)
-            .where(
-                *_fact_conditions(org_id, fact_table, include_quarantined),
-                table.c.session_id == session_id,
-            )
-        )
         with self._engine.connect() as connection:
-            return int(connection.execute(statement).scalar_one())
+            return _count_session_facts(
+                connection,
+                org_id,
+                fact_table,
+                session_id,
+                include_quarantined=include_quarantined,
+            )
 
     def count_sessions(self, org_id: str) -> int:
-        statement = (
-            select(func.count())
-            .select_from(sessions)
-            .where(sessions.c.org_id == org_id)
-        )
         with self._engine.connect() as connection:
-            return int(connection.execute(statement).scalar_one())
+            return _count_sessions(connection, org_id)
+
+    def count_fact_inventory(self, org_id: str) -> dict[str, object]:
+        """Return org Fact counts for ``GET /v1/facts`` on one connection.
+
+        Opens one connection for every table's total and visible COUNT, the
+        Sessions count, and the quarantine high-water mark, instead of one
+        connection per COUNT.
+        """
+        with self._engine.connect() as connection:
+            tables = {
+                table.value: {
+                    "total": _count_facts(
+                        connection, org_id, table, include_quarantined=True
+                    ),
+                    "visible": _count_facts(
+                        connection, org_id, table, include_quarantined=False
+                    ),
+                }
+                for table in FactTable
+            }
+            return {
+                "sessions": _count_sessions(connection, org_id),
+                "tables": tables,
+                "quarantine_revision": _quarantine_revision(connection, org_id),
+            }
+
+    def count_session_fact_inventory(
+        self, org_id: str, session_id: str
+    ) -> dict[str, dict[str, int]]:
+        """Return Session Fact counts for ``GET /v1/facts/session/{id}``.
+
+        Uses one connection for every session-scoped table's total and visible
+        COUNT.
+        """
+        with self._engine.connect() as connection:
+            return {
+                table.value: {
+                    "total": _count_session_facts(
+                        connection,
+                        org_id,
+                        table,
+                        session_id,
+                        include_quarantined=True,
+                    ),
+                    "visible": _count_session_facts(
+                        connection,
+                        org_id,
+                        table,
+                        session_id,
+                        include_quarantined=False,
+                    ),
+                }
+                for table in (
+                    FactTable.INFERENCE_CALLS,
+                    FactTable.DEVELOPER_DECISIONS,
+                    FactTable.EDIT_OBSERVATIONS,
+                    FactTable.REJECTED_EDITS,
+                    FactTable.RETRY_LINKAGES,
+                    FactTable.COMPUTE_ALLOCATIONS,
+                )
+            }
 
     def quarantine_fact(
         self,
@@ -4962,9 +5080,79 @@ def _fact_conditions(
     )
 
 
+def _count_facts(
+    connection: Connection,
+    org_id: str,
+    fact_table: FactTable,
+    *,
+    include_quarantined: bool,
+) -> int:
+    table = _FACT_TABLES[fact_table]
+    statement = (
+        select(func.count())
+        .select_from(table)
+        .where(*_fact_conditions(org_id, fact_table, include_quarantined))
+    )
+    return int(connection.execute(statement).scalar_one())
+
+
+def _count_session_facts(
+    connection: Connection,
+    org_id: str,
+    fact_table: FactTable,
+    session_id: str,
+    *,
+    include_quarantined: bool,
+) -> int:
+    table = _FACT_TABLES[fact_table]
+    statement = (
+        select(func.count())
+        .select_from(table)
+        .where(
+            *_fact_conditions(org_id, fact_table, include_quarantined),
+            table.c.session_id == session_id,
+        )
+    )
+    return int(connection.execute(statement).scalar_one())
+
+
+def _count_sessions(connection: Connection, org_id: str) -> int:
+    statement = (
+        select(func.count()).select_from(sessions).where(sessions.c.org_id == org_id)
+    )
+    return int(connection.execute(statement).scalar_one())
+
+
 def _decision_values(decision: DeveloperDecision) -> dict[str, object]:
     values = decision.model_dump(exclude={"raw"}, mode="python")
     values["raw"] = _serialize(decision.raw)
+    return values
+
+
+def _edit_observation_values(observation: EditObservation) -> dict[str, object]:
+    values = observation.model_dump(
+        exclude={"applied_text", "observed_file_text", "raw"}, mode="python"
+    )
+    values.update(
+        applied_text=_serialize(observation.applied_text),
+        observed_file_text=_serialize(observation.observed_file_text),
+        raw=_serialize(observation.raw),
+    )
+    return values
+
+
+def _rejected_edit_values(rejected: RejectedEdit) -> dict[str, object]:
+    values = rejected.model_dump(exclude={"proposed", "raw"}, mode="python")
+    values.update(
+        proposed=_serialize(rejected.proposed),
+        raw=_serialize(rejected.raw),
+    )
+    return values
+
+
+def _retry_linkage_values(linkage: RetryLinkage) -> dict[str, object]:
+    values = linkage.model_dump(exclude={"raw"}, mode="python")
+    values["raw"] = _serialize(linkage.raw)
     return values
 
 
@@ -4979,17 +5167,17 @@ def _decision_row_key(values: Mapping[str, object]) -> tuple[object, ...]:
 
 
 def _session_metadata(
-    decisions,
+    facts,
 ) -> list[dict[str, object]]:
     grouped: dict[tuple[str, str], dict[str, object]] = {}
     users: dict[tuple[str, str], set[str]] = {}
-    for decision in decisions:
-        key = (decision.org_id, decision.session_id)
-        captured_at = decision.captured_at.astimezone(UTC)
+    for fact in facts:
+        key = (fact.org_id, fact.session_id)
+        captured_at = fact.captured_at.astimezone(UTC)
         if key not in grouped:
             grouped[key] = {
-                "org_id": decision.org_id,
-                "session_id": decision.session_id,
+                "org_id": fact.org_id,
+                "session_id": fact.session_id,
                 "first_observed_at": captured_at,
                 "last_observed_at": captured_at,
             }
@@ -5000,8 +5188,9 @@ def _session_metadata(
         grouped[key]["last_observed_at"] = max(
             grouped[key]["last_observed_at"], captured_at
         )
-        if decision.user_id is not None:
-            users[key].add(decision.user_id)
+        user_id = getattr(fact, "user_id", None)
+        if user_id is not None:
+            users[key].add(user_id)
     out = []
     for key in sorted(grouped):
         identities = users[key]

@@ -21,22 +21,13 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sediment_core import FactStore, FactTable, NonEmptyId
+from sediment_core import FactStore, NonEmptyId
 
 from .. import __version__
 from ..config import settings
 from ..deps import CredentialIdentity, get_store, verify_operator_token, verify_token
 
 router = APIRouter(tags=["v1"])
-
-_SESSION_FACT_TABLES = (
-    FactTable.INFERENCE_CALLS,
-    FactTable.DEVELOPER_DECISIONS,
-    FactTable.EDIT_OBSERVATIONS,
-    FactTable.REJECTED_EDITS,
-    FactTable.RETRY_LINKAGES,
-    FactTable.COMPUTE_ALLOCATIONS,
-)
 
 
 @router.get("/me")
@@ -66,21 +57,9 @@ def facts(
     ("visible" = not quarantined) count.  Sessions are upserted metadata,
     not quarantinable facts, so they carry a bare count with no visible
     column — the same shape ``sediment facts`` prints."""
-    tables: dict[str, dict[str, int]] = {}
-    for table in FactTable:
-        tables[table.value] = {
-            "total": store.count_facts(
-                settings.org_id, table, include_quarantined=True
-            ),
-            "visible": store.count_facts(settings.org_id, table),
-        }
-    return {
-        "sessions": store.count_sessions(settings.org_id),
-        "tables": tables,
-        # quarantine_revision is the org's provenance high-water mark (MAX
-        # quarantine-log rowid, 0 when none) — already an int from the store.
-        "quarantine_revision": store.quarantine_revision(settings.org_id),
-    }
+    # quarantine_revision is the org's provenance high-water mark (MAX
+    # quarantine-log rowid, 0 when none) — already an int from the store.
+    return store.count_fact_inventory(settings.org_id)
 
 
 @router.get("/facts/session/{session_id}")
@@ -91,16 +70,10 @@ def session_facts(
 ) -> dict[str, Any]:
     """Fact counts for one session, so a client can verify its own writes
     without treating unrelated organization-wide totals as evidence."""
-    tables = {
-        table.value: {
-            "total": store.count_session_facts(
-                settings.org_id, table, session_id, include_quarantined=True
-            ),
-            "visible": store.count_session_facts(settings.org_id, table, session_id),
-        }
-        for table in _SESSION_FACT_TABLES
+    return {
+        "session_id": session_id,
+        "tables": store.count_session_fact_inventory(settings.org_id, session_id),
     }
-    return {"session_id": session_id, "tables": tables}
 
 
 @router.get("/facts/session/{session_id}/inference-calls")
