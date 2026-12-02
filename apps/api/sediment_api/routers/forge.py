@@ -202,6 +202,35 @@ def _capture_session_commit_observations(
     return observations
 
 
+def _store_session_commit_observations_per_edge(
+    push: Push,
+    observations: list[SessionCommitObservation],
+    store: FactStore,
+) -> tuple[int, int]:
+    """Store edges one at a time after a batch failure; stop on DB outage."""
+    stored_count = 0
+    duplicate_count = 0
+    for observation in observations:
+        try:
+            stored = store.store_session_commit_observation(observation)
+        except SQLAlchemyError:
+            logger.error(
+                "session_commit_observation_database_unavailable repo=%s",
+                push.repo,
+            )
+            return stored_count, duplicate_count
+        except Exception:
+            logger.exception(
+                "session_commit_observation_error repo=%s commit_sha=%s",
+                push.repo,
+                observation.commit_sha,
+            )
+            continue
+        stored_count += int(stored)
+        duplicate_count += int(not stored)
+    return stored_count, duplicate_count
+
+
 def _store_session_commit_observations(
     push: Push,
     observations: list[SessionCommitObservation],
@@ -212,33 +241,30 @@ def _store_session_commit_observations(
     duplicate_count = 0
     try:
         stored_flags = store.store_session_commit_observations(observations)
+    except SQLAlchemyError:
+        # SQLAlchemy exception text can contain statements, parameters, and
+        # driver diagnostics. Fall back per edge without putting any of that
+        # secret-bearing context in the log (same posture as
+        # `_derive_push_attributions`).
+        logger.error(
+            "session_commit_observation_batch_database_unavailable "
+            "repo=%s; falling back per edge",
+            push.repo,
+        )
+        stored_count, duplicate_count = _store_session_commit_observations_per_edge(
+            push, observations, store
+        )
     except Exception:
-        # Batch insert is one transaction. A contradictory edge or a
-        # row-level IntegrityError rolls the whole delivery back; fall back
-        # per edge so a committed prefix still survives (same fail-soft as
-        # the pre-batch loop). A total outage fails again on the first edge.
+        # Batch insert is one transaction. A contradictory edge rolls the
+        # whole delivery back; fall back per edge so a committed prefix
+        # still survives (same fail-soft as the pre-batch loop).
         logger.exception(
             "session_commit_observation_batch_error repo=%s; falling back per edge",
             push.repo,
         )
-        for observation in observations:
-            try:
-                stored = store.store_session_commit_observation(observation)
-            except SQLAlchemyError:
-                logger.error(
-                    "session_commit_observation_database_unavailable repo=%s",
-                    push.repo,
-                )
-                return
-            except Exception:
-                logger.exception(
-                    "session_commit_observation_error repo=%s commit_sha=%s",
-                    push.repo,
-                    observation.commit_sha,
-                )
-                continue
-            stored_count += int(stored)
-            duplicate_count += int(not stored)
+        stored_count, duplicate_count = _store_session_commit_observations_per_edge(
+            push, observations, store
+        )
     else:
         stored_count = sum(stored_flags)
         duplicate_count = len(stored_flags) - stored_count

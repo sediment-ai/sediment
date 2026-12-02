@@ -726,9 +726,62 @@ def test_batch_observation_integrity_error_keeps_committed_prefix(
     stored = postgres_store.read_session_commit_observations(settings.org_id)
     assert [row.observation_id for row in stored] == ["prefix-good"]
     assert any(
-        "session_commit_observation_batch_error" in record.message
+        "session_commit_observation_batch_database_unavailable" in record.message
         for record in caplog.records
     )
+    assert "session_blocked" not in caplog.text
+    assert "DETAIL" not in caplog.text
+
+
+def test_batch_observation_sqlalchemy_error_does_not_log_driver_diagnostics(
+    postgres_store, monkeypatch, caplog
+) -> None:
+    push = Push(
+        push_id="diag-push",
+        org_id=settings.org_id,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        clone_url="https://example.test/acme/backend.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+    )
+    postgres_store.store_push(push)
+    observation = SessionCommitObservation(
+        observation_id="diag-obs",
+        org_id=settings.org_id,
+        repo=REPO,
+        commit_sha="a" * 40,
+        session_id="session-diag",
+        source_push_id=push.push_id,
+        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
+    )
+    sentinel = "sentinel-driver-diagnostic"
+    statement = "INSERT INTO session_commit_observations VALUES (:secret)"
+    params = {"secret": sentinel}
+    original_batch = postgres_store.store_session_commit_observations
+    calls = {"count": 0}
+
+    def fail_batch_once(observations):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OperationalError(statement, params, Exception(f"DETAIL: {sentinel}"))
+        return original_batch(observations)
+
+    monkeypatch.setattr(
+        postgres_store, "store_session_commit_observations", fail_batch_once
+    )
+    with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
+        forge._store_session_commit_observations(push, [observation], postgres_store)
+
+    assert "session_commit_observation_batch_database_unavailable" in caplog.text
+    assert "falling back per edge" in caplog.text
+    assert sentinel not in caplog.text
+    assert statement not in caplog.text
+    assert "DETAIL" not in caplog.text
+    assert "OperationalError" not in caplog.text
+    stored = postgres_store.read_session_commit_observations(settings.org_id)
+    assert [row.observation_id for row in stored] == ["diag-obs"]
 
 
 def test_batch_observation_identity_conflict_keeps_sibling_edges(
