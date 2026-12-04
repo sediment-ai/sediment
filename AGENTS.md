@@ -99,8 +99,9 @@ the page.
 | Training exports | `docs/exports/training-exports.md`; `docs/exports/consumer-compatibility.md` |
 | DPO / SFT / Recovery / RLVR | `docs/exports/dpo.md`; `docs/exports/sft.md`; `docs/exports/recovery.md`; `docs/exports/rlvr-export.md` |
 
-Withdrawn request-path pruning (do not load as doctrine): ADR 0028 stub;
-archived design under `docs/superpowers/archive/`.
+Do not load withdrawn ADR 0028 or the gateway-pruning design as standing
+doctrine — both are archived history (`docs/superpowers/archive/`;
+`scripts/check_docs.py` denylists the old routes).
 
 ## API and tooling (enforced elsewhere)
 
