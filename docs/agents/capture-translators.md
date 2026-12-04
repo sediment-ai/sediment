@@ -7,14 +7,12 @@ This file adds per-harness mechanics and the database dedup choice.
 For the reader-facing comparison of acceptance, explicitness, decision unit,
 and missing signals, see [Developer decisions by agent harness](../explanation/how-capture-works.md#developer-decisions-by-agent-harness).
 
-## Module map
+## Modules
 
-| Module | Purpose |
-|---|---|
-| `gateway.py` | `LiteLLMAdapter.normalize()` + the `ADAPTERS` registry (LiteLLM is the only registered adapter) |
-| `otlp.py` | `parse_otlp_logs` returns all four Fact types with record/container counts; reuses the four decision translators concatenated by `parse_otlp_decisions`, plus Edit observation, rejected Edit, and Retry linkage parsers |
-| `session_identity.py` | `resolve_identity`: session/user identity from gateway payloads — where new identity heuristics go |
-| `github.py` | Webhook HMAC plus Push, workflow-run, and pull-request merge translators |
+Translator modules under `packages/capture/sediment_capture/` are covered by
+`scripts/check_docs.py`. Wire field contracts live in typed envelopes and
+frozen fixtures under `packages/capture/tests/fixtures/`.
+
 
 ## The translator contract
 
@@ -161,7 +159,7 @@ terms.
   non-ASCII str — a crafted header must be a 401, not a 500).
 
 ## Decisions metadata rules
-- `occurred_at` follows [model-layer rules](fact-store.md#model-layer-rules-modelspy).
+- `occurred_at` follows [model-layer rules](fact-store.md#model-layer-rules).
 - `explicit` is harness-specific; implicit decisions only move Confidence.
 - Copilot wire `survival_rate_four_gram` and `time_delay_ms` map to
   `edit_retention_score` and `observation_delay_ms`. Pairing is enforced by the

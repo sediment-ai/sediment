@@ -5,15 +5,12 @@ This playbook covers the PostgreSQL substrate, complete FactStore, and runtime b
 [`../adr/0012-postgresql-fact-store.md`](../adr/0012-postgresql-fact-store.md)
 for the binding storage decision.
 
-## Module map
+## Modules
 
-| Module | Purpose |
-|---|---|
-| `postgres_schema.py` | Complete SQLAlchemy Core metadata for Facts and Sessions |
-| `postgres_engine.py` | Homebrew libpq discovery and bounded synchronous psycopg 3 pool; API-only statement, lock, and idle-transaction limits |
-| `postgres_migrations.py` + `alembic/` | Advisory-locked upgrades and read-only revision inspection |
-| `postgres_roles.py` | Fixed deployment roles, legacy ownership adoption, the read-only deployment check, and runtime privilege validation |
-| `store.py` | FactStore, projected reads, and repeatable-read snapshot |
+`postgres_schema`, `postgres_engine`, `postgres_migrations`, and `alembic/`
+own the physical substrate. Numeric read bounds live beside `evidence.py` /
+store constants; keep only runtime-boundary judgment here.
+
 
 ## Physical schema
 

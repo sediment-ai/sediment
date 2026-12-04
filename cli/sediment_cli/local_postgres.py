@@ -17,23 +17,23 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-VERSION = "17.11.0"
+VERSION = "17.12.0"
 _PACKAGES = {
     ("Darwin", "arm64"): (
         "aarch64-apple-darwin",
-        "fd4b62794b160e26973a768a1eef3248aef9d2ff23ebd6d884a4299485e28e57",
+        "2f752033b208f9a6a12ef64a9ee23bf19149cff160841980db1e221bf7d24809",
     ),
     ("Darwin", "x86_64"): (
         "x86_64-apple-darwin",
-        "e43a81b15e1cfe7f9d8fd79c6d4d0366e9001a5f690e322224dca704656602f7",
+        "34ba0eca0f15776b4ab9a07b2decc6fb0b1910a57870ad7d7dacb7399b43c9bd",
     ),
     ("Linux", "aarch64"): (
         "aarch64-unknown-linux-gnu",
-        "abffda09209280ec1502b73720dc4d254fb7fff9a072e324926c600a5b16c221",
+        "9b3ca376cbdecb297711f9b09bfe834ae0f7c231042de58b7cb4bb2c0a526301",
     ),
     ("Linux", "x86_64"): (
         "x86_64-unknown-linux-gnu",
-        "b7a1ba6bae6499d8296e3e81b0171eecfd1766ca9aaa0057e41ad3e844e5e2e0",
+        "af316b6e42266ec0a153bdc9194e0b1b5f12c9ce4f0b13d9a96dfca77d9aaecc",
     ),
 }
 _EXTERNAL = (
