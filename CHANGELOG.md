@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Contributor checks
+
+- Archive withdrawn request-path pruning and superseded evidence design specs
+  under `docs/superpowers/archive/` with stubs at the old paths. Denylist
+  those stubs (and ADR 0028) in `scripts/check_docs.py` so `AGENTS.md` cannot
+  route them as standing doctrine. Coordinate with the ablation ARCHIVE cut
+  (#380).
+- Add mechanical enforcement for agent-facing contracts that used to live as
+  playbook dumps: `test_unique_index_inventory.py`,
+  `test_determinism_coverage.py`, `test_ingest_contracts.py`, and
+  `glossary_gap.py --check-avoid --fail` in CI. Shrink `AGENTS.md` and delete
+  restated UNIQUE / module-map prose from agent playbooks. Decision: keep the
+  condensed hand-maintained topical table plus the orphan rule rather than
+  generating the index in this change; CONTEXT.md glossary stays condensed,
+  not wiped (ablation B vs C).
+
 ## 0.8.0 — 2026-12-06
 
 ### Upgrade notes

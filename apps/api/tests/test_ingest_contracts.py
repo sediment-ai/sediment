@@ -44,7 +44,9 @@ def test_bearer_ingest_rejects_missing_and_wrong_token(
     client: TestClient, path: str
 ) -> None:
     assert client.post(path, json={}).status_code == 401
-    assert client.post(path, json={}, headers=_bearer("not-the-token")).status_code == 401
+    assert (
+        client.post(path, json={}, headers=_bearer("not-the-token")).status_code == 401
+    )
 
 
 @pytest.mark.parametrize("path", WEBHOOK_INGEST)
