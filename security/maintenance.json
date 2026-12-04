@@ -1,5 +1,5 @@
 {
-  "expires_on": "2026-12-03",
+  "expires_on": "2027-01-03",
   "owner": "Sediment maintainers",
   "packages": {
     "deb/adduser": {
@@ -1362,63 +1362,71 @@
       ]
     },
     "deb/libpam-modules": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04: bookworm-security 1.5.2-6+deb12u3 fixes CVE-2025-6020 (DLA-4941-1); u2 was an incomplete fix. Both final images install u3 Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://wiki.debian.org/LTS",
       "provider": "Debian 12 LTS",
       "source": "https://sources.debian.org/src/pam/",
       "source_package": "pam",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ]
     },
     "deb/libpam-modules-bin": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04: bookworm-security 1.5.2-6+deb12u3 fixes CVE-2025-6020 (DLA-4941-1); u2 was an incomplete fix. Both final images install u3 Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://wiki.debian.org/LTS",
       "provider": "Debian 12 LTS",
       "source": "https://sources.debian.org/src/pam/",
       "source_package": "pam",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ]
     },
     "deb/libpam-runtime": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04: bookworm-security 1.5.2-6+deb12u3 fixes CVE-2025-6020 (DLA-4941-1); u2 was an incomplete fix. Both final images install u3 Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://wiki.debian.org/LTS",
       "provider": "Debian 12 LTS",
       "source": "https://sources.debian.org/src/pam/",
       "source_package": "pam",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ]
     },
     "deb/libpam0g": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04: bookworm-security 1.5.2-6+deb12u3 fixes CVE-2025-6020 (DLA-4941-1); u2 was an incomplete fix. Both final images install u3 Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://wiki.debian.org/LTS",
       "provider": "Debian 12 LTS",
       "source": "https://sources.debian.org/src/pam/",
       "source_package": "pam",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.5.2-6+deb12u2",
+        "1.5.2-6+deb12u3"
       ]
     },
     "deb/libpcre2-8-0": {
@@ -1456,7 +1464,7 @@
       ]
     },
     "deb/libpq5": {
-      "basis": "API uses the Debian 12 libpq build from PostgreSQL 15; PostgreSQL image uses PGDG libpq from PostgreSQL 18. Both source majors remain supported. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-11-13: the API image installs 15.20-0+deb12u1 from Debian bookworm-security, a new upstream minor release whose changelog lists the CVEs it fixes; the PostgreSQL image installs 18.7-1.pgdg12+2 from the PGDG bookworm-pgdg index. The Debian security tracker had not yet recorded every fix that changelog lists; open scanner findings against either revision stay under the disposition register.",
+      "basis": "API uses the Debian 12 libpq build from PostgreSQL 15; PostgreSQL image uses PGDG libpq from PostgreSQL 18. Both source majors remain supported. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-11-13: the API image installs 15.20-0+deb12u1 from Debian bookworm-security, a new upstream minor release whose changelog lists the CVEs it fixes; the PostgreSQL image installs 18.7-1.pgdg12+2 from the PGDG bookworm-pgdg index. The Debian security tracker had not yet recorded every fix that changelog lists; open scanner findings against either revision stay under the disposition register. Reviewed 2026-12-04: PGDG bookworm-pgdg installs libpq5 19.0-2.pgdg12+1 on the PostgreSQL image; upstream PostgreSQL 19.0 is the current major-19 client library revision observed in scan Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://www.postgresql.org/support/versioning/",
       "provider": "Debian 12 LTS and PostgreSQL Global Development Group",
       "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
@@ -1484,7 +1492,8 @@
         "15.19-0+deb12u1",
         "18.6-1.pgdg12+2",
         "15.20-0+deb12u1",
-        "18.7-1.pgdg12+2"
+        "18.7-1.pgdg12+2",
+        "19.0-2.pgdg12+1"
       ]
     },
     "deb/libpsl5": {
@@ -1913,18 +1922,20 @@
       ]
     },
     "deb/libzstd1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04: bookworm-security publishes 1.5.4+dfsg2-5+deb12u1 (DLA-4946-1); both final images install it Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://wiki.debian.org/LTS",
       "provider": "Debian 12 LTS",
       "source": "https://sources.debian.org/src/libzstd/",
       "source_package": "libzstd",
       "source_versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.4+dfsg2-5",
+        "1.5.4+dfsg2-5+deb12u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.4+dfsg2-5",
+        "1.5.4+dfsg2-5+deb12u1"
       ]
     },
     "deb/locales": {
@@ -2396,33 +2407,37 @@
       ]
     },
     "deb/zlib1g": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04: bookworm-security publishes 1:1.2.13.dfsg-1+deb12u1 (DLA-4951-1); both final images install it. Debian still marks CVE-2023-45853 ignored for Bookworm zlib (contrib MiniZip not built); CVE-2026-85091 is fixed in this revision Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://wiki.debian.org/LTS",
       "provider": "Debian 12 LTS",
       "source": "https://sources.debian.org/src/zlib/",
       "source_package": "zlib",
       "source_versions": [
-        "1:1.2.13.dfsg-1"
+        "1:1.2.13.dfsg-1",
+        "1:1.2.13.dfsg-1+deb12u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:1.2.13.dfsg-1"
+        "1:1.2.13.dfsg-1",
+        "1:1.2.13.dfsg-1+deb12u1"
       ]
     },
     "deb/zstd": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04: bookworm-security publishes 1.5.4+dfsg2-5+deb12u1 (DLA-4946-1); both final images install it Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
       "evidence": "https://wiki.debian.org/LTS",
       "provider": "Debian 12 LTS",
       "source": "https://sources.debian.org/src/libzstd/",
       "source_package": "libzstd",
       "source_versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.4+dfsg2-5",
+        "1.5.4+dfsg2-5+deb12u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.4+dfsg2-5",
+        "1.5.4+dfsg2-5+deb12u1"
       ]
     },
     "npm/sediment-pi": {
@@ -2452,17 +2467,18 @@
       ]
     },
     "pypi/annotated-doc": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-11-13: 0.0.6 is an unwithdrawn PyPI release (uploaded 2026-11-10, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
-      "evidence": "https://pypi.org/project/annotated-doc/",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-11-13: 0.0.6 is an unwithdrawn PyPI release (uploaded 2026-11-10, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 0.0.7 is an unwithdrawn PyPI release uploaded 2026-11-18, requires Python >=3.11. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/annotated-doc/0.0.7/",
       "provider": "Upstream project",
-      "source": "https://github.com/fastapi/annotated-doc",
+      "source": "https://pypi.org/project/annotated-doc/0.0.7/",
       "source_updated_at": "2026-09-02T14:58:29Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
       "versions": [
         "0.0.4",
         "0.0.5",
-        "0.0.6"
+        "0.0.6",
+        "0.0.7"
       ]
     },
     "pypi/annotated-types": {
@@ -2493,10 +2509,10 @@
       ]
     },
     "pypi/certifi": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-19: 2026.10.18 is an unwithdrawn PyPI release (uploaded 2026-10-18, requires Python >=3.7) that refreshes the Mozilla CA bundle; the API image and client installation resolve it. Reviewed 2026-11-03: 2026.10.23, 2026.10.19 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window.",
-      "evidence": "https://raw.githubusercontent.com/certifi/python-certifi/HEAD/SECURITY.md",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-19: 2026.10.18 is an unwithdrawn PyPI release (uploaded 2026-10-18, requires Python >=3.7) that refreshes the Mozilla CA bundle; the API image and client installation resolve it. Reviewed 2026-11-03: 2026.10.23, 2026.10.19 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 2026.11.20 is an unwithdrawn PyPI release uploaded 2026-11-20, requires Python >=3.7. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/certifi/2026.11.20/",
       "provider": "Upstream project",
-      "source": "https://github.com/certifi/python-certifi",
+      "source": "https://pypi.org/project/certifi/2026.11.20/",
       "source_updated_at": "2026-08-25T22:06:14Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
@@ -2506,7 +2522,8 @@
         "2026.7.22",
         "2026.10.18",
         "2026.10.23",
-        "2026.10.19"
+        "2026.10.19",
+        "2026.11.20"
       ]
     },
     "pypi/click": {
@@ -2524,10 +2541,10 @@
       ]
     },
     "pypi/fastapi": {
-      "basis": "Reviewed 2026-09-30: the unwithdrawn 0.142.2 release supports Python >=3.10 and fixes startup when automatic OpenTelemetry configuration fails. Earlier reviewed versions remain recorded for locked artifacts. Reviewed 2026-10-08: 0.143.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-10-19: 0.148.0 is an unwithdrawn PyPI release (uploaded 2026-10-19, requires Python >=3.10). Its breaking changes since 0.143.0 remove `openapi_prefix`, deprecate the `root_path` constructor argument, treat omitted boolean form fields as False, and stop validating omitted parameter defaults; Sediment passes none of those arguments and declares no form or validated-default parameters. The locked artifacts and the client installation resolve 0.148.0, so Sediment's suites run against it. Reviewed 2026-11-03: 0.162.0 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 0.162.7 is an unwithdrawn PyPI release (uploaded 2026-11-13, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-14: 0.163.0 is an unwithdrawn PyPI release (uploaded 2026-11-14, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-15: 0.163.1 is an unwithdrawn PyPI release (uploaded 2026-11-15, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-18: 0.163.2 is an unwithdrawn PyPI release (uploaded 2026-11-17, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. The client pip-audit report against that resolution lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
-      "evidence": "https://github.com/fastapi/fastapi/releases/tag/0.142.2",
+      "basis": "Reviewed 2026-09-30: the unwithdrawn 0.142.2 release supports Python >=3.10 and fixes startup when automatic OpenTelemetry configuration fails. Earlier reviewed versions remain recorded for locked artifacts. Reviewed 2026-10-08: 0.143.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-10-19: 0.148.0 is an unwithdrawn PyPI release (uploaded 2026-10-19, requires Python >=3.10). Its breaking changes since 0.143.0 remove `openapi_prefix`, deprecate the `root_path` constructor argument, treat omitted boolean form fields as False, and stop validating omitted parameter defaults; Sediment passes none of those arguments and declares no form or validated-default parameters. The locked artifacts and the client installation resolve 0.148.0, so Sediment's suites run against it. Reviewed 2026-11-03: 0.162.0 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 0.162.7 is an unwithdrawn PyPI release (uploaded 2026-11-13, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-14: 0.163.0 is an unwithdrawn PyPI release (uploaded 2026-11-14, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-15: 0.163.1 is an unwithdrawn PyPI release (uploaded 2026-11-15, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-18: 0.163.2 is an unwithdrawn PyPI release (uploaded 2026-11-17, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. The client pip-audit report against that resolution lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 0.165.0 is an unwithdrawn PyPI release uploaded 2026-11-18, requires Python >=3.11; locked artifacts may stay on earlier reviewed versions. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/fastapi/0.165.0/",
       "provider": "Upstream project",
-      "source": "https://github.com/fastapi/fastapi",
+      "source": "https://pypi.org/project/fastapi/0.165.0/",
       "source_updated_at": "2026-09-29T17:56:21Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
@@ -2543,7 +2560,8 @@
         "0.162.7",
         "0.163.0",
         "0.163.1",
-        "0.163.2"
+        "0.163.2",
+        "0.165.0"
       ]
     },
     "pypi/greenlet": {
@@ -2584,15 +2602,16 @@
       ]
     },
     "pypi/httpx": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry.",
-      "evidence": "https://pypi.org/project/httpx/",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-12-04: 0.29.0 is an unwithdrawn PyPI release uploaded 2026-11-26, requires Python >=3.10. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/httpx/0.29.0/",
       "provider": "Upstream project",
-      "source": "https://github.com/encode/httpx",
+      "source": "https://pypi.org/project/httpx/0.29.0/",
       "source_updated_at": "2026-03-29T00:19:16Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
       "versions": [
-        "0.28.1"
+        "0.28.1",
+        "0.29.0"
       ]
     },
     "pypi/idna": {
@@ -2636,10 +2655,10 @@
       ]
     },
     "pypi/opentelemetry-api": {
-      "basis": "Reviewed 2026-10-06: upstream patch release 1.45.1 publishes the API for Python >=3.10; PyPI artifacts are unwithdrawn. The client resolves this API through FastAPI 0.142.2. This maintenance assessment expires with the catalog. Reviewed 2026-11-03: 1.45.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window.",
-      "evidence": "https://github.com/open-telemetry/opentelemetry-python/releases/tag/v1.45.1",
+      "basis": "Reviewed 2026-10-06: upstream patch release 1.45.1 publishes the API for Python >=3.10; PyPI artifacts are unwithdrawn. The client resolves this API through FastAPI 0.142.2. This maintenance assessment expires with the catalog. Reviewed 2026-11-03: 1.45.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 1.45.3 is an unwithdrawn PyPI release uploaded 2026-12-01, requires Python >=3.10. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/opentelemetry-api/1.45.3/",
       "provider": "Upstream project",
-      "source": "https://github.com/open-telemetry/opentelemetry-python",
+      "source": "https://pypi.org/project/opentelemetry-api/1.45.3/",
       "source_updated_at": "2026-10-06T18:03:28Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
@@ -2647,7 +2666,8 @@
         "1.44.0",
         "1.45.0",
         "1.45.1",
-        "1.45.2"
+        "1.45.2",
+        "1.45.3"
       ]
     },
     "pypi/psycopg": {
@@ -2666,10 +2686,10 @@
       ]
     },
     "pypi/pydantic": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.14.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.14.1 is an unwithdrawn PyPI patch release (uploaded 2026-10-11, requires Python >=3.10) with validation fixes and allocation reductions; Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.14.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.14.3 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
-      "evidence": "https://pypi.org/project/pydantic/",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.14.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.14.1 is an unwithdrawn PyPI patch release (uploaded 2026-10-11, requires Python >=3.10) with validation fixes and allocation reductions; Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.14.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.14.3 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 2.14.4 is an unwithdrawn PyPI release uploaded 2026-11-19, requires Python >=3.10. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/pydantic/2.14.4/",
       "provider": "Upstream project",
-      "source": "https://github.com/pydantic/pydantic",
+      "source": "https://pypi.org/project/pydantic/2.14.4/",
       "source_updated_at": "2026-09-11T14:37:12Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
@@ -2679,14 +2699,15 @@
         "2.14.0",
         "2.14.1",
         "2.14.2",
-        "2.14.3"
+        "2.14.3",
+        "2.14.4"
       ]
     },
     "pypi/pydantic-core": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.50.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.50.1 is the unwithdrawn PyPI release that pydantic 2.14.1 pins (uploaded 2026-10-11, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.50.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.50.4 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
-      "evidence": "https://pypi.org/project/pydantic-core/",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.50.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.50.1 is the unwithdrawn PyPI release that pydantic 2.14.1 pins (uploaded 2026-10-11, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.50.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.50.4 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 2.50.5 is an unwithdrawn PyPI release uploaded 2026-11-19, requires Python >=3.10. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/pydantic-core/2.50.5/",
       "provider": "Upstream project",
-      "source": "https://github.com/pydantic/pydantic",
+      "source": "https://pypi.org/project/pydantic-core/2.50.5/",
       "source_updated_at": "2026-09-11T14:37:12Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
@@ -2696,7 +2717,8 @@
         "2.50.0",
         "2.50.1",
         "2.50.2",
-        "2.50.4"
+        "2.50.4",
+        "2.50.5"
       ]
     },
     "pypi/pydantic-settings": {
@@ -2730,15 +2752,16 @@
       ]
     },
     "pypi/pyyaml": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry.",
-      "evidence": "https://raw.githubusercontent.com/yaml/pyyaml/HEAD/.github/SECURITY.md",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-12-04: 6.0.4 is an unwithdrawn PyPI release uploaded 2026-11-20, requires Python >=3.10. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/pyyaml/6.0.4/",
       "provider": "Upstream project",
-      "source": "https://github.com/yaml/pyyaml",
+      "source": "https://pypi.org/project/pyyaml/6.0.4/",
       "source_updated_at": "2026-06-17T22:18:20Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
       "versions": [
-        "6.0.3"
+        "6.0.3",
+        "6.0.4"
       ]
     },
     "pypi/sediment-api": {
@@ -2920,10 +2943,10 @@
       ]
     },
     "pypi/uvicorn": {
-      "basis": "Reviewed 0.54.0 on 2026-09-26 against its unyanked PyPI metadata, upstream release, and source comparison with reviewed 0.53.0. Runtime changes add optional zttp HTTP/2 response trailers and Early Hints; default HTTP/1.1 startup and package requirements remain unchanged. The scanned Python 3.12.14, FastAPI 0.141.1, Starlette 1.7.0, anyio 4.15.1, Click 8.5.0, and h11 0.16.0 versions pass an isolated lifespan, HTTP request, and shutdown probe. Previously reviewed versions remain listed. Upstream specifies vulnerability reporting without a release-specific support window; this assessment expires with the catalog.",
-      "evidence": "https://github.com/Kludex/uvicorn/releases/tag/0.54.0",
+      "basis": "Reviewed 0.54.0 on 2026-09-26 against its unyanked PyPI metadata, upstream release, and source comparison with reviewed 0.53.0. Runtime changes add optional zttp HTTP/2 response trailers and Early Hints; default HTTP/1.1 startup and package requirements remain unchanged. The scanned Python 3.12.14, FastAPI 0.141.1, Starlette 1.7.0, anyio 4.15.1, Click 8.5.0, and h11 0.16.0 versions pass an isolated lifespan, HTTP request, and shutdown probe. Previously reviewed versions remain listed. Upstream specifies vulnerability reporting without a release-specific support window; this assessment expires with the catalog. Reviewed 2026-12-04: 0.55.0 is an unwithdrawn PyPI release uploaded 2026-11-28, requires Python >=3.11. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "evidence": "https://pypi.org/project/uvicorn/0.55.0/",
       "provider": "Upstream project",
-      "source": "https://github.com/Kludex/uvicorn",
+      "source": "https://pypi.org/project/uvicorn/0.55.0/",
       "source_updated_at": "2026-09-26T08:27:01Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",
@@ -2931,11 +2954,12 @@
         "0.51.0",
         "0.52.4",
         "0.53.0",
-        "0.54.0"
+        "0.54.0",
+        "0.55.0"
       ]
     }
   },
-  "reviewed_on": "2026-11-03",
+  "reviewed_on": "2026-12-04",
   "runtimes": {
     "libpq": {
       "16": {
@@ -2952,6 +2976,15 @@
         "evidence": "https://www.postgresql.org/support/versioning/",
         "minimum": "18.6",
         "probe_evidence": "https://www.postgresql.org/docs/18/libpq-misc.html#LIBPQ-PQLIBVERSION",
+        "source": "https://github.com/postgres/postgres",
+        "support_kind": "dated_lifecycle"
+      },
+      "19": {
+        "basis": "PostgreSQL 19.0 is a reviewed supported libpq prerequisite when the loaded library reports that version. The collector uses psycopg.pq.version(). Reviewed 2026-12-04 against the Ubuntu 24.04 runner libpq5 from PGDG in https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+        "end_of_support": "2031-11-13",
+        "evidence": "https://www.postgresql.org/support/versioning/",
+        "minimum": "19.0",
+        "probe_evidence": "https://www.postgresql.org/docs/current/libpq-misc.html#LIBPQ-PQLIBVERSION",
         "source": "https://github.com/postgres/postgres",
         "support_kind": "dated_lifecycle"
       }
@@ -2976,10 +3009,10 @@
         "support_kind": "dated_lifecycle"
       },
       "24": {
-        "basis": "Maintenance LTS release line; minimum is the reviewed latest patch, 24.22.2, released 2026-10-27.",
+        "basis": "Maintenance LTS release line; minimum is the reviewed latest patch, 24.23.0, released 2026-11-30. Reviewed 2026-12-04.",
         "end_of_support": "2028-04-30",
         "evidence": "https://github.com/nodejs/Release/blob/main/schedule.json",
-        "minimum": "24.22.2",
+        "minimum": "24.23.0",
         "source": "https://github.com/nodejs/node",
         "support_kind": "dated_lifecycle"
       }
@@ -3006,10 +3039,10 @@
     },
     "postgresql": {
       "17": {
-        "basis": "PostgreSQL 17 remains within its published five-year support period.",
+        "basis": "PostgreSQL 17 remains within its published five-year support period. Minimum is the reviewed latest patch 17.12. Reviewed 2026-12-04.",
         "end_of_support": "2029-11-08",
         "evidence": "https://www.postgresql.org/support/versioning/",
-        "minimum": "17.11",
+        "minimum": "17.12",
         "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
         "support_kind": "dated_lifecycle"
       }
