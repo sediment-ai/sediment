@@ -333,7 +333,7 @@
   Claude Code Sessions, pruning removed a median 0.16% of input bytes against
   its 20% target. Where it fired, its stubs forced cache rewrites that cost more
   than the cache reads they saved. See the
-  [E1 result](docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md#e1-result-fails-its-gate).
+  [E1 result](docs/superpowers/archive/2026-09-28-gateway-context-pruning-design.md#e1-result-fails-its-gate).
 - Remove `user.email`, `user.account_id`, and `user.account_uuid` record
   attributes from Claude Code Developer decisions before storage, matching the
   Codex privacy boundary.

@@ -9,8 +9,9 @@ keyword selection.
 Date: 2026-09-21
 
 Implementation tracker: [Issue #64](https://github.com/sediment-ai/sediment/issues/64).
-The [implementation specification](../superpowers/specs/2026-09-21-context-evidence-design.md)
-defines the version-1 wire shapes, limits, and acceptance criteria.
+This ADR is the binding contract for version-1 evidence reads. The historical
+[implementation specification](../superpowers/archive/2026-09-21-context-evidence-design.md)
+is archived.
 
 ## Context
 
@@ -95,8 +96,10 @@ removes the original one-evidence-worker sublimit. Decision: use both existing
 slots before adding workers or configuration. Two evidence operations can occupy
 the pool, so reports no longer have reserved admission. Aggregate process and
 connection limits stay unchanged. This doesn't guarantee fairness, database
-throughput, or report latency. The [concurrency specification](../superpowers/specs/2026-09-22-shared-evidence-admission-design.md)
-requires paired throughput and simultaneous-worker resource measurements.
+throughput, or report latency. The archived
+[concurrency specification](../superpowers/archive/2026-09-22-shared-evidence-admission-design.md)
+recorded the paired throughput and simultaneous-worker measurement plan for
+that amendment.
 
 Responses follow [ADR 0015](0015-lossless-values-and-bundle-v2.md): validate
 declared Python shapes, then emit ASCII-escaped strict JSON. NUL, surrogate
