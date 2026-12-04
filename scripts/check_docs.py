@@ -133,6 +133,15 @@ _BACKTICK = re.compile(r"`([^`\s]+)`")
 _MD_LINK = re.compile(r"\]\(<?([^)\s]+?)>?(?:\s+\"[^\"]*\")?\)")
 _ROUTE = re.compile(r"docs/[A-Za-z0-9_./-]+\.md")
 _REMOTE_URL = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
+
+# Paths agents must not load as standing doctrine. Keep the files for history;
+# fail if AGENTS.md routes them as backtick paths (ablation + inventory ARCHIVE).
+AGENT_LOAD_DENYLIST = frozenset(
+    {
+        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
+        "docs/adr/0028-opt-in-request-transforms.md",
+    }
+)
 _HEADING = re.compile(r"^#{1,6}\s+(.*)$")
 _LINE_ANCHOR = re.compile(r"^L\d+(?:-L?\d+)?$")
 
@@ -225,7 +234,27 @@ def check_router(problems: list[str], root: Path) -> int:
     for route in sorted(routes):
         if not (root / route).exists():
             problems.append(f"dead route in AGENTS.md: {route}")
+    check_agent_load_denylist(problems, root)
     return len(routes)
+
+
+def check_agent_load_denylist(problems: list[str], root: Path) -> int:
+    """Fail when AGENTS.md backtick-routes archived withdrawn agent-load paths."""
+    agents = root / "AGENTS.md"
+    if not agents.exists():
+        return 0
+    # Strip URLs so denylist paths inside links don't false-positive; require
+    # backtick routing form used by the topical tables.
+    text = _REMOTE_URL.sub("", _read(agents))
+    hits = 0
+    for path in sorted(AGENT_LOAD_DENYLIST):
+        if f"`{path}`" in text:
+            hits += 1
+            problems.append(
+                f"AGENTS.md routes archived agent-load path: {path} "
+                "(denylisted; keep history files, drop from agent Read routes)"
+            )
+    return hits
 
 
 def _check_citations(
