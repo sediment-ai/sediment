@@ -28,8 +28,8 @@ subtree splits by reader need — `docs/adr/` (binding decisions),
 
 When your output names a domain concept (issue title, refactor proposal,
 hypothesis, test name), use the `CONTEXT.md` term. Don't drift to synonyms the
-glossary avoids — retired names (`GatewayEvent`, `DeveloperSignal`, `CICDEvent`)
-are historical, not current.
+glossary avoids — retired type names listed under CONTEXT `_Avoid:_` lines are
+historical, not current.
 
 A concept missing from the glossary is a signal: either you're inventing
 language the project doesn't use (reconsider) or there's a real gap (note it for

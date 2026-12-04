@@ -3,38 +3,14 @@
 Values drift, so the cited file wins. Citations take the form `path` or `path::symbol`. `docs/explanation/attribution.md` holds the Attribution semantics: Attribution sources, purity constraints, tie-breaks, and the trigger. [Segment](../../CONTEXT.md#segment) holds the segment semantics.
 This file carries only what those two do not. Runtime callers use PostgreSQL; multi-artifact Derivations reuse one read-only `REPEATABLE READ` snapshot and stamp its quarantine revision into `Provenance`.
 
-## Module map
+## Modules
 
-| Module | Purpose |
-|---|---|
-| `attribution.py` | `derive_attributions(store, mirrors, org_id, policy, *, pushes, scorer, candidates)` → per-(qualified repository, sha, file) `Attribution`; snapshot-scoped git-notes first, bounded jaccard fallback; stored-only `derive_commit_attributions` selects target owners before content |
-| `repository_identity.py` | Pure immutable repository/commit keys, complete-evidence resolver, source-role validation, unambiguous operator selectors, and deterministic labels (ADR 0019) |
-| `repository_context.py` | Bounded complete evidence reads inside the caller's snapshot; explicit boundary or latest captured repository Fact, with declared legacy-only supplements for direct APIs; `read_repository_witness_context` compacts commit-investigation metadata with exact source support |
-| `provenance.py` | Structured `Provenance` shared by canonical derived artifacts |
-| `context_retrieval.py` | Pure version-1 keyword retrieval and authorized Session candidate discovery; exact references, commit witnesses, counted exclusions, and whole-item byte packing |
-| `similarity.py` | `tokenize()` + `jaccard_tokens()` — the only similarity math |
-| `inference_call.py` | Canonical inference-call projections, including the pure Attribution scoring-text renderer and native prompt values and typed, totally ordered prompt keys without scalar coercion |
-| `scoring.py` | `Scorer` Protocol + `JaccardScorer` swap seam |
-| `precision_harness.py` | Labelled-case precision/recall harness + threshold sweep/drift report; corpus-size planning helper |
-| `precision_report.py` | JSONL ground-truth manifest loader + notes/jaccard precision reports |
-| `diff.py` | `parse_diff_sections` → exact sections, decoded paths, hunk additions, and closed skips; `parse_unified_diff` is the compatibility additions view; code-file gate (`CODE_EXTENSIONS`/`SKIP_PATTERNS`) |
-| `notes.py` | `refs/notes/sediment` reader; Pydantic wire contract; fail-soft → `None` |
-| `mirror.py` | Bare-mirror manager; all git subprocess calls; SSRF confinement |
-| `gc.py` | `MirrorGCPolicy`/`gc_mirrors`: mirror reclamation when no recent Push exists — a scheduled filesystem side effect, not an ADR-0001 Derivation |
-| `attachment.py` | Shared joins: decisions-by-call-id (unique-or-drop), CI-by-(qualified repository, commit) |
-| `ci_resolution.py` | `derive_ci_resolution_result` → attempt-aware commit verdict, reliability, exact evidence, and closed skips |
-| `rollout.py` | `derive_rollout_result` → complete Session processing with optional finalized Rollout sink; `derive_rollouts` explicitly returns a list |
-| `recovery.py` | Snapshot-scoped projected CI → red→green transitions + fixing diff (the one Fact-direct export shape) |
-| `split.py` | Deterministic Session-grained train/eval holdout primitives |
-| `survival.py` | `attach_edit_retention` fills decision `edit_retention_score`; `external_lines_after` accumulates all-or-nothing external-line tails; `derive_fate_result` maps the same scored Edit observations to diagnostic-only final Fate with closed skip accounting. `FatePolicy` version 1 uses inclusive deleted ≤0.1 and unmodified ≥0.9 thresholds. External changes aren't a human claim and Fate isn't training evidence. [Partial quarantine](../explanation/how-capture-works.md#external-edit-windows) can understate external totals without a coverage flag |
-| `survival_scoring.py` | `four_gram_containment` (the scorer this module recommends for `EditObservation`'s snippet-vs-whole-file pairs) + `four_gram_survival` (symmetric, kept only as a Copilot-parity reference); consumed via `survival.py::attach_edit_retention`, never by Attribution |
-| `merge_retention.py` | Identity-bearing pull-request membership outcomes plus final-head and merged-commit containment scores; diagnostic-only `MergeRetention` rows |
-| `compute_timing.py` | `derive_compute_timing_result` → per-Session final Compute allocation (latest `occurred_at`, sender clock) beside gateway-clock call timing: elapsed, summed model, and between-call time (elapsed minus the union of call intervals). Closed skips in precedence order: `ambiguous_final_allocation`, `no_inference_calls`, `inference_call_duration_absent`, `inference_call_interval_unrepresentable` (a UTC timestamp or call start outside the representable range). Diagnostic only (ADR 0029) |
-| `abandonment.py` | Accepted Session outcomes from captured observations; missing evidence stays unknown (ADR 0014) |
-| `session_commit.py` | `bind_session_commits`: pure repository-qualified Session binding of captured Facts through explicit aware `as_of` |
-| `attribution_share.py` | `derive_attribution_share` → per-qualified-repository notes-share `RepoAttributionShare`; `check_attribution_share_alerts` → decline/zero-notes-share verdicts |
+Public derive modules (`attribution`, `ci_resolution`, `compute_timing`,
+`merge_retention`, `recovery`, `rollout`, `survival`, `survival_scoring`,
+`mirror`, `attachment`, `notes`, and siblings) are covered by name here for
+`scripts/check_docs.py`. Policy knobs and skip vocabularies live on the
+`*Policy` dataclasses and their tests; do not duplicate field tables here.
 
-`__init__.py` excludes the `notes.py` models on purpose; they are a wire contract.
 
 ## Repository evidence
 

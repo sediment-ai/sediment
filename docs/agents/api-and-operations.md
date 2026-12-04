@@ -6,27 +6,13 @@ Values drift, so the cited file wins. HTTP ingest and auth contracts live in
 (`scripts/dump_openapi.py --check`); `docs/operate/deploy.md` covers
 deployment. This file carries the remaining service, CLI, and glue invariants.
 
-## Module map
+## Modules
 
-| Module | Purpose |
-|---|---|
-| `sediment_api/main.py`, `workers.py`, `worker.py` | App lifespan; fixed worker processes and pipe protocol; security gate; PostgreSQL error handler; `/health` |
-| `sediment_api/database.py` | One-shot PostgreSQL engine ownership for operator commands |
-| `sediment_api/config.py` | `Settings` (pydantic-settings, `SEDIMENT_` prefix) + module singleton |
-| `sediment_api/deps.py` | explicit ingest/operator/retrieval authority and Session-grant checks, `/v1/me` identity, `get_store`, body-size middleware, capped body reader, verified-webhook reader |
-| `sediment_api/services/operational_reports.py` | Delivery-neutral lifecycle report request, result envelope, and canonical JSON serialization |
-| `sediment_api/routers/` | `gateway.py`, `forge.py` (push/CI/pull-request merge/repository rename + mirror-refresh background chain), `otlp.py`, `query.py`, `ci_vendor.py`, `v1.py` (read-only probes), and `reports.py` (bounded operational reports) |
-| `cli/sediment_cli/` (top-level member) + `sediment_api/reports/`, `mirror_gc.py` | the `sediment` command: `cli.py` verbs, `client.py` HTTP seam, `evidence.py` selection validation and private packet publication, `attribution.py` stamper, installer, and Cursor hook adapter, `transcript.py` client-side transcript parser, `ui.py` brand-palette styling; reports/GC stay api-side, the CLI forwards; ships in the API image and as the `sediment-cli` PyPI distribution |
-| `litellm/sediment_callback.py` | Forwarder with stable capture metadata and optional process-owned replay worker; identity extraction stays server-side (`session_identity.py`) |
-| `cli/sediment_cli/local_postgres.py` | Checksum-pinned native PostgreSQL download, private cluster initialization, readiness, root ownership lock, and owned-process shutdown for `sediment server` |
-| `cli/sediment_cli/delivery.py` | Shared stdlib HTTP acknowledgment and private prepared-payload buffer; `sediment delivery enqueue/status/replay`; enqueue's `--fallback-direct` selects shared best-effort storage-fault delivery. Checkout entry `scripts/sediment_delivery.py`; copy the implementation for standalone deployment (ADR 0017) |
-| `scripts/smoke.py` | Fires capture's frozen fixtures at a running deployment |
-| `scripts/release_rehearsal.py` | Builds six distributions; exercises installed sender outage/restart/lost-response recovery, scratch PostgreSQL, HTTP reports, bundle v4, and strict training without publishing |
-| `scripts/capacity_rehearsal.py`; `scripts/agent_evidence_benchmark.py`; `scripts/storage_history_benchmark.py`; `scripts/keyword_streaming_benchmark.py` | Disposable workload, growing-Session retrieval, and storage measurements; strict profiles, exact oracle comparisons, receipt conservation, native compression, and backup/restore. See [Maintainer performance rehearsals](../../CONTRIBUTING.md#maintainer-performance-rehearsals) |
-| `scripts/cursor_enterprise_fixture.py` | Guides one Cursor Enterprise macOS fixture run; isolates git and project hooks, retrieves optional enterprise evidence, sanitizes artifacts, and writes one ZIP |
-| `scripts/turn_worktree_observation_spike.py`; `scripts/session_context_retrieval_eval.py`; `scripts/pi_context_discovery_acceptance.py` | Local turn-boundary diagnostic; isolated pi comparison with frozen tasks and transport budgets; scripted native discovery and factual reads through a disposable PostgreSQL/API deployment, respectively. See [Continue a task](../operate/resume-with-evidence.md) |
-| `sim/` | Synthetic scenario suite: `gen_repo.py` deterministic sim repo; `scenarios.py` catalog (in-process, org `simcorp`); `precision_report.py` notes/jaccard P/R gate |
-| `sim/driver/` | Live-agent driver: `seed_remote.py` seeds the remote and hooks a clone; `tasks.py` scripted tasks; `run.py` drives agents, fails on any empty funnel layer; `drift_report.py` wire drift vs frozen fixtures. Operator-gated — `seed_remote.py` force-pushes, `run.py` pushes; neither belongs in the unattended allowlist |
+`sediment_api` routers/services, `cli/sediment_cli`, and `scripts/` glue are
+covered by name for `scripts/check_docs.py`. HTTP ingest and auth contracts
+live in tests and OpenAPI; do not duplicate the module purpose table here.
+
+
 ## Service invariants (`apps/api`)
 
 - **The import security gate rejects missing, placeholder, duplicate, or overlapping operator/ingest secrets.** `SEDIMENT_DEV_MODE=true` is the only opt-out. The optional retrieval token and singleton or plural Session setting always validate, including development mode: strong distinct token, normalized `NonEmptyId` sources, and reserved ingest client name `retrieval`. [ADR 0022](../adr/0022-agent-requested-session-context.md) defines its authority. Lesser problems warn (`config.py`).

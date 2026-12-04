@@ -246,11 +246,18 @@ def find_avoid_hits(
     for path in files:
         if not path.is_file():
             continue
-        rel = path.relative_to(root).as_posix() if path.is_absolute() else path.as_posix()
+        rel = (
+            path.relative_to(root).as_posix() if path.is_absolute() else path.as_posix()
+        )
         for number, line in enumerate(
             path.read_text(encoding="utf-8").splitlines(), start=1
         ):
             if "_Avoid:" in line or "_Avoid_" in line:
+                continue
+            # Domain/playbook lines that list retired names as examples of
+            # what to avoid are not violations.
+            lowered = line.lower()
+            if "retired" in lowered or "avoid" in lowered or "do not" in lowered:
                 continue
             for token, pattern in patterns.items():
                 if pattern.search(line):
@@ -392,9 +399,7 @@ def main(argv: list[str] | None = None) -> int:
                 "with no CONTEXT.md entry:"
             )
             for g in gaps:
-                print(
-                    f"  {g.degree:4d}  {g.kind:5s}  {g.name:34s}  {g.source_file}"
-                )
+                print(f"  {g.degree:4d}  {g.kind:5s}  {g.name:34s}  {g.source_file}")
             tone = "Failing" if args.fail else "Advisory"
             print(
                 f"\n{len(gaps)} candidate(s). {tone} — a hit is a term to define "

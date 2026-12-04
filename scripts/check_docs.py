@@ -46,7 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # needs a row (the no-orphan rule below), so a cap that never moves is a cap
 # that eventually gets paid for in shaved prose rather than in brevity.
 # Raise the cap only when added documentation needs routing space.
-AGENTS_CAP = 268
+AGENTS_CAP = 160
 
 # Every docs/agents/*.md must appear in exactly one registry. Playbooks
 # forbid code fences; adapters (skill config, checklists) may carry them.
@@ -59,10 +59,10 @@ AGENTS_CAP = 268
 # wrong trade. Raise a cap when a rewrite earns the lines; do not raise one
 # to make room for a section that should have been a link.
 PLAYBOOK_CAPS = {
-    "docs/agents/derivations.md": 250,
-    "docs/agents/exports-and-stats.md": 260,
+    "docs/agents/derivations.md": 235,
+    "docs/agents/exports-and-stats.md": 250,
     "docs/agents/capture-translators.md": 175,
-    "docs/agents/fact-store.md": 140,
+    "docs/agents/fact-store.md": 55,
     "docs/agents/postgresql.md": 70,
     "docs/agents/api-and-operations.md": 180,
     "docs/agents/statistics.md": 215,

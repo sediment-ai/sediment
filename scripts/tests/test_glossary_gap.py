@@ -170,3 +170,73 @@ def test_glob_tier_covers_without_title_masking() -> None:
     terms = gg.parse_defined_terms("### Exports (`*Sample`)\n")
     assert gg.is_covered("RecoverySample", terms)
     assert not gg.is_covered("RecoveryReport", terms)
+
+
+def test_fail_exits_nonzero_when_gaps_remain(tmp_path) -> None:
+    graph_path = tmp_path / "graph.json"
+    graph_path.write_text(json.dumps(_graph()), encoding="utf-8")
+    context_path = tmp_path / "CONTEXT.md"
+    context_path.write_text(CONTEXT, encoding="utf-8")
+    assert (
+        gg.main(
+            [
+                "--graph",
+                str(graph_path),
+                "--context",
+                str(context_path),
+                "--min-degree",
+                "5",
+                "--fail",
+            ]
+        )
+        == 1
+    )
+
+
+def test_check_avoid_fails_on_enforced_synonym(tmp_path) -> None:
+    root = tmp_path
+    (root / "docs" / "agents").mkdir(parents=True)
+    (root / "CONTEXT.md").write_text("### Fact\n_Avoid:_ `GatewayEvent`\n")
+    (root / "docs" / "agents" / "domain.md").write_text(
+        "Do not say GatewayEvent in prose.\n"
+    )
+    (root / "AGENTS.md").write_text("Routes.\n")
+    assert gg.ENFORCED_AVOID_TOKENS  # closed vocabulary for CI
+    # Inject a hit by writing a file that uses an enforced token.
+    token = next(iter(gg.ENFORCED_AVOID_TOKENS))
+    target = root / "docs" / "agents" / "writing-style.md"
+    target.write_text(f"Never use {token} as a current name.\n")
+    code = gg.main(
+        [
+            "--repo",
+            str(root),
+            "--context",
+            str(root / "CONTEXT.md"),
+            "--check-avoid",
+            "--skip-graph",
+            "--fail",
+        ]
+    )
+    assert code == 1
+
+
+def test_check_avoid_clean_tree_exits_zero(tmp_path) -> None:
+    root = tmp_path
+    (root / "docs" / "agents").mkdir(parents=True)
+    (root / "CONTEXT.md").write_text("### Fact\nSomething that happened.\n")
+    (root / "docs" / "agents" / "domain.md").write_text("Use Fact.\n")
+    (root / "AGENTS.md").write_text("Routes.\n")
+    assert (
+        gg.main(
+            [
+                "--repo",
+                str(root),
+                "--context",
+                str(root / "CONTEXT.md"),
+                "--check-avoid",
+                "--skip-graph",
+                "--fail",
+            ]
+        )
+        == 0
+    )

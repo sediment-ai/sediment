@@ -64,8 +64,8 @@ def test_every_public_derive_result_has_named_coverage() -> None:
     assert not missing, (
         "public derive_*_result without a COVERAGE mapping: " + ", ".join(missing)
     )
-    assert not extra, (
-        "COVERAGE names entrypoints that are not public: " + ", ".join(extra)
+    assert not extra, "COVERAGE names entrypoints that are not public: " + ", ".join(
+        extra
     )
 
 
