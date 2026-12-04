@@ -1,5 +1,10 @@
 # Execution record
 
+**Archive / append-only log.** Not standing agent doctrine. Do not read this
+file to learn how to cut a release — follow `SKILL.md`, `references/preparation.md`,
+`references/publication.md`, and `CONTRIBUTING.md` instead. Append after a
+publication when you need a durable SHA / run URL record.
+
 ## 0.8.0 publication — 2026-12-06
 
 - [Release issue](https://github.com/sediment-ai/sediment/issues/403) and
@@ -35,7 +40,6 @@
   distributions at 0.8.0. Version and command help pass.
 - After publication, the README refresh uses `release=0.8.0` on the dynamic
   Shields endpoint.
-
 
 ## 0.7.1 publication — 2026-11-15
 
