@@ -216,6 +216,21 @@
         "2.2.40-1.1+deb12u2"
       ]
     },
+    "deb/dmsetup": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/lvm2/",
+      "source_package": "lvm2",
+      "source_versions": [
+        "2.03.16-2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "2:1.02.185-2"
+      ]
+    },
     "deb/dpkg": {
       "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
       "evidence": "https://wiki.debian.org/LTS",
@@ -546,6 +561,21 @@
         "2.3.1-3"
       ]
     },
+    "deb/libapparmor1": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/apparmor/",
+      "source_package": "apparmor",
+      "source_versions": [
+        "3.0.8-3"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "3.0.8-3"
+      ]
+    },
     "deb/libapt-pkg6.0": {
       "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-11-13: 2.6.2 is the Debian bookworm-security revision in the security.debian.org bookworm-security index; its changelog records security fixes, including CVE-2026-109518. Both final images install it; their scans in https://github.com/sediment-ai/sediment/actions/runs/43447153599 report only CVE-2011-3374 (LOW) against it.",
       "evidence": "https://wiki.debian.org/LTS",
@@ -561,6 +591,21 @@
       "versions": [
         "2.6.1",
         "2.6.2"
+      ]
+    },
+    "deb/libargon2-1": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/argon2/",
+      "source_package": "argon2",
+      "source_versions": [
+        "0~20171227-0.3+deb12u1"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "0~20171227-0.3+deb12u1"
       ]
     },
     "deb/libassuan0": {
@@ -789,6 +834,21 @@
         "1:4.4.33-2"
       ]
     },
+    "deb/libcryptsetup12": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/cryptsetup/",
+      "source_package": "cryptsetup",
+      "source_versions": [
+        "2:2.6.1-4~deb12u2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "2:2.6.1-4~deb12u2"
+      ]
+    },
     "deb/libcurl3-gnutls": {
       "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
       "evidence": "https://wiki.debian.org/LTS",
@@ -832,6 +892,21 @@
       "support_kind": "distribution_maintenance",
       "versions": [
         "0.270"
+      ]
+    },
+    "deb/libdevmapper1.02.1": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/lvm2/",
+      "source_package": "lvm2",
+      "source_versions": [
+        "2.03.16-2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "2:1.02.185-2"
       ]
     },
     "deb/libedit2": {
@@ -892,6 +967,21 @@
       "support_kind": "distribution_maintenance",
       "versions": [
         "1.47.0-2+b2"
+      ]
+    },
+    "deb/libfdisk1": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
+      "source_versions": [
+        "2.38.1-5+deb12u3"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "2.38.1-5+deb12u3"
       ]
     },
     "deb/libffi8": {
@@ -1074,6 +1164,36 @@
         "2.3.3-1+b1"
       ]
     },
+    "deb/libip4tc2": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/iptables/",
+      "source_package": "iptables",
+      "source_versions": [
+        "1.8.9-2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "1.8.9-2"
+      ]
+    },
+    "deb/libjson-c5": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/json-c/",
+      "source_package": "json-c",
+      "source_versions": [
+        "0.16-2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "0.16-2"
+      ]
+    },
     "deb/libjson-perl": {
       "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
       "evidence": "https://wiki.debian.org/LTS",
@@ -1117,6 +1237,21 @@
       "support_kind": "distribution_maintenance",
       "versions": [
         "1.6.3-2"
+      ]
+    },
+    "deb/libkmod2": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/kmod/",
+      "source_package": "kmod",
+      "source_versions": [
+        "30+20221128-1"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "30+20221128-1"
       ]
     },
     "deb/libkrb5-3": {
@@ -1741,6 +1876,21 @@
         "12.2.0-14+deb12u1"
       ]
     },
+    "deb/libsystemd-shared": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/systemd/",
+      "source_package": "systemd",
+      "source_versions": [
+        "252.39-1~deb12u2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "252.39-1~deb12u2"
+      ]
+    },
     "deb/libsystemd0": {
       "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
       "evidence": "https://wiki.debian.org/LTS",
@@ -2192,33 +2342,37 @@
       ]
     },
     "deb/postgresql-client-common": {
-      "basis": "Reviewed the PGDG repository package for supported Debian 12 and PostgreSQL 17; this helper source is maintained alongside PGDG packaging.",
+      "basis": "Reviewed the PGDG repository package for supported Debian 12 and PostgreSQL 17; this helper source is maintained alongside PGDG packaging. Reviewed 2026-12-04: PostgreSQL 17.12 images install 297.pgdg12+1. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
       "evidence": "https://wiki.postgresql.org/wiki/Apt",
       "provider": "PostgreSQL Global Development Group",
       "source": "https://salsa.debian.org/postgresql/postgresql-common",
       "source_package": "postgresql-common",
       "source_versions": [
-        "293.pgdg12+1"
+        "293.pgdg12+1",
+        "297.pgdg12+1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "293.pgdg12+1"
+        "293.pgdg12+1",
+        "297.pgdg12+1"
       ]
     },
     "deb/postgresql-common": {
-      "basis": "Reviewed the PGDG repository package for supported Debian 12 and PostgreSQL 17; this helper source is maintained alongside PGDG packaging.",
+      "basis": "Reviewed the PGDG repository package for supported Debian 12 and PostgreSQL 17; this helper source is maintained alongside PGDG packaging. Reviewed 2026-12-04: PostgreSQL 17.12 images install 297.pgdg12+1. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
       "evidence": "https://wiki.postgresql.org/wiki/Apt",
       "provider": "PostgreSQL Global Development Group",
       "source": "https://salsa.debian.org/postgresql/postgresql-common",
       "source_package": "postgresql-common",
       "source_versions": [
-        "293.pgdg12+1"
+        "293.pgdg12+1",
+        "297.pgdg12+1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "293.pgdg12+1"
+        "293.pgdg12+1",
+        "297.pgdg12+1"
       ]
     },
     "deb/readline-common": {
@@ -2279,6 +2433,21 @@
       "support_kind": "distribution_maintenance",
       "versions": [
         "1.1.2"
+      ]
+    },
+    "deb/systemd": {
+      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-12-04 against the PostgreSQL 17.12 image inventory in https://github.com/sediment-ai/sediment/actions/runs/47317298657.",
+      "evidence": "https://wiki.debian.org/LTS",
+      "provider": "Debian 12 LTS",
+      "source": "https://sources.debian.org/src/systemd/",
+      "source_package": "systemd",
+      "source_versions": [
+        "252.39-1~deb12u2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "252.39-1~deb12u2"
       ]
     },
     "deb/sysvinit-utils": {
@@ -2706,10 +2875,10 @@
       ]
     },
     "pypi/pydantic-core": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.50.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.50.1 is the unwithdrawn PyPI release that pydantic 2.14.1 pins (uploaded 2026-10-11, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.50.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.50.4 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 2.50.5 is an unwithdrawn PyPI release uploaded 2026-11-19, requires Python >=3.10. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.50.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.50.1 is the unwithdrawn PyPI release that pydantic 2.14.1 pins (uploaded 2026-10-11, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.50.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.50.4 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-04: 2.50.5 is an unwithdrawn PyPI release uploaded 2026-11-19, requires Python >=3.10. Evidence: https://github.com/sediment-ai/sediment/actions/runs/47064901724. Reviewed 2026-12-04: the standalone pydantic/pydantic-core GitHub repository is archived; current source is the pydantic monorepo path https://github.com/pydantic/pydantic/tree/main/pydantic-core, which check_upstream resolves to the active pydantic/pydantic repository.",
       "evidence": "https://pypi.org/project/pydantic-core/2.50.5/",
       "provider": "Upstream project",
-      "source": "https://github.com/pydantic/pydantic-core",
+      "source": "https://github.com/pydantic/pydantic/tree/main/pydantic-core",
       "source_updated_at": "2026-09-11T14:37:12Z",
       "status": "maintained",
       "support_kind": "project_maintenance_review",

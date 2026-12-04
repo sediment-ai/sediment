@@ -601,10 +601,14 @@
     {
       "id": "CVE-2026-16742",
       "targets": [
+        "postgres/amd64/libsystemd-shared@252.39-1~deb12u2",
         "postgres/amd64/libsystemd0@252.39-1~deb12u2",
         "postgres/amd64/libudev1@252.39-1~deb12u2",
+        "postgres/amd64/systemd@252.39-1~deb12u2",
+        "postgres/arm64/libsystemd-shared@252.39-1~deb12u2",
         "postgres/arm64/libsystemd0@252.39-1~deb12u2",
-        "postgres/arm64/libudev1@252.39-1~deb12u2"
+        "postgres/arm64/libudev1@252.39-1~deb12u2",
+        "postgres/arm64/systemd@252.39-1~deb12u2"
       ],
       "review_digest": "838a303fd8b3a3a7cd67eba87bae4c71346a86f0cfe9c0452ad56f864e6964d9",
       "required_predicates": [
@@ -614,7 +618,7 @@
       "owner": "Sediment maintainers",
       "reviewed_on": "2026-12-04",
       "expires_on": "2027-01-03",
-      "reason": "The affected systemd-homed service is absent; the installed shared libraries do not provide that service.",
+      "reason": "The affected systemd-homed service is absent from the exact image (systemd_homed_absent). The installed systemd package and shared libraries do not provide that service in this deployment.",
       "evidence": [
         "https://security-tracker.debian.org/tracker/CVE-2026-16742",
         "https://github.com/sediment-ai/sediment/issues/66#issuecomment-5762138599",
@@ -790,6 +794,7 @@
       "targets": [
         "postgres/amd64/bsdutils@1:2.38.1-5+deb12u3",
         "postgres/amd64/libblkid1@2.38.1-5+deb12u3",
+        "postgres/amd64/libfdisk1@2.38.1-5+deb12u3",
         "postgres/amd64/libmount1@2.38.1-5+deb12u3",
         "postgres/amd64/libsmartcols1@2.38.1-5+deb12u3",
         "postgres/amd64/libuuid1@2.38.1-5+deb12u3",
@@ -798,6 +803,7 @@
         "postgres/amd64/util-linux@2.38.1-5+deb12u3",
         "postgres/arm64/bsdutils@1:2.38.1-5+deb12u3",
         "postgres/arm64/libblkid1@2.38.1-5+deb12u3",
+        "postgres/arm64/libfdisk1@2.38.1-5+deb12u3",
         "postgres/arm64/libmount1@2.38.1-5+deb12u3",
         "postgres/arm64/libsmartcols1@2.38.1-5+deb12u3",
         "postgres/arm64/libuuid1@2.38.1-5+deb12u3",
