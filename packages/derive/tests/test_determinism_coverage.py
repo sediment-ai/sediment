@@ -18,6 +18,8 @@ TESTS = Path(__file__).resolve().parent
 
 # Filename stem → public derive_*_result that the file's shuffle/determinism
 # tests cover. Update when adding an entrypoint or renaming its suite.
+# derive_attribution_share_result is covered via the derive_attribution_share
+# wrapper in test_attribution_share.py (same Result type).
 COVERAGE: dict[str, frozenset[str]] = {
     "test_compute_timing.py": frozenset({"derive_compute_timing_result"}),
     "test_attribution_share.py": frozenset({"derive_attribution_share_result"}),
