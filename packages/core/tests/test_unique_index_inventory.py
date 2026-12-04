@@ -3,8 +3,12 @@
 
 Alembic and ``sediment_core.postgres_schema.metadata`` own the physical
 keys. This allowlist is the contract agents used to read from
-``docs/agents/fact-store.md``; adding or removing a UNIQUE index requires
-updating the frozen set here.
+``docs/agents/fact-store.md``; adding or removing a Fact natural-key UNIQUE
+index requires updating the frozen set here.
+
+``uq_quarantine_id`` is a UniqueConstraint on quarantine rows, not Fact
+natural-key dedup — asserted separately. Keep in step with
+``test_postgres_metadata_preserves_natural_key_unique_indexes``.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from sqlalchemy import create_engine, inspect, text
 from sediment_core.postgres_schema import metadata
 
 # Name → owning table. Partial legacy/identified pairs share a root name.
-EXPECTED_UNIQUE_INDEXES: frozenset[tuple[str, str]] = frozenset(
+EXPECTED_FACT_NATURAL_KEY_INDEXES: frozenset[tuple[str, str]] = frozenset(
     {
         ("uq_inference_calls_model_call", "inference_calls"),
         ("uq_decisions_keyed", "developer_decisions"),
@@ -40,28 +44,34 @@ EXPECTED_UNIQUE_INDEXES: frozenset[tuple[str, str]] = frozenset(
             "pull_request_revisions",
         ),
         ("uq_repository_renames_delivery", "repository_renames"),
-        ("uq_quarantine_id", "fact_quarantine"),
     }
 )
 
-
-def _metadata_unique() -> set[tuple[str, str]]:
-    found: set[tuple[str, str]] = set()
-    for table in metadata.tables.values():
-        for index in table.indexes:
-            if index.unique and index.name is not None:
-                found.add((index.name, table.name))
-        for constraint in table.constraints:
-            if (
-                getattr(constraint, "__visit_name__", None) == "unique_constraint"
-                and constraint.name is not None
-            ):
-                found.add((constraint.name, table.name))
-    return found
+QUARANTINE_UNIQUE_NAME = "uq_quarantine_id"
 
 
-def test_metadata_unique_indexes_match_frozen_inventory() -> None:
-    assert _metadata_unique() == EXPECTED_UNIQUE_INDEXES
+def _metadata_unique_indexes() -> set[tuple[str, str]]:
+    return {
+        (index.name, table.name)
+        for table in metadata.tables.values()
+        for index in table.indexes
+        if index.unique and index.name is not None
+    }
+
+
+def _metadata_unique_constraint_names() -> set[str]:
+    return {
+        constraint.name
+        for table in metadata.tables.values()
+        for constraint in table.constraints
+        if getattr(constraint, "__visit_name__", None) == "unique_constraint"
+        and constraint.name is not None
+    }
+
+
+def test_metadata_fact_natural_key_indexes_match_frozen_inventory() -> None:
+    assert _metadata_unique_indexes() == EXPECTED_FACT_NATURAL_KEY_INDEXES
+    assert _metadata_unique_constraint_names() == {QUARANTINE_UNIQUE_NAME}
 
 
 def test_live_schema_unique_indexes_match_frozen_inventory(
@@ -81,7 +91,6 @@ def test_live_schema_unique_indexes_match_frozen_inventory(
                 name = constraint.get("name")
                 if name:
                     live.add((name, table_name))
-        # Primary keys are unique but are not Fact dedup indexes.
         with engine.connect() as connection:
             pk_names = {
                 row[0]
@@ -94,6 +103,11 @@ def test_live_schema_unique_indexes_match_frozen_inventory(
                 )
             }
         live = {(name, table) for name, table in live if name not in pk_names}
-        assert live == EXPECTED_UNIQUE_INDEXES
+        quarantine = {
+            (name, table) for name, table in live if name == QUARANTINE_UNIQUE_NAME
+        }
+        fact_keys = live - quarantine
+        assert fact_keys == EXPECTED_FACT_NATURAL_KEY_INDEXES
+        assert quarantine == {(QUARANTINE_UNIQUE_NAME, "fact_quarantine")}
     finally:
         engine.dispose()
