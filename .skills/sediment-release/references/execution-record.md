@@ -1,5 +1,10 @@
 # Execution record
 
+**Archive / append-only log.** Not standing agent doctrine. Do not read this
+file to learn how to cut a release — follow `SKILL.md`, `references/preparation.md`,
+`references/publication.md`, and `CONTRIBUTING.md` instead. Append after a
+publication when you need a durable SHA / run URL record.
+
 ## 0.7.1 publication — 2026-11-15
 
 - [Preparation pull request](https://github.com/sediment-ai/sediment/pull/358).
