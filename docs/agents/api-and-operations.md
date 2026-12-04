@@ -1,6 +1,10 @@
 # API & operations playbook — `apps/api`, CLI, scripts, deployment glue
 
-Values drift, so the cited file wins. [API Conventions](../../AGENTS.md#api-conventions-appsapi) holds response contracts; `docs/operate/deploy.md` covers deployment. This file carries the remaining service, CLI, and glue invariants.
+Values drift, so the cited file wins. HTTP ingest and auth contracts live in
+`apps/api/tests/test_ingest_envelopes.py`,
+`apps/api/tests/test_ingest_contracts.py`, and OpenAPI
+(`scripts/dump_openapi.py --check`); `docs/operate/deploy.md` covers
+deployment. This file carries the remaining service, CLI, and glue invariants.
 
 ## Module map
 
@@ -162,7 +166,12 @@ Values drift, so the cited file wins. [API Conventions](../../AGENTS.md#api-conv
 - `second_review.py` runs the cross-model closeout pass from
   `docs/agents/review.md` in an empty temporary workspace. It calls the codex
   CLI and spends codex credits, so do not run it unattended. Missing or malformed final review results exit 2 even when the CLI exits zero; a completed pass can still contain findings.
-- `glossary_gap.py` flags classes with no CONTEXT.md entry. Advisory. `create_deploy_env.py` creates private deployment credentials without workspace dependencies. Repeat `--ingest-client NAME` for distinct client tokens; refuse existing files and duplicate or reserved names.
+- `glossary_gap.py` flags high-degree classes missing from CONTEXT.md;
+  `--check-avoid --fail` (CI) bans retired synonym identifiers. Pass
+  `--fail` to exit non-zero on gaps. `create_deploy_env.py` creates private
+  deployment credentials without workspace dependencies. Repeat
+  `--ingest-client NAME` for distinct client tokens; refuse existing files
+  and duplicate or reserved names.
 
 ## Deployment glue
 

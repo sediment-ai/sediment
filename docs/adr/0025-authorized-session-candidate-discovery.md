@@ -12,8 +12,9 @@ Amends [ADR 0022](0022-agent-requested-session-context.md) and preserves the
 fixed single-team authority boundary in
 [ADR 0018](0018-static-credential-authorities.md).
 Implementation tracker: [Issue #82](https://github.com/sediment-ai/sediment/issues/82).
-The [implementation specification](../superpowers/specs/2026-09-22-session-candidate-discovery-design.md)
-defines the version-1 wire shapes, limits, and acceptance criteria.
+This ADR is the binding contract for version-1 discovery. The historical
+[implementation specification](../superpowers/archive/2026-09-22-session-candidate-discovery-design.md)
+is archived.
 
 ## Context
 
