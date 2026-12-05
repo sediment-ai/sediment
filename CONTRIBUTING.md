@@ -528,7 +528,7 @@ and host-library links. Host libraries remain operator-managed; update them
 through the host package manager. The [local-server workflow](.github/workflows/local-server.yml)
 checks startup, data reuse, and shutdown on the supported targets.
 
-With Node 24.22.2 on `PATH`, run the pi check inside the shim directory:
+With Node 24.23.0 on `PATH`, run the pi check inside the shim directory:
 
 ```sh
 (

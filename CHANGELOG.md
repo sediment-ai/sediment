@@ -11,6 +11,10 @@
   `security/maintenance.json` and image dispositions for Debian 13 packages,
   raise the catalog `openssl-debian` / `libpq-debian` floors, and bump `idna`
   to 3.21. Closes #383.
+- Allow the arm64 Trixie `grep` binNMU `3.11-4+b1`, add the client-resolved
+  PyPI revisions observed in CI, and review host `libpq` 19.0. Bump the
+  `theseus-rs` local PostgreSQL binary to 17.12.0 and the pi/CI Node pin to
+  24.23.0 so upstream patch floors match the maintenance gate.
 
 ### Performance
 

@@ -393,12 +393,14 @@
       "source": "https://sources.debian.org/src/grep/",
       "source_package": "grep",
       "source_versions": [
-        "3.11-4"
+        "3.11-4",
+        "3.11-4+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.11-4"
+        "3.11-4",
+        "3.11-4+b1"
       ]
     },
     "deb/gzip": {
@@ -2376,7 +2378,7 @@
       ]
     },
     "pypi/annotated-doc": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-11-13: 0.0.6 is an unwithdrawn PyPI release (uploaded 2026-11-10, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-11-13: 0.0.6 is an unwithdrawn PyPI release (uploaded 2026-11-10, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 0.0.7.",
       "evidence": "https://pypi.org/project/annotated-doc/",
       "provider": "Upstream project",
       "source": "https://github.com/fastapi/annotated-doc",
@@ -2386,7 +2388,8 @@
       "versions": [
         "0.0.4",
         "0.0.5",
-        "0.0.6"
+        "0.0.6",
+        "0.0.7"
       ]
     },
     "pypi/annotated-types": {
@@ -2417,7 +2420,7 @@
       ]
     },
     "pypi/certifi": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-19: 2026.10.18 is an unwithdrawn PyPI release (uploaded 2026-10-18, requires Python >=3.7) that refreshes the Mozilla CA bundle; the API image and client installation resolve it. Reviewed 2026-11-03: 2026.10.23, 2026.10.19 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-19: 2026.10.18 is an unwithdrawn PyPI release (uploaded 2026-10-18, requires Python >=3.7) that refreshes the Mozilla CA bundle; the API image and client installation resolve it. Reviewed 2026-11-03: 2026.10.23, 2026.10.19 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 2026.11.20.",
       "evidence": "https://raw.githubusercontent.com/certifi/python-certifi/HEAD/SECURITY.md",
       "provider": "Upstream project",
       "source": "https://github.com/certifi/python-certifi",
@@ -2428,6 +2431,7 @@
         "2026.10.18",
         "2026.10.19",
         "2026.10.23",
+        "2026.11.20",
         "2026.4.22",
         "2026.6.17",
         "2026.7.22"
@@ -2448,7 +2452,7 @@
       ]
     },
     "pypi/fastapi": {
-      "basis": "Reviewed 2026-09-30: the unwithdrawn 0.142.2 release supports Python >=3.10 and fixes startup when automatic OpenTelemetry configuration fails. Earlier reviewed versions remain recorded for locked artifacts. Reviewed 2026-10-08: 0.143.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-10-19: 0.148.0 is an unwithdrawn PyPI release (uploaded 2026-10-19, requires Python >=3.10). Its breaking changes since 0.143.0 remove `openapi_prefix`, deprecate the `root_path` constructor argument, treat omitted boolean form fields as False, and stop validating omitted parameter defaults; Sediment passes none of those arguments and declares no form or validated-default parameters. The locked artifacts and the client installation resolve 0.148.0, so Sediment's suites run against it. Reviewed 2026-11-03: 0.162.0 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 0.162.7 is an unwithdrawn PyPI release (uploaded 2026-11-13, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-14: 0.163.0 is an unwithdrawn PyPI release (uploaded 2026-11-14, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-15: 0.163.1 is an unwithdrawn PyPI release (uploaded 2026-11-15, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-18: 0.163.2 is an unwithdrawn PyPI release (uploaded 2026-11-17, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. The client pip-audit report against that resolution lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed 2026-09-30: the unwithdrawn 0.142.2 release supports Python >=3.10 and fixes startup when automatic OpenTelemetry configuration fails. Earlier reviewed versions remain recorded for locked artifacts. Reviewed 2026-10-08: 0.143.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-10-19: 0.148.0 is an unwithdrawn PyPI release (uploaded 2026-10-19, requires Python >=3.10). Its breaking changes since 0.143.0 remove `openapi_prefix`, deprecate the `root_path` constructor argument, treat omitted boolean form fields as False, and stop validating omitted parameter defaults; Sediment passes none of those arguments and declares no form or validated-default parameters. The locked artifacts and the client installation resolve 0.148.0, so Sediment's suites run against it. Reviewed 2026-11-03: 0.162.0 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 0.162.7 is an unwithdrawn PyPI release (uploaded 2026-11-13, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-14: 0.163.0 is an unwithdrawn PyPI release (uploaded 2026-11-14, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-15: 0.163.1 is an unwithdrawn PyPI release (uploaded 2026-11-15, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-18: 0.163.2 is an unwithdrawn PyPI release (uploaded 2026-11-17, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. The client pip-audit report against that resolution lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 0.165.2.",
       "evidence": "https://github.com/fastapi/fastapi/releases/tag/0.142.2",
       "provider": "Upstream project",
       "source": "https://github.com/fastapi/fastapi",
@@ -2467,7 +2471,8 @@
         "0.162.7",
         "0.163.0",
         "0.163.1",
-        "0.163.2"
+        "0.163.2",
+        "0.165.2"
       ]
     },
     "pypi/greenlet": {
@@ -2508,7 +2513,7 @@
       ]
     },
     "pypi/httpx": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-12-05: client wheel resolution installs 0.29.0.",
       "evidence": "https://pypi.org/project/httpx/",
       "provider": "Upstream project",
       "source": "https://github.com/encode/httpx",
@@ -2516,7 +2521,8 @@
       "status": "maintained",
       "support_kind": "project_maintenance_review",
       "versions": [
-        "0.28.1"
+        "0.28.1",
+        "0.29.0"
       ]
     },
     "pypi/idna": {
@@ -2561,7 +2567,7 @@
       ]
     },
     "pypi/opentelemetry-api": {
-      "basis": "Reviewed 2026-10-06: upstream patch release 1.45.1 publishes the API for Python >=3.10; PyPI artifacts are unwithdrawn. The client resolves this API through FastAPI 0.142.2. This maintenance assessment expires with the catalog. Reviewed 2026-11-03: 1.45.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed 2026-10-06: upstream patch release 1.45.1 publishes the API for Python >=3.10; PyPI artifacts are unwithdrawn. The client resolves this API through FastAPI 0.142.2. This maintenance assessment expires with the catalog. Reviewed 2026-11-03: 1.45.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 1.46.1.",
       "evidence": "https://github.com/open-telemetry/opentelemetry-python/releases/tag/v1.45.1",
       "provider": "Upstream project",
       "source": "https://github.com/open-telemetry/opentelemetry-python",
@@ -2572,7 +2578,8 @@
         "1.44.0",
         "1.45.0",
         "1.45.1",
-        "1.45.2"
+        "1.45.2",
+        "1.46.1"
       ]
     },
     "pypi/psycopg": {
@@ -2591,7 +2598,7 @@
       ]
     },
     "pypi/pydantic": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.14.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.14.1 is an unwithdrawn PyPI patch release (uploaded 2026-10-11, requires Python >=3.10) with validation fixes and allocation reductions; Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.14.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.14.3 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.14.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.14.1 is an unwithdrawn PyPI patch release (uploaded 2026-10-11, requires Python >=3.10) with validation fixes and allocation reductions; Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.14.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.14.3 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 2.14.4.",
       "evidence": "https://pypi.org/project/pydantic/",
       "provider": "Upstream project",
       "source": "https://github.com/pydantic/pydantic",
@@ -2604,11 +2611,12 @@
         "2.14.0",
         "2.14.1",
         "2.14.2",
-        "2.14.3"
+        "2.14.3",
+        "2.14.4"
       ]
     },
     "pypi/pydantic-core": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.50.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.50.1 is the unwithdrawn PyPI release that pydantic 2.14.1 pins (uploaded 2026-10-11, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.50.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.50.4 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-08: 2.50.0 is an unwithdrawn PyPI release (uploaded 2026-10-08, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. Reviewed 2026-10-11: 2.50.1 is the unwithdrawn PyPI release that pydantic 2.14.1 pins (uploaded 2026-10-11, requires Python >=3.10); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-11-03: 2.50.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.50.4 is an unwithdrawn PyPI release (uploaded 2026-11-05, requires Python >=3.10); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 2.50.5.",
       "evidence": "https://pypi.org/project/pydantic-core/",
       "provider": "Upstream project",
       "source": "https://github.com/pydantic/pydantic",
@@ -2621,11 +2629,12 @@
         "2.50.0",
         "2.50.1",
         "2.50.2",
-        "2.50.4"
+        "2.50.4",
+        "2.50.5"
       ]
     },
     "pypi/pydantic-settings": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-19: 2.16.0 is an unwithdrawn PyPI release (uploaded 2026-10-14, requires Python >=3.11 and python-dotenv >=1.2.2). Its alias-precedence changes don't apply because Sediment's settings classes declare no aliases. The locked artifacts and the client installation resolve it. Reviewed 2026-11-03: 2.16.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.16.3 is an unwithdrawn PyPI release (uploaded 2026-11-13, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-10-19: 2.16.0 is an unwithdrawn PyPI release (uploaded 2026-10-14, requires Python >=3.11 and python-dotenv >=1.2.2). Its alias-precedence changes don't apply because Sediment's settings classes declare no aliases. The locked artifacts and the client installation resolve it. Reviewed 2026-11-03: 2.16.2 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.16.3 is an unwithdrawn PyPI release (uploaded 2026-11-13, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 2.16.4.",
       "evidence": "https://pypi.org/project/pydantic-settings/",
       "provider": "Upstream project",
       "source": "https://github.com/pydantic/pydantic-settings",
@@ -2637,7 +2646,8 @@
         "2.15.0",
         "2.16.0",
         "2.16.2",
-        "2.16.3"
+        "2.16.3",
+        "2.16.4"
       ]
     },
     "pypi/python-dotenv": {
@@ -2655,7 +2665,7 @@
       ]
     },
     "pypi/pyyaml": {
-      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry.",
+      "basis": "Reviewed the open upstream source and unwithdrawn published release. Repository status alone is not a release-specific support guarantee; this maintenance assessment requires renewal by the catalog expiry. Reviewed 2026-12-05: client wheel resolution installs 6.0.4.",
       "evidence": "https://raw.githubusercontent.com/yaml/pyyaml/HEAD/.github/SECURITY.md",
       "provider": "Upstream project",
       "source": "https://github.com/yaml/pyyaml",
@@ -2663,7 +2673,8 @@
       "status": "maintained",
       "support_kind": "project_maintenance_review",
       "versions": [
-        "6.0.3"
+        "6.0.3",
+        "6.0.4"
       ]
     },
     "pypi/sediment-api": {
@@ -2781,7 +2792,7 @@
       ]
     },
     "pypi/sqlalchemy": {
-      "basis": "Reviewed 2026-09-30: upstream identifies 2.1 as the current release series and 2.0 as maintained. The unwithdrawn 2.1.1 release supports Python >=3.11. Sediment uses synchronous Core and psycopg; its PostgreSQL and migration suites qualify this upgrade. Reviewed 2026-10-03: 2.1.3 is an unwithdrawn regression-fix release in the current series; Sediment's core PostgreSQL and migration suites pass on it. Reviewed 2026-10-08: 2.1.4 is an unwithdrawn PyPI release (uploaded 2026-10-07, requires Python >=3.11); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-10-19: 2.1.5 is an unwithdrawn release in the current 2.1 series (uploaded 2026-10-16, requires Python >=3.11); its changes add ORM annotations and deprecations that Sediment's synchronous Core usage doesn't reach. The locked artifacts and the client installation resolve it. Reviewed 2026-11-03: 2.1.7, 2.1.6 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.1.8 is an unwithdrawn PyPI release (uploaded 2026-11-04, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-18: 2.1.9 is an unwithdrawn PyPI release (uploaded 2026-11-16, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. The client pip-audit report against that resolution lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window.",
+      "basis": "Reviewed 2026-09-30: upstream identifies 2.1 as the current release series and 2.0 as maintained. The unwithdrawn 2.1.1 release supports Python >=3.11. Sediment uses synchronous Core and psycopg; its PostgreSQL and migration suites qualify this upgrade. Reviewed 2026-10-03: 2.1.3 is an unwithdrawn regression-fix release in the current series; Sediment's core PostgreSQL and migration suites pass on it. Reviewed 2026-10-08: 2.1.4 is an unwithdrawn PyPI release (uploaded 2026-10-07, requires Python >=3.11); Sediment's suites have not run against it, because the locked artifacts stay on the earlier reviewed versions. This assessment expires with the catalog. Reviewed 2026-10-19: 2.1.5 is an unwithdrawn release in the current 2.1 series (uploaded 2026-10-16, requires Python >=3.11); its changes add ORM annotations and deprecations that Sediment's synchronous Core usage doesn't reach. The locked artifacts and the client installation resolve it. Reviewed 2026-11-03: 2.1.7, 2.1.6 are unwithdrawn PyPI releases compatible with Python 3.12. Fresh client and image inventories retain public upstream metadata and vulnerability reports in https://github.com/sediment-ai/sediment/actions/runs/41713918506. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-13: 2.1.8 is an unwithdrawn PyPI release (uploaded 2026-11-04, requires Python >=3.11); PyPI lists no vulnerability for it. A fresh client resolution of the release wheels installs it, and Sediment's package suites pass against that resolution. The client pip-audit report in https://github.com/sediment-ai/sediment/actions/runs/43447153599 lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-11-18: 2.1.9 is an unwithdrawn PyPI release (uploaded 2026-11-16, requires Python >=3.11); PyPI and OSV list no vulnerability for it. A fresh client resolution of the release wheels installs it. The client pip-audit report against that resolution lists no vulnerability for it. This assessment expires with the catalog; it does not extend an upstream support window. Reviewed 2026-12-05: client wheel resolution installs 2.1.10.",
       "evidence": "https://www.sqlalchemy.org/download.html#current",
       "provider": "Upstream project",
       "source": "https://github.com/sqlalchemy/sqlalchemy",
@@ -2792,6 +2803,7 @@
         "2.0.52",
         "2.0.54",
         "2.1.1",
+        "2.1.10",
         "2.1.3",
         "2.1.4",
         "2.1.5",
@@ -2845,7 +2857,7 @@
       ]
     },
     "pypi/uvicorn": {
-      "basis": "Reviewed 0.54.0 on 2026-09-26 against its unyanked PyPI metadata, upstream release, and source comparison with reviewed 0.53.0. Runtime changes add optional zttp HTTP/2 response trailers and Early Hints; default HTTP/1.1 startup and package requirements remain unchanged. The scanned Python 3.12.14, FastAPI 0.141.1, Starlette 1.7.0, anyio 4.15.1, Click 8.5.0, and h11 0.16.0 versions pass an isolated lifespan, HTTP request, and shutdown probe. Previously reviewed versions remain listed. Upstream specifies vulnerability reporting without a release-specific support window; this assessment expires with the catalog.",
+      "basis": "Reviewed 0.54.0 on 2026-09-26 against its unyanked PyPI metadata, upstream release, and source comparison with reviewed 0.53.0. Runtime changes add optional zttp HTTP/2 response trailers and Early Hints; default HTTP/1.1 startup and package requirements remain unchanged. The scanned Python 3.12.14, FastAPI 0.141.1, Starlette 1.7.0, anyio 4.15.1, Click 8.5.0, and h11 0.16.0 versions pass an isolated lifespan, HTTP request, and shutdown probe. Previously reviewed versions remain listed. Upstream specifies vulnerability reporting without a release-specific support window; this assessment expires with the catalog. Reviewed 2026-12-05: client wheel resolution installs 0.55.0.",
       "evidence": "https://github.com/Kludex/uvicorn/releases/tag/0.54.0",
       "provider": "Upstream project",
       "source": "https://github.com/Kludex/uvicorn",
@@ -2856,7 +2868,8 @@
         "0.51.0",
         "0.52.4",
         "0.53.0",
-        "0.54.0"
+        "0.54.0",
+        "0.55.0"
       ]
     }
   },
@@ -2876,6 +2889,15 @@
         "evidence": "https://www.postgresql.org/support/versioning/",
         "minimum": "18.6",
         "probe_evidence": "https://www.postgresql.org/docs/18/libpq-misc.html#LIBPQ-PQLIBVERSION",
+        "source": "https://github.com/postgres/postgres",
+        "support_kind": "dated_lifecycle"
+      },
+      "19": {
+        "basis": "PostgreSQL 19.0 is a reviewed supported libpq prerequisite when the loaded library reports that version. The collector uses psycopg.pq.version(), which reports the loaded library through PQlibVersion. PostgreSQL lists release line 19 as supported through 2031-11-19. This entry does not attest the entire host OS or imply libpq is bundled in a wheel; psql and server versions do not establish the loaded libpq version. The upstream latest-patch check remains mandatory.",
+        "end_of_support": "2031-11-19",
+        "evidence": "https://www.postgresql.org/support/versioning/",
+        "minimum": "19.0",
+        "probe_evidence": "https://www.postgresql.org/docs/19/libpq-misc.html#LIBPQ-PQLIBVERSION",
         "source": "https://github.com/postgres/postgres",
         "support_kind": "dated_lifecycle"
       }
@@ -2900,10 +2922,10 @@
         "support_kind": "dated_lifecycle"
       },
       "24": {
-        "basis": "Maintenance LTS release line; minimum is the reviewed latest patch, 24.22.2, released 2026-10-27.",
+        "basis": "Maintenance LTS release line; minimum is the reviewed latest patch, 24.23.0, released 2026-11-30.",
         "end_of_support": "2028-04-30",
         "evidence": "https://github.com/nodejs/Release/blob/main/schedule.json",
-        "minimum": "24.22.2",
+        "minimum": "24.23.0",
         "source": "https://github.com/nodejs/node",
         "support_kind": "dated_lifecycle"
       }
