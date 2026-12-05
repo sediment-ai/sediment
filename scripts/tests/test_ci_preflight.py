@@ -592,7 +592,9 @@ def test_artifact_scans_follow_scan_inputs(repository, event, name, required):
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_reviews_skip_when_artifact_scans_are_not_selected(repository, event, monkeypatch):
+def test_reviews_skip_when_artifact_scans_are_not_selected(
+    repository, event, monkeypatch
+):
     root, git, base = repository
     path = root / "shims/pi/package.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -609,7 +611,9 @@ def test_reviews_skip_when_artifact_scans_are_not_selected(repository, event, mo
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_reviews_still_run_when_artifact_scans_are_selected(repository, event, monkeypatch):
+def test_reviews_still_run_when_artifact_scans_are_selected(
+    repository, event, monkeypatch
+):
     root, git, base = repository
     path = root / "shims/pi/package-lock.json"
     path.parent.mkdir(parents=True, exist_ok=True)
