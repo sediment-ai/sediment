@@ -83,10 +83,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/bsdutils/",
-      "source_package": "bsdutils",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
-        "1:2.41.5-0+deb13u1"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -203,8 +203,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/dirmngr/",
-      "source_package": "dirmngr",
+      "source": "https://sources.debian.org/src/gnupg2/",
+      "source_package": "gnupg2",
       "source_versions": [
         "2.4.7-21+deb13u1+b5"
       ],
@@ -248,8 +248,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/gcc-14-base/",
-      "source_package": "gcc-14-base",
+      "source": "https://sources.debian.org/src/gcc-14/",
+      "source_package": "gcc-14",
       "source_versions": [
         "14.2.0-19"
       ],
@@ -278,10 +278,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/git-man/",
-      "source_package": "git-man",
+      "source": "https://sources.debian.org/src/git/",
+      "source_package": "git",
       "source_versions": [
-        "1:2.47.3-0+deb13u1"
+        "2.47.3-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -293,8 +293,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/gnupg/",
-      "source_package": "gnupg",
+      "source": "https://sources.debian.org/src/gnupg2/",
+      "source_package": "gnupg2",
       "source_versions": [
         "2.4.7-21+deb13u1"
       ],
@@ -308,8 +308,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/gnupg-l10n/",
-      "source_package": "gnupg-l10n",
+      "source": "https://sources.debian.org/src/gnupg2/",
+      "source_package": "gnupg2",
       "source_versions": [
         "2.4.7-21+deb13u1"
       ],
@@ -323,8 +323,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/gpg/",
-      "source_package": "gpg",
+      "source": "https://sources.debian.org/src/gnupg2/",
+      "source_package": "gnupg2",
       "source_versions": [
         "2.4.7-21+deb13u1+b5"
       ],
@@ -338,8 +338,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/gpg-agent/",
-      "source_package": "gpg-agent",
+      "source": "https://sources.debian.org/src/gnupg2/",
+      "source_package": "gnupg2",
       "source_versions": [
         "2.4.7-21+deb13u1+b5"
       ],
@@ -353,8 +353,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/gpgconf/",
-      "source_package": "gpgconf",
+      "source": "https://sources.debian.org/src/gnupg2/",
+      "source_package": "gnupg2",
       "source_versions": [
         "2.4.7-21+deb13u1+b5"
       ],
@@ -368,8 +368,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/gpgsm/",
-      "source_package": "gpgsm",
+      "source": "https://sources.debian.org/src/gnupg2/",
+      "source_package": "gnupg2",
       "source_versions": [
         "2.4.7-21+deb13u1+b5"
       ],
@@ -458,8 +458,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libacl1/",
-      "source_package": "libacl1",
+      "source": "https://sources.debian.org/src/acl/",
+      "source_package": "acl",
       "source_versions": [
         "2.3.2-2+b1"
       ],
@@ -488,8 +488,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libassuan9/",
-      "source_package": "libassuan9",
+      "source": "https://sources.debian.org/src/libassuan/",
+      "source_package": "libassuan",
       "source_versions": [
         "3.0.2-2"
       ],
@@ -503,10 +503,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libattr1/",
-      "source_package": "libattr1",
+      "source": "https://sources.debian.org/src/attr/",
+      "source_package": "attr",
       "source_versions": [
-        "1:2.5.2-3"
+        "2.5.2-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -518,10 +518,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libaudit-common/",
-      "source_package": "libaudit-common",
+      "source": "https://sources.debian.org/src/audit/",
+      "source_package": "audit",
       "source_versions": [
-        "1:4.0.2-2+deb13u1"
+        "4.0.2-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -533,10 +533,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libaudit1/",
-      "source_package": "libaudit1",
+      "source": "https://sources.debian.org/src/audit/",
+      "source_package": "audit",
       "source_versions": [
-        "1:4.0.2-2+deb13u1"
+        "4.0.2-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -548,8 +548,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libblkid1/",
-      "source_package": "libblkid1",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
         "2.41.5-0+deb13u1"
       ],
@@ -563,8 +563,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libbrotli1/",
-      "source_package": "libbrotli1",
+      "source": "https://sources.debian.org/src/brotli/",
+      "source_package": "brotli",
       "source_versions": [
         "1.1.0-2+deb13u1"
       ],
@@ -578,8 +578,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libbsd0/",
-      "source_package": "libbsd0",
+      "source": "https://sources.debian.org/src/libbsd/",
+      "source_package": "libbsd",
       "source_versions": [
         "0.12.2-2"
       ],
@@ -593,8 +593,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libbz2-1.0/",
-      "source_package": "libbz2-1.0",
+      "source": "https://sources.debian.org/src/bzip2/",
+      "source_package": "bzip2",
       "source_versions": [
         "1.0.8-6"
       ],
@@ -608,8 +608,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libc-bin/",
-      "source_package": "libc-bin",
+      "source": "https://sources.debian.org/src/glibc/",
+      "source_package": "glibc",
       "source_versions": [
         "2.41-12+deb13u5"
       ],
@@ -623,8 +623,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libc-l10n/",
-      "source_package": "libc-l10n",
+      "source": "https://sources.debian.org/src/glibc/",
+      "source_package": "glibc",
       "source_versions": [
         "2.41-12+deb13u5"
       ],
@@ -638,8 +638,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libc6/",
-      "source_package": "libc6",
+      "source": "https://sources.debian.org/src/glibc/",
+      "source_package": "glibc",
       "source_versions": [
         "2.41-12+deb13u5"
       ],
@@ -653,8 +653,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libcap-ng0/",
-      "source_package": "libcap-ng0",
+      "source": "https://sources.debian.org/src/libcap-ng/",
+      "source_package": "libcap-ng",
       "source_versions": [
         "0.8.5-4+b1"
       ],
@@ -683,8 +683,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libcom-err2/",
-      "source_package": "libcom-err2",
+      "source": "https://sources.debian.org/src/e2fsprogs/",
+      "source_package": "e2fsprogs",
       "source_versions": [
         "1.47.2-3+b12"
       ],
@@ -698,10 +698,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libcrypt1/",
-      "source_package": "libcrypt1",
+      "source": "https://sources.debian.org/src/libxcrypt/",
+      "source_package": "libxcrypt",
       "source_versions": [
-        "1:4.4.38-1"
+        "4.4.38-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -713,8 +713,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libcurl3t64-gnutls/",
-      "source_package": "libcurl3t64-gnutls",
+      "source": "https://sources.debian.org/src/curl/",
+      "source_package": "curl",
       "source_versions": [
         "8.14.1-2+deb13u7"
       ],
@@ -728,8 +728,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libdb5.3t64/",
-      "source_package": "libdb5.3t64",
+      "source": "https://sources.debian.org/src/db5.3/",
+      "source_package": "db5.3",
       "source_versions": [
         "5.3.28+dfsg2-9"
       ],
@@ -758,8 +758,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libedit2/",
-      "source_package": "libedit2",
+      "source": "https://sources.debian.org/src/libedit/",
+      "source_package": "libedit",
       "source_versions": [
         "3.1-20250104-1"
       ],
@@ -788,8 +788,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libffi8/",
-      "source_package": "libffi8",
+      "source": "https://sources.debian.org/src/libffi/",
+      "source_package": "libffi",
       "source_versions": [
         "3.4.8-2"
       ],
@@ -803,8 +803,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libgcc-s1/",
-      "source_package": "libgcc-s1",
+      "source": "https://sources.debian.org/src/gcc-14/",
+      "source_package": "gcc-14",
       "source_versions": [
         "14.2.0-19"
       ],
@@ -833,8 +833,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libgdbm-compat4t64/",
-      "source_package": "libgdbm-compat4t64",
+      "source": "https://sources.debian.org/src/gdbm/",
+      "source_package": "gdbm",
       "source_versions": [
         "1.24-2"
       ],
@@ -848,8 +848,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libgdbm6t64/",
-      "source_package": "libgdbm6t64",
+      "source": "https://sources.debian.org/src/gdbm/",
+      "source_package": "gdbm",
       "source_versions": [
         "1.24-2"
       ],
@@ -863,10 +863,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libgmp10/",
-      "source_package": "libgmp10",
+      "source": "https://sources.debian.org/src/gmp/",
+      "source_package": "gmp",
       "source_versions": [
-        "2:6.3.0+dfsg-3"
+        "6.3.0+dfsg-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -878,8 +878,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libgnutls30t64/",
-      "source_package": "libgnutls30t64",
+      "source": "https://sources.debian.org/src/gnutls28/",
+      "source_package": "gnutls28",
       "source_versions": [
         "3.8.9-3+deb13u4"
       ],
@@ -893,8 +893,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libgpg-error0/",
-      "source_package": "libgpg-error0",
+      "source": "https://sources.debian.org/src/libgpg-error/",
+      "source_package": "libgpg-error",
       "source_versions": [
         "1.51-4"
       ],
@@ -908,8 +908,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libgssapi-krb5-2/",
-      "source_package": "libgssapi-krb5-2",
+      "source": "https://sources.debian.org/src/krb5/",
+      "source_package": "krb5",
       "source_versions": [
         "1.21.3-5+deb13u2"
       ],
@@ -923,8 +923,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libhogweed6t64/",
-      "source_package": "libhogweed6t64",
+      "source": "https://sources.debian.org/src/nettle/",
+      "source_package": "nettle",
       "source_versions": [
         "3.10.1-1"
       ],
@@ -938,8 +938,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libicu76/",
-      "source_package": "libicu76",
+      "source": "https://sources.debian.org/src/icu/",
+      "source_package": "icu",
       "source_versions": [
         "76.1-4"
       ],
@@ -953,8 +953,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libidn2-0/",
-      "source_package": "libidn2-0",
+      "source": "https://sources.debian.org/src/libidn2/",
+      "source_package": "libidn2",
       "source_versions": [
         "2.3.8-2"
       ],
@@ -983,8 +983,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libk5crypto3/",
-      "source_package": "libk5crypto3",
+      "source": "https://sources.debian.org/src/krb5/",
+      "source_package": "krb5",
       "source_versions": [
         "1.21.3-5+deb13u2"
       ],
@@ -998,8 +998,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libkeyutils1/",
-      "source_package": "libkeyutils1",
+      "source": "https://sources.debian.org/src/keyutils/",
+      "source_package": "keyutils",
       "source_versions": [
         "1.6.3-6"
       ],
@@ -1013,8 +1013,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libkrb5-3/",
-      "source_package": "libkrb5-3",
+      "source": "https://sources.debian.org/src/krb5/",
+      "source_package": "krb5",
       "source_versions": [
         "1.21.3-5+deb13u2"
       ],
@@ -1028,8 +1028,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libkrb5support0/",
-      "source_package": "libkrb5support0",
+      "source": "https://sources.debian.org/src/krb5/",
+      "source_package": "krb5",
       "source_versions": [
         "1.21.3-5+deb13u2"
       ],
@@ -1043,8 +1043,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libksba8/",
-      "source_package": "libksba8",
+      "source": "https://sources.debian.org/src/libksba/",
+      "source_package": "libksba",
       "source_versions": [
         "1.6.7-2+b1"
       ],
@@ -1058,8 +1058,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/liblastlog2-2/",
-      "source_package": "liblastlog2-2",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
         "2.41.5-0+deb13u1"
       ],
@@ -1073,8 +1073,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libldap2/",
-      "source_package": "libldap2",
+      "source": "https://sources.debian.org/src/openldap/",
+      "source_package": "openldap",
       "source_versions": [
         "2.6.10+dfsg-1"
       ],
@@ -1088,10 +1088,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libllvm19/",
-      "source_package": "libllvm19",
+      "source": "https://sources.debian.org/src/llvm-toolchain-19/",
+      "source_package": "llvm-toolchain-19",
       "source_versions": [
-        "1:19.1.7-3+b1"
+        "19.1.7-3+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1103,8 +1103,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/liblz4-1/",
-      "source_package": "liblz4-1",
+      "source": "https://sources.debian.org/src/lz4/",
+      "source_package": "lz4",
       "source_versions": [
         "1.10.0-4"
       ],
@@ -1118,8 +1118,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/liblzma5/",
-      "source_package": "liblzma5",
+      "source": "https://sources.debian.org/src/xz-utils/",
+      "source_package": "xz-utils",
       "source_versions": [
         "5.8.1-1+deb13u2"
       ],
@@ -1133,8 +1133,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libmd0/",
-      "source_package": "libmd0",
+      "source": "https://sources.debian.org/src/libmd/",
+      "source_package": "libmd",
       "source_versions": [
         "1.1.0-2+b1"
       ],
@@ -1148,8 +1148,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libmount1/",
-      "source_package": "libmount1",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
         "2.41.5-0+deb13u1"
       ],
@@ -1163,8 +1163,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libncursesw6/",
-      "source_package": "libncursesw6",
+      "source": "https://sources.debian.org/src/ncurses/",
+      "source_package": "ncurses",
       "source_versions": [
         "6.5+20250216-2"
       ],
@@ -1178,8 +1178,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libnettle8t64/",
-      "source_package": "libnettle8t64",
+      "source": "https://sources.debian.org/src/nettle/",
+      "source_package": "nettle",
       "source_versions": [
         "3.10.1-1"
       ],
@@ -1193,8 +1193,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libnghttp2-14/",
-      "source_package": "libnghttp2-14",
+      "source": "https://sources.debian.org/src/nghttp2/",
+      "source_package": "nghttp2",
       "source_versions": [
         "1.64.0-1.1+deb13u2"
       ],
@@ -1208,8 +1208,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libnghttp3-9/",
-      "source_package": "libnghttp3-9",
+      "source": "https://sources.debian.org/src/nghttp3/",
+      "source_package": "nghttp3",
       "source_versions": [
         "1.8.0-1"
       ],
@@ -1223,8 +1223,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libngtcp2-16/",
-      "source_package": "libngtcp2-16",
+      "source": "https://sources.debian.org/src/ngtcp2/",
+      "source_package": "ngtcp2",
       "source_versions": [
         "1.11.0-1+deb13u1"
       ],
@@ -1238,8 +1238,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libngtcp2-crypto-gnutls8/",
-      "source_package": "libngtcp2-crypto-gnutls8",
+      "source": "https://sources.debian.org/src/ngtcp2/",
+      "source_package": "ngtcp2",
       "source_versions": [
         "1.11.0-1+deb13u1"
       ],
@@ -1253,8 +1253,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libnpth0t64/",
-      "source_package": "libnpth0t64",
+      "source": "https://sources.debian.org/src/npth/",
+      "source_package": "npth",
       "source_versions": [
         "1.8-3"
       ],
@@ -1268,8 +1268,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libnss-wrapper/",
-      "source_package": "libnss-wrapper",
+      "source": "https://sources.debian.org/src/nss-wrapper/",
+      "source_package": "nss-wrapper",
       "source_versions": [
         "1.1.16-1"
       ],
@@ -1283,8 +1283,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libp11-kit0/",
-      "source_package": "libp11-kit0",
+      "source": "https://sources.debian.org/src/p11-kit/",
+      "source_package": "p11-kit",
       "source_versions": [
         "0.25.5-3"
       ],
@@ -1298,8 +1298,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libpam-modules/",
-      "source_package": "libpam-modules",
+      "source": "https://sources.debian.org/src/pam/",
+      "source_package": "pam",
       "source_versions": [
         "1.7.0-5"
       ],
@@ -1313,8 +1313,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libpam-modules-bin/",
-      "source_package": "libpam-modules-bin",
+      "source": "https://sources.debian.org/src/pam/",
+      "source_package": "pam",
       "source_versions": [
         "1.7.0-5"
       ],
@@ -1328,8 +1328,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libpam-runtime/",
-      "source_package": "libpam-runtime",
+      "source": "https://sources.debian.org/src/pam/",
+      "source_package": "pam",
       "source_versions": [
         "1.7.0-5"
       ],
@@ -1343,8 +1343,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libpam0g/",
-      "source_package": "libpam0g",
+      "source": "https://sources.debian.org/src/pam/",
+      "source_package": "pam",
       "source_versions": [
         "1.7.0-5"
       ],
@@ -1358,8 +1358,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libpcre2-8-0/",
-      "source_package": "libpcre2-8-0",
+      "source": "https://sources.debian.org/src/pcre2/",
+      "source_package": "pcre2",
       "source_versions": [
         "10.46-1~deb13u3"
       ],
@@ -1373,8 +1373,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libperl5.40/",
-      "source_package": "libperl5.40",
+      "source": "https://sources.debian.org/src/perl/",
+      "source_package": "perl",
       "source_versions": [
         "5.40.1-6+deb13u1"
       ],
@@ -1385,14 +1385,25 @@
       ]
     },
     "deb/libpq5": {
-      "basis": "API uses the Debian 13 libpq build from PostgreSQL 17; the PostgreSQL image uses PGDG libpq from PostgreSQL 17 on Debian 13. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-12-05: API installs 17.12-0+deb13u1; PostgreSQL installs 17.12-1.pgdg13+1.",
+      "basis": "API uses the Debian 13 libpq build from PostgreSQL 17 (17.12-0+deb13u1, source postgresql-17). The PostgreSQL image installs PGDG libpq 19.0-2.pgdg13+1 (source postgresql-19) beside the PostgreSQL 17.12 server packages. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-12-05 against both final amd64 images.",
       "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libpq5/",
-      "source_package": "libpq5",
-      "source_versions": [
-        "17.12-0+deb13u1",
-        "19.0-2.pgdg13+1"
+      "provider": "Debian 13 and PostgreSQL Global Development Group",
+      "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
+      "source_packages": [
+        {
+          "name": "postgresql-17",
+          "provider": "Debian 13",
+          "versions": [
+            "17.12-0+deb13u1"
+          ]
+        },
+        {
+          "name": "postgresql-19",
+          "provider": "PostgreSQL Global Development Group",
+          "versions": [
+            "19.0-2.pgdg13+1"
+          ]
+        }
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1405,10 +1416,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libproc2-0/",
-      "source_package": "libproc2-0",
+      "source": "https://sources.debian.org/src/procps/",
+      "source_package": "procps",
       "source_versions": [
-        "2:4.0.4-9"
+        "4.0.4-9"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1420,8 +1431,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libpsl5t64/",
-      "source_package": "libpsl5t64",
+      "source": "https://sources.debian.org/src/libpsl/",
+      "source_package": "libpsl",
       "source_versions": [
         "0.21.2-1.1+b1"
       ],
@@ -1435,8 +1446,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libreadline8t64/",
-      "source_package": "libreadline8t64",
+      "source": "https://sources.debian.org/src/readline/",
+      "source_package": "readline",
       "source_versions": [
         "8.2-6"
       ],
@@ -1450,8 +1461,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/librtmp1/",
-      "source_package": "librtmp1",
+      "source": "https://sources.debian.org/src/rtmpdump/",
+      "source_package": "rtmpdump",
       "source_versions": [
         "2.4+20151223.gitfa8646d.1-2+b5"
       ],
@@ -1465,8 +1476,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsasl2-2/",
-      "source_package": "libsasl2-2",
+      "source": "https://sources.debian.org/src/cyrus-sasl2/",
+      "source_package": "cyrus-sasl2",
       "source_versions": [
         "2.1.28+dfsg1-9"
       ],
@@ -1480,8 +1491,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsasl2-modules-db/",
-      "source_package": "libsasl2-modules-db",
+      "source": "https://sources.debian.org/src/cyrus-sasl2/",
+      "source_package": "cyrus-sasl2",
       "source_versions": [
         "2.1.28+dfsg1-9"
       ],
@@ -1495,8 +1506,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libseccomp2/",
-      "source_package": "libseccomp2",
+      "source": "https://sources.debian.org/src/libseccomp/",
+      "source_package": "libseccomp",
       "source_versions": [
         "2.6.0-2"
       ],
@@ -1510,8 +1521,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libselinux1/",
-      "source_package": "libselinux1",
+      "source": "https://sources.debian.org/src/libselinux/",
+      "source_package": "libselinux",
       "source_versions": [
         "3.8.1-1"
       ],
@@ -1525,8 +1536,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsemanage-common/",
-      "source_package": "libsemanage-common",
+      "source": "https://sources.debian.org/src/libsemanage/",
+      "source_package": "libsemanage",
       "source_versions": [
         "3.8.1-1"
       ],
@@ -1540,8 +1551,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsemanage2/",
-      "source_package": "libsemanage2",
+      "source": "https://sources.debian.org/src/libsemanage/",
+      "source_package": "libsemanage",
       "source_versions": [
         "3.8.1-1"
       ],
@@ -1555,8 +1566,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsepol2/",
-      "source_package": "libsepol2",
+      "source": "https://sources.debian.org/src/libsepol/",
+      "source_package": "libsepol",
       "source_versions": [
         "3.8.1-1"
       ],
@@ -1570,8 +1581,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsmartcols1/",
-      "source_package": "libsmartcols1",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
         "2.41.5-0+deb13u1"
       ],
@@ -1585,8 +1596,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsqlite3-0/",
-      "source_package": "libsqlite3-0",
+      "source": "https://sources.debian.org/src/sqlite3/",
+      "source_package": "sqlite3",
       "source_versions": [
         "3.46.1-7+deb13u2"
       ],
@@ -1600,8 +1611,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libssh2-1t64/",
-      "source_package": "libssh2-1t64",
+      "source": "https://sources.debian.org/src/libssh2/",
+      "source_package": "libssh2",
       "source_versions": [
         "1.11.1-1+deb13u2"
       ],
@@ -1615,8 +1626,8 @@
       "basis": "These exact Debian 13 builds package upstream OpenSSL 3.5 LTS. Upstream OpenSSL 3.5 support runs through 2030-04-08; Debian security updates cover the distribution revision. This is not a claim that every Debian OpenSSL build matches upstream's latest patch on the same day.",
       "evidence": "https://openssl-library.org/policies/releasestrat/",
       "provider": "Debian 13 / OpenSSL 3.5 LTS",
-      "source": "https://sources.debian.org/src/libssl3t64/",
-      "source_package": "libssl3t64",
+      "source": "https://sources.debian.org/src/openssl/",
+      "source_package": "openssl",
       "source_versions": [
         "3.5.10-1~deb13u1"
       ],
@@ -1630,8 +1641,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libstdc++6/",
-      "source_package": "libstdc++6",
+      "source": "https://sources.debian.org/src/gcc-14/",
+      "source_package": "gcc-14",
       "source_versions": [
         "14.2.0-19"
       ],
@@ -1645,8 +1656,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libsystemd0/",
-      "source_package": "libsystemd0",
+      "source": "https://sources.debian.org/src/systemd/",
+      "source_package": "systemd",
       "source_versions": [
         "257.13-1~deb13u1"
       ],
@@ -1705,8 +1716,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libtinfo6/",
-      "source_package": "libtinfo6",
+      "source": "https://sources.debian.org/src/ncurses/",
+      "source_package": "ncurses",
       "source_versions": [
         "6.5+20250216-2"
       ],
@@ -1720,8 +1731,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libudev1/",
-      "source_package": "libudev1",
+      "source": "https://sources.debian.org/src/systemd/",
+      "source_package": "systemd",
       "source_versions": [
         "257.13-1~deb13u1"
       ],
@@ -1735,8 +1746,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libunistring5/",
-      "source_package": "libunistring5",
+      "source": "https://sources.debian.org/src/libunistring/",
+      "source_package": "libunistring",
       "source_versions": [
         "1.3-2"
       ],
@@ -1750,8 +1761,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libuuid1/",
-      "source_package": "libuuid1",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
         "2.41.5-0+deb13u1"
       ],
@@ -1780,8 +1791,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libxslt1.1/",
-      "source_package": "libxslt1.1",
+      "source": "https://sources.debian.org/src/libxslt/",
+      "source_package": "libxslt",
       "source_versions": [
         "1.1.35-1.2+deb13u3"
       ],
@@ -1795,8 +1806,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libxxhash0/",
-      "source_package": "libxxhash0",
+      "source": "https://sources.debian.org/src/xxhash/",
+      "source_package": "xxhash",
       "source_versions": [
         "0.8.3-2"
       ],
@@ -1810,8 +1821,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libz3-4/",
-      "source_package": "libz3-4",
+      "source": "https://sources.debian.org/src/z3/",
+      "source_package": "z3",
       "source_versions": [
         "4.13.3-1"
       ],
@@ -1825,8 +1836,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/libzstd1/",
-      "source_package": "libzstd1",
+      "source": "https://sources.debian.org/src/libzstd/",
+      "source_package": "libzstd",
       "source_versions": [
         "1.5.7+dfsg-1+deb13u1"
       ],
@@ -1840,8 +1851,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/locales/",
-      "source_package": "locales",
+      "source": "https://sources.debian.org/src/glibc/",
+      "source_package": "glibc",
       "source_versions": [
         "2.41-12+deb13u5"
       ],
@@ -1855,10 +1866,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/login/",
-      "source_package": "login",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
-        "1:4.16.0-2+really2.41.5-0+deb13u1"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1870,10 +1881,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/login.defs/",
-      "source_package": "login.defs",
+      "source": "https://sources.debian.org/src/shadow/",
+      "source_package": "shadow",
       "source_versions": [
-        "1:4.17.4-2+deb13u1"
+        "4.17.4-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1900,8 +1911,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/mount/",
-      "source_package": "mount",
+      "source": "https://sources.debian.org/src/util-linux/",
+      "source_package": "util-linux",
       "source_versions": [
         "2.41.5-0+deb13u1"
       ],
@@ -1915,8 +1926,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/ncurses-base/",
-      "source_package": "ncurses-base",
+      "source": "https://sources.debian.org/src/ncurses/",
+      "source_package": "ncurses",
       "source_versions": [
         "6.5+20250216-2"
       ],
@@ -1930,8 +1941,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/ncurses-bin/",
-      "source_package": "ncurses-bin",
+      "source": "https://sources.debian.org/src/ncurses/",
+      "source_package": "ncurses",
       "source_versions": [
         "6.5+20250216-2"
       ],
@@ -1975,8 +1986,8 @@
       "basis": "These exact Debian 13 builds package upstream OpenSSL 3.5 LTS. Upstream OpenSSL 3.5 support runs through 2030-04-08; Debian security updates cover the distribution revision. This is not a claim that every Debian OpenSSL build matches upstream's latest patch on the same day.",
       "evidence": "https://openssl-library.org/policies/releasestrat/",
       "provider": "Debian 13 / OpenSSL 3.5 LTS",
-      "source": "https://sources.debian.org/src/openssl-provider-legacy/",
-      "source_package": "openssl-provider-legacy",
+      "source": "https://sources.debian.org/src/openssl/",
+      "source_package": "openssl",
       "source_versions": [
         "3.5.10-1~deb13u1"
       ],
@@ -1990,10 +2001,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/passwd/",
-      "source_package": "passwd",
+      "source": "https://sources.debian.org/src/shadow/",
+      "source_package": "shadow",
       "source_versions": [
-        "1:4.17.4-2+deb13u1"
+        "4.17.4-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -2020,8 +2031,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/perl-base/",
-      "source_package": "perl-base",
+      "source": "https://sources.debian.org/src/perl/",
+      "source_package": "perl",
       "source_versions": [
         "5.40.1-6+deb13u1"
       ],
@@ -2035,8 +2046,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/perl-modules-5.40/",
-      "source_package": "perl-modules-5.40",
+      "source": "https://sources.debian.org/src/perl/",
+      "source_package": "perl",
       "source_versions": [
         "5.40.1-6+deb13u1"
       ],
@@ -2050,8 +2061,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/pinentry-curses/",
-      "source_package": "pinentry-curses",
+      "source": "https://sources.debian.org/src/pinentry/",
+      "source_package": "pinentry",
       "source_versions": [
         "1.3.1-2"
       ],
@@ -2062,10 +2073,25 @@
       ]
     },
     "deb/postgresql-17": {
-      "basis": "API uses the Debian 13 libpq build from PostgreSQL 17; the PostgreSQL image uses PGDG libpq from PostgreSQL 17 on Debian 13. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-12-05: API installs 17.12-0+deb13u1; PostgreSQL installs 17.12-1.pgdg13+1.",
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "17.12-1.pgdg13+1"
+      ],
+      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
       "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "PostgreSQL / PGDG",
-      "source": "https://sources.debian.org/src/postgresql-17/",
+      "provider": "PostgreSQL Global Development Group",
+      "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
+      "source_package": "postgresql-17",
+      "source_versions": [
+        "17.12-1.pgdg13+1"
+      ]
+    },
+    "deb/postgresql-client-17": {
+      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
+      "evidence": "https://www.postgresql.org/support/versioning/",
+      "provider": "PostgreSQL Global Development Group",
+      "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
       "source_package": "postgresql-17",
       "source_versions": [
         "17.12-1.pgdg13+1"
@@ -2076,26 +2102,11 @@
         "17.12-1.pgdg13+1"
       ]
     },
-    "deb/postgresql-client-17": {
-      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
-      "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "PostgreSQL / PGDG",
-      "source": "https://sources.debian.org/src/postgresql-client-17/",
-      "source_package": "postgresql-client-17",
-      "source_versions": [
-        "17.12-1.pgdg13+1"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "17.12-1.pgdg13+1"
-      ]
-    },
     "deb/postgresql-client-common": {
-      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
-      "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "PostgreSQL / PGDG",
-      "source": "https://sources.debian.org/src/postgresql-common/",
+      "basis": "Reviewed the PGDG repository helper package for Debian 13 and the shipped PostgreSQL 17 image; this source is maintained alongside PGDG packaging. Installed revision 293.pgdg13+1.",
+      "evidence": "https://wiki.postgresql.org/wiki/Apt",
+      "provider": "PostgreSQL Global Development Group",
+      "source": "https://salsa.debian.org/postgresql/postgresql-common",
       "source_package": "postgresql-common",
       "source_versions": [
         "293.pgdg13+1"
@@ -2107,17 +2118,17 @@
       ]
     },
     "deb/postgresql-common": {
-      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
-      "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "PostgreSQL / PGDG",
-      "source": "https://sources.debian.org/src/postgresql-common/",
-      "source_package": "postgresql-common",
-      "source_versions": [
-        "293.pgdg13+1"
-      ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
+        "293.pgdg13+1"
+      ],
+      "basis": "Reviewed the PGDG repository helper package for Debian 13 and the shipped PostgreSQL 17 image; this source is maintained alongside PGDG packaging. Installed revision 293.pgdg13+1.",
+      "evidence": "https://wiki.postgresql.org/wiki/Apt",
+      "provider": "PostgreSQL Global Development Group",
+      "source": "https://salsa.debian.org/postgresql/postgresql-common",
+      "source_package": "postgresql-common",
+      "source_versions": [
         "293.pgdg13+1"
       ]
     },
@@ -2140,8 +2151,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/readline-common/",
-      "source_package": "readline-common",
+      "source": "https://sources.debian.org/src/readline/",
+      "source_package": "readline",
       "source_versions": [
         "8.2-6"
       ],
@@ -2185,8 +2196,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/sqv/",
-      "source_package": "sqv",
+      "source": "https://sources.debian.org/src/rust-sequoia-sqv/",
+      "source_package": "rust-sequoia-sqv",
       "source_versions": [
         "1.3.0-3+b2"
       ],
@@ -2215,8 +2226,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/sysvinit-utils/",
-      "source_package": "sysvinit-utils",
+      "source": "https://sources.debian.org/src/sysvinit/",
+      "source_package": "sysvinit",
       "source_versions": [
         "3.14-4"
       ],
@@ -2305,10 +2316,10 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/zlib1g/",
-      "source_package": "zlib1g",
+      "source": "https://sources.debian.org/src/zlib/",
+      "source_package": "zlib",
       "source_versions": [
-        "1:1.3.dfsg+really1.3.1-1+deb13u1"
+        "1.3.dfsg+really1.3.1-1+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -2320,8 +2331,8 @@
       "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
       "evidence": "https://www.debian.org/security/",
       "provider": "Debian 13",
-      "source": "https://sources.debian.org/src/zstd/",
-      "source_package": "zstd",
+      "source": "https://sources.debian.org/src/libzstd/",
+      "source_package": "libzstd",
       "source_versions": [
         "1.5.7+dfsg-1+deb13u1"
       ],
