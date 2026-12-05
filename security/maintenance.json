@@ -206,6 +206,7 @@
       "source": "https://sources.debian.org/src/gnupg2/",
       "source_package": "gnupg2",
       "source_versions": [
+        "2.4.7-21+deb13u1",
         "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
@@ -281,7 +282,7 @@
       "source": "https://sources.debian.org/src/git/",
       "source_package": "git",
       "source_versions": [
-        "2.47.3-0+deb13u1"
+        "1:2.47.3-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -296,7 +297,8 @@
       "source": "https://sources.debian.org/src/gnupg2/",
       "source_package": "gnupg2",
       "source_versions": [
-        "2.4.7-21+deb13u1"
+        "2.4.7-21+deb13u1",
+        "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -311,7 +313,8 @@
       "source": "https://sources.debian.org/src/gnupg2/",
       "source_package": "gnupg2",
       "source_versions": [
-        "2.4.7-21+deb13u1"
+        "2.4.7-21+deb13u1",
+        "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -326,6 +329,7 @@
       "source": "https://sources.debian.org/src/gnupg2/",
       "source_package": "gnupg2",
       "source_versions": [
+        "2.4.7-21+deb13u1",
         "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
@@ -341,6 +345,7 @@
       "source": "https://sources.debian.org/src/gnupg2/",
       "source_package": "gnupg2",
       "source_versions": [
+        "2.4.7-21+deb13u1",
         "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
@@ -356,6 +361,7 @@
       "source": "https://sources.debian.org/src/gnupg2/",
       "source_package": "gnupg2",
       "source_versions": [
+        "2.4.7-21+deb13u1",
         "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
@@ -371,6 +377,7 @@
       "source": "https://sources.debian.org/src/gnupg2/",
       "source_package": "gnupg2",
       "source_versions": [
+        "2.4.7-21+deb13u1",
         "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
@@ -506,7 +513,7 @@
       "source": "https://sources.debian.org/src/attr/",
       "source_package": "attr",
       "source_versions": [
-        "2.5.2-3"
+        "1:2.5.2-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -521,7 +528,7 @@
       "source": "https://sources.debian.org/src/audit/",
       "source_package": "audit",
       "source_versions": [
-        "4.0.2-2+deb13u1"
+        "1:4.0.2-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -536,7 +543,7 @@
       "source": "https://sources.debian.org/src/audit/",
       "source_package": "audit",
       "source_versions": [
-        "4.0.2-2+deb13u1"
+        "1:4.0.2-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -701,7 +708,7 @@
       "source": "https://sources.debian.org/src/libxcrypt/",
       "source_package": "libxcrypt",
       "source_versions": [
-        "4.4.38-1"
+        "1:4.4.38-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -866,7 +873,7 @@
       "source": "https://sources.debian.org/src/gmp/",
       "source_package": "gmp",
       "source_versions": [
-        "6.3.0+dfsg-3"
+        "2:6.3.0+dfsg-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1091,7 +1098,7 @@
       "source": "https://sources.debian.org/src/llvm-toolchain-19/",
       "source_package": "llvm-toolchain-19",
       "source_versions": [
-        "19.1.7-3+b1"
+        "1:19.1.7-3+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1419,7 +1426,7 @@
       "source": "https://sources.debian.org/src/procps/",
       "source_package": "procps",
       "source_versions": [
-        "4.0.4-9"
+        "2:4.0.4-9"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -1884,7 +1891,7 @@
       "source": "https://sources.debian.org/src/shadow/",
       "source_package": "shadow",
       "source_versions": [
-        "4.17.4-2+deb13u1"
+        "1:4.17.4-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -2004,7 +2011,7 @@
       "source": "https://sources.debian.org/src/shadow/",
       "source_package": "shadow",
       "source_versions": [
-        "4.17.4-2+deb13u1"
+        "1:4.17.4-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
@@ -2319,7 +2326,7 @@
       "source": "https://sources.debian.org/src/zlib/",
       "source_package": "zlib",
       "source_versions": [
-        "1.3.dfsg+really1.3.1-1+deb13u1"
+        "1:1.3.dfsg+really1.3.1-1+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
