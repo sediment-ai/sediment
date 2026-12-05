@@ -45,15 +45,19 @@ SHIM_FILES = {
 # request or merge group touching none of them skips the artifact scans; main
 # pushes, the daily schedule, releases, and manual runs always scan, so
 # upstream drift surfaces there instead of on unrelated pull requests.
+# ``shims/pi/package-lock.json`` is the npm scan input (installed tree). An
+# engines-only ``package.json`` edit does not change that tree or image SBOMs.
+# Selector edits are covered by ``scripts/tests/test_ci_preflight.py``; listing
+# this file here would force the full image matrix on every routing tweak.
 SCAN_FILES = {
     "Dockerfile",
     "uv.lock",
     ".env.example",
     "docker-compose.yml",
     ".github/workflows/security.yml",
-    "scripts/ci_preflight.py",
+    "shims/pi/package-lock.json",
 }
-SCAN_PREFIXES = ("docker/", "security/", "scripts/security_", "shims/pi/package")
+SCAN_PREFIXES = ("docker/", "security/", "scripts/security_")
 
 
 def _changed_paths(root: Path, event: str, base: str) -> list[str] | None:
