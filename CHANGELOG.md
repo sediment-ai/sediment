@@ -60,6 +60,9 @@
 
 ### Security
 
+- Renew retained image dispositions that expired on 2026-12-03 through
+  2027-01-03 (same review digest; from #382) so the source review gate
+  accepts the CLA `pull_request` trigger change on this branch.
 - Align the EC2 Traefik example on the Compose pin
   `traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65`
   (Go ≥1.24). Document `tls.options` with a TLS 1.3 floor: `default` and
