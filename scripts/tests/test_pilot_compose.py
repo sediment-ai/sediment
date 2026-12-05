@@ -30,8 +30,8 @@ DOMAIN = "sediment.example.com"
 def test_pilot_tls_fixture_uses_rsa_3072_stopgap():
     """Pilot self-signed keys must meet the RSA-3072 classical stopgap floor."""
     source = Path(__file__).read_text(encoding="utf-8")
-    assert '"rsa:3072"' in source
-    # Avoid embedding the retired size as a contiguous literal in this check.
+    # Split sizes so this check cannot match its own assertion literals.
+    assert '"rsa:' + '3072"' in source
     assert '"rsa:' + '2048"' not in source
 
 
