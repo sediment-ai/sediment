@@ -35,3 +35,24 @@ http:
           flushInterval: -1ms
         servers:
           - url: http://gateway:4000
+
+# Inbound TLS: Traefik terminates with Go crypto/tls (Traefik v3.7.16 / Go ≥1.24).
+# Omitting curvePreferences on `default` keeps Go's list: hybrid X25519MLKEM768
+# preferred, then classical curves for older clients. Setting curvePreferences
+# replaces that list — never set a classical-only list.
+# https://doc.traefik.io/traefik/security/tls-algorithms/
+tls:
+  options:
+    default:
+      minVersion: VersionTLS13
+    # Require hybrid KEX. Classical-only peers fail the handshake.
+    # Opt in: set each router's tls.options to hybrid. Break-glass: remove that
+    # router override so `default` applies again (or copy `compat` over hybrid).
+    hybrid:
+      minVersion: VersionTLS13
+      curvePreferences:
+        - X25519MLKEM768
+    # Escape hatch when `default` is flipped to hybrid-only: point routers at
+    # compat (TLS 1.3 floor, Go curve defaults with classical fallback).
+    compat:
+      minVersion: VersionTLS13

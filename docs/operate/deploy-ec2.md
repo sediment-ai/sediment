@@ -127,7 +127,8 @@ If a coding agent helps you operate this deployment, give it the output of
          timeout: 5s
          retries: 12
      proxy:
-       image: traefik:v3.7.14
+       # Same Traefik tag and digest as docker/proxy/Dockerfile (Go ≥1.24).
+       image: traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65
        restart: unless-stopped
        network_mode: host
        read_only: true
@@ -180,6 +181,19 @@ If a coding agent helps you operate this deployment, give it the output of
          loadBalancer:
            servers:
              - url: http://127.0.0.1:8000
+   # TLS 1.3 floor. Omitting curvePreferences on default keeps Go's hybrid
+   # X25519MLKEM768 preference with classical fallback. See
+   # [Inbound Traefik TLS](security.md#inbound-traefik-tls).
+   tls:
+     options:
+       default:
+         minVersion: VersionTLS13
+       hybrid:
+         minVersion: VersionTLS13
+         curvePreferences:
+           - X25519MLKEM768
+       compat:
+         minVersion: VersionTLS13
    ```
 
 4. Make the routing file readable by the proxy, and then start the database:
@@ -275,6 +289,15 @@ Traefik obtains and renews the certificate and redirects HTTP to HTTPS. If
 certificate issuance fails, check public DNS, ports 80 and 443, and the proxy
 log. After you correct DNS, run `docker compose restart proxy` and repeat the
 public health check.
+
+The shipped `tls.options.default` requires TLS 1.3 and leaves Traefik's Go
+curve defaults in place, so clients that offer `X25519MLKEM768` negotiate the
+hybrid key exchange and classical-only clients still connect. To require the
+hybrid key exchange, set each router's `tls.options` to `hybrid`, then check
+capture agents, browsers, and any TLS inspection appliance before you keep
+that setting. If a peer fails the handshake, point the router at `compat` (or
+remove the `hybrid` override) and restart the proxy. Details:
+[Inbound Traefik TLS](security.md#inbound-traefik-tls).
 
 The request limit applies to each client address: an average of 100 requests
 per second, with bursts of 200. Clients behind one outbound address share that

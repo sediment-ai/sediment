@@ -132,15 +132,15 @@ def test_pilot_https_capture_auth_streaming_and_restart(tmp_path):
     routes = yaml.safe_load((ROOT / "docker/proxy/routes.yml").read_text())
     for router in routes["http"]["routers"].values():
         router["tls"] = {}
-    routes["tls"] = {
-        "certificates": [
-            {
-                "certFile": "/test-certificates/cert.pem",
-                "keyFile": "/test-certificates/key.pem",
-            }
-        ]
-    }
-    routes["tls"]["stores"] = {
+    # Keep shipped tls.options (TLS 1.3 / hybrid profiles); only swap certs.
+    tls = routes.setdefault("tls", {})
+    tls["certificates"] = [
+        {
+            "certFile": "/test-certificates/cert.pem",
+            "keyFile": "/test-certificates/key.pem",
+        }
+    ]
+    tls["stores"] = {
         "default": {
             "defaultCertificate": {
                 "certFile": "/test-certificates/cert.pem",
