@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Security
+
+- Move the API runtime image from `python:3.12.16-slim-bookworm` to
+  `python:3.12.16-slim-trixie`, and the PostgreSQL image from
+  `postgres:17.11-bookworm` to `postgres:17.11-trixie`, so both link OpenSSL
+  3.5.10 (`libssl3t64`) with TLS 1.3 hybrid group `X25519MLKEM768`. Refresh
+  `security/maintenance.json` and image dispositions for Debian 13 packages,
+  raise the catalog `openssl-debian` / `libpq-debian` floors, and bump `idna`
+  to 3.21. Closes #383.
+
 ### Performance
 
 - Speed up commit investigation and repository-identity population with

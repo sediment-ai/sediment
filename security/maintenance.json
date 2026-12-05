@@ -1,1083 +1,973 @@
 {
-  "expires_on": "2026-12-03",
+  "schema_version": 1,
   "owner": "Sediment maintainers",
+  "reviewed_on": "2026-12-05",
+  "expires_on": "2027-01-03",
   "packages": {
     "deb/adduser": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/adduser/",
       "source_package": "adduser",
       "source_versions": [
-        "3.134"
+        "3.152"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.134"
+        "3.152"
       ]
     },
     "deb/apt": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-11-13: 2.6.2 is the Debian bookworm-security revision in the security.debian.org bookworm-security index; its changelog records security fixes, including CVE-2026-109518. Both final images install it; their scans in https://github.com/sediment-ai/sediment/actions/runs/43447153599 report only CVE-2011-3374 (LOW) against it.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/apt/",
       "source_package": "apt",
       "source_versions": [
-        "2.6.1",
-        "2.6.2"
+        "3.0.4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.6.1",
-        "2.6.2"
+        "3.0.4"
       ]
     },
     "deb/base-files": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/base-files/",
       "source_package": "base-files",
       "source_versions": [
-        "12.4+deb12u15"
+        "13.8+deb13u8"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "12.4+deb12u15"
+        "13.8+deb13u8"
       ]
     },
     "deb/base-passwd": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/base-passwd/",
       "source_package": "base-passwd",
       "source_versions": [
-        "3.6.1"
+        "3.6.7"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.6.1"
+        "3.6.7"
       ]
     },
     "deb/bash": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/bash/",
       "source_package": "bash",
       "source_versions": [
-        "5.2.15-2"
+        "5.2.37-2+b10"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.2.15-2+b13"
+        "5.2.37-2+b10"
       ]
     },
     "deb/bsdutils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/util-linux/",
-      "source_package": "util-linux",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/bsdutils/",
+      "source_package": "bsdutils",
       "source_versions": [
-        "2.38.1-5+deb12u3"
+        "1:2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:2.38.1-5+deb12u3"
+        "1:2.41.5-0+deb13u1"
       ]
     },
     "deb/ca-certificates": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/ca-certificates/",
       "source_package": "ca-certificates",
       "source_versions": [
-        "20250419~deb12u1",
-        "20250419~deb12u2"
+        "20250419+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "20250419~deb12u1",
-        "20250419~deb12u2"
+        "20250419+deb13u1"
       ]
     },
     "deb/coreutils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/coreutils/",
       "source_package": "coreutils",
       "source_versions": [
-        "9.1-1"
+        "9.7-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "9.1-1"
+        "9.7-3"
       ]
     },
     "deb/dash": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/dash/",
       "source_package": "dash",
       "source_versions": [
-        "0.5.12-2"
+        "0.5.12-12"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.5.12-2"
+        "0.5.12-12"
       ]
     },
     "deb/debconf": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/debconf/",
       "source_package": "debconf",
       "source_versions": [
-        "1.5.82"
+        "1.5.91"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.82"
+        "1.5.91"
       ]
     },
     "deb/debian-archive-keyring": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/debian-archive-keyring/",
       "source_package": "debian-archive-keyring",
       "source_versions": [
-        "2023.3+deb12u2"
+        "2025.1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2023.3+deb12u2"
+        "2025.1"
       ]
     },
     "deb/debianutils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/debianutils/",
       "source_package": "debianutils",
       "source_versions": [
-        "5.7-0.5~deb12u1"
+        "5.23.2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.7-0.5~deb12u1"
+        "5.23.2"
       ]
     },
     "deb/diffutils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/diffutils/",
       "source_package": "diffutils",
       "source_versions": [
-        "1:3.8-4"
+        "1:3.10-4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:3.8-4"
+        "1:3.10-4"
       ]
     },
     "deb/dirmngr": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/dirmngr/",
+      "source_package": "dirmngr",
       "source_versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ]
     },
     "deb/dpkg": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/dpkg/",
       "source_package": "dpkg",
       "source_versions": [
-        "1.21.23"
+        "1.22.22"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.21.23"
-      ]
-    },
-    "deb/e2fsprogs": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/e2fsprogs/",
-      "source_package": "e2fsprogs",
-      "source_versions": [
-        "1.47.0-2"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "1.47.0-2+b2"
+        "1.22.22"
       ]
     },
     "deb/findutils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/findutils/",
       "source_package": "findutils",
       "source_versions": [
-        "4.9.0-4"
+        "4.10.0-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "4.9.0-4"
+        "4.10.0-3"
       ]
     },
-    "deb/gcc-12-base": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gcc-12/",
-      "source_package": "gcc-12",
+    "deb/gcc-14-base": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/gcc-14-base/",
+      "source_package": "gcc-14-base",
       "source_versions": [
-        "12.2.0-14+deb12u1"
+        "14.2.0-19"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "12.2.0-14+deb12u1"
+        "14.2.0-19"
       ]
     },
     "deb/git": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/git/",
       "source_package": "git",
       "source_versions": [
-        "1:2.39.5-0+deb12u3"
+        "1:2.47.3-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:2.39.5-0+deb12u3"
+        "1:2.47.3-0+deb13u1"
       ]
     },
     "deb/git-man": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/git/",
-      "source_package": "git",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/git-man/",
+      "source_package": "git-man",
       "source_versions": [
-        "1:2.39.5-0+deb12u3"
+        "1:2.47.3-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:2.39.5-0+deb12u3"
+        "1:2.47.3-0+deb13u1"
       ]
     },
     "deb/gnupg": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/gnupg/",
+      "source_package": "gnupg",
       "source_versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1"
       ]
     },
     "deb/gnupg-l10n": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/gnupg-l10n/",
+      "source_package": "gnupg-l10n",
       "source_versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.2.40-1.1+deb12u2"
-      ]
-    },
-    "deb/gnupg-utils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
-      "source_versions": [
-        "2.2.40-1.1+deb12u2"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1"
       ]
     },
     "deb/gpg": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/gpg/",
+      "source_package": "gpg",
       "source_versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ]
     },
     "deb/gpg-agent": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/gpg-agent/",
+      "source_package": "gpg-agent",
       "source_versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.2.40-1.1+deb12u2"
-      ]
-    },
-    "deb/gpg-wks-client": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
-      "source_versions": [
-        "2.2.40-1.1+deb12u2"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "2.2.40-1.1+deb12u2"
-      ]
-    },
-    "deb/gpg-wks-server": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
-      "source_versions": [
-        "2.2.40-1.1+deb12u2"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ]
     },
     "deb/gpgconf": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/gpgconf/",
+      "source_package": "gpgconf",
       "source_versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ]
     },
     "deb/gpgsm": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/gpgsm/",
+      "source_package": "gpgsm",
       "source_versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.2.40-1.1+deb12u2"
-      ]
-    },
-    "deb/gpgv": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnupg2/",
-      "source_package": "gnupg2",
-      "source_versions": [
-        "2.2.40-1.1+deb12u2"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "2.2.40-1.1+deb12u2"
+        "2.4.7-21+deb13u1+b5"
       ]
     },
     "deb/grep": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/grep/",
       "source_package": "grep",
       "source_versions": [
-        "3.8-5"
+        "3.11-4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.8-5"
+        "3.11-4"
       ]
     },
     "deb/gzip": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/gzip/",
       "source_package": "gzip",
       "source_versions": [
-        "1.12-1"
+        "1.13-1+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.12-1"
+        "1.13-1+deb13u1"
       ]
     },
     "deb/hostname": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/hostname/",
       "source_package": "hostname",
       "source_versions": [
-        "3.23+nmu1"
+        "3.25"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.23+nmu1"
+        "3.25"
       ]
     },
     "deb/init-system-helpers": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/init-system-helpers/",
       "source_package": "init-system-helpers",
       "source_versions": [
-        "1.65.2+deb12u1"
+        "1.69~deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.65.2+deb12u1"
+        "1.69~deb13u1"
       ]
     },
     "deb/less": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/less/",
       "source_package": "less",
       "source_versions": [
-        "590-2.1~deb12u2"
+        "668-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "590-2.1~deb12u2"
+        "668-1"
       ]
     },
     "deb/libacl1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/acl/",
-      "source_package": "acl",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libacl1/",
+      "source_package": "libacl1",
       "source_versions": [
-        "2.3.1-3"
+        "2.3.2-2+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.3.1-3"
+        "2.3.2-2+b1"
       ]
     },
-    "deb/libapt-pkg6.0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 2026-11-13: 2.6.2 is the Debian bookworm-security revision in the security.debian.org bookworm-security index; its changelog records security fixes, including CVE-2026-109518. Both final images install it; their scans in https://github.com/sediment-ai/sediment/actions/runs/43447153599 report only CVE-2011-3374 (LOW) against it.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+    "deb/libapt-pkg7.0": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/apt/",
       "source_package": "apt",
       "source_versions": [
-        "2.6.1",
-        "2.6.2"
+        "3.0.4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.6.1",
-        "2.6.2"
+        "3.0.4"
       ]
     },
-    "deb/libassuan0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libassuan/",
-      "source_package": "libassuan",
+    "deb/libassuan9": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libassuan9/",
+      "source_package": "libassuan9",
       "source_versions": [
-        "2.5.5-5"
+        "3.0.2-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.5.5-5"
+        "3.0.2-2"
       ]
     },
     "deb/libattr1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/attr/",
-      "source_package": "attr",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libattr1/",
+      "source_package": "libattr1",
       "source_versions": [
-        "1:2.5.1-4"
+        "1:2.5.2-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:2.5.1-4"
+        "1:2.5.2-3"
       ]
     },
     "deb/libaudit-common": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/audit/",
-      "source_package": "audit",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libaudit-common/",
+      "source_package": "libaudit-common",
       "source_versions": [
-        "1:3.0.9-1"
+        "1:4.0.2-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:3.0.9-1"
+        "1:4.0.2-2+deb13u1"
       ]
     },
     "deb/libaudit1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/audit/",
-      "source_package": "audit",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libaudit1/",
+      "source_package": "libaudit1",
       "source_versions": [
-        "1:3.0.9-1"
+        "1:4.0.2-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:3.0.9-1"
+        "1:4.0.2-2+deb13u1"
       ]
     },
     "deb/libblkid1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/util-linux/",
-      "source_package": "util-linux",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libblkid1/",
+      "source_package": "libblkid1",
       "source_versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ]
     },
     "deb/libbrotli1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/brotli/",
-      "source_package": "brotli",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libbrotli1/",
+      "source_package": "libbrotli1",
       "source_versions": [
-        "1.0.9-2"
+        "1.1.0-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.0.9-2+b6",
-        "1.0.9-2+deb12u1"
+        "1.1.0-2+deb13u1"
       ]
     },
     "deb/libbsd0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libbsd/",
-      "source_package": "libbsd",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libbsd0/",
+      "source_package": "libbsd0",
       "source_versions": [
-        "0.11.7-2"
+        "0.12.2-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.11.7-2"
+        "0.12.2-2"
       ]
     },
     "deb/libbz2-1.0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/bzip2/",
-      "source_package": "bzip2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libbz2-1.0/",
+      "source_package": "libbz2-1.0",
       "source_versions": [
-        "1.0.8-5"
+        "1.0.8-6"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.0.8-5+b1"
+        "1.0.8-6"
       ]
     },
     "deb/libc-bin": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/glibc/",
-      "source_package": "glibc",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libc-bin/",
+      "source_package": "libc-bin",
       "source_versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ]
     },
     "deb/libc-l10n": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/glibc/",
-      "source_package": "glibc",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libc-l10n/",
+      "source_package": "libc-l10n",
       "source_versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ]
     },
     "deb/libc6": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/glibc/",
-      "source_package": "glibc",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libc6/",
+      "source_package": "libc6",
       "source_versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ]
     },
     "deb/libcap-ng0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libcap-ng/",
-      "source_package": "libcap-ng",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libcap-ng0/",
+      "source_package": "libcap-ng0",
       "source_versions": [
-        "0.8.3-1"
+        "0.8.5-4+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.8.3-1+b3"
+        "0.8.5-4+b1"
       ]
     },
     "deb/libcap2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/libcap2/",
       "source_package": "libcap2",
       "source_versions": [
-        "1:2.66-4+deb12u3"
+        "1:2.75-10+deb13u1+b3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:2.66-4+deb12u3+b1"
+        "1:2.75-10+deb13u1+b3"
       ]
     },
     "deb/libcom-err2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/e2fsprogs/",
-      "source_package": "e2fsprogs",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libcom-err2/",
+      "source_package": "libcom-err2",
       "source_versions": [
-        "1.47.0-2"
+        "1.47.2-3+b12"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.47.0-2+b2"
+        "1.47.2-3+b12"
       ]
     },
     "deb/libcrypt1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libxcrypt/",
-      "source_package": "libxcrypt",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libcrypt1/",
+      "source_package": "libcrypt1",
       "source_versions": [
-        "1:4.4.33-2"
+        "1:4.4.38-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:4.4.33-2"
+        "1:4.4.38-1"
       ]
     },
-    "deb/libcurl3-gnutls": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/curl/",
-      "source_package": "curl",
+    "deb/libcurl3t64-gnutls": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libcurl3t64-gnutls/",
+      "source_package": "libcurl3t64-gnutls",
       "source_versions": [
-        "7.88.1-10+deb12u15"
+        "8.14.1-2+deb13u7"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "7.88.1-10+deb12u15"
+        "8.14.1-2+deb13u7"
       ]
     },
-    "deb/libdb5.3": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/db5.3/",
-      "source_package": "db5.3",
+    "deb/libdb5.3t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libdb5.3t64/",
+      "source_package": "libdb5.3t64",
       "source_versions": [
-        "5.3.28+dfsg2-1"
+        "5.3.28+dfsg2-9"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.3.28+dfsg2-1"
+        "5.3.28+dfsg2-9"
       ]
     },
     "deb/libdebconfclient0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/cdebconf/",
       "source_package": "cdebconf",
       "source_versions": [
-        "0.270"
+        "0.280"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.270"
+        "0.280"
       ]
     },
     "deb/libedit2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libedit/",
-      "source_package": "libedit",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libedit2/",
+      "source_package": "libedit2",
       "source_versions": [
-        "3.1-20221030-2"
+        "3.1-20250104-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.1-20221030-2"
+        "3.1-20250104-1"
       ]
     },
     "deb/liberror-perl": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/liberror-perl/",
       "source_package": "liberror-perl",
       "source_versions": [
-        "0.17029-2"
+        "0.17030-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.17029-2"
-      ]
-    },
-    "deb/libexpat1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/expat/",
-      "source_package": "expat",
-      "source_versions": [
-        "2.5.0-1+deb12u3"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "2.5.0-1+deb12u3"
-      ]
-    },
-    "deb/libext2fs2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/e2fsprogs/",
-      "source_package": "e2fsprogs",
-      "source_versions": [
-        "1.47.0-2"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "1.47.0-2+b2"
+        "0.17030-1"
       ]
     },
     "deb/libffi8": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libffi/",
-      "source_package": "libffi",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libffi8/",
+      "source_package": "libffi8",
       "source_versions": [
-        "3.4.4-1"
+        "3.4.8-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.4.4-1"
+        "3.4.8-2"
       ]
     },
     "deb/libgcc-s1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gcc-12/",
-      "source_package": "gcc-12",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libgcc-s1/",
+      "source_package": "libgcc-s1",
       "source_versions": [
-        "12.2.0-14+deb12u1"
+        "14.2.0-19"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "12.2.0-14+deb12u1"
+        "14.2.0-19"
       ]
     },
     "deb/libgcrypt20": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/libgcrypt20/",
       "source_package": "libgcrypt20",
       "source_versions": [
-        "1.10.1-3+deb12u1"
+        "1.11.0-7+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.10.1-3+deb12u1"
+        "1.11.0-7+deb13u1"
       ]
     },
-    "deb/libgdbm-compat4": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gdbm/",
-      "source_package": "gdbm",
+    "deb/libgdbm-compat4t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libgdbm-compat4t64/",
+      "source_package": "libgdbm-compat4t64",
       "source_versions": [
-        "1.23-3"
+        "1.24-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.23-3"
+        "1.24-2"
       ]
     },
-    "deb/libgdbm6": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gdbm/",
-      "source_package": "gdbm",
+    "deb/libgdbm6t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libgdbm6t64/",
+      "source_package": "libgdbm6t64",
       "source_versions": [
-        "1.23-3"
+        "1.24-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.23-3"
+        "1.24-2"
       ]
     },
     "deb/libgmp10": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gmp/",
-      "source_package": "gmp",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libgmp10/",
+      "source_package": "libgmp10",
       "source_versions": [
-        "2:6.2.1+dfsg1-1.1"
+        "2:6.3.0+dfsg-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2:6.2.1+dfsg1-1.1"
+        "2:6.3.0+dfsg-3"
       ]
     },
-    "deb/libgnutls30": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gnutls28/",
-      "source_package": "gnutls28",
+    "deb/libgnutls30t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libgnutls30t64/",
+      "source_package": "libgnutls30t64",
       "source_versions": [
-        "3.7.9-2+deb12u7"
+        "3.8.9-3+deb13u4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.7.9-2+deb12u7"
+        "3.8.9-3+deb13u4"
       ]
     },
     "deb/libgpg-error0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libgpg-error/",
-      "source_package": "libgpg-error",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libgpg-error0/",
+      "source_package": "libgpg-error0",
       "source_versions": [
-        "1.46-1"
+        "1.51-4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.46-1"
+        "1.51-4"
       ]
     },
     "deb/libgssapi-krb5-2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/krb5/",
-      "source_package": "krb5",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libgssapi-krb5-2/",
+      "source_package": "libgssapi-krb5-2",
       "source_versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ]
     },
-    "deb/libhogweed6": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/nettle/",
-      "source_package": "nettle",
+    "deb/libhogweed6t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libhogweed6t64/",
+      "source_package": "libhogweed6t64",
       "source_versions": [
-        "3.8.1-2"
+        "3.10.1-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.8.1-2"
+        "3.10.1-1"
       ]
     },
-    "deb/libicu72": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/icu/",
-      "source_package": "icu",
+    "deb/libicu76": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libicu76/",
+      "source_package": "libicu76",
       "source_versions": [
-        "72.1-3+deb12u1"
+        "76.1-4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "72.1-3+deb12u1"
+        "76.1-4"
       ]
     },
     "deb/libidn2-0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libidn2/",
-      "source_package": "libidn2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libidn2-0/",
+      "source_package": "libidn2-0",
       "source_versions": [
-        "2.3.3-1"
+        "2.3.8-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.3.3-1+b1"
+        "2.3.8-2"
       ]
     },
     "deb/libjson-perl": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/libjson-perl/",
       "source_package": "libjson-perl",
       "source_versions": [
@@ -1090,1339 +980,1355 @@
       ]
     },
     "deb/libk5crypto3": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/krb5/",
-      "source_package": "krb5",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libk5crypto3/",
+      "source_package": "libk5crypto3",
       "source_versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ]
     },
     "deb/libkeyutils1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/keyutils/",
-      "source_package": "keyutils",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libkeyutils1/",
+      "source_package": "libkeyutils1",
       "source_versions": [
-        "1.6.3-2"
+        "1.6.3-6"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.6.3-2"
+        "1.6.3-6"
       ]
     },
     "deb/libkrb5-3": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/krb5/",
-      "source_package": "krb5",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libkrb5-3/",
+      "source_package": "libkrb5-3",
       "source_versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ]
     },
     "deb/libkrb5support0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/krb5/",
-      "source_package": "krb5",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libkrb5support0/",
+      "source_package": "libkrb5support0",
       "source_versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.20.1-2+deb12u5"
+        "1.21.3-5+deb13u2"
       ]
     },
     "deb/libksba8": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libksba/",
-      "source_package": "libksba",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libksba8/",
+      "source_package": "libksba8",
       "source_versions": [
-        "1.6.3-2"
+        "1.6.7-2+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.6.3-2"
+        "1.6.7-2+b1"
       ]
     },
-    "deb/libldap-2.5-0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/openldap/",
-      "source_package": "openldap",
+    "deb/liblastlog2-2": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/liblastlog2-2/",
+      "source_package": "liblastlog2-2",
       "source_versions": [
-        "2.5.13+dfsg-5"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.5.13+dfsg-5"
+        "2.41.5-0+deb13u1"
+      ]
+    },
+    "deb/libldap2": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libldap2/",
+      "source_package": "libldap2",
+      "source_versions": [
+        "2.6.10+dfsg-1"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "2.6.10+dfsg-1"
       ]
     },
     "deb/libllvm19": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/llvm-toolchain-19/",
-      "source_package": "llvm-toolchain-19",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libllvm19/",
+      "source_package": "libllvm19",
       "source_versions": [
-        "1:19.1.7-3~deb12u1"
+        "1:19.1.7-3+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:19.1.7-3~deb12u1"
+        "1:19.1.7-3+b1"
       ]
     },
     "deb/liblz4-1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/lz4/",
-      "source_package": "lz4",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/liblz4-1/",
+      "source_package": "liblz4-1",
       "source_versions": [
-        "1.9.4-1"
+        "1.10.0-4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.9.4-1"
+        "1.10.0-4"
       ]
     },
     "deb/liblzma5": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 5.4.1-1+deb12u2 on 2026-09-18 against the Debian security tracker, which lists this Bookworm security revision as fixing the decoder reinitialization invalid write.",
-      "evidence": "https://security-tracker.debian.org/tracker/source-package/xz-utils",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/xz-utils/",
-      "source_package": "xz-utils",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/liblzma5/",
+      "source_package": "liblzma5",
       "source_versions": [
-        "5.4.1-1+deb12u1",
-        "5.4.1-1+deb12u2"
+        "5.8.1-1+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.4.1-1+deb12u1",
-        "5.4.1-1+deb12u2"
+        "5.8.1-1+deb13u2"
       ]
     },
     "deb/libmd0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libmd/",
-      "source_package": "libmd",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libmd0/",
+      "source_package": "libmd0",
       "source_versions": [
-        "1.0.4-2"
+        "1.1.0-2+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.0.4-2"
+        "1.1.0-2+b1"
       ]
     },
     "deb/libmount1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/util-linux/",
-      "source_package": "util-linux",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libmount1/",
+      "source_package": "libmount1",
       "source_versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ]
     },
     "deb/libncursesw6": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/ncurses/",
-      "source_package": "ncurses",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libncursesw6/",
+      "source_package": "libncursesw6",
       "source_versions": [
-        "6.4-4"
+        "6.5+20250216-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "6.4-4"
+        "6.5+20250216-2"
       ]
     },
-    "deb/libnettle8": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/nettle/",
-      "source_package": "nettle",
+    "deb/libnettle8t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libnettle8t64/",
+      "source_package": "libnettle8t64",
       "source_versions": [
-        "3.8.1-2"
+        "3.10.1-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.8.1-2"
+        "3.10.1-1"
       ]
     },
     "deb/libnghttp2-14": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/nghttp2/",
-      "source_package": "nghttp2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libnghttp2-14/",
+      "source_package": "libnghttp2-14",
       "source_versions": [
-        "1.52.0-1+deb12u3"
+        "1.64.0-1.1+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.52.0-1+deb12u3"
+        "1.64.0-1.1+deb13u2"
       ]
     },
-    "deb/libnpth0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/npth/",
-      "source_package": "npth",
+    "deb/libnghttp3-9": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libnghttp3-9/",
+      "source_package": "libnghttp3-9",
       "source_versions": [
-        "1.6-3"
+        "1.8.0-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.6-3"
+        "1.8.0-1"
       ]
     },
-    "deb/libnsl2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libnsl/",
-      "source_package": "libnsl",
+    "deb/libngtcp2-16": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libngtcp2-16/",
+      "source_package": "libngtcp2-16",
       "source_versions": [
-        "1.3.0-2"
+        "1.11.0-1+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.3.0-2"
+        "1.11.0-1+deb13u1"
+      ]
+    },
+    "deb/libngtcp2-crypto-gnutls8": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libngtcp2-crypto-gnutls8/",
+      "source_package": "libngtcp2-crypto-gnutls8",
+      "source_versions": [
+        "1.11.0-1+deb13u1"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "1.11.0-1+deb13u1"
+      ]
+    },
+    "deb/libnpth0t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libnpth0t64/",
+      "source_package": "libnpth0t64",
+      "source_versions": [
+        "1.8-3"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "1.8-3"
       ]
     },
     "deb/libnss-wrapper": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/nss-wrapper/",
-      "source_package": "nss-wrapper",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libnss-wrapper/",
+      "source_package": "libnss-wrapper",
       "source_versions": [
-        "1.1.12-1"
+        "1.1.16-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.1.12-1"
+        "1.1.16-1"
       ]
     },
     "deb/libp11-kit0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/p11-kit/",
-      "source_package": "p11-kit",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libp11-kit0/",
+      "source_package": "libp11-kit0",
       "source_versions": [
-        "0.24.1-2"
+        "0.25.5-3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.24.1-2"
+        "0.25.5-3"
       ]
     },
     "deb/libpam-modules": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/pam/",
-      "source_package": "pam",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libpam-modules/",
+      "source_package": "libpam-modules",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ]
     },
     "deb/libpam-modules-bin": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/pam/",
-      "source_package": "pam",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libpam-modules-bin/",
+      "source_package": "libpam-modules-bin",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ]
     },
     "deb/libpam-runtime": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/pam/",
-      "source_package": "pam",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libpam-runtime/",
+      "source_package": "libpam-runtime",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ]
     },
     "deb/libpam0g": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/pam/",
-      "source_package": "pam",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libpam0g/",
+      "source_package": "libpam0g",
       "source_versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.2-6+deb12u2"
+        "1.7.0-5"
       ]
     },
     "deb/libpcre2-8-0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/pcre2/",
-      "source_package": "pcre2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libpcre2-8-0/",
+      "source_package": "libpcre2-8-0",
       "source_versions": [
-        "10.42-1+deb12u1",
-        "10.42-1+deb12u2"
+        "10.46-1~deb13u3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "10.42-1+deb12u1",
-        "10.42-1+deb12u2"
+        "10.46-1~deb13u3"
       ]
     },
-    "deb/libperl5.36": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/perl/",
-      "source_package": "perl",
+    "deb/libperl5.40": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libperl5.40/",
+      "source_package": "libperl5.40",
       "source_versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ]
     },
     "deb/libpq5": {
-      "basis": "API uses the Debian 12 libpq build from PostgreSQL 15; PostgreSQL image uses PGDG libpq from PostgreSQL 18. Both source majors remain supported. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-11-13: the API image installs 15.20-0+deb12u1 from Debian bookworm-security, a new upstream minor release whose changelog lists the CVEs it fixes; the PostgreSQL image installs 18.7-1.pgdg12+2 from the PGDG bookworm-pgdg index. The Debian security tracker had not yet recorded every fix that changelog lists; open scanner findings against either revision stay under the disposition register.",
+      "basis": "API uses the Debian 13 libpq build from PostgreSQL 17; the PostgreSQL image uses PGDG libpq from PostgreSQL 17 on Debian 13. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-12-05: API installs 17.12-0+deb13u1; PostgreSQL installs 17.12-1.pgdg13+1.",
       "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "Debian 12 LTS and PostgreSQL Global Development Group",
-      "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
-      "source_packages": [
-        {
-          "name": "postgresql-15",
-          "provider": "Debian 12 LTS",
-          "versions": [
-            "15.19-0+deb12u1",
-            "15.20-0+deb12u1"
-          ]
-        },
-        {
-          "name": "postgresql-18",
-          "provider": "PostgreSQL Global Development Group",
-          "versions": [
-            "18.6-1.pgdg12+2",
-            "18.7-1.pgdg12+2"
-          ]
-        }
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libpq5/",
+      "source_package": "libpq5",
+      "source_versions": [
+        "17.12-0+deb13u1",
+        "19.0-2.pgdg13+1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "15.19-0+deb12u1",
-        "18.6-1.pgdg12+2",
-        "15.20-0+deb12u1",
-        "18.7-1.pgdg12+2"
+        "17.12-0+deb13u1",
+        "19.0-2.pgdg13+1"
       ]
     },
-    "deb/libpsl5": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libpsl/",
-      "source_package": "libpsl",
+    "deb/libproc2-0": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libproc2-0/",
+      "source_package": "libproc2-0",
       "source_versions": [
-        "0.21.2-1"
+        "2:4.0.4-9"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.21.2-1"
+        "2:4.0.4-9"
       ]
     },
-    "deb/libreadline8": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/readline/",
-      "source_package": "readline",
+    "deb/libpsl5t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libpsl5t64/",
+      "source_package": "libpsl5t64",
       "source_versions": [
-        "8.2-1.3"
+        "0.21.2-1.1+b1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "8.2-1.3"
+        "0.21.2-1.1+b1"
+      ]
+    },
+    "deb/libreadline8t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libreadline8t64/",
+      "source_package": "libreadline8t64",
+      "source_versions": [
+        "8.2-6"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "8.2-6"
       ]
     },
     "deb/librtmp1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/rtmpdump/",
-      "source_package": "rtmpdump",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/librtmp1/",
+      "source_package": "librtmp1",
       "source_versions": [
-        "2.4+20151223.gitfa8646d.1-2"
+        "2.4+20151223.gitfa8646d.1-2+b5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.4+20151223.gitfa8646d.1-2+b2"
+        "2.4+20151223.gitfa8646d.1-2+b5"
       ]
     },
     "deb/libsasl2-2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/cyrus-sasl2/",
-      "source_package": "cyrus-sasl2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsasl2-2/",
+      "source_package": "libsasl2-2",
       "source_versions": [
-        "2.1.28+dfsg-10"
+        "2.1.28+dfsg1-9"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.1.28+dfsg-10",
-        "2.1.28+dfsg-10+deb12u1"
+        "2.1.28+dfsg1-9"
       ]
     },
     "deb/libsasl2-modules-db": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/cyrus-sasl2/",
-      "source_package": "cyrus-sasl2",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsasl2-modules-db/",
+      "source_package": "libsasl2-modules-db",
       "source_versions": [
-        "2.1.28+dfsg-10"
+        "2.1.28+dfsg1-9"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.1.28+dfsg-10",
-        "2.1.28+dfsg-10+deb12u1"
+        "2.1.28+dfsg1-9"
       ]
     },
     "deb/libseccomp2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libseccomp/",
-      "source_package": "libseccomp",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libseccomp2/",
+      "source_package": "libseccomp2",
       "source_versions": [
-        "2.5.4-1+deb12u1"
+        "2.6.0-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.5.4-1+deb12u1"
+        "2.6.0-2"
       ]
     },
     "deb/libselinux1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libselinux/",
-      "source_package": "libselinux",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libselinux1/",
+      "source_package": "libselinux1",
       "source_versions": [
-        "3.4-1"
+        "3.8.1-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.4-1+b6"
+        "3.8.1-1"
       ]
     },
     "deb/libsemanage-common": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libsemanage/",
-      "source_package": "libsemanage",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsemanage-common/",
+      "source_package": "libsemanage-common",
       "source_versions": [
-        "3.4-1"
+        "3.8.1-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.4-1"
+        "3.8.1-1"
       ]
     },
     "deb/libsemanage2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libsemanage/",
-      "source_package": "libsemanage",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsemanage2/",
+      "source_package": "libsemanage2",
       "source_versions": [
-        "3.4-1"
+        "3.8.1-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.4-1+b5"
+        "3.8.1-1"
       ]
     },
     "deb/libsepol2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libsepol/",
-      "source_package": "libsepol",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsepol2/",
+      "source_package": "libsepol2",
       "source_versions": [
-        "3.4-2.1"
+        "3.8.1-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.4-2.1"
+        "3.8.1-1"
       ]
     },
     "deb/libsmartcols1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/util-linux/",
-      "source_package": "util-linux",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsmartcols1/",
+      "source_package": "libsmartcols1",
       "source_versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ]
     },
     "deb/libsqlite3-0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/sqlite3/",
-      "source_package": "sqlite3",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsqlite3-0/",
+      "source_package": "libsqlite3-0",
       "source_versions": [
-        "3.40.1-2+deb12u2"
+        "3.46.1-7+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.40.1-2+deb12u2"
+        "3.46.1-7+deb13u2"
       ]
     },
-    "deb/libss2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/e2fsprogs/",
-      "source_package": "e2fsprogs",
+    "deb/libssh2-1t64": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libssh2-1t64/",
+      "source_package": "libssh2-1t64",
       "source_versions": [
-        "1.47.0-2"
+        "1.11.1-1+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.47.0-2+b2"
+        "1.11.1-1+deb13u2"
       ]
     },
-    "deb/libssh2-1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libssh2/",
-      "source_package": "libssh2",
+    "deb/libssl3t64": {
+      "basis": "These exact Debian 13 builds package upstream OpenSSL 3.5 LTS. Upstream OpenSSL 3.5 support runs through 2030-04-08; Debian security updates cover the distribution revision. This is not a claim that every Debian OpenSSL build matches upstream's latest patch on the same day.",
+      "evidence": "https://openssl-library.org/policies/releasestrat/",
+      "provider": "Debian 13 / OpenSSL 3.5 LTS",
+      "source": "https://sources.debian.org/src/libssl3t64/",
+      "source_package": "libssl3t64",
       "source_versions": [
-        "1.10.0-3+deb12u1"
+        "3.5.10-1~deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.10.0-3+deb12u1"
-      ]
-    },
-    "deb/libssl3": {
-      "basis": "OpenSSL 3.0 is outside upstream support. These exact Debian 12 builds use Debian LTS security backports, with coverage through 2028-06-30 and no debian-security-support exclusion; this is not an upstream OpenSSL support claim. Debian LTS DLA-4795-1 publishes 3.0.22-1~deb12u1 as the bookworm security update on 2026-09-25.",
-      "evidence": "https://lists.debian.org/debian-lts-announce/2026/09/msg00030.html",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/openssl/",
-      "source_package": "openssl",
-      "source_versions": [
-        "3.0.20-1~deb12u2",
-        "3.0.22-1~deb12u1"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "3.0.20-1~deb12u2",
-        "3.0.22-1~deb12u1",
-        "3.0.22-1~deb12u2"
+        "3.5.10-1~deb13u1"
       ]
     },
     "deb/libstdc++6": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/gcc-12/",
-      "source_package": "gcc-12",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libstdc++6/",
+      "source_package": "libstdc++6",
       "source_versions": [
-        "12.2.0-14+deb12u1"
+        "14.2.0-19"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "12.2.0-14+deb12u1"
+        "14.2.0-19"
       ]
     },
     "deb/libsystemd0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/systemd/",
-      "source_package": "systemd",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libsystemd0/",
+      "source_package": "libsystemd0",
       "source_versions": [
-        "252.39-1~deb12u2"
+        "257.13-1~deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "252.39-1~deb12u2"
+        "257.13-1~deb13u1"
       ]
     },
     "deb/libtasn1-6": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/libtasn1-6/",
       "source_package": "libtasn1-6",
       "source_versions": [
-        "4.19.0-2+deb12u1"
+        "4.20.0-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "4.19.0-2+deb12u1"
+        "4.20.0-2+deb13u1"
+      ]
+    },
+    "deb/libtext-charwidth-perl": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libtext-charwidth-perl/",
+      "source_package": "libtext-charwidth-perl",
+      "source_versions": [
+        "0.04-11+b4"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "0.04-11+b4"
+      ]
+    },
+    "deb/libtext-wrapi18n-perl": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libtext-wrapi18n-perl/",
+      "source_package": "libtext-wrapi18n-perl",
+      "source_versions": [
+        "0.06-10"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "0.06-10"
       ]
     },
     "deb/libtinfo6": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/ncurses/",
-      "source_package": "ncurses",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libtinfo6/",
+      "source_package": "libtinfo6",
       "source_versions": [
-        "6.4-4"
+        "6.5+20250216-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "6.4-4"
-      ]
-    },
-    "deb/libtirpc-common": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libtirpc/",
-      "source_package": "libtirpc",
-      "source_versions": [
-        "1.3.3+ds-1"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "1.3.3+ds-1"
-      ]
-    },
-    "deb/libtirpc3": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libtirpc/",
-      "source_package": "libtirpc",
-      "source_versions": [
-        "1.3.3+ds-1"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "1.3.3+ds-1"
+        "6.5+20250216-2"
       ]
     },
     "deb/libudev1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/systemd/",
-      "source_package": "systemd",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libudev1/",
+      "source_package": "libudev1",
       "source_versions": [
-        "252.39-1~deb12u2"
+        "257.13-1~deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "252.39-1~deb12u2"
+        "257.13-1~deb13u1"
       ]
     },
-    "deb/libunistring2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libunistring/",
-      "source_package": "libunistring",
+    "deb/libunistring5": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libunistring5/",
+      "source_package": "libunistring5",
       "source_versions": [
-        "1.0-2"
+        "1.3-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.0-2"
+        "1.3-2"
       ]
     },
     "deb/libuuid1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/util-linux/",
-      "source_package": "util-linux",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libuuid1/",
+      "source_package": "libuuid1",
       "source_versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ]
     },
     "deb/libxml2": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/libxml2/",
       "source_package": "libxml2",
       "source_versions": [
-        "2.9.14+dfsg-1.3~deb12u6"
+        "2.12.7+dfsg+really2.9.14-2.1+deb13u3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.9.14+dfsg-1.3~deb12u6"
+        "2.12.7+dfsg+really2.9.14-2.1+deb13u3"
       ]
     },
     "deb/libxslt1.1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libxslt/",
-      "source_package": "libxslt",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libxslt1.1/",
+      "source_package": "libxslt1.1",
       "source_versions": [
-        "1.1.35-1+deb12u4"
+        "1.1.35-1.2+deb13u3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.1.35-1+deb12u4"
+        "1.1.35-1.2+deb13u3"
       ]
     },
     "deb/libxxhash0": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/xxhash/",
-      "source_package": "xxhash",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libxxhash0/",
+      "source_package": "libxxhash0",
       "source_versions": [
-        "0.8.1-1"
+        "0.8.3-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.8.1-1"
+        "0.8.3-2"
       ]
     },
     "deb/libz3-4": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/z3/",
-      "source_package": "z3",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libz3-4/",
+      "source_package": "libz3-4",
       "source_versions": [
-        "4.8.12-3.1"
+        "4.13.3-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "4.8.12-3.1"
+        "4.13.3-1"
       ]
     },
     "deb/libzstd1": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libzstd/",
-      "source_package": "libzstd",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/libzstd1/",
+      "source_package": "libzstd1",
       "source_versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.7+dfsg-1+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.7+dfsg-1+deb13u1"
       ]
     },
     "deb/locales": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/glibc/",
-      "source_package": "glibc",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/locales/",
+      "source_package": "locales",
       "source_versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.36-9+deb12u14"
+        "2.41-12+deb13u5"
       ]
     },
     "deb/login": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/shadow/",
-      "source_package": "shadow",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/login/",
+      "source_package": "login",
       "source_versions": [
-        "1:4.13+dfsg1-1+deb12u2"
+        "1:4.16.0-2+really2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:4.13+dfsg1-1+deb12u2"
+        "1:4.16.0-2+really2.41.5-0+deb13u1"
       ]
     },
-    "deb/logsave": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/e2fsprogs/",
-      "source_package": "e2fsprogs",
+    "deb/login.defs": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/login.defs/",
+      "source_package": "login.defs",
       "source_versions": [
-        "1.47.0-2"
+        "1:4.17.4-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.47.0-2+b2"
+        "1:4.17.4-2+deb13u1"
       ]
     },
     "deb/mawk": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/mawk/",
       "source_package": "mawk",
       "source_versions": [
-        "1.3.4.20200120-3.1"
+        "1.3.4.20250131-1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.3.4.20200120-3.1"
+        "1.3.4.20250131-1"
       ]
     },
     "deb/mount": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/util-linux/",
-      "source_package": "util-linux",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/mount/",
+      "source_package": "mount",
       "source_versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ]
     },
     "deb/ncurses-base": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/ncurses/",
-      "source_package": "ncurses",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/ncurses-base/",
+      "source_package": "ncurses-base",
       "source_versions": [
-        "6.4-4"
+        "6.5+20250216-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "6.4-4"
+        "6.5+20250216-2"
       ]
     },
     "deb/ncurses-bin": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/ncurses/",
-      "source_package": "ncurses",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/ncurses-bin/",
+      "source_package": "ncurses-bin",
       "source_versions": [
-        "6.4-4"
+        "6.5+20250216-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "6.4-4"
+        "6.5+20250216-2"
       ]
     },
     "deb/netbase": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/netbase/",
       "source_package": "netbase",
       "source_versions": [
-        "6.4"
+        "6.5"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "6.4"
+        "6.5"
       ]
     },
     "deb/openssl": {
-      "basis": "OpenSSL 3.0 is outside upstream support. These exact Debian 12 builds use Debian LTS security backports, with coverage through 2028-06-30 and no debian-security-support exclusion; this is not an upstream OpenSSL support claim. Debian LTS DLA-4795-1 publishes 3.0.22-1~deb12u1 as the bookworm security update on 2026-09-25.",
-      "evidence": "https://lists.debian.org/debian-lts-announce/2026/09/msg00030.html",
-      "provider": "Debian 12 LTS",
+      "basis": "These exact Debian 13 builds package upstream OpenSSL 3.5 LTS. Upstream OpenSSL 3.5 support runs through 2030-04-08; Debian security updates cover the distribution revision. This is not a claim that every Debian OpenSSL build matches upstream's latest patch on the same day.",
+      "evidence": "https://openssl-library.org/policies/releasestrat/",
+      "provider": "Debian 13 / OpenSSL 3.5 LTS",
       "source": "https://sources.debian.org/src/openssl/",
       "source_package": "openssl",
       "source_versions": [
-        "3.0.20-1~deb12u2",
-        "3.0.22-1~deb12u1"
+        "3.5.10-1~deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.0.20-1~deb12u2",
-        "3.0.22-1~deb12u1",
-        "3.0.22-1~deb12u2"
+        "3.5.10-1~deb13u1"
+      ]
+    },
+    "deb/openssl-provider-legacy": {
+      "basis": "These exact Debian 13 builds package upstream OpenSSL 3.5 LTS. Upstream OpenSSL 3.5 support runs through 2030-04-08; Debian security updates cover the distribution revision. This is not a claim that every Debian OpenSSL build matches upstream's latest patch on the same day.",
+      "evidence": "https://openssl-library.org/policies/releasestrat/",
+      "provider": "Debian 13 / OpenSSL 3.5 LTS",
+      "source": "https://sources.debian.org/src/openssl-provider-legacy/",
+      "source_package": "openssl-provider-legacy",
+      "source_versions": [
+        "3.5.10-1~deb13u1"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "3.5.10-1~deb13u1"
       ]
     },
     "deb/passwd": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/shadow/",
-      "source_package": "shadow",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/passwd/",
+      "source_package": "passwd",
       "source_versions": [
-        "1:4.13+dfsg1-1+deb12u2"
+        "1:4.17.4-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:4.13+dfsg1-1+deb12u2"
+        "1:4.17.4-2+deb13u1"
       ]
     },
     "deb/perl": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/perl/",
       "source_package": "perl",
       "source_versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ]
     },
     "deb/perl-base": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/perl/",
-      "source_package": "perl",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/perl-base/",
+      "source_package": "perl-base",
       "source_versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ]
     },
-    "deb/perl-modules-5.36": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/perl/",
-      "source_package": "perl",
+    "deb/perl-modules-5.40": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/perl-modules-5.40/",
+      "source_package": "perl-modules-5.40",
       "source_versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.36.0-7+deb12u3",
-        "5.36.0-7+deb12u4"
+        "5.40.1-6+deb13u1"
       ]
     },
     "deb/pinentry-curses": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/pinentry/",
-      "source_package": "pinentry",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/pinentry-curses/",
+      "source_package": "pinentry-curses",
       "source_versions": [
-        "1.2.1-1"
+        "1.3.1-2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.2.1-1"
+        "1.3.1-2"
       ]
     },
     "deb/postgresql-17": {
-      "basis": "PGDG package from supported PostgreSQL major 17; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-11-13: 17.12-1.pgdg12+1 is the current PGDG bookworm-pgdg revision of upstream 17.12, the latest patch on the 17 line; the PostgreSQL image scans in https://github.com/sediment-ai/sediment/actions/runs/43447153599 report no vulnerability against it.",
+      "basis": "API uses the Debian 13 libpq build from PostgreSQL 17; the PostgreSQL image uses PGDG libpq from PostgreSQL 17 on Debian 13. Exact binary and source revisions are retained separately; no copied psycopg-binary native libraries are accepted. Reviewed 2026-12-05: API installs 17.12-0+deb13u1; PostgreSQL installs 17.12-1.pgdg13+1.",
       "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "PostgreSQL Global Development Group",
-      "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
+      "provider": "PostgreSQL / PGDG",
+      "source": "https://sources.debian.org/src/postgresql-17/",
       "source_package": "postgresql-17",
       "source_versions": [
-        "17.11-1.pgdg12+2",
-        "17.12-1.pgdg12+1"
+        "17.12-1.pgdg13+1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "17.11-1.pgdg12+2",
-        "17.12-1.pgdg12+1"
+        "17.12-1.pgdg13+1"
       ]
     },
     "deb/postgresql-client-17": {
-      "basis": "PGDG package from supported PostgreSQL major 17; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-11-13: 17.12-1.pgdg12+1 is the current PGDG bookworm-pgdg revision of upstream 17.12, the latest patch on the 17 line; the PostgreSQL image scans in https://github.com/sediment-ai/sediment/actions/runs/43447153599 report no vulnerability against it.",
+      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
       "evidence": "https://www.postgresql.org/support/versioning/",
-      "provider": "PostgreSQL Global Development Group",
-      "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
-      "source_package": "postgresql-17",
+      "provider": "PostgreSQL / PGDG",
+      "source": "https://sources.debian.org/src/postgresql-client-17/",
+      "source_package": "postgresql-client-17",
       "source_versions": [
-        "17.11-1.pgdg12+2",
-        "17.12-1.pgdg12+1"
+        "17.12-1.pgdg13+1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "17.11-1.pgdg12+2",
-        "17.12-1.pgdg12+1"
+        "17.12-1.pgdg13+1"
       ]
     },
     "deb/postgresql-client-common": {
-      "basis": "Reviewed the PGDG repository package for supported Debian 12 and PostgreSQL 17; this helper source is maintained alongside PGDG packaging.",
-      "evidence": "https://wiki.postgresql.org/wiki/Apt",
-      "provider": "PostgreSQL Global Development Group",
-      "source": "https://salsa.debian.org/postgresql/postgresql-common",
+      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
+      "evidence": "https://www.postgresql.org/support/versioning/",
+      "provider": "PostgreSQL / PGDG",
+      "source": "https://sources.debian.org/src/postgresql-common/",
       "source_package": "postgresql-common",
       "source_versions": [
-        "293.pgdg12+1"
+        "293.pgdg13+1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "293.pgdg12+1"
+        "293.pgdg13+1"
       ]
     },
     "deb/postgresql-common": {
-      "basis": "Reviewed the PGDG repository package for supported Debian 12 and PostgreSQL 17; this helper source is maintained alongside PGDG packaging.",
-      "evidence": "https://wiki.postgresql.org/wiki/Apt",
-      "provider": "PostgreSQL Global Development Group",
-      "source": "https://salsa.debian.org/postgresql/postgresql-common",
+      "basis": "PGDG package from supported PostgreSQL major 17 on Debian 13; exact Debian package revision retained. Server and libpq source majors are reviewed separately. Reviewed 2026-12-05: 17.12-1.pgdg13+1 is the installed PGDG trixie-pgdg revision of upstream 17.12.",
+      "evidence": "https://www.postgresql.org/support/versioning/",
+      "provider": "PostgreSQL / PGDG",
+      "source": "https://sources.debian.org/src/postgresql-common/",
       "source_package": "postgresql-common",
       "source_versions": [
-        "293.pgdg12+1"
+        "293.pgdg13+1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "293.pgdg12+1"
+        "293.pgdg13+1"
+      ]
+    },
+    "deb/procps": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/procps/",
+      "source_package": "procps",
+      "source_versions": [
+        "2:4.0.4-9"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "2:4.0.4-9"
       ]
     },
     "deb/readline-common": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/readline/",
-      "source_package": "readline",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/readline-common/",
+      "source_package": "readline-common",
       "source_versions": [
-        "8.2-1.3"
+        "8.2-6"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "8.2-1.3"
+        "8.2-6"
       ]
     },
     "deb/sed": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/sed/",
       "source_package": "sed",
       "source_versions": [
-        "4.9-1+deb12u1"
+        "4.9-2+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "4.9-1+deb12u1"
+        "4.9-2+deb13u1"
       ]
     },
     "deb/sensible-utils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/sensible-utils/",
       "source_package": "sensible-utils",
       "source_versions": [
-        "0.0.17+nmu1"
+        "0.0.25"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "0.0.17+nmu1"
+        "0.0.25"
+      ]
+    },
+    "deb/sqv": {
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/sqv/",
+      "source_package": "sqv",
+      "source_versions": [
+        "1.3.0-3+b2"
+      ],
+      "status": "maintained",
+      "support_kind": "distribution_maintenance",
+      "versions": [
+        "1.3.0-3+b2"
       ]
     },
     "deb/ssl-cert": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/ssl-cert/",
       "source_package": "ssl-cert",
       "source_versions": [
-        "1.1.2"
+        "1.1.3"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.1.2"
+        "1.1.3"
       ]
     },
     "deb/sysvinit-utils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/sysvinit/",
-      "source_package": "sysvinit",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/sysvinit-utils/",
+      "source_package": "sysvinit-utils",
       "source_versions": [
-        "3.06-4"
+        "3.14-4"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.06-4"
+        "3.14-4"
       ]
     },
     "deb/tar": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/tar/",
       "source_package": "tar",
       "source_versions": [
-        "1.34+dfsg-1.2+deb12u1"
+        "1.35+dfsg-3.1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.34+dfsg-1.2+deb12u1"
+        "1.35+dfsg-3.1"
       ]
     },
     "deb/tzdata": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/tzdata/",
       "source_package": "tzdata",
       "source_versions": [
-        "2026b-0+deb12u1",
-        "2026c-0+deb12u1"
+        "2026f-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2026b-0+deb12u1",
-        "2026c-0+deb12u1",
-        "2026f-0+deb12u1"
+        "2026f-0+deb13u1"
       ]
     },
     "deb/ucf": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/ucf/",
       "source_package": "ucf",
       "source_versions": [
-        "3.0043+nmu1+deb12u1"
+        "3.0052"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "3.0043+nmu1+deb12u1"
-      ]
-    },
-    "deb/usr-is-merged": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/usrmerge/",
-      "source_package": "usrmerge",
-      "source_versions": [
-        "37~deb12u1"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "37~deb12u1"
+        "3.0052"
       ]
     },
     "deb/util-linux": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/util-linux/",
       "source_package": "util-linux",
       "source_versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "2.38.1-5+deb12u3"
-      ]
-    },
-    "deb/util-linux-extra": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/util-linux/",
-      "source_package": "util-linux",
-      "source_versions": [
-        "2.38.1-5+deb12u3"
-      ],
-      "status": "maintained",
-      "support_kind": "distribution_maintenance",
-      "versions": [
-        "2.38.1-5+deb12u3"
+        "2.41.5-0+deb13u1"
       ]
     },
     "deb/xz-utils": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required. Reviewed 5.4.1-1+deb12u2 on 2026-09-18 against the Debian security tracker, which lists this Bookworm security revision as fixing the decoder reinitialization invalid write.",
-      "evidence": "https://security-tracker.debian.org/tracker/source-package/xz-utils",
-      "provider": "Debian 12 LTS",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
       "source": "https://sources.debian.org/src/xz-utils/",
       "source_package": "xz-utils",
       "source_versions": [
-        "5.4.1-1+deb12u1",
-        "5.4.1-1+deb12u2"
+        "5.8.1-1+deb13u2"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "5.4.1-1+deb12u1",
-        "5.4.1-1+deb12u2"
+        "5.8.1-1+deb13u2"
       ]
     },
     "deb/zlib1g": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/zlib/",
-      "source_package": "zlib",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/zlib1g/",
+      "source_package": "zlib1g",
       "source_versions": [
-        "1:1.2.13.dfsg-1"
+        "1:1.3.dfsg+really1.3.1-1+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1:1.2.13.dfsg-1"
+        "1:1.3.dfsg+really1.3.1-1+deb13u1"
       ]
     },
     "deb/zstd": {
-      "basis": "Debian 12 packaged source receives distribution maintenance. debian-security-support 1:12+2026.06.30 reported no ended, limited, or scheduled early-end exclusions for either final image architecture; full package revisions are required.",
-      "evidence": "https://wiki.debian.org/LTS",
-      "provider": "Debian 12 LTS",
-      "source": "https://sources.debian.org/src/libzstd/",
-      "source_package": "libzstd",
+      "basis": "Debian 13 packaged source receives distribution security maintenance. Exact package revisions are required. Reviewed 2026-12-05 against the API and PostgreSQL images built from python:3.12.16-slim-trixie and postgres:17.11-trixie after apt upgrade.",
+      "evidence": "https://www.debian.org/security/",
+      "provider": "Debian 13",
+      "source": "https://sources.debian.org/src/zstd/",
+      "source_package": "zstd",
       "source_versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.7+dfsg-1+deb13u1"
       ],
       "status": "maintained",
       "support_kind": "distribution_maintenance",
       "versions": [
-        "1.5.4+dfsg2-5"
+        "1.5.7+dfsg-1+deb13u1"
       ]
     },
     "npm/sediment-pi": {
@@ -2501,12 +2407,12 @@
       "status": "maintained",
       "support_kind": "project_maintenance_review",
       "versions": [
+        "2026.10.18",
+        "2026.10.19",
+        "2026.10.23",
         "2026.4.22",
         "2026.6.17",
-        "2026.7.22",
-        "2026.10.18",
-        "2026.10.23",
-        "2026.10.19"
+        "2026.7.22"
       ]
     },
     "pypi/click": {
@@ -2596,7 +2502,7 @@
       ]
     },
     "pypi/idna": {
-      "basis": "Upstream applies security fixes only to the latest release and does not promise older-release backports. The online gate must confirm the latest non-prerelease, non-yanked registry version. Reviewed 3.20 on 2026-09-18 against its released security policy and non-yanked PyPI metadata; the release supports the supplied Python runtimes.",
+      "basis": "Upstream applies security fixes only to the latest release and does not promise older-release backports. The online gate must confirm the latest non-prerelease, non-yanked registry version. Reviewed 3.21 on 2026-12-05 against its released security policy and non-yanked PyPI metadata; the release supports the supplied Python runtimes.",
       "evidence": "https://raw.githubusercontent.com/kjd/idna/d55e65e1a3b1ede7f556bc202738066f5597e249/SECURITY.md",
       "provider": "Upstream project",
       "source": "https://github.com/kjd/idna",
@@ -2606,7 +2512,8 @@
       "support_window": "latest_stable",
       "versions": [
         "3.19",
-        "3.20"
+        "3.20",
+        "3.21"
       ]
     },
     "pypi/mako": {
@@ -2870,8 +2777,8 @@
         "2.1.3",
         "2.1.4",
         "2.1.5",
-        "2.1.7",
         "2.1.6",
+        "2.1.7",
         "2.1.8",
         "2.1.9"
       ]
@@ -2885,11 +2792,11 @@
       "status": "maintained",
       "support_kind": "project_maintenance_review",
       "versions": [
+        "1.10.0",
         "1.3.1",
         "1.6.0",
         "1.7.0",
-        "1.9.0",
-        "1.10.0"
+        "1.9.0"
       ]
     },
     "pypi/typing-extensions": {
@@ -2935,7 +2842,6 @@
       ]
     }
   },
-  "reviewed_on": "2026-11-03",
   "runtimes": {
     "libpq": {
       "16": {
@@ -2957,12 +2863,12 @@
       }
     },
     "libpq-debian": {
-      "15": {
-        "basis": "Observed system libpq 15.19 comes from Debian 12 packages and its maintained security repository. Use the PostgreSQL 15 upstream support boundary conservatively; exact Debian revisions and support exclusions are checked separately.",
-        "end_of_support": "2027-11-11",
+      "17": {
+        "basis": "Observed system libpq 17.12 comes from Debian 13 packages. Use the PostgreSQL 17 upstream support boundary; exact Debian revisions and support exclusions are checked separately.",
+        "end_of_support": "2029-11-08",
         "evidence": "https://www.postgresql.org/support/versioning/",
-        "minimum": "15.19",
-        "source": "https://sources.debian.org/src/postgresql-15/",
+        "minimum": "17.12",
+        "source": "https://sources.debian.org/src/postgresql-17/",
         "support_kind": "dated_lifecycle"
       }
     },
@@ -2995,11 +2901,11 @@
       }
     },
     "openssl-debian": {
-      "3.0": {
-        "basis": "Debian 12 LTS provides security maintenance for these distribution builds after upstream OpenSSL 3.0 ended support. Exact Debian package revisions and distribution support exclusions must also pass.",
-        "end_of_support": "2028-06-30",
-        "evidence": "https://wiki.debian.org/LTS",
-        "minimum": "3.0.20",
+      "3.5": {
+        "basis": "Debian 13 packages upstream OpenSSL 3.5 LTS for the API and PostgreSQL images. Exact Debian package revisions must also pass. Upstream OpenSSL 3.5 support ends 2030-04-08.",
+        "end_of_support": "2030-04-08",
+        "evidence": "https://openssl-library.org/policies/releasestrat/",
+        "minimum": "3.5.10",
         "source": "https://sources.debian.org/src/openssl/",
         "support_kind": "dated_lifecycle"
       }
@@ -3009,7 +2915,7 @@
         "basis": "PostgreSQL 17 remains within its published five-year support period.",
         "end_of_support": "2029-11-08",
         "evidence": "https://www.postgresql.org/support/versioning/",
-        "minimum": "17.11",
+        "minimum": "17.12",
         "source": "https://git.postgresql.org/gitweb/?p=postgresql.git",
         "support_kind": "dated_lifecycle"
       }
@@ -3032,6 +2938,5 @@
         "support_kind": "dated_lifecycle"
       }
     }
-  },
-  "schema_version": 1
+  }
 }
