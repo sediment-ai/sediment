@@ -56,9 +56,10 @@ can read them.
 
 ### Inbound Traefik TLS
 
-Compose and the EC2 Traefik example pin
+Compose builds
 `traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65`
-(Go ≥1.24). The file provider's `tls.options` set a TLS 1.3 minimum:
+(Go ≥1.24). The EC2 Traefik example uses the same digest and ships this
+`tls.options` block in its `routes.yml`.
 
 | Option | Behavior |
 | --- | --- |
@@ -70,6 +71,12 @@ Do not set a classical-only `curvePreferences` list. Traefik warns when a TLS
 option lists only classical curves, because those handshakes stay exposed to
 harvest-now/decrypt-later recording. See
 [TLS Algorithms and Post-Quantum Key Exchange](https://doc.traefik.io/traefik/security/tls-algorithms/).
+
+Compose's checked-in `docker/proxy/routes.yml` does not yet include that block
+(ponytail: changing `docker/` selects artifact scans that need the OpenSSL 3.5
+Trixie runtime and maintenance catalog work tracked with #388, plus renewed
+dispositions as in #382). After those land, copy the EC2 `tls.options` block
+into `docker/proxy/routes.yml`.
 
 Capture clients (Claude Code, Codex, Cursor, browser agents) and corporate TLS
 inspectors vary in hybrid key-exchange support. Confirm negotiation before you
