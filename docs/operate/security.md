@@ -97,6 +97,41 @@ signature. Keep PostgreSQL off the public network.
 Each entry in `SEDIMENT_ALLOWED_CLONE_HOSTS` is a host that Sediment trusts to
 fetch from. An explicit entry can permit a private address.
 
+### SSH key exchange
+
+Operator SSH to the deployment host and Git mirror fetches over `ssh://` use
+OpenSSH key exchange. Prefer the hybrid algorithm `mlkem768x25519-sha256`
+(ML-KEM-768 with X25519):
+
+| OpenSSH version | Hybrid KEX behavior |
+| --- | --- |
+| 9.9 and later | Advertises `mlkem768x25519-sha256`. |
+| 10.0 and later | Prefers `mlkem768x25519-sha256` by default. |
+| 9.0 through 9.8 | Offers `sntrup761x25519-sha512` (hybrid) but not `mlkem768x25519-sha256`. |
+| Before 9.0 | Classical KEX only. |
+
+Ubuntu 24.04's packaged OpenSSH is below 9.9, so an EC2 host that follows
+[Deploy Sediment on EC2](deploy-ec2.md) needs an OpenSSH upgrade before that
+host can negotiate `mlkem768x25519-sha256`. Sediment doesn't ship `sshd_config`;
+configure the host and operator clients as in
+[Configure SSH hybrid key exchange](deploy-ec2.md#configure-ssh-hybrid-key-exchange).
+
+Keep classical algorithms in `KexAlgorithms` while any required peer lacks
+hybrid support — forges on older GitHub Enterprise Server, jump hosts, or
+operator clients on OpenSSH before 9.9. Drop classical entries only after
+every peer you need advertises `mlkem768x25519-sha256`. Never put an algorithm
+name that the local OpenSSH build doesn't recognize into `KexAlgorithms`; the
+daemon or client refuses to start or connect.
+
+This guidance covers key exchange only. Host keys, operator keys, and mirror
+deploy keys stay on their existing algorithms until a later ML-DSA migration.
+
+To see the negotiated algorithm for a forge SSH remote:
+
+```bash
+ssh -v -T git@github.com 2>&1 | grep 'kex: algorithm:'
+```
+
 Sediment sends no analytics, crash reports, or update checks. Your model
 endpoint, not Sediment, decides where inference content goes. To keep all
 content inside your network, run the gateway, model endpoint, and Git remotes
