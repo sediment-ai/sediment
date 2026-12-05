@@ -60,6 +60,38 @@ SCAN_FILES = {
 SCAN_PREFIXES = ("docker/", "security/", "scripts/security_")
 
 
+def _event_and_base() -> tuple[str, str]:
+    """Resolve the CI event name and base SHA from env or the Actions payload."""
+    event = os.environ.get("CI_EVENT") or os.environ.get("GITHUB_EVENT_NAME", "")
+    base = os.environ.get("CI_BASE_SHA", "")
+    if re.fullmatch(r"[0-9a-f]{40}", base or ""):
+        return event, base
+    path = os.environ.get("GITHUB_EVENT_PATH", "")
+    if not path:
+        return event, base
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError, UnicodeError):
+        return event, base
+    if not isinstance(payload, dict):
+        return event, base
+    pull = payload.get("pull_request")
+    if isinstance(pull, dict):
+        sha = (
+            pull.get("base", {}).get("sha", "")
+            if isinstance(pull.get("base"), dict)
+            else ""
+        )
+        if re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+            return event or "pull_request", sha
+    merge = payload.get("merge_group")
+    if isinstance(merge, dict):
+        sha = merge.get("base_sha", "")
+        if re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+            return event or "merge_group", sha
+    return event, base
+
+
 def _changed_paths(root: Path, event: str, base: str) -> list[str] | None:
     """Paths a readable PR or merge-group diff changes; None when unknown."""
     if event not in {"pull_request", "merge_group"} or not re.fullmatch(
@@ -163,6 +195,14 @@ def main() -> int:
             ROOT, os.environ.get("CI_EVENT", ""), os.environ.get("CI_BASE_SHA", "")
         )
         print(f"full={str(full).lower()}")
+        return 0
+
+    # Image disposition dates gate automatic artifact builds. Diffs that skip
+    # scans do not rebuild images, so they do not re-check those reviews.
+    event, base = _event_and_base()
+    if event in {"pull_request", "merge_group"} and not requires_artifact_scans(
+        ROOT, event, base
+    ):
         return 0
 
     from security_image_assurance import review_digest

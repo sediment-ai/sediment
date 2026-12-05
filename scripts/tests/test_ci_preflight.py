@@ -591,6 +591,42 @@ def test_artifact_scans_follow_scan_inputs(repository, event, name, required):
     assert preflight().requires_artifact_scans(root, event, base) is required
 
 
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_reviews_skip_when_artifact_scans_are_not_selected(repository, event, monkeypatch):
+    root, git, base = repository
+    path = root / "shims/pi/package.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"engines":{"node":">=22.20 <23 || >=24.5 <25"}}\n')
+    git("add", ".")
+    git("commit", "-qm", "engines")
+    module = preflight()
+    monkeypatch.setenv("CI_EVENT", event)
+    monkeypatch.setenv("CI_BASE_SHA", base)
+    monkeypatch.setattr(module, "ROOT", root)
+    assert module.requires_artifact_scans(root, event, base) is False
+    monkeypatch.setattr("sys.argv", ["ci_preflight.py", "reviews"])
+    assert module.main() == 0
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_reviews_still_run_when_artifact_scans_are_selected(repository, event, monkeypatch):
+    root, git, base = repository
+    path = root / "shims/pi/package-lock.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n")
+    git("add", ".")
+    git("commit", "-qm", "lock")
+    module = preflight()
+    monkeypatch.setenv("CI_EVENT", event)
+    monkeypatch.setenv("CI_BASE_SHA", base)
+    monkeypatch.setattr(module, "ROOT", root)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    assert module.requires_artifact_scans(root, event, base) is True
+    # Without a dispositions file the review check fails rather than skipping.
+    monkeypatch.setattr("sys.argv", ["ci_preflight.py", "reviews"])
+    assert module.main() == 1
+
+
 @pytest.mark.parametrize("operation", ["delete", "rename"])
 def test_artifact_scans_keep_removed_or_moved_inputs(repository, operation):
     root, git, _ = repository
