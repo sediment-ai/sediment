@@ -18,8 +18,12 @@ and opted-in transcript payloads before delivery. Without it, delivery is best-e
 
 ## Install
 
-Use pi 0.84.1 or later with Node 24. Node 22.18 or later in the Node 22
-release line is also supported. The shim rejects other Node release lines.
+Use pi 0.84.1 or later with Node 24.5 or later. Node 22.20 or later in the
+Node 22 release line is also supported. Those official Node builds ship
+OpenSSL 3.5, which can negotiate TLS 1.3 hybrid key exchange
+(`X25519MLKEM768`) for capture HTTPS. Distro Node packages linked to OpenSSL
+3.0 may still lack hybrid key exchange; prefer official Node binaries or a
+host OpenSSL 3.5 or later. The shim rejects other Node release lines.
 The shim has no runtime package dependencies and doesn't require `npm install`.
 Your pi installation is a separate prerequisite: inventory its packages and
 support status before installing it in your deployment.
@@ -184,7 +188,7 @@ the direct send succeeds; that send has no durable recovery guarantee.
 
 ```
 npm ci
-npm test           # node --test (type stripping; Node 24 or Node 22.18+)
+npm test           # node --test (type stripping; Node 24.5+ or Node 22.20+)
 npm run typecheck  # tsc --noEmit
 ```
 
@@ -199,6 +203,7 @@ The lockfile pins pi 1.5.0 (`@earendil-works/pi-coding-agent`) as a development
 dependency. The native retrieval test exercises its extension registration,
 argument validation, agent loop, and model-visible tool result with a scripted
 model stream. It makes no paid inference request and downloads no package during
-the test. Run these native checks on Node 24; pi's own minimum is Node 22.19.
+the test. Run these native checks on Node 24.5 or later; pi's own minimum is
+Node 22.19.
 Runtime extension imports remain standard-library imports; pi types are erased.
 Source installation still needs no shim `node_modules` directory.

@@ -36,6 +36,11 @@
 
 ### Capture
 
+- Raise the pi shim Node engine floor to `>=22.20 <23 || >=24.5 <25` so
+  admitted official builds include OpenSSL 3.5 (TLS 1.3 hybrid key exchange).
+  Distro Node linked to OpenSSL 3.0 may still lack hybrid key exchange; prefer
+  official Node binaries or OpenSSL 3.5+.
+
 - Pair Claude Code `NotebookEdit` and legacy `MultiEdit` transcript tool calls
   into Edit observations. NotebookEdit `replace`/`insert` emit one cell-source
   pair per call under `(call_id, file_path=notebook_path)` (applied `delete`

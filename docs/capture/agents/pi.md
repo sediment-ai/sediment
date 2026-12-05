@@ -19,7 +19,9 @@ inference calls, and optional Edit observations on one developer machine.
 You need the following:
 
 - Sediment 0.3.0 or later. Earlier releases don't bundle the pi extension.
-- Node 24 and pi 0.84.1:
+- Node 24.5 or later (or Node 22.20 or later) and pi 0.84.1. Prefer official
+  Node binaries or a host OpenSSL 3.5 or later; distro Node linked to OpenSSL
+  3.0 may lack TLS hybrid key exchange for capture HTTPS:
 
   ```bash
   npm install --global @earendil-works/pi-coding-agent@0.84.1

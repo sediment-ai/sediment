@@ -54,14 +54,45 @@ test("the extension declines unsupported Node runtimes before registering captur
   const errors: string[] = [];
   console.error = (message: string) => { errors.push(message); };
   try {
-    for (const node of ["20.19.0", "22.17.0", "23.9.0", "25.9.0", "26.4.0", "24.0.0-nightly"]) {
+    for (const node of [
+      "20.19.0",
+      "22.17.0",
+      "22.19.0",
+      "23.9.0",
+      "24.4.0",
+      "25.9.0",
+      "26.4.0",
+      "24.0.0-nightly",
+    ]) {
       Object.defineProperty(process.versions, "node", { ...version, value: node });
       const events: string[] = [];
       sedimentPi({ on: (event: string) => { events.push(event); } });
       assert.deepEqual(events, [], `Node ${node} must not enroll capture`);
     }
-    assert.equal(errors.length, 6);
+    assert.equal(errors.length, 8);
     assert.ok(errors.every((message) => message.includes("unsupported Node")));
+  } finally {
+    Object.defineProperty(process.versions, "node", version);
+    console.error = originalError;
+  }
+});
+
+test("the extension accepts Node floors that ship OpenSSL 3.5", () => {
+  const version = Object.getOwnPropertyDescriptor(process.versions, "node")!;
+  const originalError = console.error;
+  const errors: string[] = [];
+  console.error = (message: string) => { errors.push(message); };
+  try {
+    for (const node of ["22.20.0", "24.5.0"]) {
+      Object.defineProperty(process.versions, "node", { ...version, value: node });
+      const events: string[] = [];
+      sedimentPi({ on: (event: string) => { events.push(event); } });
+      assert.ok(events.includes("tool_execution_end"), `Node ${node} must enroll capture`);
+      assert.ok(
+        !errors.some((message) => message.includes("unsupported Node")),
+        `Node ${node} must not report an unsupported runtime`,
+      );
+    }
   } finally {
     Object.defineProperty(process.versions, "node", version);
     console.error = originalError;

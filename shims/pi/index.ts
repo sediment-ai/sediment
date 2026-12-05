@@ -141,8 +141,14 @@ function resolveScripts(): Deps["scripts"] {
 
 export default function (pi: PiLike & Parameters<typeof registerRetrieval>[0]) {
   const version = /^(22|24)\.(\d+)\.\d+$/.exec(process.versions.node);
-  if (!version || (version[1] === "22" && Number(version[2]) < 18)) {
-    console.error("sediment-pi: unsupported Node runtime; use Node 24 or Node 22.18+");
+  if (
+    !version ||
+    (version[1] === "22" && Number(version[2]) < 20) ||
+    (version[1] === "24" && Number(version[2]) < 5)
+  ) {
+    console.error(
+      "sediment-pi: unsupported Node runtime; use Node 24.5+ or Node 22.20+",
+    );
     return;
   }
   registerRetrieval(pi, process.env);
