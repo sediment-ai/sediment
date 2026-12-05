@@ -66,6 +66,9 @@
   omit `curvePreferences` so Go prefers hybrid `X25519MLKEM768` with classical
   fallback; named `hybrid` requires `X25519MLKEM768` only. Document capture
   client peer risk and the break-glass path. Refs #384.
+- Rebind retained image dispositions to the post-`routes.yml` review digest and
+  renew the 2026-12-03 expiries through 2027-01-03 (same package targets as
+  #382) so the source review gate accepts the Traefik TLS options edit.
 
 - Review SQLAlchemy 2.1.9 and FastAPI 0.163.2 in the maintenance catalog after
   a fresh unlocked client resolution installed them. PyPI and OSV list no
