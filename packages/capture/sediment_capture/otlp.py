@@ -1060,6 +1060,67 @@ _EDIT_OBSERVATION = "sediment.edit_observation"
 _MAX_TEXT_BYTES = 256 * 1024
 
 
+def _parse_sediment_text_facts(
+    payload: dict[str, Any],
+    *,
+    body_name: str,
+    text_keys: tuple[str, ...],
+    missing_event: str,
+    oversized_event: str,
+    org_id: str,
+    build_fact: Any,
+    translated_records: set[int] | None,
+) -> list[Any]:
+    out: list[Any] = []
+    for position, (resource, record) in enumerate(_iter_records(payload)):
+        if _body(record) != body_name:
+            continue
+        attrs = _attrs(record.get("attributes"))
+        occurred, session_id, call_id, file_path = _sediment_identity(
+            resource, record, attrs, org_id
+        )
+        texts = [attrs.get(key) for key in text_keys]
+        if any(not isinstance(text, str) for text in texts):
+            logger.warning(missing_event, extra={"org_id": org_id, "call_id": call_id})
+            continue
+        agent_harness = _agent_harness(
+            attrs.get("agent"), org_id=org_id, call_id=call_id
+        )
+        if agent_harness is None:
+            continue
+        if any(
+            len(text.encode("utf-8", "replace")) > _MAX_TEXT_BYTES for text in texts
+        ):
+            logger.warning(
+                oversized_event, extra={"org_id": org_id, "call_id": call_id}
+            )
+            continue
+        if None in (occurred, session_id, call_id, file_path):
+            continue
+        base = {
+            "org_id": org_id,
+            "session_id": session_id,
+            "user_id": _id_or_none(resource.get(_USER))
+            or _id_or_none(attrs.get(_USER)),
+            "agent_harness": agent_harness,
+            "file_path": file_path,
+            "call_id": call_id,
+            "occurred_at": occurred,
+            # Text lives in dedicated columns; raw keeps only light provenance.
+            "raw": {"tool_name": attrs.get("tool_name")},
+        }
+        try:
+            out.append(build_fact(base, attrs, texts))
+            if translated_records is not None:
+                translated_records.add(position)
+        except Exception:
+            logger.warning(
+                "otlp_record_invalid",
+                extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
+            )
+    return out
+
+
 def parse_otlp_edit_observations(
     payload: dict[str, Any],
     *,
@@ -1079,70 +1140,23 @@ def parse_otlp_edit_observations(
     record whose counts are junk still stores its text pair, with the counts
     absent.
     """
-    out: list[EditObservation] = []
-    for position, (resource, record) in enumerate(_iter_records(payload)):
-        if _body(record) != _EDIT_OBSERVATION:
-            continue
-        attrs = _attrs(record.get("attributes"))
-        occurred, session_id, call_id, file_path = _sediment_identity(
-            resource, record, attrs, org_id
-        )
-        applied_text = attrs.get("applied_text")
-        observed_file_text = attrs.get("observed_file_text")
-        if not isinstance(applied_text, str) or not isinstance(observed_file_text, str):
-            logger.warning(
-                "otlp_record_missing_pair", extra={"org_id": org_id, "call_id": call_id}
-            )
-            continue
-        agent_harness = _agent_harness(
-            attrs.get("agent"), org_id=org_id, call_id=call_id
-        )
-        if agent_harness is None:
-            continue
-        if (
-            len(applied_text.encode("utf-8", "replace")) > _MAX_TEXT_BYTES
-            or len(observed_file_text.encode("utf-8", "replace")) > _MAX_TEXT_BYTES
-        ):
-            logger.warning(
-                "otlp_record_oversized_pair",
-                extra={"org_id": org_id, "call_id": call_id},
-            )
-            continue
-        if None in (occurred, session_id, call_id, file_path):
-            continue
-        try:
-            out.append(
-                EditObservation(
-                    org_id=org_id,
-                    session_id=session_id,
-                    user_id=_id_or_none(resource.get(_USER))
-                    or _id_or_none(attrs.get(_USER)),
-                    agent_harness=agent_harness,
-                    file_path=file_path,
-                    call_id=call_id,
-                    applied_text=applied_text,
-                    observed_file_text=observed_file_text,
-                    edit_part_index=_count_or_none(attrs.get("edit_part_index")),
-                    external_lines_added=_count_or_none(
-                        attrs.get("external_lines_added")
-                    ),
-                    external_lines_removed=_count_or_none(
-                        attrs.get("external_lines_removed")
-                    ),
-                    occurred_at=occurred,
-                    # The pair already lives in dedicated columns; raw keeps
-                    # only the light provenance, not a second copy of the text.
-                    raw={"tool_name": attrs.get("tool_name")},
-                )
-            )
-            if _translated_records is not None:
-                _translated_records.add(position)
-        except Exception:
-            logger.warning(
-                "otlp_record_invalid",
-                extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
-            )
-    return out
+    return _parse_sediment_text_facts(
+        payload,
+        body_name=_EDIT_OBSERVATION,
+        text_keys=("applied_text", "observed_file_text"),
+        missing_event="otlp_record_missing_pair",
+        oversized_event="otlp_record_oversized_pair",
+        org_id=org_id,
+        translated_records=_translated_records,
+        build_fact=lambda base, attrs, texts: EditObservation(
+            **base,
+            applied_text=texts[0],
+            observed_file_text=texts[1],
+            edit_part_index=_count_or_none(attrs.get("edit_part_index")),
+            external_lines_added=_count_or_none(attrs.get("external_lines_added")),
+            external_lines_removed=_count_or_none(attrs.get("external_lines_removed")),
+        ),
+    )
 
 
 # The refused-edit wire (ADR 0007): the same SessionEnd client emits
@@ -1170,59 +1184,16 @@ def parse_otlp_rejected_edits(
     reject marker lives — the server trusts the event name, the same way it
     trusts ``sediment.tool_decision``'s ``decision`` attribute.
     """
-    out: list[RejectedEdit] = []
-    for position, (resource, record) in enumerate(_iter_records(payload)):
-        if _body(record) != _REJECTED_EDIT:
-            continue
-        attrs = _attrs(record.get("attributes"))
-        occurred, session_id, call_id, file_path = _sediment_identity(
-            resource, record, attrs, org_id
-        )
-        proposed = attrs.get("proposed")
-        if not isinstance(proposed, str):
-            logger.warning(
-                "otlp_record_missing_proposed",
-                extra={"org_id": org_id, "call_id": call_id},
-            )
-            continue
-        agent_harness = _agent_harness(
-            attrs.get("agent"), org_id=org_id, call_id=call_id
-        )
-        if agent_harness is None:
-            continue
-        if len(proposed.encode("utf-8", "replace")) > _MAX_TEXT_BYTES:
-            logger.warning(
-                "otlp_record_oversized_proposed",
-                extra={"org_id": org_id, "call_id": call_id},
-            )
-            continue
-        if None in (occurred, session_id, call_id, file_path):
-            continue
-        try:
-            out.append(
-                RejectedEdit(
-                    org_id=org_id,
-                    session_id=session_id,
-                    user_id=_id_or_none(resource.get(_USER))
-                    or _id_or_none(attrs.get(_USER)),
-                    agent_harness=agent_harness,
-                    file_path=file_path,
-                    call_id=call_id,
-                    proposed=proposed,
-                    occurred_at=occurred,
-                    # The text lives in its own column; raw keeps only the
-                    # light provenance, not a second copy.
-                    raw={"tool_name": attrs.get("tool_name")},
-                )
-            )
-            if _translated_records is not None:
-                _translated_records.add(position)
-        except Exception:
-            logger.warning(
-                "otlp_record_invalid",
-                extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
-            )
-    return out
+    return _parse_sediment_text_facts(
+        payload,
+        body_name=_REJECTED_EDIT,
+        text_keys=("proposed",),
+        missing_event="otlp_record_missing_proposed",
+        oversized_event="otlp_record_oversized_proposed",
+        org_id=org_id,
+        translated_records=_translated_records,
+        build_fact=lambda base, _attrs, texts: RejectedEdit(**base, proposed=texts[0]),
+    )
 
 
 _RETRY_LINKAGE = "sediment.retry_linkage"

@@ -475,26 +475,17 @@ def derive_attribution_result(
         )
 
 
-def _derive_attribution_result(
+def _resolve_push_scope(
     store: FactStore,
-    mirrors: MirrorManager,
-    org_id: str,
-    policy: AttributionPolicy | None = None,
+    org_id: OrgId,
+    pushes: list[Push] | None,
+    repository_context: RepositoryContext | None,
+    as_of: datetime | None,
+    skipped: Counter[str],
     *,
-    pushes: list[Push] | None = None,
-    scorer: Scorer | None = None,
-    policy_digest: str | None = None,
-    candidates: list[_Candidate] | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
-    note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
-    repository_context: RepositoryContext | None = None,
-    as_of: datetime | None = None,
-) -> AttributionResult:
-    """Derive attributions inside the caller's fact snapshot."""
-
-    result = AttributionResult()
-    if note_sessions_by_commit is not None and note_session_ids_by_commit is not None:
-        raise ValueError("choose one repository-qualified note map")
+    log: logging.Logger,
+    label: str,
+) -> tuple[RepositoryContext, datetime | None, list[tuple[Push, RepositoryResolution]]]:
     if as_of is not None and as_of.utcoffset() is None:
         raise ValueError("as_of must be an aware datetime")
     if as_of is None and repository_context is not None:
@@ -514,19 +505,12 @@ def _derive_attribution_result(
         as_of is not None and repository_context.as_of != as_of.astimezone(UTC)
     ):
         raise ValueError("repository context must match organization and boundary")
-    policy = policy or AttributionPolicy()
-    scorer = scorer or JaccardScorer()
-    provenance = Provenance(
-        policy_version=policy.policy_version,
-        quarantine_revision=store.quarantine_revision(org_id),
-        policy_digest=policy_digest,
-    )
     if pushes is None:
         pushes = store.read_pushes(org_id)
     # Order by fact identity, not read/arrival order (ADR 0001): captured_at
     # ties break on push_id, so which push's window claims a shared commit is
     # a function of the facts alone.
-    pushes = sorted(
+    ordered_pushes = sorted(
         (
             push
             for push in pushes
@@ -538,19 +522,90 @@ def _derive_attribution_result(
         ),
         key=lambda p: (p.captured_at.astimezone(UTC), p.push_id),
     )
-    resolved_pushes = []
-    for push in pushes:
-        if preloaded_without_context and push.repository_id is not None:
-            resolved = RepositoryResolution(reason="repository_identity_unresolved")
-        else:
-            resolved = repository_context.resolve_fact(push)
+    resolved_pushes: list[tuple[Push, RepositoryResolution]] = []
+    for push in ordered_pushes:
+        resolved = (
+            RepositoryResolution(reason="repository_identity_unresolved")
+            if preloaded_without_context and push.repository_id is not None
+            else repository_context.resolve_fact(push)
+        )
         if resolved.key is None:
-            result.skipped[resolved.reason] += 1
-            logger.warning(
-                "Attribution repository declined reason=%s count=1", resolved.reason
+            skipped[resolved.reason] += 1
+            log.warning(
+                "%s repository declined reason=%s count=1", label, resolved.reason
             )
         else:
             resolved_pushes.append((push, resolved))
+    return repository_context, as_of, resolved_pushes
+
+
+def _resolve_note_bindings(
+    store: FactStore,
+    org_id: OrgId,
+    repository_context: RepositoryContext,
+    keys: Iterable[RepositoryKey],
+    legacy_notes: Mapping[tuple[str, str], frozenset[str]] | None,
+    notes: Mapping[CommitKey, frozenset[str]] | None,
+    skipped: Counter[str],
+) -> tuple[Mapping[CommitKey, frozenset[str]] | None, dict[CommitKey, frozenset[str]]]:
+    if legacy_notes is not None:
+        notes, note_skips = _qualify_legacy_note_sessions(
+            legacy_notes, repository_context, org_id
+        )
+        skipped.update(note_skips)
+    captured_sets: dict[CommitKey, set[str]] = {}
+    if notes is None and any(isinstance(key, IdentifiedRepositoryKey) for key in keys):
+        bindings = bind_session_commit_keys_result(
+            store.read_session_commit_observations(
+                org_id, as_of=repository_context.as_of
+            ),
+            org_id,
+            as_of=repository_context.as_of,
+            repository_context=repository_context,
+        )
+        skipped.update(bindings.skipped)
+        for commit, session_id in bindings.bindings:
+            captured_sets.setdefault(commit, set()).add(session_id)
+    return notes, {commit: frozenset(s) for commit, s in captured_sets.items()}
+
+
+def _derive_attribution_result(
+    store: FactStore,
+    mirrors: MirrorManager,
+    org_id: str,
+    policy: AttributionPolicy | None = None,
+    *,
+    pushes: list[Push] | None = None,
+    scorer: Scorer | None = None,
+    policy_digest: str | None = None,
+    candidates: list[_Candidate] | None = None,
+    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
+    note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
+    repository_context: RepositoryContext | None = None,
+    as_of: datetime | None = None,
+) -> AttributionResult:
+    """Derive attributions inside the caller's fact snapshot."""
+
+    if note_sessions_by_commit is not None and note_session_ids_by_commit is not None:
+        raise ValueError("choose one repository-qualified note map")
+    result = AttributionResult()
+    repository_context, as_of, resolved_pushes = _resolve_push_scope(
+        store,
+        org_id,
+        pushes,
+        repository_context,
+        as_of,
+        result.skipped,
+        log=logger,
+        label="Attribution",
+    )
+    policy = policy or AttributionPolicy()
+    scorer = scorer or JaccardScorer()
+    provenance = Provenance(
+        policy_version=policy.policy_version,
+        quarantine_revision=store.quarantine_revision(org_id),
+        policy_digest=policy_digest,
+    )
     pushes = [push for push, _ in resolved_pushes]
     if not pushes:
         return result
@@ -574,27 +629,15 @@ def _derive_attribution_result(
         result.skipped["no_inference_call_candidates"] += len(pushes)
         return result
 
-    qualified_notes = note_session_ids_by_commit
-    if note_sessions_by_commit is not None:
-        qualified_notes, skipped = _qualify_legacy_note_sessions(
-            note_sessions_by_commit, repository_context, org_id
-        )
-        result.skipped.update(skipped)
-    captured_notes = {}
-    if qualified_notes is None and any(
-        isinstance(row.key, IdentifiedRepositoryKey) for _, row in resolved_pushes
-    ):
-        bindings = bind_session_commit_keys_result(
-            store.read_session_commit_observations(
-                org_id, as_of=repository_context.as_of
-            ),
-            org_id,
-            as_of=repository_context.as_of,
-            repository_context=repository_context,
-        )
-        result.skipped.update(bindings.skipped)
-        for commit, session_id in bindings.bindings:
-            captured_notes.setdefault(commit, set()).add(session_id)
+    qualified_notes, captured_notes = _resolve_note_bindings(
+        store,
+        org_id,
+        repository_context,
+        (row.key for _, row in resolved_pushes),
+        note_sessions_by_commit,
+        note_session_ids_by_commit,
+        result.skipped,
+    )
     seen: set[CommitKey] = set()
     for push, resolved in resolved_pushes:
         mirror = mirrors.open_repository(resolved.key)

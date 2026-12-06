@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from dataclasses import asdict
 
@@ -30,9 +29,12 @@ from sediment_derive.precision_report import (
     load_ground_truth_manifest,
 )
 
-from ..database import add_database_url_argument, one_shot_fact_store
-
-_DEFAULT_MIRROR_PATH = "./mirrors"
+from ..database import (
+    add_database_url_argument,
+    add_mirror_path_argument,
+    add_org_argument,
+    one_shot_fact_store,
+)
 
 
 def _parse_thresholds(raw: str) -> list[float]:
@@ -111,12 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="precision_report",
         description="Score derived attributions against a ground-truth manifest.",
     )
-    parser.add_argument(
-        "--org",
-        default=os.environ.get("SEDIMENT_ORG_ID"),
-        required=not os.environ.get("SEDIMENT_ORG_ID"),
-        help="org id (default: $SEDIMENT_ORG_ID)",
-    )
+    add_org_argument(parser)
     parser.add_argument("--manifest", required=True, help="JSONL ground-truth manifest")
     parser.add_argument(
         "--threshold",
@@ -134,12 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="emit JSON instead of a text report"
     )
     add_database_url_argument(parser)
-    parser.add_argument(
-        "--mirror-path",
-        default=os.environ.get("SEDIMENT_MIRROR_PATH", _DEFAULT_MIRROR_PATH),
-        help="base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or "
-        f"{_DEFAULT_MIRROR_PATH!r})",
-    )
+    add_mirror_path_argument(parser)
     return parser
 
 

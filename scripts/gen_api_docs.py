@@ -81,6 +81,16 @@ OPEN_AUTH = ("none", "None — the liveness probe is unauthenticated.")
 # webhook doors inherit a 400 from `deps.py::read_verified_webhook`. Grep
 # `status_code=` across BOTH routers/ and deps.py when adding a route —
 # the path check below cannot catch a missing code.
+_GITHUB_WEBHOOK_STATUSES = {
+    "409": "Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned.",
+    "503": "PostgreSQL Fact store unavailable; the request does not acknowledge successful storage.",
+    "400": (
+        "Signature valid, but the body is not a JSON object — a "
+        "malformed request from an authenticated sender, so 400, "
+        "not 401 (`deps.py::read_verified_webhook`)."
+    ),
+}
+
 CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
     "/ingest/gateway": (
         "Inference-call facts from an LLM gateway.",
@@ -101,60 +111,28 @@ CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
         '`{"skipped": true, "reason": "<why>"}` so GitHub stops retrying. A '
         "stored push may schedule a background mirror refresh and "
         "re-derivation; that result is one log line, never stored (ADR 0001).",
-        {
-            "409": "Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned.",
-            "503": "PostgreSQL Fact store unavailable; the request does not acknowledge successful storage.",
-            "400": (
-                "Signature valid, but the body is not a JSON object — a "
-                "malformed request from an authenticated sender, so 400, "
-                "not 401 (`deps.py::read_verified_webhook`)."
-            ),
-        },
+        _GITHUB_WEBHOOK_STATUSES,
     ),
     "/ingest/github/repository": (
         "Immutable Repository rename receipts.",
         '`{"fact_id": "<uuid>", "stored": <bool>}` after storage, including '
         'when mirrors are disabled. A declined event returns 200 `{"skipped": true, '
         '"reason": "<why>"}`. Renames never move an identified mirror.',
-        {
-            "409": "Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned.",
-            "503": "PostgreSQL Fact store unavailable; the request does not acknowledge successful storage.",
-            "400": (
-                "Signature valid, but the body is not a JSON object — a "
-                "malformed request from an authenticated sender, so 400, "
-                "not 401 (`deps.py::read_verified_webhook`)."
-            ),
-        },
+        _GITHUB_WEBHOOK_STATUSES,
     ),
     "/ingest/github/ci": (
         "CI outcome facts from a GitHub `workflow_run` webhook.",
         '`{"fact_id": "<uuid>", "stored": <bool>}` for a completed '
         "`workflow_run`. Any other event, or a run still in flight, returns "
         '200 `{"skipped": true, "reason": "<why>"}`.',
-        {
-            "409": "Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned.",
-            "503": "PostgreSQL Fact store unavailable; the request does not acknowledge successful storage.",
-            "400": (
-                "Signature valid, but the body is not a JSON object — a "
-                "malformed request from an authenticated sender, so 400, "
-                "not 401 (`deps.py::read_verified_webhook`)."
-            ),
-        },
+        _GITHUB_WEBHOOK_STATUSES,
     ),
     "/ingest/github/pull-request": (
         "Revision and merge-boundary facts from a GitHub `pull_request` webhook.",
         '`{"fact_id": "<uuid>", "stored": <bool>}` for an opened, synchronized, '
         "or merged pull request. Another event type, an unmerged closure, or a "
         'malformed boundary returns 200 `{"skipped": true, "reason": "<why>"}`.',
-        {
-            "409": "Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned.",
-            "503": "PostgreSQL Fact store unavailable; the request does not acknowledge successful storage.",
-            "400": (
-                "Signature valid, but the body is not a JSON object — a "
-                "malformed request from an authenticated sender, so 400, "
-                "not 401 (`deps.py::read_verified_webhook`)."
-            ),
-        },
+        _GITHUB_WEBHOOK_STATUSES,
     ),
     "/ingest/ci": (
         "CI outcome facts from any non-GitHub pipeline.",

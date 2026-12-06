@@ -2239,11 +2239,12 @@ def validate_actions(root: Path) -> list[str]:
     return errors
 
 
-def validate_wheels(wheels: Iterable[Path], release_version: str) -> list[str]:
-    errors: list[str] = []
+def _group_first_party_distributions(
+    paths: Iterable[Path], kind: str, errors: list[str]
+) -> dict[str, list[Path]]:
     by_name: dict[str, list[Path]] = {name: [] for name in FIRST_PARTY}
     unexpected: list[str] = []
-    for path in wheels:
+    for path in paths:
         matches = [
             name
             for name in FIRST_PARTY
@@ -2253,19 +2254,69 @@ def validate_wheels(wheels: Iterable[Path], release_version: str) -> list[str]:
             unexpected.append(path.name)
         else:
             by_name[matches[0]].append(path)
-    missing = sorted(name for name, paths in by_name.items() if len(paths) != 1)
+    missing = sorted(name for name, items in by_name.items() if len(items) != 1)
     if missing or unexpected:
         errors.append(
-            f"wheel set mismatch: expected {sorted(FIRST_PARTY)}; "
+            f"{kind} set mismatch: expected {sorted(FIRST_PARTY)}; "
             f"missing/duplicate {missing}; unexpected {sorted(unexpected)}"
         )
+    return by_name
 
+
+def _validate_distribution_metadata(
+    path_name: str,
+    name: str,
+    release_version: str,
+    metadata: object,
+    errors: list[str],
+    *,
+    license_content: bytes | None = None,
+    check_license_present: bool = False,
+) -> None:
+    if metadata.get("Name", "").lower().replace("_", "-") != name:
+        errors.append(f"{path_name}: metadata name != {name}")
+    if metadata.get("Version") != release_version:
+        errors.append(f"{path_name}: metadata version != {release_version}")
+    if not metadata.get("Summary", "").strip():
+        errors.append(f"{path_name}: summary is missing")
+    if metadata.get("Requires-Python") != ">=3.12":
+        errors.append(f"{path_name}: Requires-Python must be >=3.12")
+    if metadata.get("License-Expression") != "AGPL-3.0-or-later":
+        errors.append(f"{path_name}: license expression is missing")
+    if metadata.get_all("License-File", []) != ["LICENSE"]:
+        errors.append(f"{path_name}: license file metadata must name LICENSE")
+    if check_license_present:
+        if license_content is None:
+            errors.append(f"{path_name}: license file is missing")
+        elif license_content != REPOSITORY_LICENSE_CONTENT:
+            errors.append(
+                f"{path_name}: license file content does not match repository LICENSE"
+            )
+    url_labels = {
+        value.split(",", 1)[0].strip()
+        for value in metadata.get_all("Project-URL", [])
+        if "," in value
+    }
+    if url_labels != PROJECT_URLS:
+        errors.append(f"{path_name}: project URLs must be {sorted(PROJECT_URLS)}")
+    for requirement in metadata.get_all("Requires-Dist", []):
+        dependency = _requirement_name(requirement)
+        if dependency in FIRST_PARTY and requirement != (
+            f"{dependency}=={release_version}"
+        ):
+            errors.append(
+                f"{path_name}: {dependency} must use exact version {release_version}"
+            )
+
+
+def validate_wheels(wheels: Iterable[Path], release_version: str) -> list[str]:
+    errors: list[str] = []
+    by_name = _group_first_party_distributions(wheels, "wheel", errors)
     for name, paths in sorted(by_name.items()):
         if len(paths) != 1:
             continue
         path = paths[0]
-        expected_prefix = f"{name.replace('-', '_')}-{release_version}-"
-        if not path.name.startswith(expected_prefix):
+        if not path.name.startswith(f"{name.replace('-', '_')}-{release_version}-"):
             errors.append(f"{path.name}: filename version != {release_version}")
         try:
             with zipfile.ZipFile(path) as archive:
@@ -2290,40 +2341,15 @@ def validate_wheels(wheels: Iterable[Path], release_version: str) -> list[str]:
             errors.append(f"{path.name}: unreadable wheel ({exc})")
             continue
 
-        if metadata.get("Name", "").lower().replace("_", "-") != name:
-            errors.append(f"{path.name}: metadata name != {name}")
-        if metadata.get("Version") != release_version:
-            errors.append(f"{path.name}: metadata version != {release_version}")
-        if not metadata.get("Summary", "").strip():
-            errors.append(f"{path.name}: summary is missing")
-        if metadata.get("Requires-Python") != ">=3.12":
-            errors.append(f"{path.name}: Requires-Python must be >=3.12")
-        if metadata.get("License-Expression") != "AGPL-3.0-or-later":
-            errors.append(f"{path.name}: license expression is missing")
-        if metadata.get_all("License-File", []) != ["LICENSE"]:
-            errors.append(f"{path.name}: license file metadata must name LICENSE")
-        if license_content is None:
-            errors.append(f"{path.name}: license file is missing")
-        elif license_content != REPOSITORY_LICENSE_CONTENT:
-            errors.append(
-                f"{path.name}: license file content does not match repository LICENSE"
-            )
-        url_labels = {
-            value.split(",", 1)[0].strip()
-            for value in metadata.get_all("Project-URL", [])
-            if "," in value
-        }
-        if url_labels != PROJECT_URLS:
-            errors.append(f"{path.name}: project URLs must be {sorted(PROJECT_URLS)}")
-        for requirement in metadata.get_all("Requires-Dist", []):
-            dependency = _requirement_name(requirement)
-            if dependency in FIRST_PARTY and requirement != (
-                f"{dependency}=={release_version}"
-            ):
-                errors.append(
-                    f"{path.name}: {dependency} must use exact version "
-                    f"{release_version}"
-                )
+        _validate_distribution_metadata(
+            path.name,
+            name,
+            release_version,
+            metadata,
+            errors,
+            license_content=license_content,
+            check_license_present=True,
+        )
         for required in REQUIRED_CONTENT[name]:
             if required not in members:
                 errors.append(f"{path.name}: missing package content {required}")
@@ -2334,38 +2360,18 @@ def validate_wheels(wheels: Iterable[Path], release_version: str) -> list[str]:
 
 def validate_sdists(sdists: Iterable[Path], release_version: str) -> list[str]:
     errors: list[str] = []
-    by_name: dict[str, list[Path]] = {name: [] for name in FIRST_PARTY}
-    unexpected: list[str] = []
-    for path in sdists:
-        matches = [
-            name
-            for name in FIRST_PARTY
-            if path.name.startswith(f"{name.replace('-', '_')}-")
-        ]
-        if len(matches) != 1:
-            unexpected.append(path.name)
-        else:
-            by_name[matches[0]].append(path)
-    missing = sorted(name for name, paths in by_name.items() if len(paths) != 1)
-    if missing or unexpected:
-        errors.append(
-            f"source distribution set mismatch: expected {sorted(FIRST_PARTY)}; "
-            f"missing/duplicate {missing}; unexpected {sorted(unexpected)}"
-        )
-
+    by_name = _group_first_party_distributions(sdists, "source distribution", errors)
     for name, paths in sorted(by_name.items()):
         if len(paths) != 1:
             continue
         path = paths[0]
-        normalized = name.replace("-", "_")
-        expected_root = f"{normalized}-{release_version}"
+        expected_root = f"{name.replace('-', '_')}-{release_version}"
         if path.name != f"{expected_root}.tar.gz":
             errors.append(f"{path.name}: filename version != {release_version}")
         try:
             with tarfile.open(path, "r:gz") as archive:
                 members = set(archive.getnames())
-                metadata_member = f"{expected_root}/PKG-INFO"
-                metadata_file = archive.extractfile(metadata_member)
+                metadata_file = archive.extractfile(f"{expected_root}/PKG-INFO")
                 if metadata_file is None:
                     errors.append(f"{path.name}: expected one PKG-INFO file")
                     continue
@@ -2381,37 +2387,11 @@ def validate_sdists(sdists: Iterable[Path], release_version: str) -> list[str]:
             errors.append(f"{path.name}: unreadable source distribution ({exc})")
             continue
 
-        if metadata.get("Name", "").lower().replace("_", "-") != name:
-            errors.append(f"{path.name}: metadata name != {name}")
-        if metadata.get("Version") != release_version:
-            errors.append(f"{path.name}: metadata version != {release_version}")
-        if not metadata.get("Summary", "").strip():
-            errors.append(f"{path.name}: summary is missing")
-        if metadata.get("Requires-Python") != ">=3.12":
-            errors.append(f"{path.name}: Requires-Python must be >=3.12")
-        if metadata.get("License-Expression") != "AGPL-3.0-or-later":
-            errors.append(f"{path.name}: license expression is missing")
-        if metadata.get_all("License-File", []) != ["LICENSE"]:
-            errors.append(f"{path.name}: license file metadata must name LICENSE")
-        url_labels = {
-            value.split(",", 1)[0].strip()
-            for value in metadata.get_all("Project-URL", [])
-            if "," in value
-        }
-        if url_labels != PROJECT_URLS:
-            errors.append(f"{path.name}: project URLs must be {sorted(PROJECT_URLS)}")
-        for requirement in metadata.get_all("Requires-Dist", []):
-            dependency = _requirement_name(requirement)
-            if dependency in FIRST_PARTY and requirement != (
-                f"{dependency}=={release_version}"
-            ):
-                errors.append(
-                    f"{path.name}: {dependency} must use exact version "
-                    f"{release_version}"
-                )
+        _validate_distribution_metadata(
+            path.name, name, release_version, metadata, errors
+        )
         for required in ("pyproject.toml", "LICENSE", *REQUIRED_CONTENT[name]):
-            member = f"{expected_root}/{required}"
-            if member not in members:
+            if f"{expected_root}/{required}" not in members:
                 errors.append(f"{path.name}: missing package content {required}")
         if (
             license_content is not None

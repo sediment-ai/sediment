@@ -639,22 +639,38 @@ def _claim_output_target(out: Path, target: RLVRTarget) -> Iterator[None]:
             )
 
 
-def project_sediment_tasks(
+def _emit_projected_row(
+    out: Projection,
+    split: Split,
+    row: object,
+    row_sink: Callable[[ExportRow], None] | None = None,
+) -> bool:
+    try:
+        validate_training_representation(row)
+    except TrainerMappingError as exc:
+        out.skipped[exc.reason] += 1
+        return False
+    export_row = ExportRow(split=split, body=_body(row))
+    if row_sink is None:
+        out.rows.append(export_row)
+    else:
+        row_sink(export_row)
+    return True
+
+
+def _project_tasks(
     rollouts: Iterable[Rollout],
     mirrors: MirrorManager,
     verifier_commands: VerifierCommands,
-    ci_resolution_policy: CIResolutionPolicy | None = None,
+    ci_resolution_policy: CIResolutionPolicy | None,
     *,
-    repository_context: RepositoryContext | None = None,
+    repository_context: RepositoryContext | None,
+    swe_bench: bool,
+    row_sink: Callable[[ExportRow], None] | None = None,
 ) -> Projection:
-    """Project training-representable Sediment tasks for passes and failures.
-
-    Requires trusted canonical assembly or a validated bundle; source identity
-    completeness cannot be established from Rollouts alone.
-    """
     out = Projection()
+    emitted = 0
     ci_resolution_policy = ci_resolution_policy or CIResolutionPolicy()
-
     for rollout in _ordered_rollouts(rollouts):
         if not rollout.commits:
             out.skipped["no_attributed_commit"] += 1
@@ -665,6 +681,9 @@ def project_sediment_tasks(
         out.skipped.update(ci_result.skipped)
         if resolution is None or resolution.verdict is None:
             out.skipped["missing_verifier_evidence"] += 1
+            continue
+        if swe_bench and resolution.verdict == CIResult.FAILED:
+            out.skipped["failed_reference_patch"] += 1
             continue
         evidence, reason = _resolve_reference_patch(
             rollout,
@@ -679,44 +698,75 @@ def project_sediment_tasks(
             out.skipped[reason] += 1
             continue
         reward_source = _reward_source(resolution)
-        assert reward_source is not None
-        row = SedimentTaskRow(
-            instance_id=(
-                f"{rollout.org_id}-{rollout.session_id}-{evidence.first_commit[:7]}"
-            ),
+        assert (
+            reward_source == "resolved_ci_pass"
+            if swe_bench
+            else reward_source is not None
+        )
+        meta_fields = dict(
             recipe_id=RLVR_RECIPE_ID,
             recipe_version=RLVR_RECIPE_VERSION,
             reward_source=reward_source,
-            repo=evidence.repo,
-            base_commit=evidence.base_commit,
-            problem_statement=_first_user_message(rollout),
-            reference_patch=evidence.reference_patch,
             verification=_verification(evidence.repo, verifier_commands),
             verifier_results=_resolution_evidence(rollout, resolution),
             ci_resolution=resolution,
-            repository_identity=resolution.repository_identity
-            if resolution is not None
-            else None,
+            repository_identity=resolution.repository_identity,
             attribution_source=rollout.attribution_source,
             session_commit_observation_ids=_rollout_observation_ids(
-                rollout,
-                [resolution] if resolution is not None else [],
-                repository_context=repository_context,
+                rollout, [resolution], repository_context=repository_context
             ),
             split=rollout.split,
             provenance=rollout.provenance,
         )
-        try:
-            validate_training_representation(row)
-        except TrainerMappingError as exc:
-            out.skipped[exc.reason] += 1
-            continue
-        out.rows.append(ExportRow(split=rollout.split, body=_body(row)))
+        base_fields = dict(
+            instance_id=f"{rollout.org_id}-{rollout.session_id}-{evidence.first_commit[:7]}",
+            repo=evidence.repo,
+            base_commit=evidence.base_commit,
+            problem_statement=_first_user_message(rollout),
+        )
+        row: object = (
+            SWEBenchTaskRow(
+                **base_fields,
+                patch=evidence.reference_patch,
+                metadata=SWEBenchMetadata(**meta_fields),
+            )
+            if swe_bench
+            else SedimentTaskRow(
+                **base_fields,
+                reference_patch=evidence.reference_patch,
+                **meta_fields,
+            )
+        )
+        if _emit_projected_row(out, rollout.split, row, row_sink):
+            emitted += 1
     logger.info(
-        "sediment_tasks_projected",
-        extra={"rows": len(out.rows), "skipped": dict(out.skipped)},
+        "swe_bench_tasks_projected" if swe_bench else "sediment_tasks_projected",
+        extra={"rows": emitted, "skipped": dict(out.skipped)},
     )
     return out
+
+
+def project_sediment_tasks(
+    rollouts: Iterable[Rollout],
+    mirrors: MirrorManager,
+    verifier_commands: VerifierCommands,
+    ci_resolution_policy: CIResolutionPolicy | None = None,
+    *,
+    repository_context: RepositoryContext | None = None,
+) -> Projection:
+    """Project training-representable Sediment tasks for passes and failures.
+
+    Requires trusted canonical assembly or a validated bundle; source identity
+    completeness cannot be established from Rollouts alone.
+    """
+    return _project_tasks(
+        rollouts,
+        mirrors,
+        verifier_commands,
+        ci_resolution_policy,
+        repository_context=repository_context,
+        swe_bench=False,
+    )
 
 
 def project_swe_bench_tasks(
@@ -735,82 +785,15 @@ def project_swe_bench_tasks(
     each admitted row instead of retaining it in the result. The caller must
     discard staged rows if projection fails; sink errors propagate unchanged.
     """
-    out = Projection()
-    emitted = 0
-    ci_resolution_policy = ci_resolution_policy or CIResolutionPolicy()
-    for rollout in _ordered_rollouts(rollouts):
-        if not rollout.commits:
-            out.skipped["no_attributed_commit"] += 1
-            continue
-        ci_result, resolution = _reward_resolution(
-            rollout, ci_resolution_policy, repository_context=repository_context
-        )
-        out.skipped.update(ci_result.skipped)
-        if resolution is None or resolution.verdict is None:
-            out.skipped["missing_verifier_evidence"] += 1
-            continue
-        if resolution.verdict == CIResult.FAILED:
-            out.skipped["failed_reference_patch"] += 1
-            continue
-        evidence, reason = _resolve_reference_patch(
-            rollout,
-            mirrors,
-            resolution.repo,
-            resolution.commit_sha,
-            repository_identity=resolution.repository_identity,
-            repository_context=repository_context,
-        )
-        if evidence is None:
-            assert reason is not None
-            out.skipped[reason] += 1
-            continue
-        reward_source = _reward_source(resolution)
-        assert reward_source == "resolved_ci_pass"
-        metadata = SWEBenchMetadata(
-            recipe_id=RLVR_RECIPE_ID,
-            recipe_version=RLVR_RECIPE_VERSION,
-            reward_source=reward_source,
-            verification=_verification(evidence.repo, verifier_commands),
-            verifier_results=_resolution_evidence(rollout, resolution),
-            ci_resolution=resolution,
-            repository_identity=resolution.repository_identity
-            if resolution is not None
-            else None,
-            attribution_source=rollout.attribution_source,
-            session_commit_observation_ids=_rollout_observation_ids(
-                rollout,
-                [resolution] if resolution is not None else [],
-                repository_context=repository_context,
-            ),
-            split=rollout.split,
-            provenance=rollout.provenance,
-        )
-        row = SWEBenchTaskRow(
-            instance_id=(
-                f"{rollout.org_id}-{rollout.session_id}-{evidence.first_commit[:7]}"
-            ),
-            repo=evidence.repo,
-            base_commit=evidence.base_commit,
-            problem_statement=_first_user_message(rollout),
-            patch=evidence.reference_patch,
-            metadata=metadata,
-        )
-        try:
-            validate_training_representation(row)
-        except TrainerMappingError as exc:
-            out.skipped[exc.reason] += 1
-            continue
-        export_row = ExportRow(split=rollout.split, body=_body(row))
-        if row_sink is None:
-            out.rows.append(export_row)
-        else:
-            row_sink(export_row)
-        emitted += 1
-    logger.info(
-        "swe_bench_tasks_projected",
-        extra={"rows": emitted, "skipped": dict(out.skipped)},
+    return _project_tasks(
+        rollouts,
+        mirrors,
+        verifier_commands,
+        ci_resolution_policy,
+        repository_context=repository_context,
+        swe_bench=True,
+        row_sink=row_sink,
     )
-    return out
 
 
 def _message_row(message: InferenceMessage) -> RLVRInferenceMessageRow:
@@ -850,6 +833,102 @@ def _all_verifier_results(rollout: Rollout) -> list[CIOutcome]:
     )
 
 
+def _nemo_verification(
+    rollout: Rollout,
+    commands: VerifierCommands,
+    resolution: CIResolution | None,
+) -> Verification | None:
+    if resolution is not None:
+        return _verification(resolution.repo, commands)
+    repos = {result.repo for result in rollout.terminal_outcomes} or {
+        commit.repo for commit in rollout.commits
+    }
+    return _verification(repos.pop(), commands) if len(repos) == 1 else None
+
+
+def _project_rollouts(
+    rollouts: Iterable[Rollout],
+    ci_resolution_policy: CIResolutionPolicy | None,
+    *,
+    repository_context: RepositoryContext | None,
+    verifier_commands: VerifierCommands | None = None,
+    row_sink: Callable[[ExportRow], None] | None = None,
+) -> Projection:
+    out = Projection()
+    emitted = 0
+    ci_resolution_policy = ci_resolution_policy or CIResolutionPolicy()
+    nemo = verifier_commands is not None
+    for rollout in _ordered_rollouts(rollouts):
+        if not rollout.segments:
+            out.skipped["no_segments"] += 1
+            continue
+        ci_result, resolution = _reward_resolution(
+            rollout, ci_resolution_policy, repository_context=repository_context
+        )
+        out.skipped.update(ci_result.skipped)
+        verifier_results = _all_verifier_results(rollout)
+        if nemo:
+            reward = (
+                (1.0 if resolution.verdict == CIResult.PASSED else 0.0)
+                if resolution is not None and resolution.verdict is not None
+                else None
+            )
+            verification = _nemo_verification(rollout, verifier_commands, resolution)
+        for index, segment in enumerate(rollout.segments):
+            base = dict(
+                instance_id=f"{rollout.org_id}-{rollout.session_id}-seg{index}",
+                recipe_id=RLVR_RECIPE_ID,
+                recipe_version=RLVR_RECIPE_VERSION,
+                reward_source=_reward_source(resolution),
+                ci_resolution=resolution,
+                repository_identity=(
+                    resolution.repository_identity if resolution is not None else None
+                ),
+                org_id=rollout.org_id,
+                session_id=rollout.session_id,
+                segment_index=index,
+                verifier_results=verifier_results,
+                attribution_source=rollout.attribution_source,
+                session_commit_observation_ids=_rollout_observation_ids(
+                    rollout,
+                    ([resolution] if resolution is not None else [])
+                    if nemo
+                    else ci_result.resolutions,
+                    repository_context=repository_context,
+                ),
+                split=rollout.split,
+                provenance=rollout.provenance,
+            )
+            turns = [_turn_row(turn) for turn in segment]
+            if nemo:
+                first_messages = (
+                    [_message_row(m) for m in segment[0].new_messages]
+                    if segment
+                    else []
+                )
+                row: ExportRow = NemoGymRolloutRow(
+                    responses_create_params=NemoGymResponsesCreateParams(
+                        input=first_messages
+                    ),
+                    response=NemoGymResponse(turns=turns),
+                    reward=reward,
+                    metadata=NemoGymMetadata(**base, verification=verification),
+                )
+            else:
+                row = SedimentRolloutRow(
+                    **base,
+                    turns=turns,
+                    ci_resolutions=list(ci_result.resolutions),
+                )
+            if _emit_projected_row(out, rollout.split, row, row_sink):
+                emitted += 1
+    logger.info(
+        "nemo_gym_rollouts_projected" if nemo else "sediment_rollouts_projected",
+        extra={"rows": emitted, "skipped": dict(out.skipped)},
+    )
+    return out
+
+
 def project_sediment_rollouts(
     rollouts: Iterable[Rollout],
     ci_resolution_policy: CIResolutionPolicy | None = None,
@@ -861,69 +940,9 @@ def project_sediment_rollouts(
     Requires trusted canonical assembly or a validated bundle; source identity
     completeness cannot be established from Rollouts alone.
     """
-    out = Projection()
-    ci_resolution_policy = ci_resolution_policy or CIResolutionPolicy()
-    for rollout in _ordered_rollouts(rollouts):
-        if not rollout.segments:
-            out.skipped["no_segments"] += 1
-            continue
-        ci_result, resolution = _reward_resolution(
-            rollout, ci_resolution_policy, repository_context=repository_context
-        )
-        out.skipped.update(ci_result.skipped)
-        verifier_results = _all_verifier_results(rollout)
-        for index, segment in enumerate(rollout.segments):
-            row = SedimentRolloutRow(
-                instance_id=f"{rollout.org_id}-{rollout.session_id}-seg{index}",
-                recipe_id=RLVR_RECIPE_ID,
-                recipe_version=RLVR_RECIPE_VERSION,
-                reward_source=_reward_source(resolution),
-                ci_resolution=resolution,
-                repository_identity=resolution.repository_identity
-                if resolution is not None
-                else None,
-                org_id=rollout.org_id,
-                session_id=rollout.session_id,
-                segment_index=index,
-                turns=[_turn_row(turn) for turn in segment],
-                verifier_results=verifier_results,
-                ci_resolutions=list(ci_result.resolutions),
-                attribution_source=rollout.attribution_source,
-                session_commit_observation_ids=_rollout_observation_ids(
-                    rollout,
-                    ci_result.resolutions,
-                    repository_context=repository_context,
-                ),
-                split=rollout.split,
-                provenance=rollout.provenance,
-            )
-            try:
-                validate_training_representation(row)
-            except TrainerMappingError as exc:
-                out.skipped[exc.reason] += 1
-                continue
-            out.rows.append(ExportRow(split=rollout.split, body=_body(row)))
-
-    logger.info(
-        "sediment_rollouts_projected",
-        extra={"rows": len(out.rows), "skipped": dict(out.skipped)},
+    return _project_rollouts(
+        rollouts, ci_resolution_policy, repository_context=repository_context
     )
-    return out
-
-
-def _nemo_verification(
-    rollout: Rollout,
-    commands: VerifierCommands,
-    resolution: CIResolution | None,
-) -> Verification | None:
-    if resolution is not None:
-        return _verification(resolution.repo, commands)
-    repos = {result.repo for result in rollout.terminal_outcomes}
-    if not repos:
-        repos = {commit.repo for commit in rollout.commits}
-    if len(repos) == 1:
-        return _verification(repos.pop(), commands)
-    return None
 
 
 def project_nemo_gym_rollouts(
@@ -941,77 +960,13 @@ def project_nemo_gym_rollouts(
     each admitted row instead of retaining it in the result. The caller must
     discard staged rows if projection fails; sink errors propagate unchanged.
     """
-    out = Projection()
-    emitted = 0
-    ci_resolution_policy = ci_resolution_policy or CIResolutionPolicy()
-    for rollout in _ordered_rollouts(rollouts):
-        if not rollout.segments:
-            out.skipped["no_segments"] += 1
-            continue
-        ci_result, resolution = _reward_resolution(
-            rollout, ci_resolution_policy, repository_context=repository_context
-        )
-        out.skipped.update(ci_result.skipped)
-        reward = None
-        if resolution is not None and resolution.verdict is not None:
-            reward = 1.0 if resolution.verdict == CIResult.PASSED else 0.0
-        verifier_results = _all_verifier_results(rollout)
-        verification = _nemo_verification(rollout, verifier_commands, resolution)
-        for index, segment in enumerate(rollout.segments):
-            first_messages = (
-                [_message_row(message) for message in segment[0].new_messages]
-                if segment
-                else []
-            )
-            instance_id = f"{rollout.org_id}-{rollout.session_id}-seg{index}"
-            metadata = NemoGymMetadata(
-                instance_id=instance_id,
-                recipe_id=RLVR_RECIPE_ID,
-                recipe_version=RLVR_RECIPE_VERSION,
-                reward_source=_reward_source(resolution),
-                org_id=rollout.org_id,
-                session_id=rollout.session_id,
-                segment_index=index,
-                verification=verification,
-                verifier_results=verifier_results,
-                ci_resolution=resolution,
-                repository_identity=resolution.repository_identity
-                if resolution is not None
-                else None,
-                attribution_source=rollout.attribution_source,
-                session_commit_observation_ids=_rollout_observation_ids(
-                    rollout,
-                    [resolution] if resolution is not None else [],
-                    repository_context=repository_context,
-                ),
-                split=rollout.split,
-                provenance=rollout.provenance,
-            )
-            row = NemoGymRolloutRow(
-                responses_create_params=NemoGymResponsesCreateParams(
-                    input=first_messages
-                ),
-                response=NemoGymResponse(turns=[_turn_row(turn) for turn in segment]),
-                reward=reward,
-                metadata=metadata,
-            )
-            try:
-                validate_training_representation(row)
-            except TrainerMappingError as exc:
-                out.skipped[exc.reason] += 1
-                continue
-            export_row = ExportRow(split=rollout.split, body=_body(row))
-            if row_sink is None:
-                out.rows.append(export_row)
-            else:
-                row_sink(export_row)
-            emitted += 1
-
-    logger.info(
-        "nemo_gym_rollouts_projected",
-        extra={"rows": emitted, "skipped": dict(out.skipped)},
+    return _project_rollouts(
+        rollouts,
+        ci_resolution_policy,
+        repository_context=repository_context,
+        verifier_commands=verifier_commands,
+        row_sink=row_sink,
     )
-    return out
 
 
 def export_rlvr(
