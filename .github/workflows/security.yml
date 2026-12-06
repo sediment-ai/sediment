@@ -41,7 +41,7 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.8"
           python-version: "3.12.16"
       - name: Select validation scope
         id: scope
@@ -100,7 +100,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.8"
           python-version: "3.12.16"
       - name: Download exact release wheels
         if: inputs.wheels-artifact != ''
@@ -136,7 +136,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.8"
           python-version: "3.12.16"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -185,7 +185,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.8"
           python-version: "3.12.16"
       - name: Install checksum-pinned Trivy
         env:
