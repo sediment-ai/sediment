@@ -138,8 +138,11 @@ _REMOTE_URL = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 # fail if AGENTS.md routes them as backtick paths (ablation + inventory ARCHIVE).
 AGENT_LOAD_DENYLIST = frozenset(
     {
-        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
         "docs/adr/0028-opt-in-request-transforms.md",
+        "docs/superpowers/specs/2026-09-21-context-evidence-design.md",
+        "docs/superpowers/specs/2026-09-22-session-candidate-discovery-design.md",
+        "docs/superpowers/specs/2026-09-22-shared-evidence-admission-design.md",
+        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
     }
 )
 _HEADING = re.compile(r"^#{1,6}\s+(.*)$")
