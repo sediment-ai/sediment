@@ -63,7 +63,7 @@ jobs:
             --results=verified,unknown --exclude-detectors=lob
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.8"
           python-version: "3.12.16"
       - run: uv sync --locked
       - name: Select validation scope
@@ -242,7 +242,7 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.8"
           python-version: "3.12.16"
       - run: uv sync --locked
       - name: Select validation scope
