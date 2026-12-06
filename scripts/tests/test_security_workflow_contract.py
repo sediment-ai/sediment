@@ -36,6 +36,22 @@ def test_both_publishers_depend_on_security_and_attach_all_evidence():
     assert "name: pypi" in release
 
 
+def test_release_signs_sha256sums_with_sigstore_cosign():
+    release = (ROOT / ".github/workflows/release.yaml").read_text()
+    assert "sigstore/cosign-installer@" in release
+    assert "cosign sign-blob" in release
+    assert "dist/SHA256SUMS.sigstore.json" in release
+    assert "cosign verify-blob" in release
+    assert "id-token: write # Sigstore keyless signing for SHA256SUMS" in release
+    assert "hand-rolled" not in release.lower()
+    security = (ROOT / "docs/operate/security.md").read_text()
+    assert "SHA256SUMS.sigstore.json" in security
+    assert "ML-DSA" in security
+    assert "RELEASE_SIGNATURE_ASSETS" in (
+        ROOT / "scripts/rescan_releases.py"
+    ).read_text()
+
+
 def test_database_jobs_run_derived_postgres_and_cleanup():
     for filename in ("ci.yml", "release.yaml"):
         workflow = (ROOT / ".github/workflows" / filename).read_text()

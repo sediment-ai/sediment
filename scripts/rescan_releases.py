@@ -23,10 +23,16 @@ EXPECTED = {(a, arch) for a in ("api", "postgres") for arch in ("amd64", "arm64"
 RETIRED = {("gateway", arch) for arch in ("amd64", "arm64")}
 MAX_ASSET_BYTES = 256 * 1024 * 1024
 MAX_RELEASE_BYTES = 2 * 1024 * 1024 * 1024
+# Sidecars authenticating SHA256SUMS; excluded from the checksum file itself.
+RELEASE_SIGNATURE_ASSETS = frozenset({"SHA256SUMS.sigstore.json"})
 
 
 class ReleaseFailure(Exception):
     """A release lacks verifiable, complete security evidence."""
+
+
+def is_release_signature_asset(name: str) -> bool:
+    return name in RELEASE_SIGNATURE_ASSETS
 
 
 def run(command: list[str], *, stdout=None) -> str:
@@ -155,7 +161,7 @@ def bundle(directory: Path, tag: str, commit: str, *, today: date) -> None:
     lines = [
         f"{digest(path)}  {filename(path.name)}\n"
         for path in sorted(directory.iterdir())
-        if path.name != "SHA256SUMS"
+        if path.name != "SHA256SUMS" and not is_release_signature_asset(path.name)
     ]
     (directory / "SHA256SUMS").write_text("".join(lines))
 
@@ -169,12 +175,20 @@ def verify_release(directory: Path, tag: str, *, today: date) -> list[Path]:
                 raise ReleaseFailure("malformed release checksum file")
             expected, name = match.groups()
             filename(name)
-            if name in entries or name == "SHA256SUMS":
+            if (
+                name in entries
+                or name == "SHA256SUMS"
+                or is_release_signature_asset(name)
+            ):
                 raise ReleaseFailure("duplicate or recursive release checksum")
             if digest(directory / name) != expected:
                 raise ReleaseFailure(f"release checksum mismatch: {name}")
             entries[name] = expected
-        actual = {p.name for p in directory.iterdir()} - {"SHA256SUMS"}
+        actual = {
+            p.name
+            for p in directory.iterdir()
+            if p.name != "SHA256SUMS" and not is_release_signature_asset(p.name)
+        }
         if set(entries) != actual or "security-support.json" not in entries:
             raise ReleaseFailure("release checksum coverage is incomplete")
         metadata = read_json(directory / "security-support.json")
