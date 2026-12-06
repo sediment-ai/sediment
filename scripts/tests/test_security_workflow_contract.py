@@ -47,9 +47,9 @@ def test_release_signs_sha256sums_with_sigstore_cosign():
     security = (ROOT / "docs/operate/security.md").read_text()
     assert "SHA256SUMS.sigstore.json" in security
     assert "ML-DSA" in security
-    assert "RELEASE_SIGNATURE_ASSETS" in (
-        ROOT / "scripts/rescan_releases.py"
-    ).read_text()
+    assert (
+        "RELEASE_SIGNATURE_ASSETS" in (ROOT / "scripts/rescan_releases.py").read_text()
+    )
 
 
 def test_database_jobs_run_derived_postgres_and_cleanup():
