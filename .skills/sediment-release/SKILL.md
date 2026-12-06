@@ -75,6 +75,8 @@ files before following examples.
 
 ## Record observations
 
-Update this skill for demonstrated workflow details. Keep a specific release's
-version, commits, and run URLs in [Execution record](references/execution-record.md).
+Update this skill for demonstrated workflow details. Do **not** load
+`references/execution-record.md` at the start of a release — it is a historical
+log of past publications, not standing procedure. Append a dated section there
+only after publication, when you need a durable run URL / SHA record.
 Validate skill changes with skill-creator's `quick_validate.py` when available.

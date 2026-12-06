@@ -1,5 +1,9 @@
 # Context-minimal agents at the gateway
 
+> **ARCHIVED.** Withdrawn with ADR 0028 (2026-10-03). Historical evaluation
+> only — not standing agent doctrine. `scripts/check_docs.py` denylists this
+> path from `AGENTS.md` routes.
+
 Implementation tracker: [Issue #134](https://github.com/sediment-ai/sediment/issues/134).
 Evidence: the Phase 2 and Phase 3 designs and results on issue #134.
 Status: withdrawn. Stages A, A.1, and A.2 were built and shipped in 0.4.0 as

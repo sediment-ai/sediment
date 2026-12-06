@@ -309,6 +309,28 @@ def test_published_page_manifest_rejects_invalid_entries(tmp_path):
     assert "required published page missing: docs/quickstart.md" in text
 
 
+def test_agent_load_denylist_rejects_archived_routes(tmp_path):
+    root = tmp_path
+    (root / "docs" / "agents").mkdir(parents=True)
+    denied = next(iter(check_docs.AGENT_LOAD_DENYLIST))
+    (root / "AGENTS.md").write_text(f"Read `{denied}` and `docs/agents/domain.md`.\n")
+    (root / "CONTEXT.md").write_text("vocab\n")
+    (root / "README.md").write_text("readme\n")
+    (root / "docs" / "agents" / "domain.md").write_text("domain\n")
+    # Create the denied file so the failure is denylist, not dead-route.
+    target = root / denied
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("archived\n")
+    problems: list[str] = []
+    check_docs.check_agent_load_denylist(problems, root)
+    assert any("archived agent-load path" in p and denied in p for p in problems)
+
+    (root / "AGENTS.md").write_text("Read `docs/agents/domain.md` only.\n")
+    problems.clear()
+    check_docs.check_agent_load_denylist(problems, root)
+    assert problems == []
+
+
 def test_checker_passes_on_the_real_tree_with_honest_floors():
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
