@@ -29,6 +29,8 @@ def test_excuse_patterns():
     assert is_excuse("# for now just skip")
     assert is_excuse("# best-effort: swallow and continue")
     assert is_excuse("# ponytail: skip until we invent pairing")
+    assert is_excuse("# ponytail: workaround for flaky CI")
+    assert is_excuse("# ponytail: TODO wire the fallback")
     assert not is_excuse("# SPDX-License-Identifier: AGPL-3.0-or-later")
     assert not is_excuse(
         "# ponytail: fixed rename limit; promote to policy if repos need it"
