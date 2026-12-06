@@ -345,6 +345,8 @@ If a coding agent helps you operate this deployment, give it the output of
          TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: "${SEDIMENT_ACME_EMAIL:?Set SEDIMENT_ACME_EMAIL in .env}"
          TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: /certificates/acme.json
          TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_HTTPCHALLENGE_ENTRYPOINT: web
+         # P-384 stopgap leaf keys. ML-DSA waits on public CA support.
+         TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE: EC384
        volumes:
          - ./routes.yml:/etc/traefik/routes.yml:ro
          - ./certificates:/certificates
@@ -481,10 +483,13 @@ mirrors to `~/.sediment/server/mirror`.
   The health response matches the local check. Don't bypass certificate
   verification.
 
-Traefik obtains and renews the certificate and redirects HTTP to HTTPS. If
-certificate issuance fails, check public DNS, ports 80 and 443, and the proxy
-log. After you correct DNS, run `docker compose restart proxy` and repeat the
-public health check.
+Traefik obtains and renews the certificate and redirects HTTP to HTTPS. The
+Let's Encrypt leaf private key uses Traefik ACME `keyType` `EC384` (NIST
+P-384), the classical stopgap until public CAs issue ML-DSA leaves. See
+[ACME leaf certificates](security.md#acme-leaf-certificates). If certificate
+issuance fails, check public DNS, ports 80 and 443, and the proxy log. After
+you correct DNS, run `docker compose restart proxy` and repeat the public
+health check.
 
 The shipped `tls.options.default` requires TLS 1.3 and leaves Traefik's Go
 curve defaults in place, so clients that offer `X25519MLKEM768` negotiate the
