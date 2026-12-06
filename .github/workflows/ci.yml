@@ -78,6 +78,8 @@ jobs:
       # PRs also run the diff-mode CHANGELOG-touch check; pushes to
       # main have no base to diff against, so they run the static checks only.
       - run: uv run python scripts/check_docs.py ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.base_ref) || '' }}
+      # CONTEXT.md synonym bans for retired identifiers (no graphify).
+      - run: uv run python scripts/glossary_gap.py --check-avoid --skip-graph --fail
       # openapi.yaml freshness: regenerated from the live app, diffed against
       # the committed spec; also fails on a route absent from the auth map.
       - run: uv run python scripts/dump_openapi.py --check

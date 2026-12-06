@@ -312,7 +312,15 @@ def test_published_page_manifest_rejects_invalid_entries(tmp_path):
 def test_agent_load_denylist_rejects_archived_routes(tmp_path):
     root = tmp_path
     (root / "docs" / "agents").mkdir(parents=True)
-    denied = next(iter(check_docs.AGENT_LOAD_DENYLIST))
+    expected = {
+        "docs/adr/0028-opt-in-request-transforms.md",
+        "docs/superpowers/specs/2026-09-21-context-evidence-design.md",
+        "docs/superpowers/specs/2026-09-22-session-candidate-discovery-design.md",
+        "docs/superpowers/specs/2026-09-22-shared-evidence-admission-design.md",
+        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
+    }
+    assert check_docs.AGENT_LOAD_DENYLIST == expected
+    denied = "docs/superpowers/specs/2026-09-21-context-evidence-design.md"
     (root / "AGENTS.md").write_text(f"Read `{denied}` and `docs/agents/domain.md`.\n")
     (root / "CONTEXT.md").write_text("vocab\n")
     (root / "README.md").write_text("readme\n")

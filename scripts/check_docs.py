@@ -46,7 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # needs a row (the no-orphan rule below), so a cap that never moves is a cap
 # that eventually gets paid for in shaved prose rather than in brevity.
 # Raise the cap only when added documentation needs routing space.
-AGENTS_CAP = 268
+AGENTS_CAP = 160
 
 # Every docs/agents/*.md must appear in exactly one registry. Playbooks
 # forbid code fences; adapters (skill config, checklists) may carry them.
@@ -59,10 +59,10 @@ AGENTS_CAP = 268
 # wrong trade. Raise a cap when a rewrite earns the lines; do not raise one
 # to make room for a section that should have been a link.
 PLAYBOOK_CAPS = {
-    "docs/agents/derivations.md": 250,
-    "docs/agents/exports-and-stats.md": 260,
+    "docs/agents/derivations.md": 235,
+    "docs/agents/exports-and-stats.md": 250,
     "docs/agents/capture-translators.md": 175,
-    "docs/agents/fact-store.md": 140,
+    "docs/agents/fact-store.md": 55,
     "docs/agents/postgresql.md": 70,
     "docs/agents/api-and-operations.md": 180,
     "docs/agents/statistics.md": 215,
@@ -138,8 +138,11 @@ _REMOTE_URL = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 # fail if AGENTS.md routes them as backtick paths (ablation + inventory ARCHIVE).
 AGENT_LOAD_DENYLIST = frozenset(
     {
-        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
         "docs/adr/0028-opt-in-request-transforms.md",
+        "docs/superpowers/specs/2026-09-21-context-evidence-design.md",
+        "docs/superpowers/specs/2026-09-22-session-candidate-discovery-design.md",
+        "docs/superpowers/specs/2026-09-22-shared-evidence-admission-design.md",
+        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
     }
 )
 _HEADING = re.compile(r"^#{1,6}\s+(.*)$")

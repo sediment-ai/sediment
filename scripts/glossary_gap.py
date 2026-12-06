@@ -10,14 +10,18 @@ Fully local: consumes only graphify's tree-sitter AST extraction (`--code-only`,
 no LLM, no key, no network). It never touches graphify's `query` retrieval layer.
 With no `--graph`, it shells out to `graphify extract --code-only` itself.
 
-Advisory only — always exits 0. Ranking is by graph degree; the tail below a few
-tens of edges is report/DTO internals, not glossary material, so lower
-`--min-degree` for recall and read top-down.
+Default mode is advisory (exit 0). Pass ``--fail`` to exit 1 when gaps (or
+``--stale`` hits) remain. ``--check-avoid`` scans agent-facing Markdown for
+CONTEXT.md ``_Avoid:_`` single-token bans and does not need graphify; CI runs
+that path. Ranking is by graph degree; the tail below a few tens of edges is
+report/DTO internals, not glossary material, so lower ``--min-degree`` for
+recall and read top-down.
 
     uv run python scripts/glossary_gap.py                       # run graphify, report
     uv run python scripts/glossary_gap.py --path packages/core  # scope to persisted entities
     uv run python scripts/glossary_gap.py --graph out/graph.json --include-functions
     uv run python scripts/glossary_gap.py --stale --json
+    uv run python scripts/glossary_gap.py --check-avoid --fail  # CI synonym ban
 """
 
 from __future__ import annotations
@@ -177,6 +181,91 @@ def find_stale(graph: dict, context_text: str) -> list[str]:
     return [t for t in terms.camel_backticks if _norm(t) not in present]
 
 
+_AVOID_LINE = re.compile(r"_Avoid:_?\s*(.*)$", re.IGNORECASE)
+_AVOID_TOKEN = re.compile(r'`([^`]+)`|"([^"]+)"')
+# Paths scanned for Avoid hits (CONTEXT.md itself is the source, not a target).
+_AVOID_SCAN_GLOBS = (
+    "AGENTS.md",
+    "docs/agents/*.md",
+    "docs/explanation/*.md",
+    "docs/onboarding.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+)
+
+# High-signal synonyms CI fails on. English Avoid notes ("event", "log") stay
+# writer judgment; field names that are correct in other entries (call_id)
+# stay out of this set. Extend when CONTEXT retires a type or fake field.
+ENFORCED_AVOID_TOKENS = frozenset(
+    {
+        "GatewayEvent",
+        "DeveloperSignal",
+        "CICDEvent",
+        "survival_rate",
+        "survival_window_ms",
+        "quarantine_state",
+    }
+)
+
+
+def parse_avoid_tokens(context_text: str) -> frozenset[str]:
+    """Synonym tokens CI enforces from CONTEXT.md Avoid doctrine.
+
+    ``context_text`` is accepted so callers pass the same CONTEXT.md bytes
+    they load for gap analysis; the enforced set is the closed vocabulary
+    above (extend there when retiring a name).
+    """
+    del context_text
+    return ENFORCED_AVOID_TOKENS
+
+
+@dataclass(frozen=True)
+class AvoidHit:
+    path: str
+    line: int
+    token: str
+    text: str
+
+
+def find_avoid_hits(
+    root: Path, context_text: str, *, paths: list[Path] | None = None
+) -> list[AvoidHit]:
+    """Locate Avoid single-tokens used as whole words in agent-facing prose."""
+    banned = parse_avoid_tokens(context_text)
+    if not banned:
+        return []
+    patterns = {
+        token: re.compile(rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])")
+        for token in banned
+    }
+    files = paths
+    if files is None:
+        files = []
+        for pattern in _AVOID_SCAN_GLOBS:
+            files.extend(sorted(root.glob(pattern)))
+    hits: list[AvoidHit] = []
+    for path in files:
+        if not path.is_file():
+            continue
+        rel = (
+            path.relative_to(root).as_posix() if path.is_absolute() else path.as_posix()
+        )
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if "_Avoid:" in line or "_Avoid_" in line:
+                continue
+            # Domain/playbook lines that list retired names as examples of
+            # what to avoid are not violations.
+            lowered = line.lower()
+            if "retired" in lowered or "avoid" in lowered or "do not" in lowered:
+                continue
+            for token, pattern in patterns.items():
+                if pattern.search(line):
+                    hits.append(AvoidHit(rel, number, token, line.strip()))
+    hits.sort(key=lambda hit: (hit.path, hit.line, hit.token))
+    return hits
+
+
 def run_graphify(repo: Path) -> dict:
     """Extract a code-only graph.json via the graphify CLI (local, no LLM)."""
     with tempfile.TemporaryDirectory(prefix="glossary-gap-") as tmp:
@@ -235,48 +324,108 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--top", type=int, help="show at most this many gaps")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of text")
+    parser.add_argument(
+        "--fail",
+        action="store_true",
+        help="exit 1 when gaps, stale classes, or Avoid hits remain",
+    )
+    parser.add_argument(
+        "--check-avoid",
+        action="store_true",
+        help="scan agent-facing Markdown for CONTEXT.md _Avoid:_ single-token bans",
+    )
+    parser.add_argument(
+        "--skip-graph",
+        action="store_true",
+        help="skip graphify gap analysis (use with --check-avoid)",
+    )
     args = parser.parse_args(argv)
+    if args.skip_graph:
+        run_graph = False
+    elif args.graph is not None:
+        run_graph = True
+    elif args.check_avoid and not args.stale:
+        # Avoid-only CI path needs no graphify.
+        run_graph = False
+    else:
+        run_graph = True
 
     context_path = (
         Path(args.context) if args.context else Path(args.repo) / "CONTEXT.md"
     )
     context_text = context_path.read_text(encoding="utf-8")
-    graph = _load_graph(args)
+    repo = Path(args.repo)
 
-    gaps = find_gaps(
-        graph,
-        context_text,
-        min_degree=args.min_degree,
-        include_functions=args.include_functions,
-        path_filters=args.paths,
-    )
-    if args.top is not None:
-        gaps = gaps[: args.top]
-    stale = find_stale(graph, context_text) if args.stale else []
+    gaps: list[CodeEntity] = []
+    stale: list[str] = []
+    if run_graph:
+        graph = _load_graph(args)
+        gaps = find_gaps(
+            graph,
+            context_text,
+            min_degree=args.min_degree,
+            include_functions=args.include_functions,
+            path_filters=args.paths,
+        )
+        if args.top is not None:
+            gaps = gaps[: args.top]
+        stale = find_stale(graph, context_text) if args.stale else []
+
+    avoid_hits: list[AvoidHit] = []
+    if args.check_avoid:
+        avoid_hits = find_avoid_hits(repo, context_text)
 
     if args.json:
-        print(json.dumps({"gaps": [asdict(g) for g in gaps], "stale": stale}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "gaps": [asdict(g) for g in gaps],
+                    "stale": stale,
+                    "avoid_hits": [asdict(hit) for hit in avoid_hits],
+                },
+                indent=2,
+            )
+        )
+        if args.fail and (gaps or stale or avoid_hits):
+            return 1
         return 0
 
-    if not gaps:
-        print(f"No glossary gaps at degree >= {args.min_degree}.")
-    else:
-        print(
-            f"Glossary gaps — code entities (degree >= {args.min_degree}) with no CONTEXT.md entry:"
-        )
-        for g in gaps:
-            print(f"  {g.degree:4d}  {g.kind:5s}  {g.name:34s}  {g.source_file}")
-        print(
-            f"\n{len(gaps)} candidate(s). Advisory — a hit is a term to define or a "
-            "name to deliberately keep out of the glossary."
-        )
-    if args.stale:
-        if stale:
-            print("\nStale glossary classes (in CONTEXT.md, no matching code node):")
-            for name in stale:
-                print(f"  {name}")
+    if run_graph:
+        if not gaps:
+            print(f"No glossary gaps at degree >= {args.min_degree}.")
         else:
-            print("\nNo stale glossary classes.")
+            print(
+                f"Glossary gaps — code entities (degree >= {args.min_degree}) "
+                "with no CONTEXT.md entry:"
+            )
+            for g in gaps:
+                print(f"  {g.degree:4d}  {g.kind:5s}  {g.name:34s}  {g.source_file}")
+            tone = "Failing" if args.fail else "Advisory"
+            print(
+                f"\n{len(gaps)} candidate(s). {tone} — a hit is a term to define "
+                "or a name to deliberately keep out of the glossary."
+            )
+        if args.stale:
+            if stale:
+                print(
+                    "\nStale glossary classes (in CONTEXT.md, no matching code node):"
+                )
+                for name in stale:
+                    print(f"  {name}")
+            else:
+                print("\nNo stale glossary classes.")
+
+    if args.check_avoid:
+        if not avoid_hits:
+            print("No CONTEXT.md _Avoid:_ single-token hits in agent-facing prose.")
+        else:
+            print("CONTEXT.md _Avoid:_ single-token hits:")
+            for hit in avoid_hits:
+                print(f"  {hit.path}:{hit.line}: {hit.token!r} in {hit.text!r}")
+            print(f"\n{len(avoid_hits)} hit(s).")
+
+    if args.fail and (gaps or stale or avoid_hits):
+        return 1
     return 0
 
 

@@ -4,34 +4,16 @@ Values drift; see `docs/agents/statistics.md` and `docs/exports/rlvr-export.md`.
 
 `OperationalReportScope` defines reproducible Inference-call cohort and `as_of` evidence bounds with a default 50,000-call cap. Model and lifecycle report assembly apply the cohort before aggregation, retain related evidence only through `as_of`, reject supporting Fact populations over the fixed 50,000-row cap, look up at most 30,000 distinct Decision identifiers across visible organization history through `as_of` before attachment, and use immutable `SessionCommitObservation` bindings instead of mutable Git notes. Supplied identity evidence, including an empty collection, is authoritative; omitted evidence retains the public builder's supplied call population. Two owners prove ambiguity without reading message content. Exceeding the requested-key budget refuses the complete report; database scan work remains subject to the worker deadline. Before either scoped report reads CI or pull-request evidence, it rejects derived repository-commit and repository-PR filters over the store's 30,000-key composite-filter cap.
 
-## Module map
+## Modules
 
-| Module | Purpose |
-|---|---|
-| `derived_bundle.py`, `_record_storage.py`, `staged_rows.py`, `bounded_training.py` | Bundle v4, private bounded record storage, complete-group training orchestration, shared validation, deterministic publication |
-| `attributed_completions.py` | Attribution and explicit-abandonment evidence → `AttributedCompletion`; Provenance + split stamped once; shared abandonment audit summary |
-| `label_confidence.py` | Confidence ladder plus shared `CIResolution` helpers and exact policy-v3 comparison |
-| `config.py` | `LabelConfidenceSettings` — `SEDIMENT_LABEL_CONFIDENCE_*` env → `LabelConfidencePolicy` |
-| `compatibility.py`, `consumer_rlvr.py` | Versioned downstream profiles, private publication, native Rollout hydration, and explicit `ConsumerSettings` task/runtime binding |
-| `trainer.py`, `schema_contracts.py`, `schema_identity.py` | Canonical inference-call parts → closed trainer messages; one canonical schema registry and stable row-schema identities |
-| `dpo.py` | `project_dpo` → `DPOPair`; identical-prompt+model bucketing, versioned human/outcome recipes, per-bucket cap |
-| `sft.py` | `project_sft` → `SFTSample`; owns the versioned curated/verified eligibility recipes |
-| `diff_sft.py` | `project_diff_sft` → per-(inference call, commit) row with the selected SFT recipe and exact attributed-file patch sections off the mirror |
-| `recovery.py` | `project_recovery` → `RecoveryRow` over `RecoverySample`; `recovery_ci` metadata and split stamped at projection time |
-| `rlvr.py` | Explicit Sediment, SWE-bench, and NeMo Gym projectors plus `export_rlvr` orchestration |
-| `verifier_commands.py` | Per-repo `verification_command` TOML; operator config only, never inferred |
-| `environment_manifest.py`, `price_manifest.py` | Operator-supplied runtime and versioned exact model-price inputs; never inferred or stored as Facts |
-| `jsonl.py` | `ExportRow`/`write_jsonl` — atomic write, no-truncate guard, split-aware naming |
-| `outcome_report.py`, `operational_scope.py` | Per-model rows, explicit operational cohort bounds, Fate diagnostics, Wilson intervals, CI grain, failure buckets, Attribution share + alerts, stratification, temporal trends, Recovery yield + diff-size distribution |
-| `significance.py` | Stdlib two-proportion z-test, non-inferiority, Cohen's h, MDE, Bonferroni, BH FDR, Beta-Binomial posterior, O'Brien-Fleming peeking boundary, effect-decay diagnostic, expected regret |
-| `calibration.py` | Brier, ECE, AUROC, reliability buckets, and inversions stratified by recipe and evidence source |
-| `interrater.py` | Stdlib Cohen's kappa + raw percent agreement over two human label columns |
-| `label_confidence_inspection.py` | Stratified attributed-completion sample, consumed by `sediment report label-confidence-inspection` |
-| `label_confidence_sensitivity.py` | One-`LabelConfidencePolicy`-knob-at-a-time sensitivity sweep, consumed by `sediment report label-confidence-inspection --sensitivity` |
-| `dataset_diagnostics.py` | Recipe/source-stratified model balance, Confidence distributions, prompt and bucket checks, SFT Confidence floor exclusions, abandonment coverage, and diagnostic-only Fate metadata |
-| `decision_latency.py` | Quantile-buckets unique decisions by `decision.captured_at - inference_call.observed_at`; accept-rate and Confidence deltas per bucket. Retention observations (`observation_delay_ms` set) are excluded — counted under `observation_delay` in the closed six-reason skip vocabulary |
-| `compute_report.py` | Compute report: Session compute timings grouped by final-allocation arm, duration quartiles, and within-source `bootstrap_median_difference` comparisons marked `randomized` or observational; optional `OperationalReportScope` windows allocations by `captured_at`; `--rows-out` adapts `SessionComputeTiming` rows for JSONL. Diagnostic only |
-| `merge_retention_report.py` | Merge-retention coverage, score distributions, fixed sensitivity thresholds, explicit-accept slices, Provenance, and canonical row adaptation for JSONL output |
+Exporter modules (`attributed_completions`, `derived_bundle`,
+`label_confidence`, `dpo`, `sft`, `diff_sft`, `recovery`, `bounded_training`,
+`compute_report`, `decision_latency`, `environment_manifest`,
+`operational_scope`, `price_manifest`, `schema_contracts`, `schema_identity`,
+`staged_rows`, `verifier_commands`, and siblings) own field contracts via
+generated `docs/reference/schema.md` and exporter tests. This playbook keeps
+judgment: which module owns a surface, and caveats tests do not state.
+
 
 ## Attributed completions (`attributed_completions.py`)
 
