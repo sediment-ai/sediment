@@ -173,8 +173,8 @@ jobs:
           fi
 
           # linked|login or unlinked|author|committer. Never emit raw git names.
-          # Do not treat committer name "GitHub" as a bot — only linked users
-          # (including allowlisted bots) are identities.
+          # Skip linked platform committer web-flow (login / databaseId 19864447)
+          # only when committer.user is that account — never raw name "GitHub".
           mapfile -t rows < <(
             jq -r '
               .data.repository.pullRequest.commits.nodes[]
@@ -191,6 +191,9 @@ jobs:
                     ($c.committer.user.login | ascii_downcase) as $clogin
                     | if ($c.author.user != null) and
                         (($c.author.user.login | ascii_downcase) == $clogin) then
+                        empty
+                      elif ($clogin == "web-flow") or
+                        ($c.committer.user.databaseId == 19864447) then
                         empty
                       else
                         "linked\t\($c.committer.user.login)"
