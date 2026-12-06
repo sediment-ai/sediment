@@ -35,3 +35,16 @@ http:
           flushInterval: -1ms
         servers:
           - url: http://gateway:4000
+# TLS 1.3 floor. Omitting curvePreferences on default keeps Go's hybrid
+# X25519MLKEM768 preference with classical fallback. See
+# docs/operate/security.md#inbound-traefik-tls.
+tls:
+  options:
+    default:
+      minVersion: VersionTLS13
+    hybrid:
+      minVersion: VersionTLS13
+      curvePreferences:
+        - X25519MLKEM768
+    compat:
+      minVersion: VersionTLS13
