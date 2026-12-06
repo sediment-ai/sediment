@@ -106,12 +106,13 @@ jobs:
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "Resolved PR #$number at $head_sha"
 
-      # issue_comment carries a real PR payload, so the action can record
-      # signatures and post its usual comments. Do not set GITHUB_EVENT_* here:
-      # the runner ignores those overrides for JavaScript actions.
+      # issue_comment: action records signatures / posts its comments only.
+      # continue-on-error so a failed recheck still reaches the strict verifier.
+      # Do not set GITHUB_EVENT_* — the runner ignores those for JS actions.
       - name: Record a CLA signature or recheck
         id: assistant
         if: github.event_name == 'issue_comment' && steps.pr.outputs.skip != 'true'
+        continue-on-error: true
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -124,13 +125,12 @@ jobs:
           allowlist: ericpaulsen,claude,cursoragent,dependabot[bot],github-actions[bot]
           lock-pullrequest-aftermerge: false
 
-      # workflow_run has no PR payload the action understands. Verify against the
-      # same allowlist and signatures file via the API only. Stricter than
-      # contributor-assistant's author||committer||git-name fallback: require a
-      # linked GitHub user on each side, never match raw git names, fail closed.
+      # Strict path for every trigger: linked GitHub users only, never raw git
+      # names. Allowlisted bots count as satisfied linked identities. The
+      # published cla status comes only from this step (not the action).
       - name: Verify CLA for the pull request
         id: verify
-        if: github.event_name == 'workflow_run' && steps.pr.outputs.skip != 'true'
+        if: always() && steps.pr.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NUMBER: ${{ steps.pr.outputs.number }}
@@ -172,26 +172,16 @@ jobs:
             exit 1
           fi
 
-          # Emit one row per distinct identity side: linked|login, bot|login, or
-          # unlinked|author|committer. Never emit raw git names. Bot skip uses
-          # linked databaseId 41898282 (github-actions[bot]) or known bot
-          # logins — the commit is not dropped.
+          # linked|login or unlinked|author|committer. Never emit raw git names.
+          # Do not treat committer name "GitHub" as a bot — only linked users
+          # (including allowlisted bots) are identities.
           mapfile -t rows < <(
             jq -r '
-              [
-                  "github-actions[bot]",
-                  "dependabot[bot]"
-                ] as $bot_logins
-              | .data.repository.pullRequest.commits.nodes[]
+              .data.repository.pullRequest.commits.nodes[]
               | .commit as $c
               | (
                   if $c.author.user != null then
-                    ($c.author.user.login | ascii_downcase) as $login
-                    | if ($c.author.user.databaseId == 41898282) or ($bot_logins | index($login)) then
-                        "bot\t\($c.author.user.login)"
-                      else
-                        "linked\t\($c.author.user.login)"
-                      end
+                    "linked\t\($c.author.user.login)"
                   else
                     "unlinked\tauthor"
                   end
@@ -202,21 +192,12 @@ jobs:
                     | if ($c.author.user != null) and
                         (($c.author.user.login | ascii_downcase) == $clogin) then
                         empty
-                      elif ($c.committer.user.databaseId == 41898282) or
-                        ($bot_logins | index($clogin)) then
-                        "bot\t\($c.committer.user.login)"
                       else
                         "linked\t\($c.committer.user.login)"
                       end
                   elif ($c.author.user != null) then
-                    # GitHub's web UI sets committer name "GitHub" with no user.
-                    if ($c.committer.name // "") == "GitHub" then
-                      "bot\tGitHub"
-                    else
-                      "unlinked\tcommitter"
-                    end
+                    "unlinked\tcommitter"
                   else
-                    # Author already unlinked; one unlinked flag fails the PR.
                     empty
                   end
                 )
@@ -248,9 +229,6 @@ jobs:
             kind=${row%%$'\t'*}
             value=${row#*$'\t'}
             case "$kind" in
-              bot)
-                continue
-                ;;
               unlinked)
                 checkable=$((checkable + 1))
                 unlinked=1
@@ -268,13 +246,14 @@ jobs:
                 ;;
               *)
                 echo "::error::Unexpected identity row: $row"
+                echo "passed=false" >> "$GITHUB_OUTPUT"
                 exit 1
                 ;;
             esac
           done
 
           if [ "$checkable" -eq 0 ]; then
-            echo "::error::No checkable linked identities after skipping bots; refusing to pass CLA"
+            echo "::error::No checkable identities; refusing to pass CLA"
             echo "passed=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi
@@ -311,32 +290,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
-          EVENT_NAME: ${{ github.event_name }}
-          ASSISTANT_OUTCOME: ${{ steps.assistant.outcome }}
           VERIFY_PASSED: ${{ steps.verify.outputs.passed }}
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "issue_comment" ]; then
-            if [ "$ASSISTANT_OUTCOME" = "success" ]; then
-              state=success
-              description="All commit authors are allowlisted or have signed the CLA"
-            else
-              state=failure
-              description="A commit author must sign the CLA"
-            fi
+          # Status comes only from the strict verifier — never from the action.
+          if [ "$VERIFY_PASSED" = "true" ]; then
+            state=success
+            description="All linked commit authors and committers are allowlisted or signed"
           else
-            if [ "$VERIFY_PASSED" = "true" ]; then
-              state=success
-              description="All commit authors are allowlisted or have signed the CLA"
-            else
-              state=failure
-              description="A commit author must sign the CLA"
-            fi
+            state=failure
+            description="CLA failed: linked GitHub user required; see workflow log"
           fi
-          # Commit status (not Checks API): GitHub documents that GITHUB_TOKEN
-          # check-runs attach to an arbitrary Actions suite and can miss the
-          # ruleset; statuses are not suite-scoped.
+          # Commit status (not Checks API): GITHUB_TOKEN check-runs attach to an
+          # arbitrary Actions suite and can miss the ruleset.
           jq -n \
             --arg state "$state" \
             --arg description "$description" \
