@@ -59,12 +59,18 @@ captured repositories.
 
 If the mirror remote uses SSH (`ssh://` or `git@host:path`) instead of HTTPS,
 give the server account a read-only deploy key (or another SSH credential the
-forge accepts) and prefer hybrid OpenSSH key exchange
+forge accepts). Prefer hybrid OpenSSH key exchange
 `mlkem768x25519-sha256` when both the server OpenSSH and the forge advertise
 it. Keep classical KEX available until every forge and jump host you need
-supports that hybrid algorithm. Configure and verify the algorithms under
-[SSH key exchange](../operate/security.md#ssh-key-exchange); don't migrate
-deploy keys to ML-DSA in this step.
+supports that hybrid algorithm. Configure and verify KEX under
+[SSH key exchange](../operate/security.md#ssh-key-exchange).
+
+If the forge and the server OpenSSH both accept
+`ssh-mldsa44-ed25519@openssh.com` (OpenSSH 10.4 or later, opt-in), create the
+deploy key as OpenSSH composite `mldsa44-ed25519`. If either peer lacks that
+support, generate a long-lived deploy key as RSA-3072
+(`ssh-keygen -t rsa -b 3072`). Do not create an Ed25519-only deploy key.
+Details: [SSH identity keys](../operate/security.md#ssh-identity-keys).
 
 A Push Fact alone doesn't prove that the mirror fetch worked. After a test
 push, the API log shows `session_commit_observations_captured` with a nonzero
