@@ -7,7 +7,9 @@
 - Ship Traefik `tls.options` in Compose `docker/proxy/routes.yml` to match the
   EC2 example: TLS 1.3 floor on `default` / `compat` (omit `curvePreferences`
   so Go prefers hybrid `X25519MLKEM768` with classical fallback) and named
-  `hybrid` requiring `X25519MLKEM768` only. Closes #396.
+  `hybrid` requiring `X25519MLKEM768` only. Rebind image disposition
+  `review_digest` values to the updated `docker/` tree hash (API and
+  PostgreSQL package inventory unchanged). Closes #396.
 
 - Move the API runtime image from `python:3.12.16-slim-bookworm` to
   `python:3.12.16-slim-trixie`, and the PostgreSQL image from
