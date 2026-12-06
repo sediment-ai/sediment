@@ -82,6 +82,27 @@ openssl s_client -connect sediment.example.com:443 \
   grep -E 'Negotiated TLS1.3 group|Peer Temp Key|alert'
 ```
 
+### ACME leaf certificates
+
+Compose and the EC2 Traefik example set
+`TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE` to `EC384` so Let's
+Encrypt leaf keys use NIST P-384 instead of Traefik's default `RSA4096`.
+`EC384` is a classical stopgap that meets this project's floor (ML-DSA, NIST
+P-384, or RSA-3072+). Traefik's allowed ACME key types are `EC256`, `EC384`,
+`RSA2048`, `RSA4096`, and `RSA8192` — there is no `RSA3072` value.
+
+Public certificate authorities don't generally issue ML-DSA (or PQ hybrid)
+server certificates yet. Keep `EC384` until a trusted CA path for ML-DSA
+leaves exists, then switch the Traefik ACME `keyType` (or successor setting)
+in Compose and the EC2 example together. Don't hand-roll leaf key generation
+outside Traefik's ACME resolver.
+
+Traefik reuses certificates already stored in `acme.json` until renewal. If
+you need a leaf with `EC384` before the next renewal, stop the proxy, remove
+the stored ACME state (`sediment-certificates` in Compose, or
+`certificates/acme.json` on EC2), and start the proxy again so Traefik
+requests a new certificate.
+
 `GET /health` and the API schema pages (`/docs`, `/redoc`, and
 `/openapi.json`) need no credential and return no captured content. To turn
 off the schema pages, set `SEDIMENT_ENABLE_DOCS=false`. Every other route

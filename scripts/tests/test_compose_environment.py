@@ -474,6 +474,12 @@ def test_pilot_profile_starts_gateway_and_private_proxy(tmp_path):
     )
     assert proxy["healthcheck"]["test"]
     assert any(m["type"] == "volume" for m in proxy["volumes"])
+    assert (
+        proxy["environment"].get(
+            "TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE"
+        )
+        == "EC" + "384"
+    )
 
 
 def test_gateway_readiness_checks_the_running_application(tmp_path):

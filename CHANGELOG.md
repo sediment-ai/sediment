@@ -4,6 +4,10 @@
 
 ### Security
 
+- Set Traefik ACME leaf `keyType` to `EC384` (NIST P-384) in Compose and the
+  EC2 Traefik example via
+  `TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE`. Document that
+  ML-DSA leaves wait on public CA support. Closes #398.
 - Sign each release's `SHA256SUMS` with Sigstore keyless cosign and publish
   `SHA256SUMS.sigstore.json` beside the checksums. Operators verify the
   publisher identity with cosign before checking hashes. Fulcio still issues
