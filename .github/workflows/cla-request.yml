@@ -1,0 +1,37 @@
+# Untrusted CLA requester. Runs on pull_request (including forks) with a
+# read-only token and no secrets. It only records the pull-request number so
+# the trusted CLA workflow can pick it up via workflow_run.
+#
+# This job is not the required check context. Forging it cannot satisfy the
+# main ruleset's `cla` check.
+#
+# Decision: workflow_run because Actions policies for pull_request_target are
+# unavailable to agents; do not restore pull_request_target without a scoped
+# allow policy.
+name: CLA request
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions: {}
+
+jobs:
+  request:
+    name: cla-request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record the pull request number
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p cla-pr
+          printf '%s\n' "$PR_NUMBER" > cla-pr/number
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cla-pr
+          path: cla-pr/number
+          if-no-files-found: error
+          retention-days: 1
