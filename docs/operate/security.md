@@ -54,6 +54,40 @@ can read them.
 | API to Git hosts | Mirror fetches from the hosts in `SEDIMENT_ALLOWED_CLONE_HOSTS` |
 | Gateway to API | Capture requests with a capture token |
 
+### Inbound Traefik TLS
+
+Compose builds
+`traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65`
+(Go ≥1.24). The EC2 Traefik example uses the same digest and ships this
+`tls.options` block in its `routes.yml`.
+
+| Option | Behavior |
+| --- | --- |
+| `default` | TLS 1.3. No `curvePreferences`, so Go prefers hybrid `X25519MLKEM768` and still accepts classical curves for older peers. |
+| `hybrid` | TLS 1.3 and `curvePreferences: [X25519MLKEM768]` only. Classical-only clients fail the handshake. |
+| `compat` | Same floor as `default`. Use it as a break-glass router override if you made hybrid the active option. |
+
+Do not set a classical-only `curvePreferences` list. Traefik warns when a TLS
+option lists only classical curves, because those handshakes stay exposed to
+harvest-now/decrypt-later recording. See
+[TLS Algorithms and Post-Quantum Key Exchange](https://doc.traefik.io/traefik/security/tls-algorithms/).
+
+Compose's checked-in `docker/proxy/routes.yml` does not yet include that block
+(ponytail: changing `docker/` selects artifact scans that need the OpenSSL 3.5
+Trixie runtime and maintenance catalog work tracked with #388, plus renewed
+dispositions as in #382). After those land, copy the EC2 `tls.options` block
+into `docker/proxy/routes.yml`.
+
+Capture clients (Claude Code, Codex, Cursor, browser agents) and corporate TLS
+inspectors vary in hybrid key-exchange support. Confirm negotiation before you
+require `hybrid` on a production hostname. With OpenSSL 3.5 or later:
+
+```bash
+openssl s_client -connect sediment.example.com:443 \
+  -servername sediment.example.com -groups X25519MLKEM768 </dev/null 2>&1 |
+  grep -E 'Negotiated TLS1.3 group|Peer Temp Key|alert'
+```
+
 `GET /health` and the API schema pages (`/docs`, `/redoc`, and
 `/openapi.json`) need no credential and return no captured content. To turn
 off the schema pages, set `SEDIMENT_ENABLE_DOCS=false`. Every other route

@@ -60,6 +60,16 @@
 
 ### Security
 
+- Align the EC2 Traefik example on the Compose pin
+  `traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65`
+  (Go ≥1.24). Document `tls.options` with a TLS 1.3 floor: `default` and
+  `compat` omit `curvePreferences` so Go prefers hybrid `X25519MLKEM768` with
+  classical fallback; named `hybrid` requires `X25519MLKEM768` only. Document
+  capture client peer risk and the break-glass path. Compose
+  `docker/proxy/routes.yml` does not yet carry the block — changing `docker/`
+  selects artifact scans that need the OpenSSL/Trixie maintenance work in
+  #388 (and fresh dispositions as in #382). Refs #384.
+
 - Review SQLAlchemy 2.1.9 and FastAPI 0.163.2 in the maintenance catalog after
   a fresh unlocked client resolution installed them. PyPI and OSV list no
   vulnerability for either revision; the client pip-audit report against that
