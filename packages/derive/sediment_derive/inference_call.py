@@ -29,13 +29,13 @@ def inference_observed_at(call: InferenceCall) -> datetime:
     return call.observed_at
 
 
-def _string_leaves(value: Any) -> list[str]:
+def string_leaves(value: Any) -> list[str]:
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):
-        return [text for key in sorted(value) for text in _string_leaves(value[key])]
+        return [text for key in sorted(value) for text in string_leaves(value[key])]
     if isinstance(value, list):
-        return [text for item in value for text in _string_leaves(item)]
+        return [text for item in value for text in string_leaves(item)]
     return []
 
 
@@ -56,7 +56,7 @@ def render_scoring_text(call: InferenceCall) -> str:
             elif isinstance(part, ReasoningPart):
                 continue
             elif isinstance(part, ToolCallPart):
-                text.extend(_string_leaves(part.arguments))
+                text.extend(string_leaves(part.arguments))
     return "\n".join(item for item in text if item)
 
 

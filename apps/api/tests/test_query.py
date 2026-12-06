@@ -18,8 +18,8 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages/derive/tests"))
 
-from gitfixtures import FIB, commit_all, make_remote, make_work_repo, run_git  # noqa: E402
-from sediment_core import (  # noqa: E402
+from gitfixtures import FIB, commit_all, make_remote, make_work_repo, run_git
+from sediment_core import (
     CIOutcome,
     CIProvider,
     CIResult,
@@ -37,7 +37,7 @@ from sediment_core import (  # noqa: E402
     RetryLinkage,
     TextPart,
 )
-from sediment_api.main import app  # noqa: E402
+from sediment_api.main import app
 
 ORG = "testorg"
 REPO = "testorg/test-repo"

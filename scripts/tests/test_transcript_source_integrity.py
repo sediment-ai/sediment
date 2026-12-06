@@ -91,7 +91,7 @@ def extract(tmp_path, monkeypatch):
     received = []
 
     class Receiver(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             assert self.path == "/v1/logs"
             assert self.headers["Authorization"] == "Bearer source-integrity-test"
             body = self.rfile.read(int(self.headers["Content-Length"]))

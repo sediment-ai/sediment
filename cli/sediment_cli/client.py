@@ -24,6 +24,7 @@ import httpx
 from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, EVIDENCE_RESPONSE_BYTES_LIMIT
 
 from . import __version__, ui, version_skew_advice
+from .attribution import _valid_server_host as _valid_host
 
 CONFIG_PATH = Path.home() / ".sediment" / "config.json"
 _TIMEOUT_SECONDS = 10.0
@@ -69,35 +70,6 @@ def is_loopback_host(host: str) -> bool:
         isinstance(address, ipaddress.IPv4Address)
         or address == ipaddress.IPv6Address("::1")
     )
-
-
-def _valid_host(host: str) -> bool:
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        candidate = host[:-1] if host.endswith(".") else host
-        try:
-            candidate = candidate.encode("idna").decode("ascii")
-        except UnicodeError:
-            return False
-        if "." in candidate and all(
-            character.isdigit() or character == "." for character in candidate
-        ):
-            return False
-        labels = candidate.split(".")
-        return (
-            bool(candidate)
-            and len(candidate) <= 253
-            and all(
-                label
-                and len(label) <= 63
-                and label[0].isalnum()
-                and label[-1].isalnum()
-                and all(character.isalnum() or character == "-" for character in label)
-                for label in labels
-            )
-        )
-    return True
 
 
 def validate_server_url(url: str) -> str:
@@ -183,27 +155,15 @@ def _url(base_url: str, path: str) -> str:
     return f"{base_url}/{path.lstrip('/')}"
 
 
-def _get(base_url: str, token: str, path: str) -> httpx.Response:
+def _request(
+    method: str, base_url: str, token: str, path: str, *, body: Any = None
+) -> httpx.Response:
     base_url = validate_server_url(base_url)
+    kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {token}"}}
+    if method == "POST":
+        kwargs["json"] = body
     try:
-        return _http().get(
-            _url(base_url, path),
-            headers={"Authorization": f"Bearer {token}"},
-        )
-    except httpx.HTTPError as exc:
-        raise ClientError(
-            "is the server running? sediment server or docker compose up"
-        ) from exc
-
-
-def _post(base_url: str, token: str, path: str, body: Any) -> httpx.Response:
-    base_url = validate_server_url(base_url)
-    try:
-        return _http().post(
-            _url(base_url, path),
-            json=body,
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        return getattr(_http(), method.lower())(_url(base_url, path), **kwargs)
     except httpx.HTTPError as exc:
         raise ClientError(
             "is the server running? sediment server or docker compose up"
@@ -237,7 +197,7 @@ def probe_me(base_url: str, token: str) -> dict[str, Any]:
     """GET /v1/me with explicit credentials — the ``sediment login``
     validation call.  A 401 here is a wrong token ("that's not a valid
     token"), distinct from the verb path's rejected-token message."""
-    resp = _get(base_url, token, "/v1/me")
+    resp = _request("GET", base_url, token, "/v1/me")
     if resp.status_code == 401:
         raise ClientError("that's not a valid token")
     if resp.status_code >= 300:
@@ -260,12 +220,9 @@ def probe_me(base_url: str, token: str) -> dict[str, Any]:
     return identity
 
 
-def get_json(path: str) -> Any:
-    """GET ``path`` with resolved credentials; returns the parsed JSON body.
-    Raises ``ClientError`` with the actionable message on the two operator
-    failure modes (401, connection refused) and any other non-2xx."""
+def _request_json(method: str, path: str, *, body: Any = None) -> Any:
     base_url, token = _resolve()
-    resp = _get(base_url, token, path)
+    resp = _request(method, base_url, token, path, body=body)
     if resp.status_code == 401:
         raise ClientError("not logged in / token rejected — run sediment login")
     if resp.status_code == 403:
@@ -275,6 +232,13 @@ def get_json(path: str) -> Any:
     if resp.status_code >= 300:
         raise ClientError(_error_detail(resp))
     return resp.json()
+
+
+def get_json(path: str) -> Any:
+    """GET ``path`` with resolved credentials; returns the parsed JSON body.
+    Raises ``ClientError`` with the actionable message on the two operator
+    failure modes (401, connection refused) and any other non-2xx."""
+    return _request_json("GET", path)
 
 
 def post_json(path: str, body: Any) -> Any:
@@ -282,17 +246,7 @@ def post_json(path: str, body: Any) -> Any:
     JSON body.  Same failure mapping as :func:`get_json` — the ingest doors
     answer 200 with a skip reason rather than an error, so a non-2xx here is
     a real problem."""
-    base_url, token = _resolve()
-    resp = _post(base_url, token, path, body)
-    if resp.status_code == 401:
-        raise ClientError("not logged in / token rejected — run sediment login")
-    if resp.status_code == 403:
-        raise ClientError(
-            "operator authority required — run sediment login with an operator token"
-        )
-    if resp.status_code >= 300:
-        raise ClientError(_error_detail(resp))
-    return resp.json()
+    return _request_json("POST", path, body=body)
 
 
 def read_evidence(

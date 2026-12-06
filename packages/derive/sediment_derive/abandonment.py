@@ -37,12 +37,10 @@ from .repository_identity import RepositoryContext, repository_identity_evidence
 logger = logging.getLogger("sediment.derive.abandonment")
 
 # Emitted skips are no_accepted_decision, reached_a_commit, and
-# SESSION_COMMIT_UNOBSERVED. The grace/Attribution constants and legacy Session
-# shapes remain compatibility exports; absent observations never prove abandonment.
+# SESSION_COMMIT_UNOBSERVED. Legacy Session shapes remain compatibility exports;
+# absent observations never prove abandonment.
 SKIP_NO_ACCEPTED_DECISION = "no_accepted_decision"
 SKIP_REACHED_A_COMMIT = "reached_a_commit"
-SKIP_WITHIN_GRACE_HORIZON = "within_grace_horizon"
-SKIP_ATTRIBUTION_UNAVAILABLE = "attribution_unavailable"
 
 AcceptedSessionStatus = Literal[
     "committed",
@@ -166,15 +164,12 @@ def derive_abandonment(
     with store.read_snapshot() as snapshot:
         return _derive_abandonment(
             snapshot,
-            mirrors,
             org_id,
             policy,
-            attributions=attributions,
             decisions=decisions,
             pushes=pushes,
             completions=completions,
             as_of=as_of,
-            session_commits=session_commits,
             policy_digest=policy_digest,
             session_commit_observations=session_commit_observations,
             repository_context=repository_context,
@@ -183,16 +178,13 @@ def derive_abandonment(
 
 def _derive_abandonment(
     store: FactStore,
-    mirrors: MirrorManager,
     org_id: str,
     policy: AbandonmentPolicy | None = None,
     *,
-    attributions: Iterable[Attribution] | None = None,
     decisions: Iterable[DeveloperDecision] | None = None,
     pushes: Iterable[Push] | None = None,
     completions: Iterable[InferenceCall] | None = None,
     as_of: datetime | None = None,
-    session_commits: Mapping[str, Iterable[CommitRef]] | None = None,
     policy_digest: str | None = None,
     session_commit_observations: Iterable[SessionCommitObservation] | None = None,
     repository_context: RepositoryContext | None = None,

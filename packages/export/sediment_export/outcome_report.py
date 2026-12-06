@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from sediment_core.store import InferenceCallIdentity, CIOutcomeProjection
 from sediment_derive.session_commit import bind_session_commit_keys_result
+from sediment_derive.precision_harness import wilson_score_interval
 from sediment_derive.repository_identity import (
     CommitKey,
     IdentifiedRepositoryKey,
@@ -34,6 +35,7 @@ from sediment_derive.repository_identity import (
     REPOSITORY_IDENTITY_SKIP_REASONS,
     build_repository_context,
     commit_sort_key,
+    declared_repository_key,
     repository_identity_evidence_of,
     repository_sort_key,
 )
@@ -643,41 +645,6 @@ def model_ci_trials(
     )
 
 
-def wilson_score_interval(
-    successes: int, trials: int, *, confidence: float = 0.95
-) -> tuple[float, float]:
-    """Return the Wilson score interval for a binomial proportion.
-
-    Formula (Wilson, 1927): with ``p = successes / trials`` and
-    ``z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)``,
-    ``center = (p + z^2 / (2n)) / (1 + z^2 / n)`` and
-    ``half_width = z * sqrt((p(1-p) + z^2 / (4n)) / n) / (1 + z^2 / n)``.
-    The interval is ``center +/- half_width``, clipped to ``[0.0, 1.0]`` for
-    floating-point guardrails. When ``trials == 0``, returns the documented
-    report sentinel ``(0.0, 0.0)``.
-    """
-    if trials < 0:
-        raise ValueError("trials must be non-negative")
-    if successes < 0 or successes > trials:
-        raise ValueError("successes must be between 0 and trials")
-    if not 0.0 < confidence < 1.0:
-        raise ValueError("confidence must be between 0.0 and 1.0")
-    if trials == 0:
-        return (0.0, 0.0)
-
-    proportion = successes / trials
-    z = _STANDARD_NORMAL.inv_cdf(1 - (1 - confidence) / 2)
-    z_squared = z * z
-    denominator = 1 + z_squared / trials
-    center = (proportion + z_squared / (2 * trials)) / denominator
-    half_width = (
-        z
-        * sqrt((proportion * (1 - proportion) + z_squared / (4 * trials)) / trials)
-        / denominator
-    )
-    return (max(0.0, center - half_width), min(1.0, center + half_width))
-
-
 def _ci_counts(
     model_attributed_completions: list[AttributedCompletion],
     grain: CIGrain,
@@ -1162,14 +1129,6 @@ def _unique_report_facts(facts: Iterable, identity_field: str) -> list:
     return [fact for key in sorted(grouped) for fact in grouped[key]]
 
 
-def _declared_repository_key(row) -> RepositoryKey:
-    return (
-        IdentifiedRepositoryKey(row.org_id, row.repository_identity)
-        if row.repository_identity is not None
-        else LegacyRepositoryKey(row.org_id, row.repo)
-    )
-
-
 def _report_repository_label(
     key: RepositoryKey, context: RepositoryContext | None
 ) -> str:
@@ -1193,12 +1152,12 @@ def _report_commit_key(
             repository_identity=row.repository_identity,
         )
     if row.repository_identity is None:
-        return CommitKey(_declared_repository_key(row), row.commit_sha)
+        return CommitKey(declared_repository_key(row), row.commit_sha)
     return None
 
 
 def _report_edge_key(row: AttributedCompletion) -> tuple:
-    return (_declared_repository_key(row), row.commit_sha, row.session_id)
+    return (declared_repository_key(row), row.commit_sha, row.session_id)
 
 
 def _unobserved_edges(rows: Iterable[AttributedCompletion]) -> int:
@@ -2494,13 +2453,6 @@ def derive_model_report_attribution_share(
             return LegacyRepositoryKey(push.org_id, push.repo)
         return None
 
-    def row_key(row: RepoAttributionShare) -> RepositoryKey:
-        return (
-            IdentifiedRepositoryKey(row.org_id, row.repository_identity)
-            if row.repository_identity is not None
-            else LegacyRepositoryKey(row.org_id, row.repo)
-        )
-
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=MIN_DRIFT_CASES)
     if since_days is None:
         current_pushes = pushes
@@ -2549,8 +2501,8 @@ def derive_model_report_attribution_share(
         current = [
             replace(
                 row,
-                window_start=bounds[row_key(row)][0],
-                window_end=bounds[row_key(row)][1],
+                window_start=bounds[declared_repository_key(row)][0],
+                window_end=bounds[declared_repository_key(row)][1],
             )
             for row in current
         ]
@@ -2559,7 +2511,7 @@ def derive_model_report_attribution_share(
     if not current or not baseline_pushes:
         return current, check_attribution_share_alerts(current, [], policy)
 
-    current_repos = {row_key(row) for row in current}
+    current_repos = {declared_repository_key(row) for row in current}
     baseline = derive_attribution_share(
         store,
         mirrors,

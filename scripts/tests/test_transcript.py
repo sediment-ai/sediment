@@ -87,7 +87,7 @@ def test_authenticated_transport_rejects_redirect_without_second_request(
     requests: list[tuple[str, str | None]] = []
 
     class RedirectingCapture(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             requests.append((self.path, self.headers.get("Authorization")))
             if self.path == "/v1/logs":
                 self.send_response(302)

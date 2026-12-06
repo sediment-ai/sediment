@@ -35,7 +35,7 @@ from sediment_derive import (
     check_attribution_share_alerts,
     derive_attribution_share,
 )
-from sediment_derive.precision_harness import _wilson_score_interval
+from sediment_derive.precision_harness import wilson_score_interval
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
@@ -136,7 +136,7 @@ def test_grain_is_commit_not_file_notes_only_full_share(
     assert row.jaccard_attributed == 0
     assert row.unattributed == 0
     assert row.git_notes_share == 1.0
-    assert row.git_notes_share_ci == _wilson_score_interval(1, 1)
+    assert row.git_notes_share_ci == wilson_score_interval(1, 1)
     assert row.provenance == Provenance(policy_version="2", quarantine_revision=0)
 
     assert derive_attribution_share(store, mirrors, ORG) == result

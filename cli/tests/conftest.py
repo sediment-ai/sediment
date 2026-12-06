@@ -20,8 +20,8 @@ os.environ.setdefault(
     "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres",
 )
 
-import sys  # noqa: E402
-from pathlib import Path  # noqa: E402
+import sys
+from pathlib import Path
 
 # The attribution-seeding test reuses derive's git fixture helpers
 # (`gitfixtures`, the documented cross-package fixture pattern). Full-suite
@@ -29,9 +29,9 @@ from pathlib import Path  # noqa: E402
 # `uv run pytest cli` working too.
 sys.path.insert(0, str(Path(__file__).parents[2] / "packages" / "derive" / "tests"))
 
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-from pydantic import SecretStr  # noqa: E402
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 
 def pytest_addoption(parser):

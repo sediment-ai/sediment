@@ -31,12 +31,12 @@ from pathlib import Path
 # deeper than cli/tests/, so parents[3] is the repo root.
 sys.path.insert(0, str(Path(__file__).parents[3] / "packages" / "derive" / "tests"))
 
-from gitfixtures import commit_all, make_remote, make_work_repo, run_git  # noqa: E402
-from sediment_api.reports.attribution_share_report import (  # noqa: E402
+from gitfixtures import commit_all, make_remote, make_work_repo, run_git
+from sediment_api.reports.attribution_share_report import (
     _baseline_rows,
     main,
 )
-from sediment_core import (  # noqa: E402
+from sediment_core import (
     ForgeProvider,
     GatewayProvider,
     InferenceCall,
@@ -44,7 +44,7 @@ from sediment_core import (  # noqa: E402
     Push,
     TextPart,
 )
-from sediment_derive import (  # noqa: E402
+from sediment_derive import (
     AttributionShareAlertKind,
     AttributionSharePolicy,
     MirrorManager,

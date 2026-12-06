@@ -43,12 +43,11 @@ from sediment_derive import (
     read_repository_context,
     RepositoryContext,
     RepositoryIdentity,
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
 )
 from sediment_derive.precision_harness import (
     required_labelled_examples_for_proportion_margin,
 )
+from sediment_derive.repository_identity import declared_repository_key
 
 from ..database import add_database_url_argument, one_shot_fact_store
 
@@ -86,14 +85,9 @@ def _baseline_rows(
                 snapshot, mirrors, org_id, policy, current, repository_context=context
             )
 
-    def row_key(row: RepoAttributionShare):
-        return (
-            IdentifiedRepositoryKey(row.org_id, row.repository_identity)
-            if row.repository_identity is not None
-            else LegacyRepositoryKey(row.org_id, row.repo)
-        )
-
-    current_window_start = {row_key(row): row.window_start for row in current}
+    current_window_start = {
+        declared_repository_key(row): row.window_start for row in current
+    }
     if not current_window_start:
         return []
     baseline_start = {
@@ -121,8 +115,8 @@ def _baseline_rows(
     return [
         replace(
             row,
-            window_start=baseline_start[row_key(row)],
-            window_end=current_window_start[row_key(row)],
+            window_start=baseline_start[declared_repository_key(row)],
+            window_end=current_window_start[declared_repository_key(row)],
         )
         for row in derived
     ]

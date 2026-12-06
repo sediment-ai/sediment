@@ -1370,14 +1370,20 @@ def cmd_export_rlvr(
     return 0
 
 
-def cmd_export_dpo(
-    store: FactStore | None, org: str | None, args: argparse.Namespace
+def _cmd_export_attributed(
+    store: FactStore | None,
+    org: str | None,
+    args: argparse.Namespace,
+    *,
+    objective: str,
+    label: str,
+    policy: DPOPolicy | SFTPolicy,
 ) -> int:
     profile_name = getattr(args, "profile", None)
     if profile_name is not None:
         from sediment_export.compatibility import get_profile, require_dependencies
 
-        require_dependencies(get_profile(profile_name, objective="dpo"))
+        require_dependencies(get_profile(profile_name, objective=objective))
     mirrors = (
         None if args.from_bundle else _mirrors(getattr(args, "_mirror_path", None))
     )
@@ -1388,37 +1394,37 @@ def cmd_export_dpo(
         mirrors,
         org,
         args.out,
-        "dpo",
-        label="pairs",
-        extra={"policy": DPOPolicy(recipe_id=args.recipe)},
+        objective,
+        label=label,
+        extra={"policy": policy},
         from_bundle=args.from_bundle,
         profile=profile_name,
+    )
+
+
+def cmd_export_dpo(
+    store: FactStore | None, org: str | None, args: argparse.Namespace
+) -> int:
+    return _cmd_export_attributed(
+        store,
+        org,
+        args,
+        objective="dpo",
+        label="pairs",
+        policy=DPOPolicy(recipe_id=args.recipe),
     )
 
 
 def cmd_export_sft(
     store: FactStore | None, org: str | None, args: argparse.Namespace
 ) -> int:
-    profile_name = getattr(args, "profile", None)
-    if profile_name is not None:
-        from sediment_export.compatibility import get_profile, require_dependencies
-
-        require_dependencies(get_profile(profile_name, objective="sft"))
-    mirrors = (
-        None if args.from_bundle else _mirrors(getattr(args, "_mirror_path", None))
-    )
-    if not args.from_bundle and mirrors is None:
-        return 1
-    return _attributed_completion_pipeline(
+    return _cmd_export_attributed(
         store,
-        mirrors,
         org,
-        args.out,
-        "sft",
+        args,
+        objective="sft",
         label="samples",
-        extra={"policy": SFTPolicy(recipe_id=args.recipe)},
-        from_bundle=args.from_bundle,
-        profile=profile_name,
+        policy=SFTPolicy(recipe_id=args.recipe),
     )
 
 

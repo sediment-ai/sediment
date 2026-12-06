@@ -22,8 +22,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from sediment_core import CIOutcome, CIProvider, CIResult  # noqa: E402
-from sediment_api.main import app  # noqa: E402
+from sediment_core import CIOutcome, CIProvider, CIResult
+from sediment_api.main import app
 
 ORG = "testorg"
 REPO = "testorg/test-repo"

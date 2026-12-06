@@ -718,53 +718,43 @@ def _query_repository(context, repo, identity) -> RepositoryKey | None:
         ) from None
 
 
+def _ci_summary_fields(
+    outcome: CIOutcomeProjection, as_of: datetime | None
+) -> dict[str, Any]:
+    return {
+        "outcome_id": outcome.outcome_id,
+        "provider": outcome.provider,
+        "run_id": outcome.run_id,
+        "run_attempt": outcome.run_attempt,
+        "repo": outcome.repo,
+        "commit_sha": outcome.commit_sha,
+        "branch": outcome.branch,
+        "result": outcome.result,
+        "workflow_name": outcome.workflow_name,
+        "workflow_id": outcome.workflow_id,
+        "run_url": outcome.run_url,
+        "provider_result": outcome.provider_result,
+        "error_type": outcome.error_type,
+        "pr_number": outcome.pr_number,
+        "captured_at": outcome.captured_at,
+        "commit_query": _commit_query_link(outcome, as_of),
+        "repository_identity": repository_identity_of(outcome),
+    }
+
+
 def _ci_summary(
     outcome: CIOutcomeProjection, *, as_of: datetime | None = None
 ) -> CIOutcomeSummary:
     return CIOutcomeSummary(
-        outcome_id=outcome.outcome_id,
-        provider=outcome.provider,
-        run_id=outcome.run_id,
-        run_attempt=outcome.run_attempt,
-        repo=outcome.repo,
-        commit_sha=outcome.commit_sha,
-        branch=outcome.branch,
-        result=outcome.result,
-        workflow_name=outcome.workflow_name,
-        workflow_id=outcome.workflow_id,
-        run_url=outcome.run_url,
-        provider_result=outcome.provider_result,
-        error_type=outcome.error_type,
+        **_ci_summary_fields(outcome, as_of),
         reason=outcome.reason,
-        pr_number=outcome.pr_number,
-        captured_at=outcome.captured_at,
-        commit_query=_commit_query_link(outcome, as_of),
-        repository_identity=repository_identity_of(outcome),
     )
 
 
 def _session_ci_summary(
     outcome: CIOutcomeProjection, *, as_of: datetime | None = None
 ) -> SessionCIOutcomeSummary:
-    return SessionCIOutcomeSummary(
-        outcome_id=outcome.outcome_id,
-        provider=outcome.provider,
-        run_id=outcome.run_id,
-        run_attempt=outcome.run_attempt,
-        repo=outcome.repo,
-        commit_sha=outcome.commit_sha,
-        branch=outcome.branch,
-        result=outcome.result,
-        workflow_name=outcome.workflow_name,
-        workflow_id=outcome.workflow_id,
-        run_url=outcome.run_url,
-        provider_result=outcome.provider_result,
-        error_type=outcome.error_type,
-        pr_number=outcome.pr_number,
-        captured_at=outcome.captured_at,
-        commit_query=_commit_query_link(outcome, as_of),
-        repository_identity=repository_identity_of(outcome),
-    )
+    return SessionCIOutcomeSummary(**_ci_summary_fields(outcome, as_of))
 
 
 def _encode_ci_cursor(captured_at: datetime, outcome_id: str, filter_key: str) -> str:

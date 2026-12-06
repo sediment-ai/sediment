@@ -69,7 +69,7 @@ class _CursorApiHandler(BaseHTTPRequestHandler):
     responses: dict[str, list[tuple[int, object, float]]] = {}
     requests: list[tuple[str, str | None]] = []
 
-    def do_GET(self) -> None:  # noqa: N802 - stdlib callback name
+    def do_GET(self) -> None:
         route = urlsplit(self.path).path
         self.requests.append((self.path, self.headers.get("Authorization")))
         choices = self.responses.get(route, [(404, {"error": "missing"}, 0.0)])
@@ -789,7 +789,7 @@ def test_api_client_refuses_redirect_without_forwarding_authorization() -> None:
     received_authorization: list[str | None] = []
 
     class DestinationHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - stdlib callback name
+        def do_GET(self) -> None:
             received_authorization.append(self.headers.get("Authorization"))
             self.send_response(200)
             self.end_headers()
@@ -802,7 +802,7 @@ def test_api_client_refuses_redirect_without_forwarding_authorization() -> None:
     destination_thread.start()
 
     class RedirectHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - stdlib callback name
+        def do_GET(self) -> None:
             self.send_response(302)
             self.send_header(
                 "Location",

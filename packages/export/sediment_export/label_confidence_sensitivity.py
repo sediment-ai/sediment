@@ -12,7 +12,7 @@ stratum. Ineligible inputs use a null source instead of disappearing.
 from __future__ import annotations
 
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, cast, get_args
 
@@ -121,92 +121,27 @@ def _delta(value: float | None, baseline: float | None) -> float | None:
     return value - baseline
 
 
-def _sft_confidences_by_source(
-    attributed_completions: Iterable[AttributedCompletion],
-    policy: SFTPolicy,
-    *,
-    repository_context: RepositoryContext | None = None,
-) -> dict[SFTEligibilitySource, list[float]]:
-    confidences: dict[SFTEligibilitySource, list[float]] = {}
-    for attributed_completion in attributed_completions:
-        if attributed_completion.abandonment is not None:
-            continue
-        source, _ = _eligibility_source(
-            attributed_completion, policy, repository_context=repository_context
-        )
-        if source is None:
-            continue
-        confidence = resolve_confidence(
-            attributed_completion,
-            policy.label_confidence,
-            repository_context=repository_context,
-        )
-        if confidence is not None and confidence >= policy.min_confidence:
-            confidences.setdefault(source, []).append(confidence)
-    return confidences
-
-
-def _all_confidences_by_source(
+def _confidences_by_source(
     attributed_completions: Iterable[AttributedCompletion],
     sft_policy: SFTPolicy,
-    label_confidence_policy: LabelConfidencePolicy,
+    scorer: Callable[[AttributedCompletion], float | None],
     *,
+    sft_only: bool = False,
     repository_context: RepositoryContext | None = None,
 ) -> dict[SFTEligibilitySource | None, list[float]]:
     confidences: dict[SFTEligibilitySource | None, list[float]] = {}
     for attributed_completion in attributed_completions:
+        if sft_only and attributed_completion.abandonment is not None:
+            continue
         source, _ = _eligibility_source(
             attributed_completion, sft_policy, repository_context=repository_context
         )
-        confidence = resolve_confidence(
-            attributed_completion,
-            label_confidence_policy,
-            repository_context=repository_context,
-        )
-        if confidence is not None:
-            confidences.setdefault(source, []).append(confidence)
-    return confidences
-
-
-def _policy_v3_all_confidences_by_source(
-    attributed_completions: Iterable[AttributedCompletion],
-    sft_policy: SFTPolicy,
-    label_confidence_policy: LabelConfidencePolicy,
-    *,
-    repository_context: RepositoryContext | None = None,
-) -> dict[SFTEligibilitySource | None, list[float]]:
-    confidences: dict[SFTEligibilitySource | None, list[float]] = {}
-    for attributed_completion in attributed_completions:
-        source, _ = _eligibility_source(
-            attributed_completion, sft_policy, repository_context=repository_context
-        )
-        confidence = resolve_policy_v3_confidence(
-            attributed_completion, label_confidence_policy
-        )
-        if confidence is not None:
-            confidences.setdefault(source, []).append(confidence)
-    return confidences
-
-
-def _policy_v3_sft_confidences_by_source(
-    attributed_completions: Iterable[AttributedCompletion],
-    policy: SFTPolicy,
-    *,
-    repository_context: RepositoryContext | None = None,
-) -> dict[SFTEligibilitySource, list[float]]:
-    confidences: dict[SFTEligibilitySource, list[float]] = {}
-    for attributed_completion in attributed_completions:
-        if attributed_completion.abandonment is not None:
+        if sft_only and source is None:
             continue
-        source, _ = _eligibility_source(
-            attributed_completion, policy, repository_context=repository_context
-        )
-        if source is None:
-            continue
-        confidence = resolve_policy_v3_confidence(
-            attributed_completion, policy.label_confidence
-        )
-        if confidence is not None and confidence >= policy.min_confidence:
+        confidence = scorer(attributed_completion)
+        if confidence is not None and (
+            not sft_only or confidence >= sft_policy.min_confidence
+        ):
             confidences.setdefault(source, []).append(confidence)
     return confidences
 
@@ -301,23 +236,40 @@ def build_label_confidence_sensitivity(
         label_confidence=base_label_confidence,
         min_confidence=sft_min_confidence,
     )
-    base_all_by_source = _all_confidences_by_source(
+
+    def _current_scorer(policy: LabelConfidencePolicy):
+        return lambda ac: resolve_confidence(
+            ac, policy, repository_context=repository_context
+        )
+
+    def _v3_scorer(policy: LabelConfidencePolicy):
+        return lambda ac: resolve_policy_v3_confidence(ac, policy)
+
+    base_all_by_source = _confidences_by_source(
         attributed_completions_list,
         base_sft,
-        base_label_confidence,
+        _current_scorer(base_label_confidence),
         repository_context=repository_context,
     )
-    base_sft_by_source = _sft_confidences_by_source(
-        attributed_completions_list, base_sft, repository_context=repository_context
-    )
-    policy_v3_all_by_source = _policy_v3_all_confidences_by_source(
+    base_sft_by_source = _confidences_by_source(
         attributed_completions_list,
         base_sft,
-        base_label_confidence,
+        _current_scorer(base_sft.label_confidence),
+        sft_only=True,
         repository_context=repository_context,
     )
-    policy_v3_sft_by_source = _policy_v3_sft_confidences_by_source(
-        attributed_completions_list, base_sft, repository_context=repository_context
+    policy_v3_all_by_source = _confidences_by_source(
+        attributed_completions_list,
+        base_sft,
+        _v3_scorer(base_label_confidence),
+        repository_context=repository_context,
+    )
+    policy_v3_sft_by_source = _confidences_by_source(
+        attributed_completions_list,
+        base_sft,
+        _v3_scorer(base_sft.label_confidence),
+        sft_only=True,
+        repository_context=repository_context,
     )
 
     configured_grids: Mapping[str, Sequence[float]] = grids or DEFAULT_SWEEP_GRIDS
@@ -330,15 +282,17 @@ def build_label_confidence_sensitivity(
                 base_sft,
                 label_confidence=swept_label_confidence,
             )
-            swept_all_by_source = _all_confidences_by_source(
+            swept_all_by_source = _confidences_by_source(
                 attributed_completions_list,
                 swept_sft,
-                swept_label_confidence,
+                _current_scorer(swept_label_confidence),
                 repository_context=repository_context,
             )
-            swept_by_source = _sft_confidences_by_source(
+            swept_by_source = _confidences_by_source(
                 attributed_completions_list,
                 swept_sft,
+                _current_scorer(swept_sft.label_confidence),
+                sft_only=True,
                 repository_context=repository_context,
             )
             sources = sorted(

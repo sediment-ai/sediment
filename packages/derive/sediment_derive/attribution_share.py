@@ -68,16 +68,16 @@ from .attribution import (
 from .mirror import MirrorManager
 from .inference_call import inference_observed_at
 from .notes import read_commit_note
-from .precision_harness import MIN_DRIFT_CASES, _wilson_score_interval
+from .precision_harness import MIN_DRIFT_CASES, wilson_score_interval
 from .provenance import Provenance
 from .repository_context import read_repository_context
 from .repository_identity import (
     CommitKey,
     IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
     RepositoryKey,
+    declared_repository_key,
     repository_identity_evidence_of,
     repository_sort_key,
 )
@@ -471,7 +471,7 @@ def _derive_attribution_share_result(
                 jaccard_attributed=jaccard_n,
                 unattributed=unattributed_n,
                 git_notes_share=notes_n / agent_plausible,
-                git_notes_share_ci=_wilson_score_interval(notes_n, agent_plausible),
+                git_notes_share_ci=wilson_score_interval(notes_n, agent_plausible),
                 provenance=provenance,
                 repository_identity=key.identity
                 if isinstance(key, IdentifiedRepositoryKey)
@@ -493,12 +493,12 @@ def check_attribution_share_alerts(
     touching the derivation itself (the same split ``attribution.py`` /
     ``precision_harness.py`` already use for scorer vs. threshold).
     """
-    baseline_by_repo = {_share_repository_key(row): row for row in baseline}
+    baseline_by_repo = {declared_repository_key(row): row for row in baseline}
     alerts: list[AttributionShareAlert] = []
     for row in sorted(
-        current, key=lambda r: repository_sort_key(_share_repository_key(r))
+        current, key=lambda r: repository_sort_key(declared_repository_key(r))
     ):
-        base = baseline_by_repo.get(_share_repository_key(row))
+        base = baseline_by_repo.get(declared_repository_key(row))
 
         if row.agent_plausible_commits > 0 and row.git_notes_attributed == 0:
             # Ungated: a notes-dark repo must alert even when jaccard keeps
@@ -550,11 +550,3 @@ def check_attribution_share_alerts(
             )
         )
     return alerts
-
-
-def _share_repository_key(row: RepoAttributionShare) -> RepositoryKey:
-    return (
-        IdentifiedRepositoryKey(row.org_id, row.repository_identity)
-        if row.repository_identity is not None
-        else LegacyRepositoryKey(row.org_id, row.repo)
-    )

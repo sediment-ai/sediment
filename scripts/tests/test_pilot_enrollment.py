@@ -514,7 +514,7 @@ def capture_server():
     }
 
     class Capture(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             state["requests"].append((self.path, self.headers.get("Authorization")))
             self.send_response(state["status"])
             self.send_header("Content-Type", "application/json")

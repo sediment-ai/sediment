@@ -113,16 +113,18 @@ class ThresholdDriftReport:
     reason: str | None
 
 
-def _wilson_score_interval(
+def wilson_score_interval(
     successes: int, trials: int, *, confidence: float = 0.95
 ) -> tuple[float, float]:
     """Return a Wilson score interval for a binomial proportion.
 
-    This is a local stdlib copy rather than an import from
-    ``packages/export``: ``packages/derive`` must remain lower-level than
-    export, and the formula is short enough that adding a shared dependency
-    surface would be heavier than the duplication. When ``trials == 0``,
-    returns the documented precision-harness sentinel ``(0.0, 0.0)``.
+    Formula (Wilson, 1927): with ``p = successes / trials`` and
+    ``z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)``,
+    ``center = (p + z^2 / (2n)) / (1 + z^2 / n)`` and
+    ``half_width = z * sqrt((p(1-p) + z^2 / (4n)) / n) / (1 + z^2 / n)``.
+    The interval is ``center +/- half_width``, clipped to ``[0.0, 1.0]`` for
+    floating-point guardrails. When ``trials == 0``, returns the documented
+    sentinel ``(0.0, 0.0)``.
     """
     if trials < 0:
         raise ValueError("trials must be non-negative")
@@ -211,9 +213,9 @@ def evaluate_scorer(
         scorer_version=scorer.version,
         threshold=threshold,
         precision=precision,
-        precision_ci=_wilson_score_interval(true_positives, precision_denominator),
+        precision_ci=wilson_score_interval(true_positives, precision_denominator),
         recall=recall,
-        recall_ci=_wilson_score_interval(true_positives, recall_denominator),
+        recall_ci=wilson_score_interval(true_positives, recall_denominator),
         true_positives=true_positives,
         false_positives=false_positives,
         false_negatives=false_negatives,
@@ -310,7 +312,7 @@ def plan_labelled_corpus_size(
 
 
 #: Wilson-interval bounds are clamped to [0, 1] via min()/max() (see
-#: _wilson_score_interval), which can leave a bound a few ULPs shy of the
+#: wilson_score_interval), which can leave a bound a few ULPs shy of the
 #: mathematical value (e.g. 0.9999999999999998 instead of 1.0). Without this
 #: tolerance, a historical result identical to the optimal result (same
 #: threshold, same counts) could spuriously read as outside its own CI.
