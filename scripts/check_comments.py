@@ -19,6 +19,7 @@ information the code cannot (upstream bug links, external constraints).
 Usage:
     uv run python scripts/check_comments.py
     uv run python scripts/check_comments.py --budget 5800
+    uv run python scripts/check_comments.py --paths file1.py file2.py
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from __future__ import annotations
 import argparse
 import io
 import re
+import subprocess
 import sys
 import tokenize
 from pathlib import Path
@@ -36,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # comment (external constraint, measured ceiling) also deletes enough
 # restating comments to stay under the budget — or when the audit's
 # remaining inventory is intentionally reduced and the budget follows.
-COMMENTS_BUDGET = 5783
+COMMENTS_BUDGET = 5833
 
 SKIP_DIR_NAMES = {
     ".git",
@@ -62,7 +64,9 @@ EXCUSE_RE = re.compile(
     r"\bwhen someone (?:hits|needs)\b|"
     r"\badd it when\b|"
     r"\bskip(?:ping)? (?:them |it )?(?:for now|until)\b|"
-    r"\bbest[- ]effort:\b"  # inline alibi on pass/except; API prose is OK
+    # No trailing \b after the colon — colon is not a word char, so a
+    # trailing boundary never matched the inline alibi form.
+    r"\bbest[- ]effort:"
     r")"
 )
 
@@ -72,6 +76,7 @@ PONYTAIL_DEFER_RE = re.compile(
 )
 
 SPDX_RE = re.compile(r"SPDX-License-Identifier:")
+HASH_COMMENT_RE = re.compile(r"(?:^|\s)(#.*)$")
 
 
 def _is_code_file(path: Path) -> bool:
@@ -82,37 +87,62 @@ def _is_code_file(path: Path) -> bool:
     return path.suffix in CODE_SUFFIXES
 
 
-def iter_code_files() -> list[Path]:
+def _relative_parts(path: Path) -> tuple[str, ...]:
+    """Return path parts under ROOT only (ignore absolute ancestors)."""
+    try:
+        return path.resolve().relative_to(ROOT.resolve()).parts
+    except ValueError:
+        return path.parts
+
+
+def _should_skip(path: Path) -> bool:
+    return any(part in SKIP_DIR_NAMES for part in _relative_parts(path))
+
+
+def iter_code_files(paths: list[Path] | None = None) -> list[Path]:
+    """Return code files to scan.
+
+    Default: tracked files only (`git ls-files`), so gitignored trees such as
+    ``dist/`` cannot inflate the budget. ``paths`` overrides that list for
+    staged-blob checks in the pre-commit hook.
+    """
+    if paths is not None:
+        files = [path for path in paths if path.is_file() and _is_code_file(path)]
+        return sorted({path.resolve() for path in files if not _should_skip(path)})
+
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z"],
+        check=True,
+        capture_output=True,
+    )
     files: list[Path] = []
-    for path in ROOT.rglob("*"):
-        if not path.is_file():
+    for raw in result.stdout.split(b"\0"):
+        if not raw:
             continue
-        if any(part in SKIP_DIR_NAMES for part in path.parts):
+        path = ROOT / raw.decode()
+        if not path.is_file() or _should_skip(path) or not _is_code_file(path):
             continue
-        if _is_code_file(path):
-            files.append(path)
+        files.append(path)
     return sorted(files)
 
 
-def _python_comments(path: Path) -> list[tuple[int, str]]:
-    source = path.read_text(encoding="utf-8", errors="replace")
+def _python_comments(path: Path, source: str | None = None) -> list[tuple[int, str]]:
+    text = path.read_text(encoding="utf-8", errors="replace") if source is None else source
     comments: list[tuple[int, str]] = []
     try:
-        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
             if tok.type == tokenize.COMMENT:
                 comments.append((tok.start[0], tok.string))
     except tokenize.TokenError as exc:
-        raise SystemExit(f"FAIL {path.relative_to(ROOT)}: tokenize error: {exc}") from (
-            exc
-        )
+        label = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.name
+        raise SystemExit(f"FAIL {label}: tokenize error: {exc}") from exc
     return comments
 
 
-def _hash_line_comments(path: Path) -> list[tuple[int, str]]:
+def _hash_line_comments(path: Path, source: str | None = None) -> list[tuple[int, str]]:
+    text = path.read_text(encoding="utf-8", errors="replace") if source is None else source
     comments: list[tuple[int, str]] = []
-    for lineno, line in enumerate(
-        path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
-    ):
+    for lineno, line in enumerate(text.splitlines(), 1):
         stripped = line.lstrip()
         if stripped.startswith("#!"):
             continue
@@ -123,17 +153,20 @@ def _hash_line_comments(path: Path) -> list[tuple[int, str]]:
             # crude split — false positives still have to look like excuses.
             comment = line[line.index("//") :].rstrip()
         else:
-            if not stripped.startswith("#"):
+            match = HASH_COMMENT_RE.search(line)
+            if match is None:
                 continue
-            comment = stripped.rstrip()
+            comment = match.group(1).rstrip()
         comments.append((lineno, comment))
     return comments
 
 
-def collect_comments(path: Path) -> list[tuple[int, str]]:
+def collect_comments(
+    path: Path, source: str | None = None
+) -> list[tuple[int, str]]:
     if path.suffix == ".py":
-        return _python_comments(path)
-    return _hash_line_comments(path)
+        return _python_comments(path, source)
+    return _hash_line_comments(path, source)
 
 
 def is_excuse(text: str) -> bool:
@@ -155,24 +188,88 @@ def main(argv: list[str] | None = None) -> int:
         default=COMMENTS_BUDGET,
         help=f"max non-docstring comments (default {COMMENTS_BUDGET})",
     )
+    parser.add_argument(
+        "--paths",
+        nargs="*",
+        default=None,
+        help="optional explicit files (skips git ls-files); used by pre-commit",
+    )
+    parser.add_argument(
+        "--check-staged",
+        action="store_true",
+        help="scan only staged index blobs for excuse comments (no budget)",
+    )
+    parser.add_argument(
+        "--excuses-only",
+        action="store_true",
+        help="skip the density budget (used with --check-staged)",
+    )
     args = parser.parse_args(argv)
 
     failures: list[str] = []
     total = 0
-    for path in iter_code_files():
-        rel = path.relative_to(ROOT).as_posix()
-        for lineno, text in collect_comments(path):
-            total += 1
-            if is_excuse(text):
-                failures.append(f"FAIL {rel}:{lineno}: excuse comment: {text.strip()}")
 
-    if total > args.budget:
-        failures.append(
-            f"FAIL comment density: {total} non-docstring comments exceed "
-            f"budget {args.budget}; delete restating comments or raise the "
-            "budget in scripts/check_comments.py only when a real constraint "
-            "earns the room"
-        )
+    if args.check_staged:
+        staged = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(ROOT),
+                "diff",
+                "--cached",
+                "--name-only",
+                "--diff-filter=ACMR",
+                "-z",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout.split(b"\0")
+        for raw in staged:
+            if not raw:
+                continue
+            rel = raw.decode()
+            path = Path(rel)
+            if not _is_code_file(path) or _should_skip(ROOT / path):
+                continue
+            blob = subprocess.run(
+                ["git", "-C", str(ROOT), "show", f":{rel}"],
+                check=True,
+                capture_output=True,
+            ).stdout.decode("utf-8", errors="replace")
+            for lineno, text in collect_comments(ROOT / path, blob):
+                total += 1
+                if is_excuse(text):
+                    failures.append(
+                        f"FAIL {rel}:{lineno}: excuse comment: {text.strip()}"
+                    )
+        # Staged checks never enforce budget — CI owns density on a clean tree.
+    else:
+        path_list = [Path(p) for p in args.paths] if args.paths is not None else None
+        if path_list is not None:
+            path_list = [
+                (ROOT / p).resolve() if not Path(p).is_absolute() else Path(p)
+                for p in path_list
+            ]
+        for path in iter_code_files(path_list):
+            rel = (
+                path.relative_to(ROOT).as_posix()
+                if path.is_relative_to(ROOT)
+                else path.as_posix()
+            )
+            for lineno, text in collect_comments(path):
+                total += 1
+                if is_excuse(text):
+                    failures.append(
+                        f"FAIL {rel}:{lineno}: excuse comment: {text.strip()}"
+                    )
+
+        if not args.excuses_only and total > args.budget:
+            failures.append(
+                f"FAIL comment density: {total} non-docstring comments exceed "
+                f"budget {args.budget}; delete restating comments or raise the "
+                "budget in scripts/check_comments.py only when a real constraint "
+                "earns the room"
+            )
 
     for line in failures:
         print(line, file=sys.stderr)

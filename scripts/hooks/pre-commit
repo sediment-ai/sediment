@@ -22,8 +22,8 @@ set -eu
 
 root=$(git rev-parse --show-toplevel)
 
-# Fail the commit when staged code adds excuse comments or breaks the
-# density budget. CI runs the same check; this catches it earlier.
+# Fail the commit when staged blobs add excuse comments. Density stays a
+# CI concern on a clean checkout (generators already read the worktree).
 code_staged=$(git diff --cached --name-only --diff-filter=ACMR \
     | grep -E '\.(py|ts|js|sh|yml|yaml|toml)$|^(.*/)?Dockerfile' || true)
 if [ -n "$code_staged" ]; then
@@ -31,7 +31,7 @@ if [ -n "$code_staged" ]; then
         echo "pre-commit: uv not on PATH; cannot run check_comments.py" >&2
         exit 1
     fi
-    (cd "$root" && uv run --quiet python scripts/check_comments.py) || {
+    (cd "$root" && uv run --quiet python scripts/check_comments.py --check-staged) || {
         echo "pre-commit: comment policy failed (scripts/check_comments.py)" >&2
         exit 1
     }
