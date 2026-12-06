@@ -1,15 +1,21 @@
 # Trusted CLA check. GitHub loads this workflow from the default branch for
 # workflow_run and issue_comment, so a pull request cannot replace the job.
 #
-# Contributors sign CLA.md once before their first pull request merges. The
-# action reads only pull-request metadata and comments; it never checks out or
-# runs pull-request code. Signatures live in this repository on the unprotected
-# `cla-signatures` branch, so no personal access token is needed.
+# Contributors sign CLA.md once before their first pull request merges.
+# Signatures live in this repository on the unprotected `cla-signatures`
+# branch, so no personal access token is needed.
 #
 # Decision: workflow_run because Actions policies for pull_request_target are
 # unavailable to agents; do not restore pull_request_target without a scoped
-# allow policy. The untrusted "CLA request" workflow only signals; this job
-# publishes the required Actions check named `cla` on the pull-request head.
+# allow policy.
+#
+# Required-check reporting: workflow_run / issue_comment job checks are not
+# eligible PR checks (they attach to the default-branch tip). Creating check
+# runs with GITHUB_TOKEN attaches them to an arbitrary Actions suite, so the
+# ruleset can miss them. This workflow therefore publishes a commit status
+# named `cla` on the live pull-request head. The main ruleset must accept that
+# status context (no GitHub Actions integration_id pin on `cla`); see the
+# project CLA result notes.
 name: CLA
 
 on:
@@ -20,8 +26,7 @@ on:
     types: [created]
 
 permissions:
-  actions: write
-  checks: write
+  actions: read
   contents: write
   pull-requests: write
   statuses: write
@@ -40,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Download the pull request number
+      - name: Download the CLA request artifact
         if: github.event_name == 'workflow_run'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -55,8 +60,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           NUMBER_FILE: ${{ runner.temp }}/cla-pr/number
+          ARTIFACT_HEAD_FILE: ${{ runner.temp }}/cla-pr/head_sha
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_run" ]; then
@@ -65,67 +70,51 @@ jobs:
               echo "::error::CLA request artifact is not a pull request number"
               exit 1
             fi
-            expected_sha="$RUN_HEAD_SHA"
-            event_name=pull_request
+            artifact_head=$(head -c 64 "$ARTIFACT_HEAD_FILE" | tr -d '[:space:]')
+            if ! printf '%s' "$artifact_head" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::CLA request artifact head_sha is not a full commit SHA"
+              exit 1
+            fi
           else
             number="$ISSUE_NUMBER"
-            expected_sha=""
-            event_name=issue_comment
+            artifact_head=""
           fi
 
           gh api "repos/$GITHUB_REPOSITORY/pulls/$number" > "$RUNNER_TEMP/pr.json"
           head_sha=$(jq -r .head.sha "$RUNNER_TEMP/pr.json")
           state=$(jq -r .state "$RUNNER_TEMP/pr.json")
           if [ "$state" != "open" ]; then
-            echo "Pull request #$number is not open; skipping the required check."
+            echo "Pull request #$number is not open; skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "number=$number" >> "$GITHUB_OUTPUT"
             echo "head_sha=" >> "$GITHUB_OUTPUT"
-            echo "event_name=$event_name" >> "$GITHUB_OUTPUT"
-            echo "event_path=$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -n "$expected_sha" ] && [ "$head_sha" != "$expected_sha" ]; then
-            echo "Head moved ($expected_sha -> $head_sha); a newer CLA request reports it."
+          # Do not compare against workflow_run.head_sha: for pull_request
+          # requesters that value is often refs/pull/<n>/merge, not the tip.
+          # Staleness uses the head SHA the requester recorded in its artifact.
+          if [ -n "$artifact_head" ] && [ "$head_sha" != "$artifact_head" ]; then
+            echo "Head moved since CLA request ($artifact_head -> $head_sha); a newer request reports it."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "number=$number" >> "$GITHUB_OUTPUT"
             echo "head_sha=" >> "$GITHUB_OUTPUT"
-            echo "event_name=$event_name" >> "$GITHUB_OUTPUT"
-            echo "event_path=$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
-
-          if [ "$EVENT_NAME" = "workflow_run" ]; then
-            jq -n --slurpfile pr "$RUNNER_TEMP/pr.json" '
-              ($pr[0]) as $p
-              | {
-                  action: "synchronize",
-                  number: $p.number,
-                  pull_request: $p,
-                  repository: $p.base.repo,
-                  sender: $p.user
-                }
-            ' > "$RUNNER_TEMP/cla-event.json"
-            event_path="$RUNNER_TEMP/cla-event.json"
-          else
-            event_path="$GITHUB_EVENT_PATH"
           fi
 
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "number=$number" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
-          echo "event_name=$event_name" >> "$GITHUB_OUTPUT"
-          echo "event_path=$event_path" >> "$GITHUB_OUTPUT"
           echo "Resolved PR #$number at $head_sha"
 
-      - name: Check CLA signatures
+      # issue_comment carries a real PR payload, so the action can record
+      # signatures and post its usual comments. Do not set GITHUB_EVENT_* here:
+      # the runner ignores those overrides for JavaScript actions.
+      - name: Record a CLA signature or recheck
         id: assistant
-        if: steps.pr.outputs.skip != 'true'
+        if: github.event_name == 'issue_comment' && steps.pr.outputs.skip != 'true'
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_EVENT_NAME: ${{ steps.pr.outputs.event_name }}
-          GITHUB_EVENT_PATH: ${{ steps.pr.outputs.event_path }}
         with:
           path-to-signatures: signatures/v1/cla.json
           path-to-document: https://github.com/sediment-ai/sediment/blob/main/CLA.md
@@ -135,40 +124,140 @@ jobs:
           allowlist: ericpaulsen,claude,cursoragent,dependabot[bot],github-actions[bot]
           lock-pullrequest-aftermerge: false
 
-      - name: Publish the required cla check on the pull-request head
+      # workflow_run has no PR payload the action understands. Verify against the
+      # same allowlist and signatures file the action uses, via the API only.
+      - name: Verify CLA for the pull request
+        id: verify
+        if: github.event_name == 'workflow_run' && steps.pr.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          ALLOWLIST: ericpaulsen,claude,cursoragent,dependabot[bot],github-actions[bot]
+        run: |
+          set -euo pipefail
+          # Commit authors (login when linked; otherwise name). Matches the
+          # action's GraphQL extraction at a practical depth (first 100 commits).
+          mapfile -t authors < <(
+            gh api graphql -f query='
+              query($owner:String!,$name:String!,$number:Int!) {
+                repository(owner:$owner,name:$name) {
+                  pullRequest(number:$number) {
+                    commits(first:100) {
+                      nodes {
+                        commit {
+                          author { name user { login databaseId } }
+                          committer { name user { login databaseId } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$NUMBER" \
+              --jq '
+                .data.repository.pullRequest.commits.nodes[]
+                | .commit as $c
+                | ($c.author.user // $c.committer.user // null) as $u
+                | select(($u.databaseId // 0) != 41898282)
+                | ($u.login // $c.author.name // $c.committer.name // empty)
+                | select(length > 0)
+              ' | sort -u
+          )
+
+          # signedContributors[].name on cla-signatures (absent file => none).
+          signed=$(
+            gh api "repos/$GITHUB_REPOSITORY/contents/signatures/v1/cla.json?ref=cla-signatures" \
+              --jq '.content' 2>/dev/null \
+              | base64 -d 2>/dev/null \
+              | jq -r '(.signedContributors // [])[].name // empty' \
+              | tr '[:upper:]' '[:lower:]' \
+              | sort -u || true
+          )
+
+          IFS=',' read -r -a allowed_raw <<< "$ALLOWLIST"
+          allowed=""
+          for login in "${allowed_raw[@]}"; do
+            login_trimmed=$(printf '%s' "$login" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            [ -n "$login_trimmed" ] || continue
+            allowed="${allowed}${login_trimmed}"$'\n'
+          done
+
+          missing=()
+          for author in "${authors[@]+"${authors[@]}"}"; do
+            [ -n "$author" ] || continue
+            key=$(printf '%s' "$author" | tr '[:upper:]' '[:lower:]')
+            if printf '%s\n' "$allowed" | grep -Fxq -- "$key"; then
+              continue
+            fi
+            if printf '%s\n' "$signed" | grep -Fxq -- "$key"; then
+              continue
+            fi
+            missing+=("$author")
+          done
+
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+            echo "All commit authors are allowlisted or have signed the CLA."
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            printf 'Unsigned authors: %s\n' "${missing[*]}"
+            unsigned=$(printf '%s, ' "${missing[@]}" | sed 's/, $//')
+            body=$(jq -nr \
+              --arg repo "$GITHUB_REPOSITORY" \
+              --arg unsigned "$unsigned" \
+              '"Thank you for your contribution. Before a maintainer can merge this pull request, each commit author must sign the [Contributor License Agreement](https://github.com/\($repo)/blob/main/CLA.md).\n\nUnsigned: \($unsigned)\n\nTo sign, comment exactly:\n\n```\nI have read the CLA Document and I hereby sign the CLA\n```\n\nComment `recheck` after signing if the check stays red."')
+            # One reminder comment per PR (create if absent).
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments?per_page=100" \
+              --jq '[.[] | select(.body | contains("I have read the CLA Document and I hereby sign the CLA")) | .id][0] // empty')
+            if [ -z "$existing" ]; then
+              jq -n --arg body "$body" '{body:$body}' \
+                | gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --input -
+            fi
+          fi
+
+      - name: Publish the cla commit status on the pull-request head
         if: always() && steps.pr.outputs.skip != 'true' && steps.pr.outputs.head_sha != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          EVENT_NAME: ${{ github.event_name }}
           ASSISTANT_OUTCOME: ${{ steps.assistant.outcome }}
+          VERIFY_PASSED: ${{ steps.verify.outputs.passed }}
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          if [ "$ASSISTANT_OUTCOME" = "success" ]; then
-            conclusion=success
-            title="CLA check passed"
-            summary="All commit authors are allowlisted or have signed the CLA."
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            if [ "$ASSISTANT_OUTCOME" = "success" ]; then
+              state=success
+              description="All commit authors are allowlisted or have signed the CLA"
+            else
+              state=failure
+              description="A commit author must sign the CLA"
+            fi
           else
-            conclusion=failure
-            title="CLA check failed"
-            summary="A commit author must sign the CLA, or the assistant step did not succeed."
+            if [ "$VERIFY_PASSED" = "true" ]; then
+              state=success
+              description="All commit authors are allowlisted or have signed the CLA"
+            else
+              state=failure
+              description="A commit author must sign the CLA"
+            fi
           fi
-          # workflow_run and issue_comment attach the job check to the default
-          # branch tip. Create the ruleset-required Actions check on the PR head.
+          # Commit status (not Checks API): GitHub documents that GITHUB_TOKEN
+          # check-runs attach to an arbitrary Actions suite and can miss the
+          # ruleset; statuses are not suite-scoped.
           jq -n \
-            --arg name cla \
-            --arg head_sha "$HEAD_SHA" \
-            --arg conclusion "$conclusion" \
-            --arg title "$title" \
-            --arg summary "$summary" \
-            --arg details_url "$DETAILS_URL" \
+            --arg state "$state" \
+            --arg description "$description" \
+            --arg target_url "$DETAILS_URL" \
+            --arg context cla \
             '{
-              name: $name,
-              head_sha: $head_sha,
-              status: "completed",
-              conclusion: $conclusion,
-              details_url: $details_url,
-              output: {title: $title, summary: $summary}
+              state: $state,
+              description: $description[0:140],
+              target_url: $target_url,
+              context: $context
             }' \
-            | gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" --input -
-          echo "Published cla=$conclusion on $HEAD_SHA"
+            | gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" --input -
+          echo "Published cla status=$state on $HEAD_SHA"
+          if [ "$state" != "success" ]; then
+            exit 1
+          fi
