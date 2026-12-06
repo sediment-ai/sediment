@@ -45,15 +45,51 @@ SHIM_FILES = {
 # request or merge group touching none of them skips the artifact scans; main
 # pushes, the daily schedule, releases, and manual runs always scan, so
 # upstream drift surfaces there instead of on unrelated pull requests.
+# ``shims/pi/package-lock.json`` is the npm scan input (installed tree). An
+# engines-only ``package.json`` edit does not change that tree or image SBOMs.
+# Selector edits are covered by ``scripts/tests/test_ci_preflight.py``; listing
+# this file here would force the full image matrix on every routing tweak.
 SCAN_FILES = {
     "Dockerfile",
     "uv.lock",
     ".env.example",
     "docker-compose.yml",
     ".github/workflows/security.yml",
-    "scripts/ci_preflight.py",
+    "shims/pi/package-lock.json",
 }
-SCAN_PREFIXES = ("docker/", "security/", "scripts/security_", "shims/pi/package")
+SCAN_PREFIXES = ("docker/", "security/", "scripts/security_")
+
+
+def _event_and_base() -> tuple[str, str]:
+    """Resolve the CI event name and base SHA from env or the Actions payload."""
+    event = os.environ.get("CI_EVENT") or os.environ.get("GITHUB_EVENT_NAME", "")
+    base = os.environ.get("CI_BASE_SHA", "")
+    if re.fullmatch(r"[0-9a-f]{40}", base or ""):
+        return event, base
+    path = os.environ.get("GITHUB_EVENT_PATH", "")
+    if not path:
+        return event, base
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError, UnicodeError):
+        return event, base
+    if not isinstance(payload, dict):
+        return event, base
+    pull = payload.get("pull_request")
+    if isinstance(pull, dict):
+        sha = (
+            pull.get("base", {}).get("sha", "")
+            if isinstance(pull.get("base"), dict)
+            else ""
+        )
+        if re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+            return event or "pull_request", sha
+    merge = payload.get("merge_group")
+    if isinstance(merge, dict):
+        sha = merge.get("base_sha", "")
+        if re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+            return event or "merge_group", sha
+    return event, base
 
 
 def _changed_paths(root: Path, event: str, base: str) -> list[str] | None:
@@ -159,6 +195,14 @@ def main() -> int:
             ROOT, os.environ.get("CI_EVENT", ""), os.environ.get("CI_BASE_SHA", "")
         )
         print(f"full={str(full).lower()}")
+        return 0
+
+    # Image disposition dates gate automatic artifact builds. Diffs that skip
+    # scans do not rebuild images, so they do not re-check those reviews.
+    event, base = _event_and_base()
+    if event in {"pull_request", "merge_group"} and not requires_artifact_scans(
+        ROOT, event, base
+    ):
         return 0
 
     from security_image_assurance import review_digest

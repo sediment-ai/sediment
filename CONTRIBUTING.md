@@ -615,10 +615,12 @@ is newer than the installed runtime. Until then, the scan passes, and the
 Update the pins when a packaged build ships. A fix that a vulnerability scanner
 reports gets no such window.
 
-Automatic security runs check lint, formatting, review dates, and review
-digests before building. If a review expires, run the workflow manually to
-collect evidence, then review or remove the disposition. Manual and release
-runs still enforce the final scanner gate.
+Automatic security runs check lint and formatting on every full validation.
+When a pull request selects artifact scans, `ci_preflight.py reviews` also
+checks review dates and digests before building. If a review expires, run the
+workflow manually to collect evidence, then review or remove the disposition.
+Manual and release runs still enforce the final scanner gate. Diffs that skip
+artifact scans do not re-check image disposition dates.
 
 Pull requests and merge groups build and scan artifacts only when they change a
 scan input that `scripts/ci_preflight.py` lists. Markdown files are never scan
