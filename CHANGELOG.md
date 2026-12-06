@@ -82,6 +82,12 @@
 
 ### Security
 
+- Document OpenSSH hybrid key exchange `mlkem768x25519-sha256` for EC2
+  operator SSH and mirror deploy-key SSH remotes, including OpenSSH ≥9.9 /
+  ≥10.0 floors, peer compatibility, and when classical KEX must stay in the
+  list. Host and user keys remain unchanged (ML-DSA is a later step). Refs
+  #390.
+
 - Align the EC2 Traefik example on the Compose pin
   `traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65`
   (Go ≥1.24). Document `tls.options` with a TLS 1.3 floor: `default` and

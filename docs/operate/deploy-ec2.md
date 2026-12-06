@@ -34,6 +34,78 @@ If you already run PostgreSQL and HTTPS, follow
    - Restrict SSH to the operator's IP address.
    - Keep ports 5432 and 8000 private.
 
+## Configure SSH hybrid key exchange
+
+When you open operator SSH into this host, or when the API fetches a mirror
+over `ssh://`, OpenSSH negotiates a key-exchange (KEX) algorithm before it
+encrypts the session. Prefer the hybrid `mlkem768x25519-sha256` algorithm
+(ML-KEM-768 combined with X25519) so a recorded session resists
+harvest-now/decrypt-later attacks. Host and user identity keys stay classical
+in this procedure; ML-DSA key migration is a later step.
+
+OpenSSH advertises `mlkem768x25519-sha256` from version 9.9 and prefers it by
+default from version 10.0. Ubuntu 24.04's packaged OpenSSH is older than 9.9
+and doesn't offer that algorithm until you upgrade the OpenSSH packages, or
+move to a release that ships OpenSSH 9.9 or later. Sediment doesn't ship host
+`sshd` config; apply the following on the instance and on each operator
+client.
+
+1. Check the OpenSSH version on the instance and on your operator machine:
+
+   ```bash
+   ssh -V
+   ```
+
+   The output must show OpenSSH_9.9 or later before you pin
+   `mlkem768x25519-sha256`. If either side is older, upgrade OpenSSH first,
+   or keep classical KEX until both sides meet the floor.
+
+2. Prefer hybrid KEX on the host. As root, write
+   `/etc/ssh/sshd_config.d/99-sediment-hybrid-kex.conf`:
+
+   ```text
+   # Prefer hybrid ML-KEM; keep classical algorithms for peers that lack it.
+   KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256
+   ```
+
+   Then validate and reload:
+
+   ```bash
+   sudo sshd -t && sudo systemctl reload ssh
+   ```
+
+   List only algorithm names that this `sshd` recognizes. An unknown name in
+   `KexAlgorithms` makes `sshd` refuse to start.
+
+3. Mirror the preference on the operator client in `~/.ssh/config` for the
+   instance host (and for any forge host that you reach over SSH for mirrors):
+
+   ```text
+   Host sediment-ec2
+     HostName <elastic-ip-or-hostname>
+     User <operator>
+     KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256
+   ```
+
+4. Confirm negotiation:
+
+   ```bash
+   ssh -v sediment-ec2 exit 2>&1 | grep 'kex: algorithm:'
+   ```
+
+   A successful hybrid session prints `kex: algorithm: mlkem768x25519-sha256`.
+
+If a peer (forge, jump host, older operator client, or GitHub Enterprise
+Server before the hybrid-capable release) omits
+`mlkem768x25519-sha256`, OpenSSH falls back to the next shared algorithm in
+the list. Keep at least one classical algorithm in that list until every peer
+you need offers hybrid KEX. To require hybrid only after those peers upgrade,
+shorten `KexAlgorithms` to `mlkem768x25519-sha256` alone, then re-check every
+operator client and every SSH mirror remote before you keep the setting.
+
+Details and mirror-credential notes:
+[SSH key exchange](security.md#ssh-key-exchange).
+
 ## Install Sediment
 
 1. Select a [published release](https://github.com/sediment-ai/sediment/releases).
