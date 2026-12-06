@@ -125,7 +125,9 @@ jobs:
           lock-pullrequest-aftermerge: false
 
       # workflow_run has no PR payload the action understands. Verify against the
-      # same allowlist and signatures file the action uses, via the API only.
+      # same allowlist and signatures file via the API only. Stricter than
+      # contributor-assistant's author||committer||git-name fallback: require a
+      # linked GitHub user on each side, never match raw git names, fail closed.
       - name: Verify CLA for the pull request
         id: verify
         if: github.event_name == 'workflow_run' && steps.pr.outputs.skip != 'true'
@@ -135,14 +137,14 @@ jobs:
           ALLOWLIST: ericpaulsen,claude,cursoragent,dependabot[bot],github-actions[bot]
         run: |
           set -euo pipefail
-          # Commit authors (login when linked; otherwise name). Matches the
-          # action's GraphQL extraction at a practical depth (first 100 commits).
-          mapfile -t authors < <(
-            gh api graphql -f query='
+
+          graphql_tmp=$(mktemp)
+          if ! gh api graphql -f query='
               query($owner:String!,$name:String!,$number:Int!) {
                 repository(owner:$owner,name:$name) {
                   pullRequest(number:$number) {
                     commits(first:100) {
+                      totalCount
                       nodes {
                         commit {
                           author { name user { login databaseId } }
@@ -153,17 +155,74 @@ jobs:
                   }
                 }
               }' -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$NUMBER" \
-              --jq '
-                .data.repository.pullRequest.commits.nodes[]
-                | .commit as $c
-                | ($c.author.user // $c.committer.user // null) as $u
-                | select(($u.databaseId // 0) != 41898282)
-                | ($u.login // $c.author.name // $c.committer.name // empty)
-                | select(length > 0)
-              ' | sort -u
+              > "$graphql_tmp"; then
+            echo "::error::GraphQL commit lookup failed"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if ! jq -e '.data.repository.pullRequest.commits.nodes | type == "array"' "$graphql_tmp" >/dev/null; then
+            echo "::error::GraphQL response missing pull request commits"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          total=$(jq -r '.data.repository.pullRequest.commits.totalCount // 0' "$graphql_tmp")
+          if [ "$total" = "0" ]; then
+            echo "::error::Pull request has zero commits; refusing to pass CLA"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          # Emit one row per distinct identity side: linked|login, bot|login, or
+          # unlinked|author|committer. Never emit raw git names. Bot skip uses
+          # linked databaseId 41898282 (github-actions[bot]) or known bot
+          # logins — the commit is not dropped.
+          mapfile -t rows < <(
+            jq -r '
+              [
+                  "github-actions[bot]",
+                  "dependabot[bot]"
+                ] as $bot_logins
+              | .data.repository.pullRequest.commits.nodes[]
+              | .commit as $c
+              | (
+                  if $c.author.user != null then
+                    ($c.author.user.login | ascii_downcase) as $login
+                    | if ($c.author.user.databaseId == 41898282) or ($bot_logins | index($login)) then
+                        "bot\t\($c.author.user.login)"
+                      else
+                        "linked\t\($c.author.user.login)"
+                      end
+                  else
+                    "unlinked\tauthor"
+                  end
+                ),
+                (
+                  if $c.committer.user != null then
+                    ($c.committer.user.login | ascii_downcase) as $clogin
+                    | if ($c.author.user != null) and
+                        (($c.author.user.login | ascii_downcase) == $clogin) then
+                        empty
+                      elif ($c.committer.user.databaseId == 41898282) or
+                        ($bot_logins | index($clogin)) then
+                        "bot\t\($c.committer.user.login)"
+                      else
+                        "linked\t\($c.committer.user.login)"
+                      end
+                  elif ($c.author.user != null) then
+                    # GitHub's web UI sets committer name "GitHub" with no user.
+                    if ($c.committer.name // "") == "GitHub" then
+                      "bot\tGitHub"
+                    else
+                      "unlinked\tcommitter"
+                    end
+                  else
+                    # Author already unlinked; one unlinked flag fails the PR.
+                    empty
+                  end
+                )
+            ' "$graphql_tmp" | sort -u
           )
 
-          # signedContributors[].name on cla-signatures (absent file => none).
           signed=$(
             gh api "repos/$GITHUB_REPOSITORY/contents/signatures/v1/cla.json?ref=cla-signatures" \
               --jq '.content' 2>/dev/null \
@@ -181,38 +240,71 @@ jobs:
             allowed="${allowed}${login_trimmed}"$'\n'
           done
 
+          checkable=0
           missing=()
-          for author in "${authors[@]+"${authors[@]}"}"; do
-            [ -n "$author" ] || continue
-            key=$(printf '%s' "$author" | tr '[:upper:]' '[:lower:]')
-            if printf '%s\n' "$allowed" | grep -Fxq -- "$key"; then
-              continue
-            fi
-            if printf '%s\n' "$signed" | grep -Fxq -- "$key"; then
-              continue
-            fi
-            missing+=("$author")
+          unlinked=0
+          for row in "${rows[@]+"${rows[@]}"}"; do
+            [ -n "${row:-}" ] || continue
+            kind=${row%%$'\t'*}
+            value=${row#*$'\t'}
+            case "$kind" in
+              bot)
+                continue
+                ;;
+              unlinked)
+                checkable=$((checkable + 1))
+                unlinked=1
+                ;;
+              linked)
+                checkable=$((checkable + 1))
+                key=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')
+                if printf '%s\n' "$allowed" | grep -Fxq -- "$key"; then
+                  continue
+                fi
+                if printf '%s\n' "$signed" | grep -Fxq -- "$key"; then
+                  continue
+                fi
+                missing+=("$value")
+                ;;
+              *)
+                echo "::error::Unexpected identity row: $row"
+                exit 1
+                ;;
+            esac
           done
 
-          if [ "${#missing[@]}" -eq 0 ]; then
-            echo "passed=true" >> "$GITHUB_OUTPUT"
-            echo "All commit authors are allowlisted or have signed the CLA."
-          else
+          if [ "$checkable" -eq 0 ]; then
+            echo "::error::No checkable linked identities after skipping bots; refusing to pass CLA"
             echo "passed=false" >> "$GITHUB_OUTPUT"
-            printf 'Unsigned authors: %s\n' "${missing[*]}"
-            unsigned=$(printf '%s, ' "${missing[@]}" | sed 's/, $//')
+            exit 1
+          fi
+
+          if [ "$unlinked" -eq 1 ] || [ "${#missing[@]}" -gt 0 ]; then
+            problems=()
+            if [ "$unlinked" -eq 1 ]; then
+              problems+=("unlinked GitHub author/committer (link the email to a GitHub user)")
+            fi
+            if [ "${#missing[@]}" -gt 0 ]; then
+              problems+=("unsigned: $(printf '%s, ' "${missing[@]}" | sed 's/, $//')")
+            fi
+            detail=$(IFS='; '; printf '%s' "${problems[*]}")
+            echo "CLA failed: $detail"
             body=$(jq -nr \
               --arg repo "$GITHUB_REPOSITORY" \
-              --arg unsigned "$unsigned" \
-              '"Thank you for your contribution. Before a maintainer can merge this pull request, each commit author must sign the [Contributor License Agreement](https://github.com/\($repo)/blob/main/CLA.md).\n\nUnsigned: \($unsigned)\n\nTo sign, comment exactly:\n\n```\nI have read the CLA Document and I hereby sign the CLA\n```\n\nComment `recheck` after signing if the check stays red."')
-            # One reminder comment per PR (create if absent).
+              --arg detail "$detail" \
+              '"Thank you for your contribution. Before a maintainer can merge this pull request, each commit author and distinct committer must be a linked GitHub user who is allowlisted or has signed the [Contributor License Agreement](https://github.com/\($repo)/blob/main/CLA.md).\n\n\($detail)\n\nTo sign, comment exactly:\n\n```\nI have read the CLA Document and I hereby sign the CLA\n```\n\nComment `recheck` after signing if the check stays red."')
             existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments?per_page=100" \
               --jq '[.[] | select(.body | contains("I have read the CLA Document and I hereby sign the CLA")) | .id][0] // empty')
             if [ -z "$existing" ]; then
               jq -n --arg body "$body" '{body:$body}' \
                 | gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --input -
             fi
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+          echo "All linked commit authors and committers are allowlisted or have signed the CLA."
 
       - name: Publish the cla commit status on the pull-request head
         if: always() && steps.pr.outputs.skip != 'true' && steps.pr.outputs.head_sha != ''
