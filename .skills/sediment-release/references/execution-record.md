@@ -1,5 +1,42 @@
 # Execution record
 
+## 0.8.0 publication — 2026-12-06
+
+- [Release issue](https://github.com/sediment-ai/sediment/issues/403) and
+  [preparation pull request](https://github.com/sediment-ai/sediment/pull/404).
+  Squash-merge commit `799cf4982e54bd23284126d55eceb5d69428394b` on `main`.
+- Decision: publish the requested 0.8.0 minor for the post-quantum crypto
+  migration on main since v0.7.1 (OpenSSL 3.5 / Trixie images, Traefik hybrid
+  TLS + EC384 ACME leaves, SSH hybrid KEX + ML-DSA guidance, Sigstore cosign
+  on release SHA256SUMS), plus Edit observation multi-file/multi-part capture,
+  compute report windowing, API lookup indexes, and related maintenance. Open
+  PRs #380, #381, #382, Dependabot, and #372 stayed out of this cut. Forward-only
+  migrations `0013`–`0015` require `sediment db upgrade`.
+- Parsed lockfiles differ only in seven first-party version labels. All 35
+  dispositions match the base review digest
+  `e1437d3b688bfbaffcb6e975cc2fff57b9352e9aa8269735c4baf4cee2ed938e` and bind to
+  `7a7c042003996171168f9e3c3149e89e13d170a242d808a44da613148fa732d6`.
+  Dates, expiry, targets, predicates, evidence, and decisions stay unchanged.
+- Local checks pass: release check list, 175 focused tests (2 skipped), and the
+  complete no-publish rehearsal for `v0.8.0`. Hosted preparation checks on the
+  release PR pass.
+- The cloud-agent token can't create release tags (maintainer-creation ruleset).
+  The maintainer pushes annotated tag `v0.8.0` over SSH to
+  `799cf4982e54bd23284126d55eceb5d69428394b`.
+- [Publication workflow](https://github.com/sediment-ai/sediment/actions/runs/47668955700)
+  succeeds. The maintainer approves the waiting `pypi` deployment. This session
+  can't approve that environment (`current_user_can_approve: false`).
+- [v0.8.0](https://github.com/sediment-ai/sediment/releases/tag/v0.8.0) is the
+  latest immutable release, published at `2026-12-06T15:52:14Z`. GitHub assets
+  download; `SHA256SUMS` verifies. The twelve distribution hashes match GitHub
+  assets and six PyPI version records. None is yanked. `SHA256SUMS.sigstore.json`
+  is present beside the checksums.
+- A fresh Python 3.12.3 installation from public PyPI reports all six
+  distributions at 0.8.0. Version and command help pass.
+- After publication, the README refresh uses `release=0.8.0` on the dynamic
+  Shields endpoint.
+
+
 ## 0.7.1 publication — 2026-11-15
 
 - [Preparation pull request](https://github.com/sediment-ai/sediment/pull/358).
