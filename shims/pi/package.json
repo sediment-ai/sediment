@@ -4,9 +4,9 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Sediment capture shim for the pi harness — emits the Sediment client capture contract (docs/agents/capture-clients.md)",
+  "description": "Sediment capture shim for the pi harness \u2014 emits the Sediment client capture contract (docs/agents/capture-clients.md)",
   "engines": {
-    "node": ">=22.18 <23 || >=24 <25"
+    "node": ">=22.20 <23 || >=24.5 <25"
   },
   "scripts": {
     "test": "node --test",
