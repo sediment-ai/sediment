@@ -235,10 +235,10 @@ policy applies to long-lived keys you generate under this guidance.
 1. Select a [published release](https://github.com/sediment-ai/sediment/releases).
    Optional: check it with [Verify a release](security.md#verify-a-release).
 2. As the operator account, run the installer. This example installs version
-   0.7.1:
+   0.8.0:
 
    ```bash
-   SEDIMENT_VERSION=0.7.1
+   SEDIMENT_VERSION=0.8.0
    SEDIMENT_INSTALLER="$(mktemp)" &&
      curl -fsSL https://sediment.so/install.sh -o "$SEDIMENT_INSTALLER" &&
      UV_NO_BUILD=1 UV_TOOL_BIN_DIR="$HOME/.local/bin" \
