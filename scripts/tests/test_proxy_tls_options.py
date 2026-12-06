@@ -14,7 +14,9 @@ SECURITY = ROOT / "docs/operate/security.md"
 DEPLOY_EC2 = ROOT / "docs/operate/deploy-ec2.md"
 
 _HYBRID_GROUP = "X25519MLKEM768"
-_CLASSICAL_ONLY = frozenset({"CurveP256", "CurveP384", "CurveP521", "X25519", "Curve25519"})
+_CLASSICAL_ONLY = frozenset(
+    {"CurveP256", "CurveP384", "CurveP521", "X25519", "Curve25519"}
+)
 
 
 def _tls_options(path: Path) -> dict:
