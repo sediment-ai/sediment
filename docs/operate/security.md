@@ -123,14 +123,43 @@ every peer you need advertises `mlkem768x25519-sha256`. Never put an algorithm
 name that the local OpenSSH build doesn't recognize into `KexAlgorithms`; the
 daemon or client refuses to start or connect.
 
-This guidance covers key exchange only. Host keys, operator keys, and mirror
-deploy keys stay on their existing algorithms until a later ML-DSA migration.
-
-To see the negotiated algorithm for a forge SSH remote:
+To see the negotiated KEX algorithm for a forge SSH remote:
 
 ```bash
 ssh -v -T git@github.com 2>&1 | grep 'kex: algorithm:'
 ```
+
+Identity keys are a separate control under
+[SSH identity keys](#ssh-identity-keys).
+
+### SSH identity keys
+
+Host keys, operator user keys, and mirror deploy keys authenticate SSH peers.
+If every peer that must accept a key supports ML-DSA identities, prefer an
+ML-DSA key. If any required peer lacks that support, generate long-lived keys
+as RSA-3072 (`ssh-keygen -t rsa -b 3072`). Do not create long-lived
+Ed25519-only host, operator, or deploy keys under this project's policy.
+
+| OpenSSH version | Identity-key behavior |
+| --- | --- |
+| 10.4 and later | Ships experimental composite `mldsa44-ed25519` (wire name `ssh-mldsa44-ed25519@openssh.com`). Off by default; name it in `HostKeyAlgorithms` and `PubkeyAcceptedAlgorithms`. |
+| Before 10.4 | No mainline ML-DSA host or user key type. Use RSA-3072 for long-lived keys you generate. |
+
+The composite type pairs ML-DSA-44 with Ed25519 so both must break. That is
+the ML-DSA form mainline OpenSSH ships; it is not an Ed25519-only key. Pure
+`ssh-mldsa-44` / `ssh-mldsa-65` / `ssh-mldsa-87` names appear in IETF drafts
+and are not in mainline OpenSSH.
+
+Sediment doesn't ship host image tooling or packaged `sshd` config. Apply
+key generation and algorithm pins on the deployment host, operator clients,
+and forge deploy-key settings. The EC2 procedure is
+[Configure SSH identity keys](deploy-ec2.md#configure-ssh-identity-keys).
+For mirror remotes, also follow
+[Configure repository mirrors](../capture/managed-capture.md#configure-repository-mirrors).
+
+If a forge rejects `mldsa44-ed25519` deploy keys, keep the RSA-3072 stopgap
+for that remote until the forge accepts an ML-DSA (or OpenSSH composite)
+type. Existing Ed25519 keys may remain until you rotate them.
 
 Sediment sends no analytics, crash reports, or update checks. Your model
 endpoint, not Sediment, decides where inference content goes. To keep all

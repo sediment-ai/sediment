@@ -82,6 +82,13 @@
 
 ### Security
 
+- Document SSH identity-key policy for EC2 host keys, operator user keys, and
+  mirror deploy keys: prefer OpenSSH composite `mldsa44-ed25519`
+  (`ssh-mldsa44-ed25519@openssh.com`) when OpenSSH ≥10.4 peers support it;
+  otherwise RSA-3072; do not create long-lived Ed25519-only keys. Docs and
+  deterministic tests only — Sediment doesn't ship host image tooling. Refs
+  #397.
+
 - Document OpenSSH hybrid key exchange `mlkem768x25519-sha256` for EC2
   operator SSH and mirror deploy-key SSH remotes, including OpenSSH ≥9.9 /
   ≥10.0 floors, peer compatibility, and when classical KEX must stay in the

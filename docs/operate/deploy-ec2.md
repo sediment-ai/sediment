@@ -40,8 +40,9 @@ When you open operator SSH into this host, or when the API fetches a mirror
 over `ssh://`, OpenSSH negotiates a key-exchange (KEX) algorithm before it
 encrypts the session. Prefer the hybrid `mlkem768x25519-sha256` algorithm
 (ML-KEM-768 combined with X25519) so a recorded session resists
-harvest-now/decrypt-later attacks. Host and user identity keys stay classical
-in this procedure; ML-DSA key migration is a later step.
+harvest-now/decrypt-later attacks. Identity keys (host, operator, and mirror
+deploy keys) are a separate control; configure them under
+[Configure SSH identity keys](#configure-ssh-identity-keys).
 
 OpenSSH advertises `mlkem768x25519-sha256` from version 9.9 and prefers it by
 default from version 10.0. Ubuntu 24.04's packaged OpenSSH is older than 9.9
@@ -105,6 +106,100 @@ operator client and every SSH mirror remote before you keep the setting.
 
 Details and mirror-credential notes:
 [SSH key exchange](security.md#ssh-key-exchange).
+
+## Configure SSH identity keys
+
+KEX protects the session secret. Host keys, operator user keys, and mirror
+deploy keys authenticate the peers. If every peer that must accept a key
+supports ML-DSA identities, prefer an ML-DSA key. If any required peer lacks
+that support, generate long-lived keys as RSA-3072. Do not create long-lived
+Ed25519-only host, operator, or deploy keys under this project's policy.
+
+OpenSSH 10.4 and later ship one experimental ML-DSA identity type:
+`mldsa44-ed25519` (wire name `ssh-mldsa44-ed25519@openssh.com`). That type is a
+composite of ML-DSA-44 and Ed25519; an attacker must break both. Pure
+`ssh-mldsa-*` types from IETF drafts are not in mainline OpenSSH. The type is
+off by default — you must name it in `HostKeyAlgorithms` and
+`PubkeyAcceptedAlgorithms`. Sediment doesn't ship host image tooling or
+`sshd` config; run the following on the instance and on each operator client.
+
+1. Check OpenSSH on the instance, on every operator client, and on every forge
+   that must accept a deploy key:
+
+   ```bash
+   ssh -V
+   ssh -Q HostKeyAlgorithms | grep mldsa
+   ```
+
+   If every required peer reports OpenSSH_10.4 or later and lists
+   `ssh-mldsa44-ed25519@openssh.com`, use `mldsa44-ed25519`. If any required
+   peer is older, or a forge rejects that key type, use the RSA-3072 stopgap
+   in the following steps instead.
+
+2. If every required peer supports ML-DSA host keys, generate a composite
+   host key. As root:
+
+   ```bash
+   sudo ssh-keygen -t mldsa44-ed25519 -f /etc/ssh/ssh_host_mldsa44_ed25519_key -N "" -C "sediment-host"
+   ```
+
+   Write `/etc/ssh/sshd_config.d/99-sediment-mldsa-hostkey.conf`:
+
+   ```text
+   HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key
+   HostKeyAlgorithms ssh-mldsa44-ed25519@openssh.com,rsa-sha2-512,rsa-sha2-256
+   ```
+
+   Keep `rsa-sha2-512` and `rsa-sha2-256` in that list while any required
+   client lacks the composite type. Then validate and reload:
+
+   ```bash
+   sudo sshd -t && sudo systemctl reload ssh
+   ```
+
+   After the first connection with this host key, each operator client
+   updates `known_hosts` for this host.
+
+3. If any required peer lacks ML-DSA host-key support, generate an RSA-3072
+   host key instead of Ed25519:
+
+   ```bash
+   sudo ssh-keygen -t rsa -b 3072 -f /etc/ssh/ssh_host_rsa_key -N "" -C "sediment-host"
+   ```
+
+   Point `HostKey` at that path and keep `HostKeyAlgorithms` limited to
+   `rsa-sha2-512,rsa-sha2-256` until you rotate to `mldsa44-ed25519`.
+
+4. Generate the operator user key the same way. If peers support ML-DSA, on
+   the operator machine run:
+
+   ```bash
+   ssh-keygen -t mldsa44-ed25519 -f ~/.ssh/id_sediment_mldsa -N "" -C "sediment-operator"
+   ```
+
+   If peers lack that support, use the stopgap:
+
+   ```bash
+   ssh-keygen -t rsa -b 3072 -f ~/.ssh/id_sediment_rsa3072 -N "" -C "sediment-operator"
+   ```
+
+   Install the matching public key in the instance account's
+   `authorized_keys`. If the host runs OpenSSH 10.4 or later and accepts the
+   composite type, include `ssh-mldsa44-ed25519@openssh.com` in
+   `PubkeyAcceptedAlgorithms` on the host (and keep RSA algorithms while any
+   operator client still uses the stopgap).
+
+5. If the forge and the server OpenSSH both accept
+   `ssh-mldsa44-ed25519@openssh.com`, create the mirror deploy key as
+   `mldsa44-ed25519`. Otherwise create it as RSA-3072. Do not create an
+   Ed25519-only deploy key. Install the private key for the server account
+   that runs mirror fetches, and register the public key as a read-only
+   deploy key on the forge. Details:
+   [SSH identity keys](security.md#ssh-identity-keys) and
+   [Configure repository mirrors](../capture/managed-capture.md#configure-repository-mirrors).
+
+Existing Ed25519 host or user keys may remain until you rotate them. The
+policy applies to long-lived keys you generate under this guidance.
 
 ## Install Sediment
 
