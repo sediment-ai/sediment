@@ -515,9 +515,7 @@ class EditObservation(BaseModel):
     external_lines_removed: int | None = Field(
         default=None, ge=0, le=2**63 - 1, strict=True
     )
-    occurred_at: AwareDatetime  # the edit's transcript timestamp (dedup key is
-    # (org, agent_harness, session, call_id, file_path, coalesce(edit_part_index, -1))
-    # — see uq_edit_observations_call)
+    occurred_at: AwareDatetime  # transcript timestamp; dedup key uses coalesce(edit_part_index, -1) — see uq_edit_observations_call
     captured_at: AwareDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
 

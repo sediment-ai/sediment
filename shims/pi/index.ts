@@ -13,8 +13,8 @@
 //   completions  — the native provider-header event attaches the current
 //                  Session to requests for the configured gateway
 //
-// All capture is best-effort: a failure degrades the signal to the
-// notes/jaccard backstop and must never break the agent.
+// Capture failures degrade to the notes/jaccard backstop and must never
+// break the agent.
 
 import { accessSync, constants, existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";

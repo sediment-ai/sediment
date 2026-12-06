@@ -137,8 +137,8 @@ jobs:
           uv run --no-project python scripts/rescan_releases.py bundle \
             --directory dist --tag "$GITHUB_REF_NAME" --commit "$EXPECTED_RELEASE_COMMIT"
 
-      # ponytail: Sigstore keyless (Fulcio classical ECDSA) until ML-DSA lands in
-      # cosign/Fulcio; RSA-3072/P-384 long-lived keys are the offline stopgap.
+      # ponytail: Sigstore keyless uses Fulcio classical ECDSA; switch to
+      # ML-DSA when cosign/Fulcio ship it. RSA-3072/P-384 keys are the offline stopgap.
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign SHA256SUMS with Sigstore
