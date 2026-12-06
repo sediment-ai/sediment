@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-06
+
+### Upgrade notes
+
+- Run `sediment db upgrade` before you start this release. Revisions
+  `0013_edit_obs_file_path`, `0014_edit_obs_part_index`, and
+  `0015_api_lookup_indexes` are forward-only. They widen Edit observation
+  uniqueness for multi-file and multi-part tool calls and add API lookup
+  indexes. On a history-heavy deployment, run the upgrade in a maintenance
+  window; see [Upgrade Sediment](docs/operate/maintain.md#upgrade-sediment).
+- Compose and EC2 runtime images move to Debian 13 (Trixie) with OpenSSL 3.5
+  so TLS 1.3 hybrid group `X25519MLKEM768` is available. Redeploy with the
+  published image pins before you rely on hybrid TLS posture.
+- Traefik Compose routes ship `tls.options` (`default` / `compat` / `hybrid`)
+  and ACME leaf `keyType` `EC384`. Review `docker/proxy/routes.yml` and the
+  EC2 Traefik example before you cut over; named `hybrid` requires
+  `X25519MLKEM768` only.
+- Release `SHA256SUMS` now ships with Sigstore keyless cosign evidence as
+  `SHA256SUMS.sigstore.json`. Verify the publisher identity with cosign before
+  checking hashes; see [Verify a release](docs/operate/security.md#verify-a-release).
+
 ### Security
 
 - Set Traefik ACME leaf `keyType` to `EC384` (NIST P-384) in Compose and the
@@ -32,6 +53,32 @@
   PyPI revisions observed in CI, and review host `libpq` 19.0. Bump the
   `theseus-rs` local PostgreSQL binary to 17.12.0 and the pi/CI Node pin to
   24.23.0 so upstream patch floors match the maintenance gate.
+
+- Document SSH identity-key policy for EC2 host keys, operator user keys, and
+  mirror deploy keys: prefer OpenSSH composite `mldsa44-ed25519`
+  (`ssh-mldsa44-ed25519@openssh.com`) when OpenSSH ≥10.4 peers support it;
+  otherwise RSA-3072; do not create long-lived Ed25519-only keys. Docs and
+  deterministic tests only — Sediment doesn't ship host image tooling. Refs
+  #397.
+
+- Document OpenSSH hybrid key exchange `mlkem768x25519-sha256` for EC2
+  operator SSH and mirror deploy-key SSH remotes, including OpenSSH ≥9.9 /
+  ≥10.0 floors, peer compatibility, and when classical KEX must stay in the
+  list. Host and user keys remain unchanged (ML-DSA is a later step). Refs
+  #390.
+
+- Align the EC2 Traefik example on the Compose pin
+  `traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65`
+  (Go ≥1.24). Document `tls.options` with a TLS 1.3 floor: `default` and
+  `compat` omit `curvePreferences` so Go prefers hybrid `X25519MLKEM768` with
+  classical fallback; named `hybrid` requires `X25519MLKEM768` only. Document
+  capture client peer risk and the break-glass path. Refs #384.
+
+- Review SQLAlchemy 2.1.9 and FastAPI 0.163.2 in the maintenance catalog after
+  a fresh unlocked client resolution installed them. PyPI and OSV list no
+  vulnerability for either revision; the client pip-audit report against that
+  resolution is clean. Eric approved the catalog additions on 2026-11-18.
+  Refs #338.
 
 ### Performance
 
@@ -96,34 +143,6 @@
 - `sediment report compute --since-days N` windows Compute allocations by
   capture time through the shared `OperationalReportScope.trailing_days`
   path used by `report model`. Omitting the flag still reads all history.
-
-### Security
-
-- Document SSH identity-key policy for EC2 host keys, operator user keys, and
-  mirror deploy keys: prefer OpenSSH composite `mldsa44-ed25519`
-  (`ssh-mldsa44-ed25519@openssh.com`) when OpenSSH ≥10.4 peers support it;
-  otherwise RSA-3072; do not create long-lived Ed25519-only keys. Docs and
-  deterministic tests only — Sediment doesn't ship host image tooling. Refs
-  #397.
-
-- Document OpenSSH hybrid key exchange `mlkem768x25519-sha256` for EC2
-  operator SSH and mirror deploy-key SSH remotes, including OpenSSH ≥9.9 /
-  ≥10.0 floors, peer compatibility, and when classical KEX must stay in the
-  list. Host and user keys remain unchanged (ML-DSA is a later step). Refs
-  #390.
-
-- Align the EC2 Traefik example on the Compose pin
-  `traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65`
-  (Go ≥1.24). Document `tls.options` with a TLS 1.3 floor: `default` and
-  `compat` omit `curvePreferences` so Go prefers hybrid `X25519MLKEM768` with
-  classical fallback; named `hybrid` requires `X25519MLKEM768` only. Document
-  capture client peer risk and the break-glass path. Refs #384.
-
-- Review SQLAlchemy 2.1.9 and FastAPI 0.163.2 in the maintenance catalog after
-  a fresh unlocked client resolution installed them. PyPI and OSV list no
-  vulnerability for either revision; the client pip-audit report against that
-  resolution is clean. Eric approved the catalog additions on 2026-11-18.
-  Refs #338.
 
 ### Contributor checks
 
