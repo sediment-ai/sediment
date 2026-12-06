@@ -180,6 +180,28 @@ def test_retained_checksum_failure_precedes_scanning(tmp_path, change):
         script.verify_release(tmp_path, "v0.1.0", today=date(2026, 9, 12))
 
 
+def test_sigstore_sidecar_is_outside_sha256sums_and_still_verifies(tmp_path):
+    script = module()
+    evidence(tmp_path)
+    script.bundle(tmp_path, "v0.1.0", "a" * 40, today=date(2026, 9, 12))
+    sidecar = tmp_path / "SHA256SUMS.sigstore.json"
+    sidecar.write_text('{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}')
+    assert "SHA256SUMS.sigstore.json" not in (tmp_path / "SHA256SUMS").read_text()
+    script.verify_release(tmp_path, "v0.1.0", today=date(2026, 9, 12))
+    # Re-bundling must keep the sidecar out of the checksum file.
+    script.bundle(tmp_path, "v0.1.0", "a" * 40, today=date(2026, 9, 12))
+    assert "SHA256SUMS.sigstore.json" not in (tmp_path / "SHA256SUMS").read_text()
+    assert sidecar.is_file()
+    script.verify_release(tmp_path, "v0.1.0", today=date(2026, 9, 12))
+    with pytest.raises(script.ReleaseFailure):
+        sums = (tmp_path / "SHA256SUMS").read_text()
+        digest = hashlib.sha256(sidecar.read_bytes()).hexdigest()
+        (tmp_path / "SHA256SUMS").write_text(
+            sums + f"{digest}  SHA256SUMS.sigstore.json\n"
+        )
+        script.verify_release(tmp_path, "v0.1.0", today=date(2026, 9, 12))
+
+
 def test_failed_or_wrong_commit_gate_cannot_be_bundled(tmp_path):
     script = module()
     evidence(tmp_path)

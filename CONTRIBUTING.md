@@ -455,7 +455,9 @@ workflow runs these jobs in order:
 1. `build` runs the complete rehearsal and preserves the twelve validated
    Python artifacts. Compatibility and security jobs check the release inputs.
 2. `prepare-release` collects those artifacts, the tagged installer, and the
-   security inventories. It generates support metadata and `SHA256SUMS`.
+   security inventories. It generates support metadata and `SHA256SUMS`, then
+   signs `SHA256SUMS` with Sigstore keyless cosign
+   (`SHA256SUMS.sigstore.json`).
 3. `publish-pypi` waits for approval from the protected `pypi` environment,
    then publishes the Python artifacts through PyPI trusted publishing.
 4. `publish-github` publishes the prepared asset set as a GitHub Release.

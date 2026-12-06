@@ -26,9 +26,10 @@ Use `gh run list --workflow release.yaml` to identify the run. Inspect its head
 commit, jobs, logs, and pending deployments with bounded polling.
 
 The workflow owns the twelve distributions, security evidence, installer,
-support metadata, and `SHA256SUMS`. GitHub publication follows PyPI; don't
-create a separate release ahead of it. The workflow rechecks tag identity and
-`main` ancestry before each publisher.
+support metadata, `SHA256SUMS`, and the Sigstore bundle
+`SHA256SUMS.sigstore.json`. GitHub publication follows PyPI; don't create a
+separate release ahead of it. The workflow rechecks tag identity and `main`
+ancestry before each publisher.
 
 After `build` passes, you can download its `python-distributions` artifact with
 `gh run download --name python-distributions`. Run the maintained
@@ -53,10 +54,12 @@ override a rejected environment approval.
    Check its description against the changelog for required upgrade steps.
    If generated notes omit those steps, prepend them after publication with
    `gh release edit --notes-file`. Preserve the generated change list.
-2. Download assets to a fresh directory. Verify `SHA256SUMS`, the twelve Python
-   distribution filenames, installer, support metadata, and security evidence.
-   Read `scripts/rescan_releases.py` for the live bundle contract instead of
-   hard-coding the total asset count.
+2. Download assets to a fresh directory. Verify `SHA256SUMS` with cosign and
+   `SHA256SUMS.sigstore.json`, then the twelve Python distribution filenames,
+   installer, support metadata, and security evidence. Read
+   `scripts/rescan_releases.py` for the live bundle contract instead of
+   hard-coding the total asset count. See
+   [Verify a release](../../../docs/operate/security.md#verify-a-release).
 3. Read `https://pypi.org/pypi/PROJECT/VERSION/json` for `sediment-api`,
    `sediment-capture`, `sediment-cli`, `sediment-core`, `sediment-derive`, and
    `sediment-export`. Verify one wheel and one source distribution each, no

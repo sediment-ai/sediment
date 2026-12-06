@@ -4,13 +4,17 @@
 
 ### Security
 
+- Sign each release's `SHA256SUMS` with Sigstore keyless cosign and publish
+  `SHA256SUMS.sigstore.json` beside the checksums. Operators verify the
+  publisher identity with cosign before checking hashes. Fulcio still issues
+  classical ECDSA leaves; the ML-DSA (or RSA-3072/P-384 long-lived key)
+  upgrade path is documented in `docs/operate/security.md`.
 - Ship Traefik `tls.options` in Compose `docker/proxy/routes.yml` to match the
   EC2 example: TLS 1.3 floor on `default` / `compat` (omit `curvePreferences`
   so Go prefers hybrid `X25519MLKEM768` with classical fallback) and named
   `hybrid` requiring `X25519MLKEM768` only. Rebind image disposition
   `review_digest` values to the updated `docker/` tree hash (API and
   PostgreSQL package inventory unchanged). Closes #396.
-
 - Move the API runtime image from `python:3.12.16-slim-bookworm` to
   `python:3.12.16-slim-trixie`, and the PostgreSQL image from
   `postgres:17.11-bookworm` to `postgres:17.11-trixie`, so both link OpenSSL

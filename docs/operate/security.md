@@ -167,19 +167,41 @@ up to 16 queued jobs. A third concurrent read returns 503.
 ## Verify a release
 
 Each [GitHub release](https://github.com/sediment-ai/sediment/releases)
-publishes checksums, software bills of materials (SBOMs), vulnerability scan
-results, and a support end date. To check a release before you install it:
+publishes checksums, a Sigstore signature bundle for those checksums, software
+bills of materials (SBOMs), vulnerability scan results, and a support end date.
+To check a release before you install it:
 
-1. Download the release assets into a private directory, and verify them
-   against `SHA256SUMS`.
-2. Check that `security-support.json` names the expected Git revision and a
+1. Download the release assets into a private directory.
+2. Verify `SHA256SUMS` with cosign and the matching
+   `SHA256SUMS.sigstore.json` bundle. Cosign must report that the signing
+   certificate names this repository's `release.yaml` workflow and the
+   GitHub Actions OIDC issuer:
+
+   ```bash
+   cosign verify-blob SHA256SUMS \
+     --bundle SHA256SUMS.sigstore.json \
+     --certificate-identity-regexp \
+       '^https://github.com/sediment-ai/sediment/\.github/workflows/release\.yaml@refs/tags/' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+   ```
+
+3. Verify the other assets against `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
+4. Check that `security-support.json` names the expected Git revision and a
    support period that hasn't ended.
-3. Match the wheel hashes in the client inventory to the packages that you
+5. Match the wheel hashes in the client inventory to the packages that you
    install.
-4. Read each `.gate.json` result. A disposition applies only to the exact
+6. Read each `.gate.json` result. A disposition applies only to the exact
    package, version, and architecture that it names.
-5. Record the installed version (`sediment --version`) and the support end
+7. Record the installed version (`sediment --version`) and the support end
    date. Upgrade before that date.
+
+The release workflow signs `SHA256SUMS` with [Sigstore](https://www.sigstore.dev/)
+keyless cosign (GitHub Actions OIDC → Fulcio). Fulcio's ephemeral leaf keys are
+classical ECDSA. That path is a classical publisher-authentication stopgap, not
+ML-DSA. When Fulcio and cosign accept ML-DSA — or when maintainers publish an
+RSA-3072 or P-384 long-lived signing key that cosign can use — replace this
+keyless path and update the operator verify steps above. Do not add a
+hand-rolled signer.
 
 Release scans cover Sediment's packages and images. They don't cover your
 operating system, PostgreSQL, reverse proxy, Traefik, or gateway. Keep those

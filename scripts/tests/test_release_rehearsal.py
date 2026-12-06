@@ -550,7 +550,11 @@ def test_tag_release_uses_one_validated_artifact_handoff() -> None:
     assert publish_pypi.index('git rev-parse "$GITHUB_REF_NAME^{commit}"') < (
         publish_pypi.index("uv publish")
     )
-    assert release.count("id-token: write") == 1
+    # Two OIDC writers: Sigstore keyless signing in prepare-release, then
+    # PyPI trusted publishing. Keep the closed count so a third job fails CI.
+    assert release.count("id-token: write") == 2
+    assert "id-token: write # Sigstore keyless signing for SHA256SUMS" in release
+    assert "id-token: write # PyPI trusted publishing" in publish_pypi
     assert "uv publish" in release
     assert "--trusted-publishing always" in release
     assert "--publish-url https://upload.pypi.org/legacy/" in release
@@ -571,6 +575,8 @@ def test_tag_release_uses_one_validated_artifact_handoff() -> None:
     assert "needs: [build, security, prepare-release, publish-pypi]" in release
     assert "contents: write" in release
     assert "SHA256SUMS" in release
+    assert "SHA256SUMS.sigstore.json" in release
+    assert "cosign sign-blob" in release
     assert "install.sh" in release
     assert "gh release create" in release
     assert "--draft" in release
