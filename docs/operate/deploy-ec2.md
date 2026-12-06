@@ -137,38 +137,67 @@ off by default — you must name it in `HostKeyAlgorithms` and
    in the following steps instead.
 
 2. If every required peer supports ML-DSA host keys, generate a composite
-   host key. As root:
+   host key on a path that is not a live host-key file. As root:
 
    ```bash
    sudo ssh-keygen -t mldsa44-ed25519 -f /etc/ssh/ssh_host_mldsa44_ed25519_key -N "" -C "sediment-host"
    ```
 
-   Write `/etc/ssh/sshd_config.d/99-sediment-mldsa-hostkey.conf`:
+   Write `/etc/ssh/sshd_config.d/99-sediment-mldsa-hostkey.conf`. List every
+   host key that must stay reachable — any `HostKey` directive disables the
+   packaged defaults, so name the composite key and the live keys clients
+   still trust (typically the packaged Ed25519 key):
 
    ```text
    HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key
-   HostKeyAlgorithms ssh-mldsa44-ed25519@openssh.com,rsa-sha2-512,rsa-sha2-256
+   HostKey /etc/ssh/ssh_host_ed25519_key
+   HostKeyAlgorithms ssh-mldsa44-ed25519@openssh.com,rsa-sha2-512,rsa-sha2-256,ssh-ed25519
    ```
 
-   Keep `rsa-sha2-512` and `rsa-sha2-256` in that list while any required
-   client lacks the composite type. Then validate and reload:
+   Keep `rsa-sha2-512`, `rsa-sha2-256`, and `ssh-ed25519` in that list while
+   any required client lacks the composite type. Then validate and reload:
 
    ```bash
    sudo sshd -t && sudo systemctl reload ssh
    ```
 
-   After the first connection with this host key, each operator client
-   updates `known_hosts` for this host.
+   After the first connection that presents the composite host key, each
+   operator client updates `known_hosts` for this host. Do not remove the
+   live Ed25519 `HostKey` line or drop `ssh-ed25519` from
+   `HostKeyAlgorithms` until every client trusts the composite key.
 
 3. If any required peer lacks ML-DSA host-key support, generate an RSA-3072
-   host key instead of Ed25519:
+   host key on a path that is not the live RSA host key:
 
    ```bash
-   sudo ssh-keygen -t rsa -b 3072 -f /etc/ssh/ssh_host_rsa_key -N "" -C "sediment-host"
+   sudo ssh-keygen -t rsa -b 3072 -f /etc/ssh/ssh_host_rsa3072_key -N "" -C "sediment-host"
    ```
 
-   Point `HostKey` at that path and keep `HostKeyAlgorithms` limited to
-   `rsa-sha2-512,rsa-sha2-256` until you rotate to `mldsa44-ed25519`.
+   Do not overwrite `/etc/ssh/ssh_host_rsa_key` (or any other live host-key
+   path). A silent replace breaks every client's `known_hosts` entry for
+   that key. Write `/etc/ssh/sshd_config.d/99-sediment-rsa3072-hostkey.conf`
+   and keep the packaged Ed25519 host key available during the transition:
+
+   ```text
+   HostKey /etc/ssh/ssh_host_rsa3072_key
+   HostKey /etc/ssh/ssh_host_ed25519_key
+   HostKeyAlgorithms rsa-sha2-512,rsa-sha2-256,ssh-ed25519
+   ```
+
+   Then validate and reload:
+
+   ```bash
+   sudo sshd -t && sudo systemctl reload ssh
+   ```
+
+   Before any client prefers the RSA-3072 host key, publish its fingerprint
+   (`ssh-keygen -lf /etc/ssh/ssh_host_rsa3072_key.pub`) and have each
+   operator update `known_hosts`. Only after every client trusts that key
+   may you drop `ssh-ed25519` from `HostKeyAlgorithms` and remove unused
+   `HostKey` lines. If you must replace a live RSA host key in place,
+   warn every client first, remove the old `known_hosts` entry, verify the
+   new fingerprint on reconnect, and keep an Ed25519 (or other) host key
+   offered until that rotation finishes.
 
 4. Generate the operator user key the same way. If peers support ML-DSA, on
    the operator machine run:

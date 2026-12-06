@@ -52,6 +52,19 @@ def test_ec2_doc_avoids_ed25519_only_for_long_lived_keys():
     assert "doesn't ship host image tooling" in section
 
 
+def test_ec2_doc_rsa_stopgap_avoids_live_host_key_overwrite():
+    text = DEPLOY_EC2.read_text()
+    section = _section_after(text, "## Configure SSH identity keys")
+    assert "ssh_host_rsa3072_key" in section
+    assert "Do not overwrite `/etc/ssh/ssh_host_rsa_key`" in section
+    assert "known_hosts" in section
+    # Keep a non-RSA host key offered during RSA-3072 rollout.
+    assert "ssh_host_ed25519_key" in section
+    assert "ssh-ed25519" in section
+    # Never document a silent overwrite of the packaged RSA host-key path.
+    assert "-f /etc/ssh/ssh_host_rsa_key" not in section
+
+
 def test_security_doc_documents_mldsa_preference_and_rsa_stopgap():
     text = SECURITY.read_text()
     assert _SECURITY_SECTION.search(text)
