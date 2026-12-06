@@ -75,9 +75,11 @@ def test_gateway_malformed_body_is_422_not_500(client: TestClient) -> None:
     assert response.status_code != 500
 
 
-def test_otlp_malformed_body_is_422_not_500(client: TestClient) -> None:
+def test_otlp_malformed_body_is_400_not_500(client: TestClient) -> None:
+    # Non-object JSON is 400 so OTLP exporters drop it instead of retrying
+    # (routers/otlp.py; docs/reference/api.md POST /v1/logs).
     response = client.post("/v1/logs", json=["not", "otlp"], headers=_bearer())
-    assert response.status_code == 422
+    assert response.status_code == 400
 
 
 def test_github_push_wrong_event_skips_with_200(client: TestClient) -> None:

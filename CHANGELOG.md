@@ -8,7 +8,7 @@
   under `docs/superpowers/archive/` with stubs at the old paths. Denylist
   those stubs (and ADR 0028) in `scripts/check_docs.py` so `AGENTS.md` cannot
   route them as standing doctrine. Coordinate with the ablation ARCHIVE cut
-  (#380).
+  (#406, superseding #380).
 - Add mechanical enforcement for agent-facing contracts that used to live as
   playbook dumps: `test_unique_index_inventory.py`,
   `test_determinism_coverage.py`, `test_ingest_contracts.py`, and
