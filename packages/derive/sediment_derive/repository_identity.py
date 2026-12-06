@@ -95,6 +95,15 @@ class LegacyRepositoryKey:
 RepositoryKey = IdentifiedRepositoryKey | LegacyRepositoryKey
 
 
+def declared_repository_key(row) -> RepositoryKey:
+    """Build the repository key from a derived row's declared identity or slug."""
+    return (
+        IdentifiedRepositoryKey(row.org_id, row.repository_identity)
+        if row.repository_identity is not None
+        else LegacyRepositoryKey(row.org_id, row.repo)
+    )
+
+
 @dataclass(frozen=True)
 class CommitKey:
     repository: RepositoryKey

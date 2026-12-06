@@ -1247,14 +1247,6 @@ def _validate_artifact_record(row, attributed):
             _turn_from_dict(_json_value(turn))
 
 
-def _jsonl_bytes(rows: tuple[Any, ...]) -> bytes:
-    return b"".join(
-        _json_bytes(BundleRecord(_json_bytes(row, extended=True).decode("ascii")))
-        + b"\n"
-        for row in rows
-    )
-
-
 def _bundle_policy(policy: DerivationPolicy) -> BundlePolicy:
     return BundlePolicy(
         schema_version=1,

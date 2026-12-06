@@ -6,8 +6,6 @@ from __future__ import annotations
 from typing import Literal
 
 SCHEMA_ID_BASE = "https://sediment.so/schemas"
-CANONICAL_SCHEMA_VERSION: Literal[1] = 1
-AGENT_HARNESS_SCHEMA_VERSION: Literal[2] = 2
 
 
 def canonical_schema_id(family: str, slug: str, version: int = 1) -> str:

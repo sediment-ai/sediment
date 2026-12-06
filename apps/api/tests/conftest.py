@@ -20,9 +20,9 @@ os.environ.setdefault(
     "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres",
 )
 
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-from pydantic import SecretStr  # noqa: E402
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 
 @pytest.fixture()

@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
-from check_commit_msg import SCOPES, TYPES, check  # noqa: E402
+from check_commit_msg import SCOPES, TYPES, check
 
 REPO_ROOT = Path(__file__).parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check_commit_msg.py"

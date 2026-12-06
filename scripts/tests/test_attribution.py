@@ -104,7 +104,7 @@ class _CursorDecisionCapture(BaseHTTPRequestHandler):
     requests: list[tuple[str, str | None, dict]] = []
     response_status = 200
 
-    def do_POST(self) -> None:  # noqa: N802 — stdlib callback name
+    def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.requests.append(
             (self.path, self.headers.get("Authorization"), json.loads(body))

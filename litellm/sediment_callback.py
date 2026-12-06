@@ -258,7 +258,7 @@ class SedimentCallback(CustomLogger):
                 delivery_id=capture_id,
             )
             await asyncio.to_thread(delivery.deliver, request, env=environment)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "sediment_delivery delivery_id=%s reason=preparation_failed",
                 capture_id,
@@ -318,7 +318,7 @@ class SedimentCallback(CustomLogger):
                     ).encode(),
                 },
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("sediment_capture reason=fixture_write_failed")
 
 

@@ -46,6 +46,7 @@ from .dpo import (
     _dedup_by_completion,
     project_dpo,
 )
+from sediment_derive.inference_call import string_leaves
 from sediment_derive.repository_identity import RepositoryContext
 from .label_confidence import resolve_confidence
 from .sft import (
@@ -503,16 +504,7 @@ def _dpo_prompt_key(prompt: list[dict]) -> tuple:
 
 
 def _dpo_representative_prompt(prompt: list[dict]) -> str:
-    def strings(value: object) -> list[str]:
-        if isinstance(value, str):
-            return [value]
-        if isinstance(value, dict):
-            return [text for key in sorted(value) for text in strings(value[key])]
-        if isinstance(value, list):
-            return [text for item in value for text in strings(item)]
-        return []
-
-    return "\n".join(strings(prompt))
+    return "\n".join(string_leaves(prompt))
 
 
 def _dpo_buckets(rows: Iterable[DPOPair]) -> list[_DPOBucket]:

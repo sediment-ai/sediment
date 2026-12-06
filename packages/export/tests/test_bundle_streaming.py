@@ -102,6 +102,18 @@ def test_record_and_staging_limits_clean_private_work(tmp_path):
     assert list(tmp_path.iterdir()) == [source]
 
 
+def _expected_jsonl_bytes(rows: tuple[object, ...]) -> bytes:
+    return b"".join(
+        implementation._json_bytes(
+            implementation.BundleRecord(
+                implementation._json_bytes(row, extended=True).decode("ascii")
+            )
+        )
+        + b"\n"
+        for row in rows
+    )
+
+
 def test_record_store_lifetime_and_exact_encoding(tmp_path):
     bundle = _bundle()
     with implementation.BundleRecordStore(temporary_parent=tmp_path) as store:
@@ -112,9 +124,7 @@ def test_record_store_lifetime_and_exact_encoding(tmp_path):
         assert rows[0] == bundle.inference_calls[0]
         with pytest.raises(ValueError, match="sealed"):
             rows.append(bundle.inference_calls[0])
-        assert rows.path.read_bytes() == implementation._jsonl_bytes(
-            bundle.inference_calls
-        )
+        assert rows.path.read_bytes() == _expected_jsonl_bytes(bundle.inference_calls)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -137,7 +147,7 @@ def test_streamed_bytes_match_lossless_reference_for_exceptional_values(tmp_path
             )
             records.append(call)
         records.seal()
-        assert records.path.read_bytes() == implementation._jsonl_bytes(
+        assert records.path.read_bytes() == _expected_jsonl_bytes(
             tuple(
                 bundle.inference_calls[0].model_copy(update={"raw": {"value": value}})
                 for value in values

@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
-from check_comments import (  # noqa: E402
+from check_comments import (
     COMMENTS_BUDGET,
     ROOT,
     _should_skip,

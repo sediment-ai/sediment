@@ -33,7 +33,7 @@ def isolated_capture_environment(monkeypatch):
 class _TranscriptCapture(BaseHTTPRequestHandler):
     requests: list[tuple[str, dict]] = []
 
-    def do_POST(self) -> None:  # noqa: N802 — stdlib callback name
+    def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.requests.append((self.path, json.loads(body)))
         self.send_response(200)

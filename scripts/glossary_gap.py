@@ -181,8 +181,6 @@ def find_stale(graph: dict, context_text: str) -> list[str]:
     return [t for t in terms.camel_backticks if _norm(t) not in present]
 
 
-_AVOID_LINE = re.compile(r"_Avoid:_?\s*(.*)$", re.IGNORECASE)
-_AVOID_TOKEN = re.compile(r'`([^`]+)`|"([^"]+)"')
 # Paths scanned for Avoid hits (CONTEXT.md itself is the source, not a target).
 _AVOID_SCAN_GLOBS = (
     "AGENTS.md",

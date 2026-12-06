@@ -34,6 +34,7 @@ from sediment_derive import (
 )
 
 from .jsonl import ExportRow
+from .significance import _percentile
 
 RETENTION_THRESHOLDS = (0.8, 0.9, 1.0)
 
@@ -411,14 +412,6 @@ def _distribution(scores: list[float]) -> RetentionDistribution:
         p10=_percentile(ordered, 0.1),
         p90=_percentile(ordered, 0.9),
     )
-
-
-def _percentile(ordered: list[float], fraction: float) -> float:
-    position = (len(ordered) - 1) * fraction
-    lower = int(position)
-    upper = min(lower + 1, len(ordered) - 1)
-    weight = position - lower
-    return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
 
 
 def _thresholds(scores: list[float]) -> tuple[RetentionThreshold, ...]:

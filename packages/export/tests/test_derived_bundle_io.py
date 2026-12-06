@@ -1434,7 +1434,7 @@ def test_repository_source_claims_are_checked_at_every_bundle_boundary(
     tmp_path, boundary, mutation
 ):
     from datetime import timedelta
-    from sediment_export.derived_bundle import _jsonl_bytes
+    from sediment_export.derived_bundle import BundleRecord, _json_bytes
     from sediment_export.rlvr import export_rlvr_from_bundle
 
     bundle = _identified_bundle()
@@ -1460,7 +1460,15 @@ def test_repository_source_claims_are_checked_at_every_bundle_boundary(
     if boundary == "disk":
         write_derived_bundle(bundle, destination)
         _replace_artifact(
-            destination, "repository_identities", _jsonl_bytes(tuple(rows))
+            destination,
+            "repository_identities",
+            b"".join(
+                _json_bytes(
+                    BundleRecord(_json_bytes(row, extended=True).decode("ascii"))
+                )
+                + b"\n"
+                for row in rows
+            ),
         )
         path = destination / "manifest.json"
         manifest = json.loads(path.read_bytes())
