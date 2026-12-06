@@ -127,20 +127,13 @@ Release scans cover Sediment's packages and images. They don't cover your
 operating system, PostgreSQL, reverse proxy, Traefik, or gateway. Keep those
 patched through their own channels.
 
-The supplied API and PostgreSQL images retain Debian OpenSSL
-`3.0.22-1~deb12u1`, which has no Bookworm fix for CVE-2026-84782 as of
-2026-10-03. The affected Datagram Transport Layer Security (DTLS) handshake
-path can disclose process memory or crash the process. The supplied services
-use stream transports and do not configure DTLS. The time-bounded disposition
-requires the reviewed image inputs and measured deployment confinement. It
-doesn't repair OpenSSL or cover added DTLS callers, native extensions, custom
-commands, or changed deployment settings. Apply a distribution fix when
-available. See the [Debian advisory](https://security-tracker.debian.org/tracker/CVE-2026-84782).
+The supplied API and PostgreSQL images build on Debian 13 (Trixie) bases and
+link OpenSSL `3.5.10-1~deb13u1` (`libssl3t64`). That floor includes the TLS 1.3
+hybrid key-exchange group `X25519MLKEM768`. Python `ssl`, httpx, libpq, and
+OpenSSL-backed Git in those images inherit that library. Traefik inbound
+`curvePreferences` and client engine floors stay outside this image change.
 
-The API and PostgreSQL images install PCRE2 `10.42-1+deb12u2`, Debian's fix for
-CVE-2026-103111 ([DLA-4816-1](https://security-tracker.debian.org/tracker/DLA-4816-1)).
-Trivy's Debian data still reports that build as affected. A `not_affected`
-disposition covers that scanner lag until the data catches up.
+The API and PostgreSQL images install PCRE2 `10.46-1~deb13u3` from Debian 13.
 
 Maintainers follow
 [Security verification and release policy](../../CONTRIBUTING.md#security-verification-and-release-policy).

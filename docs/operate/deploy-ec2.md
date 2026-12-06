@@ -107,7 +107,7 @@ If a coding agent helps you operate this deployment, give it the output of
    name: sediment-deployment
    services:
      postgres:
-       image: postgres:17.11-bookworm
+       image: postgres:17.11-trixie
        restart: unless-stopped
        environment:
          POSTGRES_DB: sediment
