@@ -4,6 +4,11 @@
 
 ### Security
 
+- Ship Traefik `tls.options` in Compose `docker/proxy/routes.yml` to match the
+  EC2 example: TLS 1.3 floor on `default` / `compat` (omit `curvePreferences`
+  so Go prefers hybrid `X25519MLKEM768` with classical fallback) and named
+  `hybrid` requiring `X25519MLKEM768` only. Closes #396.
+
 - Move the API runtime image from `python:3.12.16-slim-bookworm` to
   `python:3.12.16-slim-trixie`, and the PostgreSQL image from
   `postgres:17.11-bookworm` to `postgres:17.11-trixie`, so both link OpenSSL
@@ -93,10 +98,7 @@
   (Go ≥1.24). Document `tls.options` with a TLS 1.3 floor: `default` and
   `compat` omit `curvePreferences` so Go prefers hybrid `X25519MLKEM768` with
   classical fallback; named `hybrid` requires `X25519MLKEM768` only. Document
-  capture client peer risk and the break-glass path. Compose
-  `docker/proxy/routes.yml` does not yet carry the block — changing `docker/`
-  selects artifact scans that need the OpenSSL/Trixie maintenance work in
-  #388 (and fresh dispositions as in #382). Refs #384.
+  capture client peer risk and the break-glass path. Refs #384.
 
 - Review SQLAlchemy 2.1.9 and FastAPI 0.163.2 in the maintenance catalog after
   a fresh unlocked client resolution installed them. PyPI and OSV list no

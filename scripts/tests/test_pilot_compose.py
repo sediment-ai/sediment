@@ -140,6 +140,9 @@ def test_pilot_https_capture_auth_streaming_and_restart(tmp_path):
     routes = yaml.safe_load((ROOT / "docker/proxy/routes.yml").read_text())
     for router in routes["http"]["routers"].values():
         router["tls"] = {}
+    # Keep shipped tls.options (TLS 1.3 floor / hybrid profiles) while substituting
+    # a local self-signed certificate for the ACME resolver.
+    tls_options = (routes.get("tls") or {}).get("options")
     routes["tls"] = {
         "certificates": [
             {
@@ -148,6 +151,8 @@ def test_pilot_https_capture_auth_streaming_and_restart(tmp_path):
             }
         ]
     }
+    if tls_options is not None:
+        routes["tls"]["options"] = tls_options
     routes["tls"]["stores"] = {
         "default": {
             "defaultCertificate": {
