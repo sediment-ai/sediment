@@ -60,8 +60,9 @@ from sediment_core import FactStore, OrgId, Push, RepoSlug
 from .attribution import (
     AttributionSource,
     AttributionPolicy,
+    _resolve_note_bindings,
+    _resolve_push_scope,
     _scope_candidates,
-    _qualify_legacy_note_sessions,
     _window,
     derive_attribution_result,
 )
@@ -81,7 +82,6 @@ from .repository_identity import (
     repository_identity_evidence_of,
     repository_sort_key,
 )
-from .session_commit import bind_session_commit_keys_result
 
 logger = logging.getLogger("sediment.derive.attribution_share")
 
@@ -245,30 +245,21 @@ def _derive_attribution_share_result(
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
 ) -> AttributionShareResult:
-    result = AttributionShareResult()
-    implicit_boundary = as_of is None and repository_context is None
     if note_sessions_by_commit is not None and note_session_ids_by_commit is not None:
         raise ValueError("choose one repository-qualified note map")
-    if as_of is not None and as_of.utcoffset() is None:
-        raise ValueError("as_of must be an aware datetime")
-    if as_of is None and repository_context is not None:
-        as_of = repository_context.as_of
-    preloaded_without_context = pushes is not None and repository_context is None
+    result = AttributionShareResult()
+    implicit_boundary = as_of is None and repository_context is None
     preloaded_pushes = pushes
-    repository_context = repository_context or read_repository_context(
+    repository_context, as_of, resolved_pushes = _resolve_push_scope(
         store,
         org_id,
-        as_of=as_of,
-        supplemental_legacy_evidence=(
-            repository_identity_evidence_of(push)
-            for push in pushes or ()
-            if push.repository_id is None
-        ),
+        pushes,
+        repository_context,
+        as_of,
+        result.skipped,
+        log=logger,
+        label="Attribution share",
     )
-    if repository_context.org_id != org_id or (
-        as_of is not None and repository_context.as_of != as_of.astimezone(UTC)
-    ):
-        raise ValueError("repository context must match organization and boundary")
     policy = policy or AttributionSharePolicy(
         min_cases_for_decline_verdict=MIN_DRIFT_CASES
     )
@@ -277,35 +268,9 @@ def _derive_attribution_share_result(
         policy_version=policy.policy_version,
         quarantine_revision=store.quarantine_revision(org_id),
     )
-    if pushes is None:
-        pushes = store.read_pushes(org_id)
-    pushes = sorted(
-        (
-            push
-            for push in pushes
-            if push.org_id == org_id
-            and (
-                as_of is None
-                or push.captured_at.astimezone(UTC) <= as_of.astimezone(UTC)
-            )
-        ),
-        key=lambda p: (p.captured_at.astimezone(UTC), p.push_id),
-    )
     by_repo: dict[RepositoryKey, list[Push]] = defaultdict(list)
-    for push in pushes:
-        resolved = repository_context.resolve_fact(push)
-        reason = (
-            "repository_identity_unresolved"
-            if preloaded_without_context and push.repository_id is not None
-            else resolved.reason
-        )
-        if reason is not None:
-            result.skipped[reason] += 1
-            logger.warning(
-                "Attribution share repository declined reason=%s count=1", reason
-            )
-        else:
-            by_repo[resolved.key].append(push)
+    for push, resolved in resolved_pushes:
+        by_repo[resolved.key].append(push)
     pushes = [push for group in by_repo.values() for push in group]
     if not pushes:
         return result
@@ -339,30 +304,15 @@ def _derive_attribution_share_result(
             if inference_observed_at(call).astimezone(UTC) <= as_of.astimezone(UTC)
         ]
 
-    explicit_notes = note_session_ids_by_commit
-    if note_sessions_by_commit is not None:
-        explicit_notes, skipped = _qualify_legacy_note_sessions(
-            note_sessions_by_commit, repository_context, org_id
-        )
-        result.skipped.update(skipped)
-    captured_notes = defaultdict(set)
-    if explicit_notes is None and any(
-        isinstance(key, IdentifiedRepositoryKey) for key in by_repo
-    ):
-        bindings = bind_session_commit_keys_result(
-            store.read_session_commit_observations(
-                org_id, as_of=repository_context.as_of
-            ),
-            org_id,
-            as_of=repository_context.as_of,
-            repository_context=repository_context,
-        )
-        result.skipped.update(bindings.skipped)
-        for commit, session in bindings.bindings:
-            captured_notes[commit].add(session)
-    captured_notes = {
-        commit: frozenset(sessions) for commit, sessions in captured_notes.items()
-    }
+    explicit_notes, captured_notes = _resolve_note_bindings(
+        store,
+        org_id,
+        repository_context,
+        by_repo,
+        note_sessions_by_commit,
+        note_session_ids_by_commit,
+        result.skipped,
+    )
 
     for key in sorted(by_repo, key=repository_sort_key):
         repo = repository_context.repo_for(key)

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from datetime import UTC, datetime
 
@@ -28,7 +27,11 @@ from sediment_export import (
 )
 from sediment_export.significance import MedianDifference
 
-from ..database import add_database_url_argument, one_shot_fact_store
+from ..database import (
+    add_database_url_argument,
+    add_org_argument,
+    one_shot_fact_store,
+)
 
 
 def _arm(arm: ComputeArm) -> str:
@@ -102,12 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Compare Session completion time across final Compute allocations."
         ),
     )
-    parser.add_argument(
-        "--org",
-        default=os.environ.get("SEDIMENT_ORG_ID"),
-        required=not os.environ.get("SEDIMENT_ORG_ID"),
-        help="org id (default: $SEDIMENT_ORG_ID)",
-    )
+    add_org_argument(parser)
     parser.add_argument(
         "--since-days",
         type=int,

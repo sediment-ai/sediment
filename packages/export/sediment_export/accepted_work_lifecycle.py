@@ -1078,62 +1078,39 @@ def generate_accepted_work_lifecycle_report(
         for item in known_external
         if (item.external_lines_added or 0) + (item.external_lines_removed or 0) > 0
     )
+
+    def _rework(name: str, unit: str, count: int, denom: int) -> ReworkComponent:
+        return ReworkComponent(name, unit, count, denom, _rate(count, denom))
+
+    modified_or_deleted = fate_counts["partially_modified"] + fate_counts["deleted"]
+    resolved_sessions = outcome_counts["committed"] + outcome_counts["abandoned"]
+    failed_ci = sum(
+        1 for item in resolutions.values() if item.verdict == CIResult.FAILED
+    )
     rework = (
-        ReworkComponent(
-            "explicit_rejects",
-            "developer_decision",
-            explicit_rejects,
-            len(decisions),
-            _rate(explicit_rejects, len(decisions)),
+        _rework(
+            "explicit_rejects", "developer_decision", explicit_rejects, len(decisions)
         ),
-        ReworkComponent(
-            "retry_linkages",
-            "retry_linkage",
-            len(retries),
-            len(retries),
-            _rate(len(retries), len(retries)),
-        ),
-        ReworkComponent(
+        _rework("retry_linkages", "retry_linkage", len(retries), len(retries)),
+        _rework(
             "modified_or_deleted_edits",
             "edit_observation",
-            fate_counts["partially_modified"] + fate_counts["deleted"],
+            modified_or_deleted,
             len(fate.fates),
-            _rate(
-                fate_counts["partially_modified"] + fate_counts["deleted"],
-                len(fate.fates),
-            ),
         ),
-        ReworkComponent(
+        _rework(
             "external_line_changes",
             "edit_observation_with_known_external_counts",
             external_changes,
             len(known_external),
-            _rate(external_changes, len(known_external)),
         ),
-        ReworkComponent(
+        _rework(
             "abandoned_sessions",
             "accepted_session",
             outcome_counts["abandoned"],
-            sum(outcome_counts[status] for status in ("committed", "abandoned")),
-            _rate(
-                outcome_counts["abandoned"],
-                sum(outcome_counts[status] for status in ("committed", "abandoned")),
-            ),
+            resolved_sessions,
         ),
-        ReworkComponent(
-            "failed_ci_resolutions",
-            "ci_resolution",
-            sum(1 for item in resolutions.values() if item.verdict == CIResult.FAILED),
-            len(resolutions),
-            _rate(
-                sum(
-                    1
-                    for item in resolutions.values()
-                    if item.verdict == CIResult.FAILED
-                ),
-                len(resolutions),
-            ),
-        ),
+        _rework("failed_ci_resolutions", "ci_resolution", failed_ci, len(resolutions)),
     )
     strata_counts: Counter[tuple] = Counter()
     stratum_skips: Counter[StratumSkipReason] = Counter()

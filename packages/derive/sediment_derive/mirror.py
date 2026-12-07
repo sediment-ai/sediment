@@ -354,18 +354,7 @@ class RepoMirror:
         """Unified diff for one commit, matching GitHub's ``.diff`` semantics:
         against the first parent (merges included), the empty tree for a root
         commit, with rename detection."""
-        # --end-of-options: commit_sha is webhook-controlled and unvalidated, so
-        # a "--output=<path>"-style value must be read as a (bad) revision, not
-        # an option — otherwise it's a git-option-injection / file-write vector.
-        parents = _git(
-            self.path,
-            "rev-list",
-            "--parents",
-            "-n",
-            "1",
-            "--end-of-options",
-            commit_sha,
-        ).split()[1:]
+        parent = self.parent_commit(commit_sha)
         # Keep non-ASCII names readable in exported patch text. Git still
         # C-quotes controls, quotes, and backslashes; the shared parser handles
         # both quoted and unquoted paths.
@@ -378,8 +367,8 @@ class RepoMirror:
             f"-l{_RENAME_DETECTION_LIMIT}",
             "--no-commit-id",
         )
-        if parents:
-            return _git(self.path, *base, "--end-of-options", parents[0], commit_sha)
+        if parent is not None:
+            return _git(self.path, *base, "--end-of-options", parent, commit_sha)
         return _git(self.path, *base, "--root", "--end-of-options", commit_sha)
 
     def list_push_commits(self, push: Push, max_commits: int) -> list[str]:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -1055,49 +1055,82 @@ class FactStore:
             [CompatibilityEditEvidence(**row) for row in observations],
         )
 
-    def store_decision(self, decision: DeveloperDecision) -> bool:
-        return self.store_decisions([decision])[0]
-
-    def store_decisions(self, decisions: list[DeveloperDecision]) -> list[bool]:
-        if not decisions:
+    def _store_session_fact_batch(
+        self,
+        facts: Sequence[Any],
+        *,
+        table: Any,
+        fact_table: FactTable,
+        id_field: str,
+        serialized_fields: tuple[str, ...] = ("raw",),
+        returning_columns: tuple[Any, ...] | None = None,
+        row_key: Any = None,
+    ) -> list[bool]:
+        if not facts:
             return []
-        redacted = [redact_fact(decision) for decision in decisions]
-        input_values = [_decision_values(decision) for decision, _counts in redacted]
+        redacted = [redact_fact(fact) for fact in facts]
+        input_values = [
+            _fact_row_values(fact, serialized_fields) for fact, _counts in redacted
+        ]
         # Every prepared field emits one bind; DO NOTHING and RETURNING add none.
         # Leave headroom below PostgreSQL's 65,535-parameter protocol limit.
         rows_per_statement = 60_000 // len(input_values[0])
-        stored = []
+        stored: list[bool] = []
         with self._engine.begin() as connection:
             for offset in range(0, len(input_values), rows_per_statement):
                 chunk = input_values[offset : offset + rows_per_statement]
+                cols = returning_columns or (table.c[id_field],)
                 statement = (
-                    insert(developer_decisions)
+                    insert(table)
                     .values(chunk)
                     .on_conflict_do_nothing()
-                    .returning(*_DECISION_RETURN_COLUMNS)
+                    .returning(*cols)
                 )
-                returned_rows = connection.execute(statement).mappings()
-                returned = Counter(_decision_row_key(row) for row in returned_rows)
+                if row_key is not None:
+                    returned = Counter(
+                        row_key(row) for row in connection.execute(statement).mappings()
+                    )
+                else:
+                    returned = Counter(row[0] for row in connection.execute(statement))
                 for values in chunk:
-                    key = _decision_row_key(values)
+                    key = row_key(values) if row_key is not None else values[id_field]
                     did_store = returned[key] > 0
                     stored.append(did_store)
                     if did_store:
                         returned[key] -= 1
             for metadata in _session_metadata(
-                decision
-                for (decision, _), did_store in zip(redacted, stored)
-                if did_store
+                fact for (fact, _), did_store in zip(redacted, stored) if did_store
             ):
                 connection.execute(_session_upsert_values(metadata))
-        for (decision, counts), did_store in zip(redacted, stored, strict=True):
+        for (fact, counts), did_store in zip(redacted, stored, strict=True):
             _log_redaction(
-                table=FactTable.DEVELOPER_DECISIONS,
-                fact_id=decision.decision_id,
+                table=fact_table,
+                fact_id=getattr(fact, id_field),
                 counts=counts,
                 stored=did_store,
             )
         return stored
+
+    def _store_repository_receipt(
+        self, fact: Any, table: Any, id_column: str
+    ) -> RepositoryFactReceipt:
+        with self._engine.begin() as connection:
+            return _repository_receipt(
+                connection, fact, table, id_column, fact.model_dump(mode="python")
+            )
+
+    def store_decision(self, decision: DeveloperDecision) -> bool:
+        return self.store_decisions([decision])[0]
+
+    def store_decisions(self, decisions: list[DeveloperDecision]) -> list[bool]:
+        return self._store_session_fact_batch(
+            decisions,
+            table=developer_decisions,
+            fact_table=FactTable.DEVELOPER_DECISIONS,
+            id_field="decision_id",
+            returning_columns=_DECISION_RETURN_COLUMNS,
+            row_key=_decision_row_key,
+        )
 
     def read_decisions(
         self,
@@ -1126,44 +1159,13 @@ class FactStore:
     def store_edit_observations(
         self, observations: list[EditObservation]
     ) -> list[bool]:
-        if not observations:
-            return []
-        redacted = [redact_fact(observation) for observation in observations]
-        input_values = [
-            _edit_observation_values(observation) for observation, _counts in redacted
-        ]
-        rows_per_statement = 60_000 // len(input_values[0])
-        stored: list[bool] = []
-        with self._engine.begin() as connection:
-            for offset in range(0, len(input_values), rows_per_statement):
-                chunk = input_values[offset : offset + rows_per_statement]
-                statement = (
-                    insert(edit_observations)
-                    .values(chunk)
-                    .on_conflict_do_nothing()
-                    .returning(edit_observations.c.observation_id)
-                )
-                returned = Counter(row[0] for row in connection.execute(statement))
-                for values in chunk:
-                    oid = values["observation_id"]
-                    did_store = returned[oid] > 0
-                    stored.append(did_store)
-                    if did_store:
-                        returned[oid] -= 1
-            for metadata in _session_metadata(
-                observation
-                for (observation, _), did_store in zip(redacted, stored)
-                if did_store
-            ):
-                connection.execute(_session_upsert_values(metadata))
-        for (observation, counts), did_store in zip(redacted, stored, strict=True):
-            _log_redaction(
-                table=FactTable.EDIT_OBSERVATIONS,
-                fact_id=observation.observation_id,
-                counts=counts,
-                stored=did_store,
-            )
-        return stored
+        return self._store_session_fact_batch(
+            observations,
+            table=edit_observations,
+            fact_table=FactTable.EDIT_OBSERVATIONS,
+            id_field="observation_id",
+            serialized_fields=("applied_text", "observed_file_text", "raw"),
+        )
 
     def read_edit_observations(
         self,
@@ -1190,40 +1192,13 @@ class FactStore:
         return self.store_rejected_edits([rejected])[0]
 
     def store_rejected_edits(self, rejected: list[RejectedEdit]) -> list[bool]:
-        if not rejected:
-            return []
-        redacted = [redact_fact(item) for item in rejected]
-        input_values = [_rejected_edit_values(item) for item, _counts in redacted]
-        rows_per_statement = 60_000 // len(input_values[0])
-        stored: list[bool] = []
-        with self._engine.begin() as connection:
-            for offset in range(0, len(input_values), rows_per_statement):
-                chunk = input_values[offset : offset + rows_per_statement]
-                statement = (
-                    insert(rejected_edits)
-                    .values(chunk)
-                    .on_conflict_do_nothing()
-                    .returning(rejected_edits.c.rejection_id)
-                )
-                returned = Counter(row[0] for row in connection.execute(statement))
-                for values in chunk:
-                    rid = values["rejection_id"]
-                    did_store = returned[rid] > 0
-                    stored.append(did_store)
-                    if did_store:
-                        returned[rid] -= 1
-            for metadata in _session_metadata(
-                item for (item, _), did_store in zip(redacted, stored) if did_store
-            ):
-                connection.execute(_session_upsert_values(metadata))
-        for (item, counts), did_store in zip(redacted, stored, strict=True):
-            _log_redaction(
-                table=FactTable.REJECTED_EDITS,
-                fact_id=item.rejection_id,
-                counts=counts,
-                stored=did_store,
-            )
-        return stored
+        return self._store_session_fact_batch(
+            rejected,
+            table=rejected_edits,
+            fact_table=FactTable.REJECTED_EDITS,
+            id_field="rejection_id",
+            serialized_fields=("proposed", "raw"),
+        )
 
     def read_rejected_edits(
         self, org_id: str, include_quarantined: bool = False
@@ -1235,42 +1210,12 @@ class FactStore:
         return self.store_retry_linkages([linkage])[0]
 
     def store_retry_linkages(self, linkages: list[RetryLinkage]) -> list[bool]:
-        if not linkages:
-            return []
-        redacted = [redact_fact(linkage) for linkage in linkages]
-        input_values = [_retry_linkage_values(linkage) for linkage, _counts in redacted]
-        rows_per_statement = 60_000 // len(input_values[0])
-        stored: list[bool] = []
-        with self._engine.begin() as connection:
-            for offset in range(0, len(input_values), rows_per_statement):
-                chunk = input_values[offset : offset + rows_per_statement]
-                statement = (
-                    insert(retry_linkages)
-                    .values(chunk)
-                    .on_conflict_do_nothing()
-                    .returning(retry_linkages.c.retry_linkage_id)
-                )
-                returned = Counter(row[0] for row in connection.execute(statement))
-                for values in chunk:
-                    rid = values["retry_linkage_id"]
-                    did_store = returned[rid] > 0
-                    stored.append(did_store)
-                    if did_store:
-                        returned[rid] -= 1
-            for metadata in _session_metadata(
-                linkage
-                for (linkage, _), did_store in zip(redacted, stored)
-                if did_store
-            ):
-                connection.execute(_session_upsert_values(metadata))
-        for (linkage, counts), did_store in zip(redacted, stored, strict=True):
-            _log_redaction(
-                table=FactTable.RETRY_LINKAGES,
-                fact_id=linkage.retry_linkage_id,
-                counts=counts,
-                stored=did_store,
-            )
-        return stored
+        return self._store_session_fact_batch(
+            linkages,
+            table=retry_linkages,
+            fact_table=FactTable.RETRY_LINKAGES,
+            id_field="retry_linkage_id",
+        )
 
     def read_retry_linkages(
         self,
@@ -1449,10 +1394,7 @@ class FactStore:
         return self.store_push_receipt(push).stored
 
     def store_push_receipt(self, push: Push) -> RepositoryFactReceipt:
-        with self._engine.begin() as connection:
-            return _repository_receipt(
-                connection, push, pushes, "push_id", push.model_dump(mode="python")
-            )
+        return self._store_repository_receipt(push, pushes, "push_id")
 
     def read_pushes(
         self,
@@ -1583,14 +1525,7 @@ class FactStore:
     def store_pull_request_merge_receipt(
         self, merge: PullRequestMerge
     ) -> RepositoryFactReceipt:
-        with self._engine.begin() as connection:
-            return _repository_receipt(
-                connection,
-                merge,
-                pull_request_merges,
-                "merge_id",
-                merge.model_dump(mode="python"),
-            )
+        return self._store_repository_receipt(merge, pull_request_merges, "merge_id")
 
     def read_pull_request_merges(
         self,
@@ -1621,14 +1556,9 @@ class FactStore:
     def store_pull_request_revision_receipt(
         self, revision: PullRequestRevision
     ) -> RepositoryFactReceipt:
-        with self._engine.begin() as connection:
-            return _repository_receipt(
-                connection,
-                revision,
-                pull_request_revisions,
-                "revision_id",
-                revision.model_dump(mode="python"),
-            )
+        return self._store_repository_receipt(
+            revision, pull_request_revisions, "revision_id"
+        )
 
     def store_repository_rename(self, rename: RepositoryRename) -> bool:
         return self.store_repository_rename_receipt(rename).stored
@@ -1636,14 +1566,7 @@ class FactStore:
     def store_repository_rename_receipt(
         self, rename: RepositoryRename
     ) -> RepositoryFactReceipt:
-        with self._engine.begin() as connection:
-            return _repository_receipt(
-                connection,
-                rename,
-                repository_renames,
-                "rename_id",
-                rename.model_dump(mode="python"),
-            )
+        return self._store_repository_receipt(rename, repository_renames, "rename_id")
 
     def read_repository_renames(
         self,
@@ -1983,11 +1906,11 @@ class FactStore:
         if fact_table not in _SESSION_FACT_TABLES:
             raise ValueError(f"{fact_table.value} is not a session-scoped fact table")
         with self._engine.connect() as connection:
-            return _count_session_facts(
+            return _count_facts(
                 connection,
                 org_id,
                 fact_table,
-                session_id,
+                session_id=session_id,
                 include_quarantined=include_quarantined,
             )
 
@@ -2031,18 +1954,18 @@ class FactStore:
         with self._engine.connect() as connection:
             return {
                 table.value: {
-                    "total": _count_session_facts(
+                    "total": _count_facts(
                         connection,
                         org_id,
                         table,
-                        session_id,
+                        session_id=session_id,
                         include_quarantined=True,
                     ),
-                    "visible": _count_session_facts(
+                    "visible": _count_facts(
                         connection,
                         org_id,
                         table,
-                        session_id,
+                        session_id=session_id,
                         include_quarantined=False,
                     ),
                 }
@@ -2332,12 +2255,7 @@ class _FactSnapshot:
         if singleton_id is None:
             size += header_size
             largest = max(largest, header_largest)
-        if count > evidence.EVIDENCE_INVENTORY_LIMIT:
-            raise EvidenceReadError(
-                "evidence_inventory_limit",
-                count=count,
-                limit=evidence.EVIDENCE_INVENTORY_LIMIT,
-            )
+        _check_inventory_limit(count)
         matches_statement = None
         if commit is not None:
             matches_statement = _context_commit_matches(org_id, session_ids, commit)
@@ -2467,12 +2385,7 @@ class _FactSnapshot:
             count, size = _evidence_preflight(
                 self._connection, conditions, _EVIDENCE_METADATA_TEXT_COLUMNS
             )
-            if count > evidence.EVIDENCE_INVENTORY_LIMIT:
-                raise EvidenceReadError(
-                    "evidence_inventory_limit",
-                    count=count,
-                    limit=evidence.EVIDENCE_INVENTORY_LIMIT,
-                )
+            _check_inventory_limit(count)
             _check_evidence_bytes(size)
             total = self._connection.execute(
                 select(func.count())
@@ -2509,8 +2422,7 @@ class _FactSnapshot:
             (*_EVIDENCE_METADATA_TEXT_COLUMNS, "input_messages", "output_messages"),
         )
         _check_evidence_bytes(size)
-        items = []
-        part_count = 0
+        items: list[EvidenceReadItem] = []
         rows = self._connection.execute(
             select(
                 *_evidence_metadata_columns(),
@@ -2518,37 +2430,7 @@ class _FactSnapshot:
                 inference_calls.c.output_messages,
             ).where(*conditions)
         ).mappings()
-        for row in rows:
-            for side in ("input", "output"):
-                for message_index, message in enumerate(
-                    _messages(row[f"{side}_messages"])
-                ):
-                    part_count += len(message.parts)
-                    # Keep counting the complete bounded source so refusal reports
-                    # an exact count; never build a successful partial population.
-                    if part_count > evidence.CONTEXT_SOURCE_PART_LIMIT:
-                        continue
-                    for part_index, part in enumerate(message.parts):
-                        items.append(
-                            EvidenceReadItem(
-                                reference=EvidenceReference(
-                                    row["inference_call_id"],
-                                    side,
-                                    message_index,
-                                    part_index,
-                                ),
-                                observed_at=row["observed_at"],
-                                role=message.role,
-                                finish_reason=message.finish_reason,
-                                part=part,
-                            )
-                        )
-        if part_count > evidence.CONTEXT_SOURCE_PART_LIMIT:
-            raise EvidenceReadError(
-                "retrieval_part_limit",
-                count=part_count,
-                limit=evidence.CONTEXT_SOURCE_PART_LIMIT,
-            )
+        _collect_context_items(rows, lambda _row, item: items.append(item))
         return EvidenceContextSource(
             session_id=inventory.session_id,
             quarantine_revision=inventory.quarantine_revision,
@@ -2588,12 +2470,7 @@ class _FactSnapshot:
                 "output_messages",
             ),
         )
-        if count > evidence.EVIDENCE_INVENTORY_LIMIT:
-            raise EvidenceReadError(
-                "evidence_inventory_limit",
-                count=count,
-                limit=evidence.EVIDENCE_INVENTORY_LIMIT,
-            )
+        _check_inventory_limit(count)
         matches_statement = None
         if commit is not None:
             matches_statement = _context_commit_matches(org_id, session_ids, commit)
@@ -2626,8 +2503,9 @@ class _FactSnapshot:
                 for row in self._connection.execute(matches_statement).mappings()
             }
         )
-        items = {session_id: [] for session_id in found}
-        part_count = 0
+        items: dict[NonEmptyId, list[EvidenceReadItem]] = {
+            session_id: [] for session_id in found
+        }
         rows = self._connection.execute(
             select(
                 inference_calls.c.session_id,
@@ -2636,35 +2514,9 @@ class _FactSnapshot:
                 inference_calls.c.output_messages,
             ).where(*conditions)
         ).mappings()
-        for row in rows:
-            for side in ("input", "output"):
-                for message_index, message in enumerate(
-                    _messages(row[f"{side}_messages"])
-                ):
-                    part_count += len(message.parts)
-                    if part_count > evidence.CONTEXT_SOURCE_PART_LIMIT:
-                        continue
-                    for part_index, part in enumerate(message.parts):
-                        items[row["session_id"]].append(
-                            EvidenceReadItem(
-                                EvidenceReference(
-                                    row["inference_call_id"],
-                                    side,
-                                    message_index,
-                                    part_index,
-                                ),
-                                row["observed_at"],
-                                message.role,
-                                message.finish_reason,
-                                part,
-                            )
-                        )
-        if part_count > evidence.CONTEXT_SOURCE_PART_LIMIT:
-            raise EvidenceReadError(
-                "retrieval_part_limit",
-                count=part_count,
-                limit=evidence.CONTEXT_SOURCE_PART_LIMIT,
-            )
+        _collect_context_items(
+            rows, lambda row, item: items[row["session_id"]].append(item)
+        )
         return ContextDiscoverySource(
             authorized_sessions=len(session_ids),
             quarantine_revision=revision,
@@ -3918,6 +3770,52 @@ def _check_evidence_bytes(size: int) -> None:
         )
 
 
+def _check_inventory_limit(count: int) -> None:
+    if count > evidence.EVIDENCE_INVENTORY_LIMIT:
+        raise EvidenceReadError(
+            "evidence_inventory_limit",
+            count=count,
+            limit=evidence.EVIDENCE_INVENTORY_LIMIT,
+        )
+
+
+def _collect_context_items(
+    rows: Iterable[Mapping[str, Any]],
+    emit: Callable[[Mapping[str, Any], EvidenceReadItem], None],
+) -> None:
+    part_count = 0
+    for row in rows:
+        for side in ("input", "output"):
+            for message_index, message in enumerate(_messages(row[f"{side}_messages"])):
+                part_count += len(message.parts)
+                # Keep counting the complete bounded source so refusal reports
+                # an exact count; never build a successful partial population.
+                if part_count > evidence.CONTEXT_SOURCE_PART_LIMIT:
+                    continue
+                for part_index, part in enumerate(message.parts):
+                    emit(
+                        row,
+                        EvidenceReadItem(
+                            reference=EvidenceReference(
+                                row["inference_call_id"],
+                                side,
+                                message_index,
+                                part_index,
+                            ),
+                            observed_at=row["observed_at"],
+                            role=message.role,
+                            finish_reason=message.finish_reason,
+                            part=part,
+                        ),
+                    )
+    if part_count > evidence.CONTEXT_SOURCE_PART_LIMIT:
+        raise EvidenceReadError(
+            "retrieval_part_limit",
+            count=part_count,
+            limit=evidence.CONTEXT_SOURCE_PART_LIMIT,
+        )
+
+
 def _read_inference_calls(
     connection: Connection,
     org_id: str,
@@ -4092,6 +3990,49 @@ def _bounded_fact_rows(connection, statement, limit: int | None, label: str):
     return rows
 
 
+def _captured_between_conditions(
+    column: Any, captured_between: tuple[datetime, datetime]
+) -> list[Any]:
+    lower, upper = captured_between
+    if lower.tzinfo is None or upper.tzinfo is None:
+        raise ValueError("captured_between bounds must be timezone-aware")
+    if lower >= upper:
+        raise ValueError("captured_between lower bound must precede upper bound")
+    return [column >= lower, column < upper]
+
+
+def _query_fact_models(
+    connection: Connection,
+    org_id: str,
+    fact_table: FactTable,
+    include_quarantined: bool,
+    model: type[Any],
+    *,
+    conditions: Sequence[Any] = (),
+    order_by: Sequence[Any],
+    limit: int | None = None,
+    label: str | None = None,
+    json_fields: tuple[str, ...] = (),
+) -> list[Any]:
+    table = _FACT_TABLES[fact_table]
+    statement = (
+        select(table)
+        .where(*_fact_conditions(org_id, fact_table, include_quarantined), *conditions)
+        .order_by(*order_by)
+    )
+    rows = (
+        _bounded_fact_rows(connection, statement, limit, label)
+        if label is not None
+        else connection.execute(statement).mappings()
+    )
+    if not json_fields:
+        return [model.model_validate(row) for row in rows]
+    return [
+        model.model_validate({**row, **{f: json.loads(row[f]) for f in json_fields}})
+        for row in rows
+    ]
+
+
 def _read_decisions(
     connection: Connection,
     org_id: str,
@@ -4106,9 +4047,7 @@ def _read_decisions(
     _validate_bounded_fact_read(captured_through, limit, "Developer decision")
     if any(values is not None and not values for values in (session_ids, call_ids)):
         return []
-    conditions = list(
-        _fact_conditions(org_id, FactTable.DEVELOPER_DECISIONS, include_quarantined)
-    )
+    conditions = []
     if decision_ids is not None:
         conditions.append(developer_decisions.c.decision_id.in_(sorted(decision_ids)))
     if captured_through is not None:
@@ -4117,19 +4056,18 @@ def _read_decisions(
         conditions.append(developer_decisions.c.session_id.in_(sorted(session_ids)))
     if call_ids is not None:
         conditions.append(developer_decisions.c.call_id.in_(sorted(call_ids)))
-    statement = (
-        select(developer_decisions)
-        .where(*conditions)
-        .order_by(
-            developer_decisions.c.occurred_at,
-            developer_decisions.c.decision_id,
-        )
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.DEVELOPER_DECISIONS,
+        include_quarantined,
+        DeveloperDecision,
+        conditions=conditions,
+        order_by=(developer_decisions.c.occurred_at, developer_decisions.c.decision_id),
+        limit=limit,
+        label="Developer decision",
+        json_fields=("raw",),
     )
-    rows = _bounded_fact_rows(connection, statement, limit, "Developer decision")
-    return [
-        DeveloperDecision.model_validate({**row, "raw": json.loads(row["raw"])})
-        for row in rows
-    ]
 
 
 def _read_edit_observations(
@@ -4145,55 +4083,39 @@ def _read_edit_observations(
     _validate_bounded_fact_read(captured_through, limit, "Edit observation")
     if any(values is not None and not values for values in (session_ids, call_ids)):
         return []
-    conditions = list(
-        _fact_conditions(org_id, FactTable.EDIT_OBSERVATIONS, include_quarantined)
-    )
+    conditions = []
     if captured_through is not None:
         conditions.append(edit_observations.c.captured_at <= captured_through)
     if session_ids is not None:
         conditions.append(edit_observations.c.session_id.in_(sorted(session_ids)))
     if call_ids is not None:
         conditions.append(edit_observations.c.call_id.in_(sorted(call_ids)))
-    statement = (
-        select(edit_observations)
-        .where(*conditions)
-        .order_by(
-            edit_observations.c.occurred_at,
-            edit_observations.c.observation_id,
-        )
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.EDIT_OBSERVATIONS,
+        include_quarantined,
+        EditObservation,
+        conditions=conditions,
+        order_by=(edit_observations.c.occurred_at, edit_observations.c.observation_id),
+        limit=limit,
+        label="Edit observation",
+        json_fields=("applied_text", "observed_file_text", "raw"),
     )
-    rows = _bounded_fact_rows(connection, statement, limit, "Edit observation")
-    return [
-        EditObservation.model_validate(
-            {
-                **row,
-                "applied_text": json.loads(row["applied_text"]),
-                "observed_file_text": json.loads(row["observed_file_text"]),
-                "raw": json.loads(row["raw"]),
-            }
-        )
-        for row in rows
-    ]
 
 
 def _read_rejected_edits(
     connection: Connection, org_id: str, include_quarantined: bool
 ) -> list[RejectedEdit]:
-    rows = connection.execute(
-        select(rejected_edits)
-        .where(*_fact_conditions(org_id, FactTable.REJECTED_EDITS, include_quarantined))
-        .order_by(rejected_edits.c.occurred_at, rejected_edits.c.rejection_id)
-    ).mappings()
-    return [
-        RejectedEdit.model_validate(
-            {
-                **row,
-                "proposed": json.loads(row["proposed"]),
-                "raw": json.loads(row["raw"]),
-            }
-        )
-        for row in rows
-    ]
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.REJECTED_EDITS,
+        include_quarantined,
+        RejectedEdit,
+        order_by=(rejected_edits.c.occurred_at, rejected_edits.c.rejection_id),
+        json_fields=("proposed", "raw"),
+    )
 
 
 def _read_retry_linkages(
@@ -4208,23 +4130,23 @@ def _read_retry_linkages(
     _validate_bounded_fact_read(captured_through, limit, "Retry linkage")
     if session_ids is not None and not session_ids:
         return []
-    conditions = list(
-        _fact_conditions(org_id, FactTable.RETRY_LINKAGES, include_quarantined)
-    )
+    conditions = []
     if captured_through is not None:
         conditions.append(retry_linkages.c.captured_at <= captured_through)
     if session_ids is not None:
         conditions.append(retry_linkages.c.session_id.in_(sorted(session_ids)))
-    statement = (
-        select(retry_linkages)
-        .where(*conditions)
-        .order_by(retry_linkages.c.occurred_at, retry_linkages.c.retry_linkage_id)
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.RETRY_LINKAGES,
+        include_quarantined,
+        RetryLinkage,
+        conditions=conditions,
+        order_by=(retry_linkages.c.occurred_at, retry_linkages.c.retry_linkage_id),
+        limit=limit,
+        label="Retry linkage",
+        json_fields=("raw",),
     )
-    rows = _bounded_fact_rows(connection, statement, limit, "Retry linkage")
-    return [
-        RetryLinkage.model_validate({**row, "raw": json.loads(row["raw"])})
-        for row in rows
-    ]
 
 
 def _read_compute_allocations(
@@ -4240,36 +4162,32 @@ def _read_compute_allocations(
     _validate_bounded_fact_read(captured_through, limit, "Compute allocation")
     if session_ids is not None and not session_ids:
         return []
-    conditions = list(
-        _fact_conditions(org_id, FactTable.COMPUTE_ALLOCATIONS, include_quarantined)
-    )
+    conditions = []
     if captured_through is not None:
         conditions.append(compute_allocations.c.captured_at <= captured_through)
     if captured_between is not None:
-        lower, upper = captured_between
-        if lower.tzinfo is None or upper.tzinfo is None:
-            raise ValueError("captured_between bounds must be timezone-aware")
-        if lower >= upper:
-            raise ValueError("captured_between lower bound must precede upper bound")
         conditions.extend(
-            [
-                compute_allocations.c.captured_at >= lower,
-                compute_allocations.c.captured_at < upper,
-            ]
+            _captured_between_conditions(
+                compute_allocations.c.captured_at, captured_between
+            )
         )
     if session_ids is not None:
         conditions.append(compute_allocations.c.session_id.in_(sorted(session_ids)))
-    statement = (
-        select(compute_allocations)
-        .where(*conditions)
-        .order_by(
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.COMPUTE_ALLOCATIONS,
+        include_quarantined,
+        ComputeAllocation,
+        conditions=conditions,
+        order_by=(
             compute_allocations.c.session_id,
             compute_allocations.c.occurred_at,
             compute_allocations.c.allocation_id,
-        )
+        ),
+        limit=limit,
+        label="Compute allocation",
     )
-    rows = _bounded_fact_rows(connection, statement, limit, "Compute allocation")
-    return [ComputeAllocation.model_validate(row) for row in rows]
 
 
 def _read_ci_outcome_by_run(
@@ -4386,9 +4304,7 @@ def _read_ci_outcomes(
         pr=False,
         extra_bindings=len(outcome_ids or ()) + (commit_sha is not None),
     )
-    conditions = list(
-        _fact_conditions(org_id, FactTable.CI_OUTCOMES, include_quarantined)
-    )
+    conditions = []
     if outcome_ids is not None:
         conditions.append(ci_outcomes.c.outcome_id.in_(sorted(outcome_ids)))
     if captured_through is not None:
@@ -4399,15 +4315,18 @@ def _read_ci_outcomes(
         )
     if repository_condition is not None:
         conditions.append(repository_condition)
-    statement = (
-        select(ci_outcomes)
-        .where(*conditions)
-        .order_by(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id)
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.CI_OUTCOMES,
+        include_quarantined,
+        CIOutcome,
+        conditions=conditions,
+        order_by=(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id),
+        limit=limit,
+        label="CI outcome",
+        json_fields=("raw",),
     )
-    rows = _bounded_fact_rows(connection, statement, limit, "CI outcome")
-    return [
-        CIOutcome.model_validate({**row, "raw": json.loads(row["raw"])}) for row in rows
-    ]
 
 
 def _repository_read_bounds(captured_through, limit):
@@ -4424,23 +4343,22 @@ def _read_repository_renames(
 ):
     limit = REPOSITORY_IDENTITY_LIMIT if limit is None else limit
     _repository_read_bounds(captured_through, limit)
-    conditions = list(
-        _fact_conditions(org_id, FactTable.REPOSITORY_RENAMES, include_quarantined)
+    conditions = (
+        [repository_renames.c.captured_at <= captured_through]
+        if captured_through is not None
+        else []
     )
-    if captured_through is not None:
-        conditions.append(repository_renames.c.captured_at <= captured_through)
-    rows = _bounded_fact_rows(
+    return _query_fact_models(
         connection,
-        select(repository_renames)
-        .where(*conditions)
-        .order_by(
-            repository_renames.c.captured_at,
-            repository_renames.c.rename_id,
-        ),
-        limit,
-        "Repository rename",
+        org_id,
+        FactTable.REPOSITORY_RENAMES,
+        include_quarantined,
+        RepositoryRename,
+        conditions=conditions,
+        order_by=(repository_renames.c.captured_at, repository_renames.c.rename_id),
+        limit=limit,
+        label="Repository rename",
     )
-    return [RepositoryRename.model_validate(row) for row in rows]
 
 
 def _repository_projection_columns(fact_table, role):
@@ -4658,11 +4576,7 @@ def _read_session_commit_observations(
         pr=False,
         extra_bindings=len(session_ids or ()) + (commit_sha is not None),
     )
-    conditions = list(
-        _fact_conditions(
-            org_id, FactTable.SESSION_COMMIT_OBSERVATIONS, include_quarantined
-        )
-    )
+    conditions = []
     if as_of is not None:
         conditions.append(session_commit_observations.c.captured_at <= as_of)
     if commit_sha is not None:
@@ -4676,25 +4590,23 @@ def _read_session_commit_observations(
         conditions.append(
             session_commit_observations.c.session_id.in_(sorted(session_ids))
         )
-    statement = (
-        select(session_commit_observations)
-        .where(*conditions)
-        .order_by(
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.SESSION_COMMIT_OBSERVATIONS,
+        include_quarantined,
+        SessionCommitObservation,
+        conditions=conditions,
+        order_by=(
             session_commit_observations.c.captured_at,
             session_commit_observations.c.repo,
             session_commit_observations.c.commit_sha,
             session_commit_observations.c.session_id,
             session_commit_observations.c.observation_id,
-        )
+        ),
+        limit=limit,
+        label="Session commit observation",
     )
-    if limit is not None:
-        statement = statement.limit(limit + 1)
-    rows = connection.execute(statement).mappings().all()
-    if limit is not None and len(rows) > limit:
-        raise OperationalReportLimitExceeded(
-            f"Session commit observation cohort exceeds {limit}"
-        )
-    return [SessionCommitObservation.model_validate(row) for row in rows]
 
 
 def _session_dossier_coverage(
@@ -4920,29 +4832,26 @@ def _read_pushes(
         literal_keys=None,
         qualified_keys=repository_commits,
     )
-    conditions = list(_fact_conditions(org_id, FactTable.PUSHES, include_quarantined))
+    conditions = []
     if repository_condition is not None:
         conditions.append(repository_condition)
     if captured_through is not None:
         conditions.append(pushes.c.captured_at <= captured_through)
     if captured_between is not None:
-        lower, upper = captured_between
-        if lower.tzinfo is None or upper.tzinfo is None:
-            raise ValueError("captured_between bounds must be timezone-aware")
-        if lower >= upper:
-            raise ValueError("captured_between lower bound must precede upper bound")
-        conditions.extend([pushes.c.captured_at >= lower, pushes.c.captured_at < upper])
-    statement = (
-        select(pushes)
-        .where(*conditions)
-        .order_by(pushes.c.captured_at, pushes.c.push_id)
+        conditions.extend(
+            _captured_between_conditions(pushes.c.captured_at, captured_between)
+        )
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.PUSHES,
+        include_quarantined,
+        Push,
+        conditions=conditions,
+        order_by=(pushes.c.captured_at, pushes.c.push_id),
+        limit=limit,
+        label="Push",
     )
-    if limit is not None:
-        statement = statement.limit(limit + 1)
-    rows = connection.execute(statement).mappings().all()
-    if limit is not None and len(rows) > limit:
-        raise OperationalReportLimitExceeded(f"Push cohort exceeds {limit}")
-    return [Push.model_validate(row) for row in rows]
 
 
 def _read_pull_request_merges(
@@ -4967,27 +4876,29 @@ def _read_pull_request_merges(
         pr=True,
         extra_bindings=0,
     )
-    conditions = list(
-        _fact_conditions(org_id, FactTable.PULL_REQUEST_MERGES, include_quarantined)
-    )
+    conditions = []
     if captured_through is not None:
         conditions.append(pull_request_merges.c.captured_at <= captured_through)
     if merged_through is not None:
         conditions.append(pull_request_merges.c.merged_at <= merged_through)
     if repository_condition is not None:
         conditions.append(repository_condition)
-    statement = (
-        select(pull_request_merges)
-        .where(*conditions)
-        .order_by(
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.PULL_REQUEST_MERGES,
+        include_quarantined,
+        PullRequestMerge,
+        conditions=conditions,
+        order_by=(
             pull_request_merges.c.merged_at,
             pull_request_merges.c.repo,
             pull_request_merges.c.pr_number,
             pull_request_merges.c.merge_id,
-        )
+        ),
+        limit=limit,
+        label="Pull request merge",
     )
-    rows = _bounded_fact_rows(connection, statement, limit, "Pull request merge")
-    return [PullRequestMerge.model_validate(row) for row in rows]
 
 
 def _read_pull_request_revisions(
@@ -5009,26 +4920,28 @@ def _read_pull_request_revisions(
         pr=True,
         extra_bindings=0,
     )
-    conditions = list(
-        _fact_conditions(org_id, FactTable.PULL_REQUEST_REVISIONS, include_quarantined)
-    )
+    conditions = []
     if captured_through is not None:
         conditions.append(pull_request_revisions.c.captured_at <= captured_through)
     if repository_condition is not None:
         conditions.append(repository_condition)
-    statement = (
-        select(pull_request_revisions)
-        .where(*conditions)
-        .order_by(
+    return _query_fact_models(
+        connection,
+        org_id,
+        FactTable.PULL_REQUEST_REVISIONS,
+        include_quarantined,
+        PullRequestRevision,
+        conditions=conditions,
+        order_by=(
             pull_request_revisions.c.repo,
             pull_request_revisions.c.pr_number,
             pull_request_revisions.c.head_sha,
             pull_request_revisions.c.base_sha,
             pull_request_revisions.c.revision_id,
-        )
+        ),
+        limit=limit,
+        label="Pull request revision",
     )
-    rows = _bounded_fact_rows(connection, statement, limit, "Pull request revision")
-    return [PullRequestRevision.model_validate(row) for row in rows]
 
 
 def _quarantine_revision(connection: Connection, org_id: str) -> int:
@@ -5077,34 +4990,14 @@ def _count_facts(
     org_id: str,
     fact_table: FactTable,
     *,
+    session_id: str | None = None,
     include_quarantined: bool,
 ) -> int:
     table = _FACT_TABLES[fact_table]
-    statement = (
-        select(func.count())
-        .select_from(table)
-        .where(*_fact_conditions(org_id, fact_table, include_quarantined))
-    )
-    return int(connection.execute(statement).scalar_one())
-
-
-def _count_session_facts(
-    connection: Connection,
-    org_id: str,
-    fact_table: FactTable,
-    session_id: str,
-    *,
-    include_quarantined: bool,
-) -> int:
-    table = _FACT_TABLES[fact_table]
-    statement = (
-        select(func.count())
-        .select_from(table)
-        .where(
-            *_fact_conditions(org_id, fact_table, include_quarantined),
-            table.c.session_id == session_id,
-        )
-    )
+    conditions = list(_fact_conditions(org_id, fact_table, include_quarantined))
+    if session_id is not None:
+        conditions.append(table.c.session_id == session_id)
+    statement = select(func.count()).select_from(table).where(*conditions)
     return int(connection.execute(statement).scalar_one())
 
 
@@ -5115,36 +5008,12 @@ def _count_sessions(connection: Connection, org_id: str) -> int:
     return int(connection.execute(statement).scalar_one())
 
 
-def _decision_values(decision: DeveloperDecision) -> dict[str, object]:
-    values = decision.model_dump(exclude={"raw"}, mode="python")
-    values["raw"] = _serialize(decision.raw)
-    return values
-
-
-def _edit_observation_values(observation: EditObservation) -> dict[str, object]:
-    values = observation.model_dump(
-        exclude={"applied_text", "observed_file_text", "raw"}, mode="python"
-    )
-    values.update(
-        applied_text=_serialize(observation.applied_text),
-        observed_file_text=_serialize(observation.observed_file_text),
-        raw=_serialize(observation.raw),
-    )
-    return values
-
-
-def _rejected_edit_values(rejected: RejectedEdit) -> dict[str, object]:
-    values = rejected.model_dump(exclude={"proposed", "raw"}, mode="python")
-    values.update(
-        proposed=_serialize(rejected.proposed),
-        raw=_serialize(rejected.raw),
-    )
-    return values
-
-
-def _retry_linkage_values(linkage: RetryLinkage) -> dict[str, object]:
-    values = linkage.model_dump(exclude={"raw"}, mode="python")
-    values["raw"] = _serialize(linkage.raw)
+def _fact_row_values(
+    fact: Any, serialized_fields: tuple[str, ...] = ("raw",)
+) -> dict[str, object]:
+    values = fact.model_dump(exclude=set(serialized_fields), mode="python")
+    for field in serialized_fields:
+        values[field] = _serialize(getattr(fact, field))
     return values
 
 

@@ -4,19 +4,21 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
 
-from ..database import add_database_url_argument, one_shot_fact_store
+from ..database import (
+    add_database_url_argument,
+    add_mirror_path_argument,
+    add_org_argument,
+    one_shot_fact_store,
+)
 from ..services.operational_reports import (
     LifecycleReportRequest,
     generate_lifecycle_report,
 )
-
-_DEFAULT_MIRROR_PATH = "./mirrors"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,12 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="lifecycle_report",
         description="Report accepted-work progression and operational evidence.",
     )
-    parser.add_argument(
-        "--org",
-        default=os.environ.get("SEDIMENT_ORG_ID"),
-        required=not os.environ.get("SEDIMENT_ORG_ID"),
-        help="org id (default: $SEDIMENT_ORG_ID)",
-    )
+    add_org_argument(parser)
     parser.add_argument(
         "--json",
         action="store_true",
@@ -37,12 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="emit the canonical JSON artifact (required)",
     )
     add_database_url_argument(parser)
-    parser.add_argument(
-        "--mirror-path",
-        default=os.environ.get("SEDIMENT_MIRROR_PATH", _DEFAULT_MIRROR_PATH),
-        help="base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or "
-        f"{_DEFAULT_MIRROR_PATH!r})",
-    )
+    add_mirror_path_argument(parser)
     return parser
 
 
