@@ -19,7 +19,6 @@ import hmac
 import logging
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -142,7 +141,7 @@ def verify_signature(
     return hmac.compare_digest(expected.encode(), (signature_header or "").encode())
 
 
-def _coerce_str(value: Any) -> str:
+def _coerce_str(value: object) -> str:
     """Best-effort string for a webhook field. Real forges send strings; this
     keeps a crafted, signature-valid non-string (e.g. ``"after": 123``) from
     raising a pydantic ValidationError at fact construction — a malformed
@@ -152,13 +151,13 @@ def _coerce_str(value: Any) -> str:
     return value if isinstance(value, str) else str(value)
 
 
-def _str_or_none(value: Any) -> str | None:
+def _str_or_none(value: object) -> str | None:
     """None-default sibling of ``_coerce_str`` for ``str | None`` fields:
     a non-string drops to None (absent), never to a fabricated string."""
     return value if isinstance(value, str) else None
 
 
-def _path_or_none(value: Any) -> str | None:
+def _path_or_none(value: object) -> str | None:
     """Stripped non-empty string or None — workflow_path's absent form is
     None, never ''."""
     value = _str_or_none(value)
@@ -167,7 +166,7 @@ def _path_or_none(value: Any) -> str | None:
     return value.strip() or None
 
 
-def _github_id_or_none(value: Any) -> str | None:
+def _github_id_or_none(value: object) -> str | None:
     """A positive GitHub integer id, or a non-empty string spelling."""
     if isinstance(value, bool):
         return None
@@ -178,13 +177,13 @@ def _github_id_or_none(value: Any) -> str | None:
     return None
 
 
-def _positive_int_or_none(value: Any) -> int | None:
+def _positive_int_or_none(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value if 0 < value <= _INT64_MAX else None
 
 
-def _head_repository_deleted(head: dict[str, Any]) -> bool:
+def _head_repository_deleted(head: dict[str, object]) -> bool:
     """GitHub sets ``head.repo: null`` once a pull request's source fork no
     longer exists. The head ref, SHA, and label can still be present. No head
     repository name survives to satisfy the boundary's required
@@ -194,7 +193,7 @@ def _head_repository_deleted(head: dict[str, Any]) -> bool:
     return head.get("repo") is None
 
 
-def _repo_slug_or_absent(value: Any) -> str:
+def _repo_slug_or_absent(value: object) -> str:
     """``owner/repo`` lowercased, or ``""`` — the absent sentinel — when a
     crafted payload's full_name has no usable shape. The missing-repo
     warnings downstream are the trail; a junk repo must degrade, never raise
@@ -206,7 +205,7 @@ def _repo_slug_or_absent(value: Any) -> str:
 
 
 def parse_push(
-    payload: dict[str, Any], *, org_id: str, github_host: str = "github.com"
+    payload: dict[str, object], *, org_id: str, github_host: str = "github.com"
 ) -> Push | None:
     """Parse a GitHub push webhook payload into a Push fact.
 
@@ -272,7 +271,7 @@ def parse_push(
 
 
 def parse_pull_request_merge(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     source_event_id: str | None = None,
@@ -376,7 +375,7 @@ def parse_pull_request_merge(
 
 
 def parse_pull_request_revision(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     source_event_id: str | None = None,
@@ -486,7 +485,7 @@ def parse_pull_request_revision(
 
 
 def parse_workflow_run(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     source_event_id: str | None = None,
@@ -577,7 +576,7 @@ def parse_workflow_run(
 
 
 def parse_repository_rename(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     source_event_id: str | None = None,
@@ -633,7 +632,7 @@ def parse_repository_rename(
     return None, reason
 
 
-def _extract_pr_number(run: dict[str, Any]) -> int | None:
+def _extract_pr_number(run: dict[str, object]) -> int | None:
     prs = run.get("pull_requests")
     if not isinstance(prs, list) or not prs or not isinstance(prs[0], dict):
         return None

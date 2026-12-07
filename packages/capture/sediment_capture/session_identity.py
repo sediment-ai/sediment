@@ -56,12 +56,11 @@ import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
 
 logger = logging.getLogger("sediment.capture.session_identity")
 
 
-def _identity_text(value: Any) -> str:
+def _identity_text(value: object) -> str:
     """Identity carriers contain strings; malformed shapes supply no evidence."""
     if isinstance(value, str):
         return value.strip()
@@ -99,7 +98,7 @@ class SessionIdentity:
     source: str
 
 
-def _session_from_identity(*candidates: Any) -> str:
+def _session_from_identity(*candidates: object) -> str:
     """The trailing ``session_<uuid>`` from the first candidate carrying one,
     else ''. Anchored to the end of the string so an id that merely mentions
     'session' somewhere can't smuggle in a fake session."""
@@ -110,7 +109,7 @@ def _session_from_identity(*candidates: Any) -> str:
     return ""
 
 
-def _session_from_identity_json(*candidates: Any) -> str:
+def _session_from_identity_json(*candidates: object) -> str:
     """The UUID ``session_id`` from the first JSON-object identity carrying one.
 
     API-key-authenticated Claude Code uses this form. Malformed JSON, a
@@ -131,7 +130,7 @@ def _session_from_identity_json(*candidates: Any) -> str:
     return ""
 
 
-def _custom_headers(metas: tuple[Any, ...]) -> Iterator[dict[str, Any]]:
+def _custom_headers(metas: tuple[object, ...]) -> Iterator[dict[str, object]]:
     """Each metadata dict's ``requester_custom_headers``, skipping anything
     the wrong shape — the header sources below take untrusted payloads."""
     for meta in metas:
@@ -141,7 +140,7 @@ def _custom_headers(metas: tuple[Any, ...]) -> Iterator[dict[str, Any]]:
                 yield headers
 
 
-def _session_from_codex_headers(*metas: Any) -> str:
+def _session_from_codex_headers(*metas: object) -> str:
     """The ``session_id`` from an ``x-codex-turn-metadata`` header on the first
     metadata dict carrying one, else '' (see module doc). Fail-soft: a
     missing/malformed header or non-UUID id contributes nothing."""
@@ -158,7 +157,7 @@ def _session_from_codex_headers(*metas: Any) -> str:
     return ""
 
 
-def _sediment_header(metas: tuple[Any, ...], name: str) -> str:
+def _sediment_header(metas: tuple[object, ...], name: str) -> str:
     """The first non-empty ``name`` value across metadata dicts'
     ``requester_custom_headers``, else ''. Fail-soft: malformed shapes
     contribute nothing."""
@@ -169,7 +168,7 @@ def _sediment_header(metas: tuple[Any, ...], name: str) -> str:
     return ""
 
 
-def _session_from_sediment_headers(*metas: Any) -> str:
+def _session_from_sediment_headers(*metas: object) -> str:
     """The pi session uuid from the shim-stamped ``x-sediment-session``
     header (see module doc). Same UUID gate as the Codex path — a junk header
     must not smuggle in a fake session (ADR 0002)."""
@@ -177,7 +176,7 @@ def _session_from_sediment_headers(*metas: Any) -> str:
     return session if _UUID.match(session) else ""
 
 
-def _agent_from_sediment_headers(*metas: Any) -> str:
+def _agent_from_sediment_headers(*metas: object) -> str:
     """``agent:<name>`` from the fleet's static ``x-sediment-agent`` header,
     else ''. Only fills a user_id every richer source left blank."""
     agent = _sediment_header(metas, "x-sediment-agent")
@@ -215,7 +214,7 @@ def _identity_label(identity: str) -> str:
     return ""
 
 
-def _meta_value(meta: Any, key: str, default: str) -> str:
+def _meta_value(meta: object, key: str, default: str) -> str:
     """Pull an identity field from request metadata, tolerant of nesting.
 
     Non-string and whitespace-only values are absent: padding is transport noise

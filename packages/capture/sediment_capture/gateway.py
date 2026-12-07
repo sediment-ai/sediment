@@ -20,7 +20,6 @@ import json
 import logging
 import math
 from datetime import datetime
-from typing import Any
 from uuid import UUID, uuid5
 
 from sediment_core import (
@@ -46,17 +45,17 @@ _INT64_MAX = 2**63 - 1
 _CAPTURE_NAMESPACE = UUID("f8bfd6e0-f182-4bcd-a1f8-85a987a8c6e2")
 
 
-def _as_dict(value: Any) -> dict[str, Any]:
+def _as_dict(value: object) -> dict[str, object]:
     """Gateway payloads are untrusted — coerce a missing/non-dict field to {}."""
     return value if isinstance(value, dict) else {}
 
 
-def _as_list(value: Any) -> list[Any]:
+def _as_list(value: object) -> list[object]:
     """Untrusted sibling of ``_as_dict`` for list-shaped fields."""
     return value if isinstance(value, list) else []
 
 
-def _int_in_bounds(value: Any) -> int | None:
+def _int_in_bounds(value: object) -> int | None:
     """Coerce a numeric to the fact store's int64 range; fail soft otherwise.
 
     Negatives are out of bounds too: every consumer here is a count or a
@@ -73,7 +72,7 @@ def _int_in_bounds(value: Any) -> int | None:
     return n
 
 
-def _first_int(*values: Any) -> int | None:
+def _first_int(*values: object) -> int | None:
     """Return the first storable int value, else ``None``."""
     for value in values:
         n = _int_in_bounds(value)
@@ -82,7 +81,7 @@ def _first_int(*values: Any) -> int | None:
     return None
 
 
-def _text(value: Any) -> str:
+def _text(value: object) -> str:
     """Best-effort text for a message field. Strings pass
     through; non-string shapes (e.g. multimodal content parts) degrade to
     their JSON form rather than raising during message-part validation."""
@@ -96,7 +95,7 @@ def _text(value: Any) -> str:
         return str(value)
 
 
-def _tool_call_input(arguments: Any) -> dict[str, Any] | None:
+def _tool_call_input(arguments: object) -> dict[str, object] | None:
     """The parsed argument object, or None when malformed.
 
     OpenAI-shape ``arguments`` is a JSON string; Anthropic-shape ``input`` is
@@ -116,19 +115,19 @@ def _tool_call_input(arguments: Any) -> dict[str, Any] | None:
     return arguments if isinstance(arguments, dict) else None
 
 
-def _usable_id(value: Any) -> bool:
+def _usable_id(value: object) -> bool:
     """A tool-call id that can join something: a non-blank string."""
     return isinstance(value, str) and bool(value.strip())
 
 
-def _optional_text(value: Any) -> str | None:
+def _optional_text(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()
     return value or None
 
 
-def _decoded_json(value: Any) -> Any:
+def _decoded_json(value: object) -> object:
     if not isinstance(value, str):
         return value
     try:
@@ -138,9 +137,9 @@ def _decoded_json(value: Any) -> Any:
 
 
 def _tool_part(
-    call_id: Any,
-    name: Any,
-    arguments: Any,
+    call_id: object,
+    name: object,
+    arguments: object,
     degraded: dict[str, int],
 ) -> ToolCallPart | None:
     if not _usable_id(call_id):
@@ -153,14 +152,14 @@ def _tool_part(
     return ToolCallPart(id=call_id, name=_text(name), arguments=parsed)
 
 
-def _reasoning_part(content: Any, degraded: dict[str, int]) -> ReasoningPart | None:
+def _reasoning_part(content: object, degraded: dict[str, int]) -> ReasoningPart | None:
     if isinstance(content, str) and content.strip():
         return ReasoningPart(content=content)
     degraded["opaque_reasoning"] += 1
     return None
 
 
-def _discriminator_declined(value: Any, *, position: int, field: str) -> None:
+def _discriminator_declined(value: object, *, position: int, field: str) -> None:
     logger.warning(
         "gateway_discriminator_declined",
         extra={
@@ -175,7 +174,7 @@ def _discriminator_declined(value: Any, *, position: int, field: str) -> None:
 
 
 def _message_part(
-    block: Any,
+    block: object,
     degraded: dict[str, int],
     *,
     position: int,
@@ -204,14 +203,14 @@ def _message_part(
             return TextPart(content=text)
         degraded["unsupported_content"] += 1
         return None
-    elif part_type in {"tool_use", "tool_call"}:
+    if part_type in {"tool_use", "tool_call"}:
         return _tool_part(
             block.get("id"),
             block.get("name"),
             block.get("input", block.get("arguments")),
             degraded,
         )
-    elif part_type in {"tool_result", "tool_call_response"}:
+    if part_type in {"tool_result", "tool_call_response"}:
         call_id = block.get("tool_use_id", block.get("id"))
         if not _usable_id(call_id):
             degraded["missing_id"] += 1
@@ -224,7 +223,7 @@ def _message_part(
 
 
 def _message_reasoning_parts(
-    item: dict[str, Any], degraded: dict[str, int], *, position: int
+    item: dict[str, object], degraded: dict[str, int], *, position: int
 ) -> list[ReasoningPart]:
     thinking_blocks = item.get("thinking_blocks")
     if thinking_blocks is not None and not isinstance(thinking_blocks, list):
@@ -272,10 +271,10 @@ def _message_reasoning_parts(
 
 
 def _inference_message(
-    item: dict[str, Any],
+    item: dict[str, object],
     degraded: dict[str, int],
     *,
-    finish_reason: Any = None,
+    finish_reason: object = None,
     position: int,
 ) -> InferenceMessage | None:
     item_type = item.get("type")
@@ -361,7 +360,9 @@ def _inference_message(
     return InferenceMessage(role=role, parts=parts, finish_reason=finish)
 
 
-def _messages(items: list[Any], *, finish_reason: Any = None) -> list[InferenceMessage]:
+def _messages(
+    items: list[object], *, finish_reason: object = None
+) -> list[InferenceMessage]:
     degraded = {
         "malformed_arguments": 0,
         "missing_id": 0,
@@ -418,7 +419,7 @@ class LiteLLMAdapter:
 
     def normalize(
         self,
-        payload: dict[str, Any],
+        payload: dict[str, object],
         *,
         session_id: str,
         user_id: str | None,
@@ -428,7 +429,7 @@ class LiteLLMAdapter:
     ) -> InferenceCall:
         if (capture_id is None) != (observed_at is None):
             raise ValueError("capture_id and observed_at must be supplied together")
-        capture_fields: dict[str, Any] = {}
+        capture_fields: dict[str, object] = {}
         if capture_id is not None:
             capture_fields = {
                 "inference_call_id": str(
@@ -516,7 +517,7 @@ class LiteLLMAdapter:
         )
 
     @staticmethod
-    def _latency_ms(payload: dict[str, Any]) -> int | None:
+    def _latency_ms(payload: dict[str, object]) -> int | None:
         """Resolve latency in ms across the shapes LiteLLM emits. Each
         branch is taken only when its value is a storable numeric, so a
         malformed field (non-numeric, NaN/inf, beyond int64) falls through

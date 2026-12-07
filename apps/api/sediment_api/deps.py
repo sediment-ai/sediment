@@ -14,11 +14,12 @@ from __future__ import annotations
 import json
 import secrets
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import Depends, Header, HTTPException, Request
 from sediment_capture import verify_signature
 from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, FactStore, NonEmptyId
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import settings
 
@@ -43,10 +44,10 @@ class BodySizeLimitMiddleware:
     uncapped while the webhook door was bounded.
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -71,7 +72,7 @@ class BodySizeLimitMiddleware:
             limit = min(limit, CONTEXT_REQUEST_BYTES_LIMIT)
         received = 0
 
-        async def capped_receive() -> Any:
+        async def capped_receive() -> Message:
             nonlocal received
             message = await receive()
             if message["type"] == "http.request":
@@ -84,7 +85,7 @@ class BodySizeLimitMiddleware:
                     )
             return message
 
-        async def context_send(message: Any) -> None:
+        async def context_send(message: Message) -> None:
             if message["type"] == "http.response.start":
                 message["headers"] = [
                     (key, value)
@@ -234,7 +235,7 @@ async def _read_body_capped(request: Request, limit: int) -> bytearray:
 
 async def read_verified_webhook(
     request: Request, signature: str | None
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Read the raw body, verify its GitHub HMAC signature, return parsed JSON.
 
     Raises 401 if the signature is missing or invalid (an unsigned request

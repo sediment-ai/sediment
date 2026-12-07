@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, Field, TypeAdapter
 from sediment_core import (
@@ -348,7 +348,7 @@ class DerivationPolicy:
         ).encode()
         return hashlib.sha256(encoded).hexdigest()
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, object]:
         """Return the manifest-ready resolved policy."""
 
         attribution = {
@@ -1078,11 +1078,11 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
     return bundle
 
 
-def _inference_call_from_dict(value: dict[str, Any]) -> InferenceCall:
+def _inference_call_from_dict(value: dict[str, object]) -> InferenceCall:
     return _fact_from_dict(InferenceCall, value, "inference-call fact")
 
 
-def _identity_from_dict(value: dict[str, Any]) -> InferenceCallIdentity:
+def _identity_from_dict(value: dict[str, object]) -> InferenceCallIdentity:
     name = "Inference call identity"
     _require_keys(value, {item.name for item in fields(InferenceCallIdentity)}, name)
     try:
@@ -1145,7 +1145,7 @@ def _decode_record(data: bytes, name: str) -> dict:
     return record
 
 
-def _json_chunks(value: Any, *, protocol: bool = False) -> Iterator[str]:
+def _json_chunks(value: object, *, protocol: bool = False) -> Iterator[str]:
     """Encode canonical values without constructing a recursive JSON copy.
 
     Splitting string escaping at Unicode code-point boundaries preserves the
@@ -1210,14 +1210,14 @@ def _json_chunks(value: Any, *, protocol: bool = False) -> Iterator[str]:
         )
 
 
-def _canonical_digest(value: Any) -> bytes:
+def _canonical_digest(value: object) -> bytes:
     digest = hashlib.sha256()
     for chunk in _json_chunks(value):
         digest.update(chunk.encode("ascii"))
     return digest.digest()
 
 
-def _record_chunks(row: Any) -> Iterator[bytes]:
+def _record_chunks(row: object) -> Iterator[bytes]:
     yield b'{"record_json":"'
     buffer = bytearray()
     for chunk in _json_chunks(row):
@@ -1282,7 +1282,7 @@ def _implementation_versions() -> BundleImplementationVersions:
     )
 
 
-def _json_bytes(value: Any, *, extended: bool = False) -> bytes:
+def _json_bytes(value: object, *, extended: bool = False) -> bytes:
     return json.dumps(
         _json_value(value),
         ensure_ascii=True,
@@ -1292,7 +1292,7 @@ def _json_bytes(value: Any, *, extended: bool = False) -> bytes:
     ).encode("utf-8")
 
 
-def _json_value(value: Any) -> Any:
+def _json_value(value: object) -> object:
     if isinstance(value, BaseModel):
         return {
             name: (
@@ -1325,7 +1325,7 @@ def _json_value(value: Any) -> Any:
     )
 
 
-def _protocol_value(value: Any) -> Any:
+def _protocol_value(value: object) -> object:
     if value is None or type(value) in (str, int, float, bool):
         return value
     if isinstance(value, dict) and all(isinstance(key, str) for key in value):
@@ -1345,7 +1345,7 @@ def _fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def _datetime_or_none(value: Any, name: str) -> datetime | None:
+def _datetime_or_none(value: object, name: str) -> datetime | None:
     if value is None:
         return None
     if not isinstance(value, str) or not re.fullmatch(_TIMESTAMP_PATTERN, value):
@@ -1359,9 +1359,9 @@ def _datetime_or_none(value: Any, name: str) -> datetime | None:
     return parsed
 
 
-def _load_json(text: str, name: str, *, extended: bool = False) -> Any:
-    def object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        out: dict[str, Any] = {}
+def _load_json(text: str, name: str, *, extended: bool = False) -> object:
+    def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
         for key, value in pairs:
             if key in out:
                 raise BundleValidationError(
@@ -1383,7 +1383,7 @@ def _load_json(text: str, name: str, *, extended: bool = False) -> Any:
         raise BundleValidationError(f"{name} is invalid JSON: {exc}") from exc
 
 
-def _policy_from_manifest(value: Any) -> DerivationPolicy:
+def _policy_from_manifest(value: object) -> DerivationPolicy:
     if not isinstance(value, dict):
         raise BundleValidationError("policy must be an object")
     _require_keys(value, set(_ROOT_FIELDS), "policy")
@@ -1418,7 +1418,7 @@ def _policy_from_manifest(value: Any) -> DerivationPolicy:
         raise BundleValidationError(f"policy is invalid: {exc}") from exc
 
 
-def _scope_from_manifest(value: Any) -> DerivationScope:
+def _scope_from_manifest(value: object) -> DerivationScope:
     if not isinstance(value, dict):
         raise BundleValidationError("scope must be an object")
     _require_keys(value, {"since", "until", "users"}, "scope")
@@ -1442,7 +1442,7 @@ def _scope_from_manifest(value: Any) -> DerivationScope:
         raise BundleValidationError(f"scope is invalid: {exc}") from exc
 
 
-def _attributed_from_dict(value: dict[str, Any]) -> AttributedCompletion:
+def _attributed_from_dict(value: dict[str, object]) -> AttributedCompletion:
     _require_keys(
         value,
         {
@@ -1544,7 +1544,7 @@ def _attributed_from_dict(value: dict[str, Any]) -> AttributedCompletion:
         raise BundleValidationError(f"attributed completion is invalid: {exc}") from exc
 
 
-def _abandonment_from_dict(value: Any) -> SessionAbandonment | None:
+def _abandonment_from_dict(value: object) -> SessionAbandonment | None:
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -1603,7 +1603,7 @@ def _abandonment_from_dict(value: Any) -> SessionAbandonment | None:
     )
 
 
-def _rollout_from_dict(value: dict[str, Any]) -> Rollout:
+def _rollout_from_dict(value: dict[str, object]) -> Rollout:
     _require_keys(
         value,
         {
@@ -1656,7 +1656,7 @@ def _rollout_from_dict(value: dict[str, Any]) -> Rollout:
         raise BundleValidationError(f"rollout is invalid: {exc}") from exc
 
 
-def _commit_ref_from_dict(value: Any) -> CommitRef:
+def _commit_ref_from_dict(value: object) -> CommitRef:
     if not isinstance(value, dict):
         raise BundleValidationError("rollout commit must be an object")
     _require_keys(
@@ -1671,7 +1671,7 @@ def _commit_ref_from_dict(value: Any) -> CommitRef:
     )
 
 
-def _ci_outcome_from_dict(value: Any) -> CIOutcome:
+def _ci_outcome_from_dict(value: object) -> CIOutcome:
     if not isinstance(value, dict):
         raise BundleValidationError("CI outcome must be an object")
     _require_keys(value, set(CIOutcome.model_fields), "CI outcome")
@@ -1681,7 +1681,7 @@ def _ci_outcome_from_dict(value: Any) -> CIOutcome:
         raise BundleValidationError(f"CI outcome is invalid: {exc}") from exc
 
 
-def _turn_from_dict(value: Any) -> Turn:
+def _turn_from_dict(value: object) -> Turn:
     if not isinstance(value, dict):
         raise BundleValidationError("rollout turn must be an object")
     _require_keys(
@@ -1713,12 +1713,12 @@ def _turn_from_dict(value: Any) -> Turn:
     )
 
 
-def _validate_split(value: Any) -> None:
+def _validate_split(value: object) -> None:
     if not isinstance(value, str) or value not in {"train", "eval"}:
         raise BundleValidationError(f"invalid split {value!r}")
 
 
-def _non_empty_string(value: Any, name: str) -> str:
+def _non_empty_string(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise BundleValidationError(f"{name} must be a non-empty string")
     try:
@@ -1728,13 +1728,13 @@ def _non_empty_string(value: Any, name: str) -> str:
     return value
 
 
-def _non_negative_integer(value: Any, name: str) -> int:
+def _non_negative_integer(value: object, name: str) -> int:
     if type(value) is not int or value < 0:
         raise BundleValidationError(f"{name} must be a non-negative integer")
     return value
 
 
-def _provenance_from_dict(value: Any, name: str) -> Provenance:
+def _provenance_from_dict(value: object, name: str) -> Provenance:
     if not isinstance(value, dict):
         raise BundleValidationError(f"{name} must be an object")
     _require_keys(
@@ -1752,7 +1752,7 @@ def _provenance_from_dict(value: Any, name: str) -> Provenance:
         raise BundleValidationError(f"{name} is invalid: {exc}") from exc
 
 
-def _commit_sha(value: Any, name: str) -> str:
+def _commit_sha(value: object, name: str) -> str:
     value = _non_empty_string(value, name)
     if len(value) not in {40, 64} or any(
         char not in "0123456789abcdef" for char in value
@@ -1761,18 +1761,18 @@ def _commit_sha(value: Any, name: str) -> str:
     return value
 
 
-def _list(value: Any, name: str) -> list[Any]:
+def _list(value: object, name: str) -> list[object]:
     if not isinstance(value, list):
         raise BundleValidationError(f"{name} must be an array")
     return value
 
 
-def _require_keys(value: dict[str, Any], expected: set[str], name: str) -> None:
+def _require_keys(value: dict[str, object], expected: set[str], name: str) -> None:
     if not isinstance(value, dict) or set(value) != expected:
         raise BundleValidationError(f"{name} fields do not match the bundle schema")
 
 
-def _counter_mapping(value: Any, name: str) -> dict[str, int]:
+def _counter_mapping(value: object, name: str) -> dict[str, int]:
     if not isinstance(value, dict) or any(
         not isinstance(key, str) or type(count) is not int or count < 0
         for key, count in value.items()
@@ -1781,7 +1781,7 @@ def _counter_mapping(value: Any, name: str) -> dict[str, int]:
     return dict(sorted(value.items()))
 
 
-def _string_mapping_of_mappings(value: Any, name: str) -> dict[str, dict[str, str]]:
+def _string_mapping_of_mappings(value: object, name: str) -> dict[str, dict[str, str]]:
     if not isinstance(value, dict):
         raise BundleValidationError(f"{name} must be an object")
     out: dict[str, dict[str, str]] = {}
@@ -1799,7 +1799,7 @@ def _string_mapping_of_mappings(value: Any, name: str) -> dict[str, dict[str, st
     return dict(sorted(out.items()))
 
 
-def _sha256(value: Any, name: str) -> str:
+def _sha256(value: object, name: str) -> str:
     if (
         not isinstance(value, str)
         or len(value) != 64
@@ -1809,14 +1809,17 @@ def _sha256(value: Any, name: str) -> str:
     return value
 
 
-def _fragmentation(value: Any) -> dict[str, int]:
+def _fragmentation(value: object) -> dict[str, int]:
     counts = _counter_mapping(value, "fragmented")
     if set(counts) - set(get_args(RolloutFragmentReason)):
         raise BundleValidationError("fragmented contains an unknown boundary reason")
     return counts
 
 
-def _fact_from_dict(model: type[BaseModel], value: Any, name: str) -> Any:
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+
+def _fact_from_dict(model: type[_ModelT], value: object, name: str) -> _ModelT:
     """Validate canonical fields without repairing or coercing their values."""
     _require_keys(value, set(model.model_fields), name)
     try:
@@ -1827,7 +1830,7 @@ def _fact_from_dict(model: type[BaseModel], value: Any, name: str) -> Any:
         raise BundleValidationError(f"{name} is invalid: {exc}") from exc
 
 
-def _check_unchanged(value: Any, canonical: Any, name: str) -> None:
+def _check_unchanged(value: object, canonical: object, name: str) -> None:
     # Pydantic accepts JSON timestamps and enum spellings, but also coerces
     # strings and booleans to numbers. An imported canonical record is already
     # normalized; the reader must not silently repair it through those rules.
@@ -2019,7 +2022,7 @@ def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
     call_content_bytes: dict[str, int] = {}
     facts: dict[tuple[type, str], bytes] = {}
     carried_outcomes: dict[str, CIOutcomeProjection] = {}
-    artifacts: dict[tuple[Any, ...], bytes] = {}
+    artifacts: dict[tuple[object, ...], bytes] = {}
     decision_views: dict[tuple[bool, str], DeveloperDecisionProjection] = {}
     decision_digests: dict[tuple[bool, str], tuple[bytes, bytes]] = {}
 
@@ -2405,14 +2408,16 @@ def load_derivation_policy(path: Path) -> DerivationPolicy:
     )
 
 
-def _table(data: dict[str, Any], name: str) -> dict[str, Any]:
+def _table(data: dict[str, object], name: str) -> dict[str, object]:
     value = data.get(name, {})
     if not isinstance(value, dict):
         raise ValueError(f"{name} must be a TOML table")
     return value
 
 
-def _reject_unknown(data: dict[str, Any], allowed: frozenset[str], prefix: str) -> None:
+def _reject_unknown(
+    data: dict[str, object], allowed: frozenset[str], prefix: str
+) -> None:
     unknown = sorted(set(data) - allowed)
     if unknown:
         names = ", ".join(f"{prefix}{name}" for name in unknown)

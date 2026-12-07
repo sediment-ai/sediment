@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, assert_never
 
 from sediment_core import (
     CIOutcome,
@@ -26,7 +26,15 @@ from sediment_core import (
 
 from .attribution import Attribution, AttributionSource, derive_attribution_result
 from .diff import DIFF_SKIP_REASONS, DiffParseResult, parse_diff_sections
-from .mirror import FileRead, FileReadStatus, MirrorError, MirrorManager, RepoMirror
+from .mirror import (
+    AbsentFile,
+    BinaryFile,
+    MirrorError,
+    MirrorManager,
+    OversizedFile,
+    ReadableFile,
+    RepoMirror,
+)
 from .provenance import Provenance
 from .repository_identity import (
     RepositoryIdentity,
@@ -722,15 +730,19 @@ def _score_joined_candidate(
     except MirrorError as exc:
         _log_mirror_failure("merge_retention_file_read_failed", attribution, merge, exc)
         return _skip(skipped, "file_read_failed")
-    file_reason = _file_skip_reason(head_file, "head_file_absent")
-    if file_reason is None:
-        file_reason = _file_skip_reason(merge_file, "merge_file_absent")
-    if file_reason is not None:
-        return _skip(skipped, file_reason)
-    assert head_file.text is not None and merge_file.text is not None
+    match head_file:
+        case ReadableFile(text=head_text):
+            pass
+        case _:
+            return _skip(skipped, _file_skip_reason(head_file, "head_file_absent"))
+    match merge_file:
+        case ReadableFile(text=merge_text):
+            pass
+        case _:
+            return _skip(skipped, _file_skip_reason(merge_file, "merge_file_absent"))
     try:
-        head_score = scorer(source_text, head_file.text)
-        merge_score = scorer(source_text, merge_file.text)
+        head_score = scorer(source_text, head_text)
+        merge_score = scorer(source_text, merge_text)
     except Exception:
         logger.warning(
             "merge_retention_scorer_error",
@@ -766,14 +778,18 @@ def _score_joined_candidate(
     )
 
 
-def _file_skip_reason(file: FileRead, absent_reason: str) -> str | None:
-    if file.status is FileReadStatus.READABLE:
-        return None
-    if file.status is FileReadStatus.ABSENT:
-        return absent_reason
-    if file.status is FileReadStatus.BINARY:
-        return "binary_file"
-    return "file_oversized"
+def _file_skip_reason(
+    file: AbsentFile | BinaryFile | OversizedFile, absent_reason: str
+) -> str:
+    match file:
+        case AbsentFile():
+            return absent_reason
+        case BinaryFile():
+            return "binary_file"
+        case OversizedFile():
+            return "file_oversized"
+        case _:
+            assert_never(file)
 
 
 def _normalize_scores(head: object, merged: object) -> tuple[float, float] | None:
