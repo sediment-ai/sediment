@@ -17,7 +17,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -80,7 +79,7 @@ def validate_server_url(url: str) -> str:
     try:
         parsed = urlsplit(value)
         host = parsed.hostname
-        parsed.port
+        _ = parsed.port
     except ValueError as exc:
         raise ClientError(_URL_ERROR) from exc
     if (
@@ -99,7 +98,7 @@ def validate_server_url(url: str) -> str:
     return value[:-1] if parsed.path == "/" else value
 
 
-def read_config() -> dict[str, Any]:
+def read_config() -> dict[str, object]:
     """The config file as a dict; ``{}`` when absent or unparseable.  Unknown
     keys are preserved by callers — the attribution stamper keeps its own
     ``auto_install_remotes`` key in the same file."""
@@ -114,7 +113,7 @@ def read_config() -> dict[str, Any]:
     return cfg if isinstance(cfg, dict) else {}
 
 
-def write_config(cfg: dict[str, Any]) -> None:
+def write_config(cfg: dict[str, object]) -> None:
     """Write the config at 0600 — it holds a bearer token.  Created with
     ``O_CREAT`` + mode so it never exists for a moment at the default umask
     (0644)."""
@@ -156,10 +155,10 @@ def _url(base_url: str, path: str) -> str:
 
 
 def _request(
-    method: str, base_url: str, token: str, path: str, *, body: Any = None
+    method: str, base_url: str, token: str, path: str, *, body: object = None
 ) -> httpx.Response:
     base_url = validate_server_url(base_url)
-    kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {token}"}}
+    kwargs: dict[str, object] = {"headers": {"Authorization": f"Bearer {token}"}}
     if method == "POST":
         kwargs["json"] = body
     try:
@@ -193,7 +192,7 @@ def _error_detail(resp: httpx.Response) -> str:
     )
 
 
-def probe_me(base_url: str, token: str) -> dict[str, Any]:
+def probe_me(base_url: str, token: str) -> dict[str, object]:
     """GET /v1/me with explicit credentials — the ``sediment login``
     validation call.  A 401 here is a wrong token ("that's not a valid
     token"), distinct from the verb path's rejected-token message."""
@@ -220,7 +219,7 @@ def probe_me(base_url: str, token: str) -> dict[str, Any]:
     return identity
 
 
-def _request_json(method: str, path: str, *, body: Any = None) -> Any:
+def _request_json(method: str, path: str, *, body: object = None) -> object:
     base_url, token = _resolve()
     resp = _request(method, base_url, token, path, body=body)
     if resp.status_code == 401:
@@ -234,14 +233,14 @@ def _request_json(method: str, path: str, *, body: Any = None) -> Any:
     return resp.json()
 
 
-def get_json(path: str) -> Any:
+def get_json(path: str) -> object:
     """GET ``path`` with resolved credentials; returns the parsed JSON body.
     Raises ``ClientError`` with the actionable message on the two operator
     failure modes (401, connection refused) and any other non-2xx."""
     return _request_json("GET", path)
 
 
-def post_json(path: str, body: Any) -> Any:
+def post_json(path: str, body: object) -> object:
     """POST ``body`` to ``path`` with resolved credentials; returns the parsed
     JSON body.  Same failure mapping as :func:`get_json` — the ingest doors
     answer 200 with a skip reason rather than an error, so a non-2xx here is

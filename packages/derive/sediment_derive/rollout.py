@@ -25,7 +25,7 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import Literal
 
 from sediment_core import (
     SessionCommitObservation,
@@ -62,7 +62,12 @@ from .inference_call import (
 from .mirror import MirrorError, MirrorManager, RepoMirror, _git
 from .notes import read_commit_note
 from .provenance import Provenance
-from .repository_context import read_repository_context
+from .repository_context import (
+    decline_preloaded_identified,
+    legacy_supplements_from,
+    resolve_derivation_context,
+    validate_context_boundary,
+)
 from .repository_identity import (
     CommitKey,
     IdentifiedRepositoryKey,
@@ -71,7 +76,6 @@ from .repository_identity import (
     RepositoryIdentity,
     RepositoryKey,
     commit_sort_key,
-    repository_identity_evidence_of,
 )
 from .split import Split, split_of
 from .session_commit import bind_session_commit_keys_result
@@ -257,62 +261,40 @@ def _derive_rollout_result(
     """Derive rollouts inside the caller's fact snapshot."""
 
     result = RolloutResult()
-    implicit_boundary = as_of is None and repository_context is None
     if mirror_repos is not None and mirror_repositories is not None:
         raise ValueError("choose one mirror repository inventory")
-    if as_of is None and repository_context is not None:
-        as_of = repository_context.as_of
     preloaded_without_context = (
         session_commit_observations is not None and repository_context is None
     )
-    repository_context = repository_context or read_repository_context(
-        store,
-        org_id,
-        as_of=as_of,
-        supplemental_legacy_evidence=(
-            repository_identity_evidence_of(item)
-            for item in session_commit_observations or ()
-            if item.repository_id is None
-        ),
-    )
-    if as_of is not None and as_of.utcoffset() is None:
-        raise ValueError("as_of must be an aware datetime")
-    if repository_context.org_id != org_id or (
-        as_of is not None and repository_context.as_of != as_of.astimezone(UTC)
-    ):
-        raise ValueError("repository context must match organization and boundary")
+    validated_as_of = validate_context_boundary(org_id, as_of, repository_context)
     call_summaries = store.read_inference_call_summaries(
         org_id, limit=INFERENCE_REPORT_ROW_LIMIT
     )
     decisions = store.read_decision_projections(org_id)
-    if implicit_boundary:
-        # A repository-only cutoff would hide later Calls or Decisions already
-        # read for this Rollout, including the Attribution post-Push grace window.
-        as_of = max(
-            repository_context.as_of,
+    repository_context = resolve_derivation_context(
+        store,
+        org_id,
+        as_of=validated_as_of,
+        repository_context=repository_context,
+        supplemental_legacy_evidence=legacy_supplements_from(
+            session_commit_observations or ()
+        ),
+        implicit_latest=lambda ctx: max(
+            ctx.as_of,
             max(
                 (
                     inference_observed_at(call).astimezone(UTC)
                     for call in call_summaries
                 ),
-                default=repository_context.as_of,
+                default=ctx.as_of,
             ),
             max(
                 (row.captured_at.astimezone(UTC) for row in decisions),
-                default=repository_context.as_of,
+                default=ctx.as_of,
             ),
-        )
-        if as_of > repository_context.as_of:
-            repository_context = read_repository_context(
-                store,
-                org_id,
-                as_of=as_of,
-                supplemental_legacy_evidence=(
-                    repository_identity_evidence_of(item)
-                    for item in session_commit_observations or ()
-                    if item.repository_id is None
-                ),
-            )
+        ),
+    )
+    as_of = repository_context.as_of
     policy = policy or RolloutPolicy()
     provenance = Provenance(
         policy_version=policy.policy_version,
@@ -326,22 +308,14 @@ def _derive_rollout_result(
         else session_commit_observations
     )
     if preloaded_without_context:
-        observation_facts = [
-            item
-            for item in observation_facts
-            if item.org_id == org_id
-            and item.captured_at.astimezone(UTC) <= repository_context.as_of
-        ]
-        declined = sum(item.repository_id is not None for item in observation_facts)
-        if declined:
-            result.skipped["repository_identity_unresolved"] += declined
-            logger.warning(
-                "Rollout observations declined reason=repository_identity_unresolved count=%d",
-                declined,
-            )
-        observation_facts = [
-            item for item in observation_facts if item.repository_id is None
-        ]
+        observation_facts = decline_preloaded_identified(
+            observation_facts,
+            org_id,
+            repository_context.as_of,
+            result.skipped,
+            log=logger,
+            message="Rollout observations declined reason=repository_identity_unresolved count=%d",
+        )
     binding_result = bind_session_commit_keys_result(
         observation_facts,
         org_id,
@@ -608,7 +582,7 @@ def _fragment_reason(
     return None
 
 
-def _canonical_history(messages: list[InferenceMessage]) -> list[tuple[str, Any]]:
+def _canonical_history(messages: list[InferenceMessage]) -> list[tuple[str, object]]:
     """Compare roles and ordered semantic parts, excluding finish_reason.
 
     TextPart content stays literal. Provider cache metadata is translated at
@@ -623,7 +597,7 @@ def _canonical_history(messages: list[InferenceMessage]) -> list[tuple[str, Any]
     ]
 
 
-def _semantic_value(value: Any) -> Any:
+def _semantic_value(value: object) -> object:
     """Keep structured equality while making non-finite categories reflexive."""
     if isinstance(value, dict):
         return {key: _semantic_value(item) for key, item in value.items()}

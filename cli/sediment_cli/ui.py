@@ -70,7 +70,8 @@ def on(stream: TextIO | None = None) -> bool:
 def _fg(name: str) -> str:
     rgb, fallback = _PALETTE[name]
     if os.environ.get("COLORTERM") in ("truecolor", "24bit"):
-        return "\x1b[38;2;%d;%d;%dm" % rgb
+        r, g, b = rgb
+        return f"\x1b[38;2;{r};{g};{b}m"
     return f"\x1b[38;5;{fallback}m"
 
 

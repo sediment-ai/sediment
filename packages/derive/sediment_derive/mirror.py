@@ -33,6 +33,7 @@ import threading
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from typing import Literal
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
@@ -186,11 +187,27 @@ class FileReadStatus(StrEnum):
 
 
 @dataclass(frozen=True)
-class FileRead:
-    """The outcome and optional text from one bounded commit-file read."""
+class ReadableFile:
+    text: str
+    status: Literal[FileReadStatus.READABLE] = FileReadStatus.READABLE
 
-    status: FileReadStatus
-    text: str | None = None
+
+@dataclass(frozen=True)
+class AbsentFile:
+    status: Literal[FileReadStatus.ABSENT] = FileReadStatus.ABSENT
+
+
+@dataclass(frozen=True)
+class BinaryFile:
+    status: Literal[FileReadStatus.BINARY] = FileReadStatus.BINARY
+
+
+@dataclass(frozen=True)
+class OversizedFile:
+    status: Literal[FileReadStatus.OVERSIZED] = FileReadStatus.OVERSIZED
+
+
+FileRead = ReadableFile | AbsentFile | BinaryFile | OversizedFile
 
 
 def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
@@ -281,7 +298,7 @@ class RepoMirror:
             raise ValueError("max_bytes must be a positive integer")
         object_id = self._regular_blob(commit_sha, file_path)
         if object_id is None:
-            return FileRead(FileReadStatus.ABSENT)
+            return AbsentFile()
         size_text = _git(
             self.path, "cat-file", "-s", "--end-of-options", object_id
         ).strip()
@@ -290,11 +307,11 @@ class RepoMirror:
         except ValueError as exc:  # pragma: no cover - git contract guard
             raise MirrorError("git cat-file returned a non-integer size") from exc
         if size > max_bytes:
-            return FileRead(FileReadStatus.OVERSIZED)
+            return OversizedFile()
         text = _git(self.path, "cat-file", "blob", "--end-of-options", object_id)
         if "\0" in text:
-            return FileRead(FileReadStatus.BINARY)
-        return FileRead(FileReadStatus.READABLE, text)
+            return BinaryFile()
+        return ReadableFile(text)
 
     def resolve_path(
         self, source_sha: str, boundary_sha: str, source_path: str

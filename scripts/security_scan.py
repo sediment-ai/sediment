@@ -164,7 +164,7 @@ def write_json(path: Path, value: object) -> None:
 
 def require_components(components: list[dict], artifact: str) -> None:
     names = {c["name"] for c in components}
-    if artifact in {"api", "client"} and not FIRST_PARTY <= names:
+    if artifact in {"api", "client"} and not names >= FIRST_PARTY:
         raise ScanFailure("installed inventory is missing first-party distributions")
     if artifact == "postgres" and "postgresql-17" not in names:
         raise ScanFailure("PostgreSQL inventory is missing its server package")

@@ -146,11 +146,53 @@ async def _read_result(stream: asyncio.StreamReader) -> Response:
             raise _OutputLimit
         body.extend(chunk)
     try:
-        # Decline malformed IPC rather than forwarding arbitrary worker stdout.
-        json.loads(body)
+        # Decline malformed IPC without blocking the event loop on 64 MiB payloads.
+        await asyncio.to_thread(json.loads, body)
     except (ValueError, RecursionError):
         raise _WorkerFailure from None
     return Response(bytes(body), status_code=int(status), media_type="application/json")
+
+
+def _log_diagnostic_event(value: dict[str, object]) -> None:
+    """Forward only closed-schema diagnostic counts into parent logs."""
+    event = value.get("event")
+    raw_repo = value.get("repo", "")
+    repo = normalize_repo_slug(raw_repo if isinstance(raw_repo, str) else "")
+    forge_log = logging.getLogger("sediment.api.forge")
+    if event == "attributions_derived" and all(
+        type(value.get(key)) is int and value[key] >= 0
+        for key in ("attributed", "notes", "jaccard")
+    ):
+        forge_log.info(
+            "attributions_derived repo=%s attributed=%d notes=%d jaccard=%d",
+            repo,
+            value["attributed"],
+            value["notes"],
+            value["jaccard"],
+        )
+    elif event == "session_commit_observations_captured" and all(
+        type(value.get(key)) is int and value[key] >= 0
+        for key in ("stored", "duplicates")
+    ):
+        forge_log.info(
+            "session_commit_observations_captured repo=%s stored=%d duplicates=%d",
+            repo,
+            value["stored"],
+            value["duplicates"],
+        )
+    elif (
+        event == "repository_identity_declined"
+        and value.get("reason") in REPOSITORY_IDENTITY_SKIP_REASONS
+        and type(value.get("count")) is int
+        and value["count"] == 1
+    ):
+        forge_log.warning(
+            "repository_identity_declined repo=%s reason=%s count=1",
+            repo,
+            value["reason"],
+        )
+    elif event == "worker_operation_warning":
+        logger.warning("worker_operation_warning")
 
 
 async def _read_diagnostics(stream: asyncio.StreamReader) -> None:
@@ -159,46 +201,10 @@ async def _read_diagnostics(stream: asyncio.StreamReader) -> None:
         received += len(chunk)
         if received > MAX_DIAGNOSTIC_BYTES:
             raise _WorkerFailure
-        # Only the two closed count records cross into parent logs. Raw stderr,
-        # exception text, and driver/Git diagnostics stay outside the API log.
         try:
             value = json.loads(chunk)
-            event = value.get("event")
-            repo = normalize_repo_slug(value.get("repo", ""))
-            if event == "attributions_derived" and all(
-                type(value.get(key)) is int and value[key] >= 0
-                for key in ("attributed", "notes", "jaccard")
-            ):
-                logging.getLogger("sediment.api.forge").info(
-                    "attributions_derived repo=%s attributed=%d notes=%d jaccard=%d",
-                    repo,
-                    value["attributed"],
-                    value["notes"],
-                    value["jaccard"],
-                )
-            elif event == "session_commit_observations_captured" and all(
-                type(value.get(key)) is int and value[key] >= 0
-                for key in ("stored", "duplicates")
-            ):
-                logging.getLogger("sediment.api.forge").info(
-                    "session_commit_observations_captured repo=%s stored=%d duplicates=%d",
-                    repo,
-                    value["stored"],
-                    value["duplicates"],
-                )
-            elif (
-                event == "repository_identity_declined"
-                and value.get("reason") in REPOSITORY_IDENTITY_SKIP_REASONS
-                and type(value.get("count")) is int
-                and value["count"] == 1
-            ):
-                logging.getLogger("sediment.api.forge").warning(
-                    "repository_identity_declined repo=%s reason=%s count=1",
-                    repo,
-                    value["reason"],
-                )
-            elif event == "worker_operation_warning":
-                logger.warning("worker_operation_warning")
+            if isinstance(value, dict):
+                _log_diagnostic_event(value)
         except (AttributeError, TypeError, ValueError):
             continue
 

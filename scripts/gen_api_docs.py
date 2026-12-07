@@ -521,12 +521,12 @@ def _auth_map() -> dict[str, tuple[str, str]]:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return (
-        {path: BEARER_AUTH for path in module.INGEST}
-        | {path: OPERATOR_AUTH for path in module.OPERATOR}
-        | {path: RETRIEVAL_AUTH for path in module.RETRIEVAL}
+        dict.fromkeys(module.INGEST, BEARER_AUTH)
+        | dict.fromkeys(module.OPERATOR, OPERATOR_AUTH)
+        | dict.fromkeys(module.RETRIEVAL, RETRIEVAL_AUTH)
         | {"/v1/me": PROBE_AUTH}
-        | {path: HMAC_AUTH for path in module.HMAC}
-        | {path: OPEN_AUTH for path in module.OPEN}
+        | dict.fromkeys(module.HMAC, HMAC_AUTH)
+        | dict.fromkeys(module.OPEN, OPEN_AUTH)
     )
 
 

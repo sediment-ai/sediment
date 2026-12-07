@@ -2842,7 +2842,7 @@ def _safe_server_url(url: str) -> bool:
     try:
         parsed = urllib.parse.urlsplit(url.strip())
         host = parsed.hostname
-        parsed.port
+        _ = parsed.port
     except ValueError:
         return False
     if (
@@ -3717,12 +3717,10 @@ def _emit_fleet_bundle(out: Path, prefix: str) -> bool:
     """
     hooks_dir = out / "git-template" / "hooks"
     ok = all(
-        # a realized list, not a generator: all() would stop consuming a
-        # generator at the first False and skip the second hook's install
-        [
+        tuple(
             _install_hook_block(hooks_dir / name, _fleet_invocation(prefix, sub))
             for name, sub in _REPO_HOOKS
-        ]
+        )
     )
     (out / "sediment_attribution.py").write_bytes(Path(__file__).resolve().read_bytes())
     for name in ("transcript", "delivery"):

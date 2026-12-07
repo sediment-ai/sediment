@@ -276,7 +276,7 @@ def _parse_section(patch: str) -> DiffSection:
         raise _InvalidSection()
     if not headers and not has_change_metadata:
         raise _InvalidSection()
-    if rename and (set(rename) != {"old", "new"} or headers and rename != headers):
+    if rename and (set(rename) != {"old", "new"} or (headers and rename != headers)):
         raise _InvalidSection()
     identity = headers or rename
     path = _section_path(

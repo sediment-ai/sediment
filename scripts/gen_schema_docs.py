@@ -1288,7 +1288,7 @@ def _object_schema(
     required: list[str] = []
 
     if typing.is_typeddict(cls):
-        declared = {name: None for name in hints}
+        declared = dict.fromkeys(hints)
     elif issubclass(cls, BaseModel):
         declared = cls.model_fields
     else:
@@ -1395,7 +1395,7 @@ def _schema_for_type(
         if arguments and get_origin(arguments[0]) is Literal:
             return {
                 "type": "object",
-                "properties": {key: value_schema for key in get_args(arguments[0])},
+                "properties": dict.fromkeys(get_args(arguments[0]), value_schema),
                 "additionalProperties": False,
             }
         return {"type": "object", "additionalProperties": value_schema}

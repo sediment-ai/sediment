@@ -478,7 +478,7 @@ def _print_non_inferiority_row(name: str, result: NonInferiorityResult) -> None:
     print(
         f"{name:<14} {result.proportion_a:>8.1%} {result.proportion_b:>8.1%} "
         f"{result.point_estimate:>+8.1%} {result.ci_lower_bound:>+11.1%} "
-        f"{-result.margin:>+10.1%} {str(result.is_non_inferior):>14} "
+        f"{-result.margin:>+10.1%} {result.is_non_inferior!s:>14} "
         f"{result.n_a:>6} {result.n_b:>6}  {note}"
     )
 
@@ -778,7 +778,7 @@ def _print_bootstrap_row(name: str, check: BootstrapIntervalDiagnostic) -> None:
         f"{name:<14} {_format_ci(check.analytic.ci_low, check.analytic.ci_high):>20} "
         f"{_format_ci(check.bootstrap_ci_low, check.bootstrap_ci_high):>20} "
         f"{check.ci_overlap_fraction:>7.2f} "
-        f"{str(check.analytic_point_in_bootstrap_ci):>8} "
+        f"{check.analytic_point_in_bootstrap_ci!s:>8} "
         f"{status:>9}  {reasons}"
     )
 

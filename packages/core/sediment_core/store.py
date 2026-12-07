@@ -10,21 +10,24 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal, TypeVar
 
 from pydantic import Field, TypeAdapter
 from sqlalchemy import (
+    Table,
     and_,
     case,
     column as sql_column,
     false,
     func,
     inspect,
+    literal,
     null,
     or_,
     select,
     tuple_,
     true,
+    union_all,
     values,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, array, insert
@@ -186,19 +189,57 @@ _REPOSITORY_SOURCE_ROLES = (
 _REPOSITORY_COMPONENTS = ("repository_provider", "repository_host", "repository_id")
 
 
-def _repository_natural_conditions(table, fact):
-    conditions = [table.c.org_id == fact.org_id]
+_REPO_FACT_CONFLICT_FIELDS: dict[type, tuple[str, ...]] = {
+    Push: ("provider", "ref", "before_sha", "after_sha"),
+    SessionCommitObservation: ("commit_sha", "session_id"),
+    CIOutcome: (
+        "provider",
+        "run_id",
+        "run_attempt",
+        "commit_sha",
+        "workflow_id",
+        "workflow_path",
+    ),
+    PullRequestMerge: (
+        "provider",
+        "pr_number",
+        "head_sha",
+        "base_sha",
+        "head_repository_provider",
+        "head_repository_host",
+        "head_repository_id",
+        "merge_commit_sha",
+    ),
+    PullRequestRevision: (
+        "provider",
+        "pr_number",
+        "head_sha",
+        "base_sha",
+        "head_repository_provider",
+        "head_repository_host",
+        "head_repository_id",
+    ),
+    RepositoryRename: ("old_repo", "new_repo", "source_event_id", "occurred_at"),
+}
+_REPO_FACT_NATURAL_COLS: dict[type, tuple[str, ...]] = {
+    Push: ("ref", "before_sha", "after_sha"),
+    SessionCommitObservation: ("commit_sha", "session_id"),
+    PullRequestMerge: ("provider", "pr_number"),
+    PullRequestRevision: ("provider", "pr_number", "head_sha", "base_sha"),
+}
+
+
+def _repository_natural_conditions(table: Table, fact: object) -> list[object]:
+    conditions: list[object] = [table.c.org_id == fact.org_id]
     if isinstance(fact, RepositoryRename):
-        if fact.source_event_id is None:
-            return [table.c.rename_id == fact.rename_id, *conditions]
-        return [
-            *conditions,
-            table.c.repository_provider == fact.repository_provider,
-            table.c.repository_host == fact.repository_host,
-            table.c.source_event_id == fact.source_event_id,
-        ]
+        cols = (
+            ("rename_id",)
+            if fact.source_event_id is None
+            else ("repository_provider", "repository_host", "source_event_id")
+        )
+        return [*conditions, *(table.c[c] == getattr(fact, c) for c in cols)]
     if fact.repository_id is None:
-        conditions.extend((table.c.repository_id.is_(None),))
+        conditions.append(table.c.repository_id.is_(None))
         if not isinstance(fact, CIOutcome):
             conditions.append(table.c.repo == fact.repo)
     else:
@@ -207,7 +248,7 @@ def _repository_natural_conditions(table, fact):
             if isinstance(fact, CIOutcome)
             else _REPOSITORY_COMPONENTS
         )
-        conditions.extend(table.c[name] == getattr(fact, name) for name in components)
+        conditions.extend(table.c[c] == getattr(fact, c) for c in components)
         conditions.append(table.c.repository_id.is_not(None))
     if isinstance(fact, CIOutcome):
         conditions.extend(
@@ -217,30 +258,21 @@ def _repository_natural_conditions(table, fact):
                 func.coalesce(table.c.run_attempt, 0) == (fact.run_attempt or 0),
             )
         )
-    elif isinstance(fact, Push):
+    else:
         conditions.extend(
-            table.c[name] == getattr(fact, name)
-            for name in ("ref", "before_sha", "after_sha")
+            table.c[c] == getattr(fact, c)
+            for c in _REPO_FACT_NATURAL_COLS.get(type(fact), ())
         )
-    elif isinstance(fact, SessionCommitObservation):
-        conditions.extend(
-            (
-                table.c.commit_sha == fact.commit_sha,
-                table.c.session_id == fact.session_id,
-            )
-        )
-    elif isinstance(fact, (PullRequestMerge, PullRequestRevision)):
-        conditions.extend(
-            (table.c.provider == fact.provider, table.c.pr_number == fact.pr_number)
-        )
-        if isinstance(fact, PullRequestRevision):
-            conditions.extend(
-                (table.c.head_sha == fact.head_sha, table.c.base_sha == fact.base_sha)
-            )
     return conditions
 
 
-def _repository_receipt(connection, fact, table, primary_key: str, values):
+def _repository_receipt(
+    connection: Connection,
+    fact: object,
+    table: Table,
+    primary_key: str,
+    values: dict[str, object],
+) -> RepositoryFactReceipt:
     stored = (
         connection.execute(
             insert(table)
@@ -268,47 +300,22 @@ def _repository_receipt(connection, fact, table, primary_key: str, values):
         raise RepositoryIdentityConflict(
             "repository Fact identity conflicts with retained evidence"
         )
-    values = dict(rows[0])
-    if "raw" in values:
-        values["raw"] = json.loads(values["raw"])
-    retained = type(fact).model_validate(values)
-    fields = ["org_id", *_REPOSITORY_COMPONENTS]
-    if not isinstance(fact, RepositoryRename):
-        if fact.repository_id is None:
-            fields.append("repo")
-    if isinstance(fact, Push):
-        fields.extend(("provider", "ref", "before_sha", "after_sha"))
-    elif isinstance(fact, SessionCommitObservation):
-        fields.extend(("commit_sha", "session_id"))
-    elif isinstance(fact, CIOutcome):
-        fields.extend(
-            (
-                "provider",
-                "run_id",
-                "run_attempt",
-                "commit_sha",
-                "workflow_id",
-                "workflow_path",
-            )
-        )
-    elif isinstance(fact, (PullRequestMerge, PullRequestRevision)):
-        fields.extend(
-            (
-                "provider",
-                "pr_number",
-                "head_sha",
-                "base_sha",
-                "head_repository_provider",
-                "head_repository_host",
-                "head_repository_id",
-            )
-        )
-        if fact.head_repository_id is None:
-            fields.append("head_repo")
-        if isinstance(fact, PullRequestMerge):
-            fields.append("merge_commit_sha")
-    elif isinstance(fact, RepositoryRename):
-        fields.extend(("old_repo", "new_repo", "source_event_id", "occurred_at"))
+    row_values = dict(rows[0])
+    if "raw" in row_values:
+        row_values["raw"] = json.loads(row_values["raw"])
+    retained = type(fact).model_validate(row_values)
+    fields = [
+        "org_id",
+        *_REPOSITORY_COMPONENTS,
+        *_REPO_FACT_CONFLICT_FIELDS.get(type(fact), ()),
+    ]
+    if not isinstance(fact, RepositoryRename) and fact.repository_id is None:
+        fields.append("repo")
+    if (
+        isinstance(fact, (PullRequestMerge, PullRequestRevision))
+        and fact.head_repository_id is None
+    ):
+        fields.append("head_repo")
     if any(getattr(fact, name) != getattr(retained, name) for name in fields):
         raise RepositoryIdentityConflict(
             "repository Fact identity conflicts with retained evidence"
@@ -812,11 +819,1801 @@ class InferenceCallIdentityConflict(ValueError):
     """An attempted Inference call conflicts with incompatible stored identity."""
 
 
-class FactStore:
+class _FactReadMixin:
+    """Shared read surface inherited by FactStore and _FactSnapshot."""
+
+    @contextmanager
+    def _conn(self) -> Iterator[Connection]:
+        raise NotImplementedError
+
+    @contextmanager
+    def _snap(self) -> Iterator[_FactSnapshot]:
+        raise NotImplementedError
+
+    def read_evidence_inventory(
+        self, org_id: OrgId, session_id: NonEmptyId
+    ) -> EvidenceInventory:
+        with self._snap() as snapshot:
+            org_id, session_id = _evidence_scope(org_id, session_id)
+            revision = snapshot.quarantine_revision(org_id)
+            found = snapshot._connection.execute(
+                select(
+                    select(1)
+                    .select_from(sessions)
+                    .where(
+                        sessions.c.org_id == org_id, sessions.c.session_id == session_id
+                    )
+                    .exists()
+                )
+            ).scalar_one()
+            calls = []
+            quarantined = 0
+            if found:
+                conditions = _evidence_conditions(org_id, session_id)
+                count, size = _evidence_preflight(
+                    snapshot._connection, conditions, _EVIDENCE_METADATA_TEXT_COLUMNS
+                )
+                _check_inventory_limit(count)
+                _check_evidence_bytes(size)
+                total = snapshot._connection.execute(
+                    select(func.count())
+                    .select_from(inference_calls)
+                    .where(
+                        inference_calls.c.org_id == org_id,
+                        inference_calls.c.session_id == session_id,
+                    )
+                ).scalar_one()
+                quarantined = total - count
+                rows = snapshot._connection.execute(
+                    select(*_evidence_metadata_columns()).where(*conditions)
+                ).mappings()
+                calls = [_evidence_metadata(row) for row in rows]
+            return project_evidence_inventory(
+                session_id,
+                revision,
+                found=found,
+                calls=calls,
+                quarantined_inference_calls=quarantined,
+            )
+
+    def read_context_source(
+        self, org_id: OrgId, session_id: NonEmptyId
+    ) -> EvidenceContextSource:
+        with self._snap() as snapshot:
+            org_id, session_id = _evidence_scope(org_id, session_id)
+            inventory = snapshot.read_evidence_inventory(org_id, session_id)
+            if not inventory.found:
+                raise EvidenceReadError("evidence_unavailable")
+            conditions = _evidence_conditions(org_id, session_id)
+            _, size = _evidence_preflight(
+                snapshot._connection,
+                conditions,
+                (*_EVIDENCE_METADATA_TEXT_COLUMNS, "input_messages", "output_messages"),
+            )
+            _check_evidence_bytes(size)
+            items: list[EvidenceReadItem] = []
+            rows = snapshot._connection.execute(
+                select(
+                    *_evidence_metadata_columns(),
+                    inference_calls.c.input_messages,
+                    inference_calls.c.output_messages,
+                ).where(*conditions)
+            ).mappings()
+            _collect_context_items(rows, lambda _row, item: items.append(item))
+            return EvidenceContextSource(
+                session_id=inventory.session_id,
+                quarantine_revision=inventory.quarantine_revision,
+                visible_inference_calls=inventory.visible_inference_calls,
+                quarantined_inference_calls=inventory.quarantined_inference_calls,
+                items=tuple(items),
+            )
+
+    def read_context_discovery_source(
+        self,
+        org_id: OrgId,
+        session_ids: Sequence[NonEmptyId] | set[NonEmptyId],
+        commit: ContextCommitAnchor | None = None,
+    ) -> ContextDiscoverySource:
+        with self._snap() as snapshot:
+            org_id, session_ids = _context_discovery_scope(org_id, session_ids, commit)
+            revision = snapshot.quarantine_revision(org_id)
+            found = tuple(
+                snapshot._connection.execute(
+                    select(sessions.c.session_id)
+                    .where(
+                        sessions.c.org_id == org_id,
+                        sessions.c.session_id.in_(session_ids),
+                    )
+                    .order_by(sessions.c.session_id)
+                ).scalars()
+            )
+            conditions = [
+                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                inference_calls.c.session_id.in_(session_ids),
+            ]
+            count, size = _evidence_preflight(
+                snapshot._connection,
+                conditions,
+                (
+                    "session_id",
+                    *_EVIDENCE_METADATA_TEXT_COLUMNS,
+                    "input_messages",
+                    "output_messages",
+                ),
+            )
+            _check_inventory_limit(count)
+            matches_statement = None
+            if commit is not None:
+                matches_statement = _context_commit_matches(org_id, session_ids, commit)
+                match_source = matches_statement.subquery()
+                match_bytes = sum(
+                    func.octet_length(match_source.c[name])
+                    for name in ("session_id", "observation_id", "source_push_id")
+                )
+                size += int(
+                    snapshot._connection.execute(
+                        select(func.coalesce(func.sum(match_bytes), 0))
+                    ).scalar_one()
+                )
+            _check_evidence_bytes(size)
+            total = snapshot._connection.execute(
+                select(func.count())
+                .select_from(inference_calls)
+                .where(
+                    inference_calls.c.org_id == org_id,
+                    inference_calls.c.session_id.in_(session_ids),
+                )
+            ).scalar_one()
+            matches = (
+                {}
+                if matches_statement is None
+                else {
+                    row["session_id"]: ContextCommitMatch(
+                        row["observation_id"], row["source_push_id"], row["captured_at"]
+                    )
+                    for row in snapshot._connection.execute(
+                        matches_statement
+                    ).mappings()
+                }
+            )
+            items: dict[NonEmptyId, list[EvidenceReadItem]] = {
+                session_id: [] for session_id in found
+            }
+            rows = snapshot._connection.execute(
+                select(
+                    inference_calls.c.session_id,
+                    *_evidence_metadata_columns(),
+                    inference_calls.c.input_messages,
+                    inference_calls.c.output_messages,
+                ).where(*conditions)
+            ).mappings()
+            _collect_context_items(
+                rows, lambda row, item: items[row["session_id"]].append(item)
+            )
+            return ContextDiscoverySource(
+                authorized_sessions=len(session_ids),
+                quarantine_revision=revision,
+                visible_inference_calls=count,
+                quarantined_inference_calls=int(total) - count,
+                sessions=tuple(
+                    ContextDiscoverySession(
+                        identifier, tuple(items[identifier]), matches.get(identifier)
+                    )
+                    for identifier in found
+                ),
+                commit=commit,
+            )
+
+    def read_evidence_manifest(
+        self, org_id: OrgId, session_id: NonEmptyId, inference_call_id: NonEmptyId
+    ) -> EvidenceManifest:
+        with self._snap() as snapshot:
+            org_id, session_id = _evidence_scope(org_id, session_id)
+            inference_call_id = _EVIDENCE_ID.validate_python(inference_call_id)
+            conditions = _evidence_conditions(org_id, session_id, {inference_call_id})
+            count, size = _evidence_preflight(
+                snapshot._connection,
+                conditions,
+                (*_EVIDENCE_METADATA_TEXT_COLUMNS, "input_messages", "output_messages"),
+            )
+            if not count:
+                raise EvidenceReadError("evidence_unavailable")
+            _check_evidence_bytes(size)
+            row = (
+                snapshot._connection.execute(
+                    select(
+                        *_evidence_metadata_columns(),
+                        inference_calls.c.input_messages,
+                        inference_calls.c.output_messages,
+                    ).where(*conditions)
+                )
+                .mappings()
+                .one()
+            )
+            return project_evidence_manifest(
+                session_id,
+                snapshot.quarantine_revision(org_id),
+                _evidence_metadata(row),
+                _messages(row["input_messages"]),
+                _messages(row["output_messages"]),
+            )
+
+    def read_evidence_parts(
+        self,
+        org_id: OrgId,
+        session_id: NonEmptyId,
+        references: Sequence[EvidenceReference],
+    ) -> EvidenceRead:
+        with self._snap() as snapshot:
+            org_id, session_id = _evidence_scope(org_id, session_id)
+            references = validate_evidence_references(references)
+            selected: dict[str, set[str]] = {}
+            for reference in references:
+                selected.setdefault(reference.inference_call_id, set()).add(
+                    reference.side
+                )
+            groups: dict[tuple[str, ...], set[str]] = {}
+            for identifier, sides in selected.items():
+                groups.setdefault(tuple(sorted(sides)), set()).add(identifier)
+            statements = []
+            total_bytes = 0
+            for sides, identifiers in sorted(groups.items()):
+                conditions = _evidence_conditions(org_id, session_id, identifiers)
+                columns = tuple(f"{side}_messages" for side in sides)
+                _, size = _evidence_preflight(
+                    snapshot._connection, conditions, ("inference_call_id", *columns)
+                )
+                total_bytes += size
+                statements.append(
+                    (
+                        sides,
+                        select(
+                            inference_calls.c.inference_call_id,
+                            inference_calls.c.observed_at,
+                            *(inference_calls.c[name] for name in columns),
+                        ).where(*conditions),
+                    )
+                )
+            # Preflight every selected source before transferring any source column.
+            _check_evidence_bytes(total_bytes)
+            sources = {}
+            for sides, statement in statements:
+                for row in snapshot._connection.execute(statement).mappings():
+                    for side in sides:
+                        sources[(row["inference_call_id"], side)] = (
+                            EvidenceMessageSource(
+                                row["observed_at"],
+                                tuple(_messages(row[f"{side}_messages"])),
+                            )
+                        )
+            return project_evidence_read(
+                session_id, snapshot.quarantine_revision(org_id), references, sources
+            )
+
+    def read_repository_renames(
+        self,
+        org_id: str,
+        *,
+        captured_through=None,
+        limit=None,
+        include_quarantined=False,
+    ):
+        with self._conn() as connection:
+            limit = REPOSITORY_IDENTITY_LIMIT if limit is None else limit
+            _repository_read_bounds(captured_through, limit)
+            conditions = (
+                [repository_renames.c.captured_at <= captured_through]
+                if captured_through is not None
+                else []
+            )
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.REPOSITORY_RENAMES,
+                include_quarantined,
+                RepositoryRename,
+                conditions=conditions,
+                order_by=(
+                    repository_renames.c.captured_at,
+                    repository_renames.c.rename_id,
+                ),
+                limit=limit,
+                label="Repository rename",
+            )
+
+    def read_repository_identities(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime,
+        limit: int = REPOSITORY_IDENTITY_LIMIT,
+    ):
+        with self._snap() as snapshot:
+            if captured_through is None:
+                raise ValueError("repository identities require a capture boundary")
+            _repository_read_bounds(captured_through, limit)
+            result = []
+            for fact_table, role in _REPOSITORY_SOURCE_ROLES:
+                table = _FACT_TABLES[fact_table]
+                rows = snapshot._connection.execute(
+                    select(*_repository_projection_columns(fact_table, role))
+                    .where(
+                        *_fact_conditions(org_id, fact_table, False),
+                        table.c.captured_at <= captured_through,
+                    )
+                    .order_by(table.c.captured_at, _FACT_PRIMARY_KEYS[fact_table])
+                    .limit(limit + 1 - len(result))
+                ).mappings()
+                for row in rows:
+                    result.append(_repository_evidence(row, fact_table, role))
+                    if len(result) > limit:
+                        raise OperationalReportLimitExceeded(
+                            f"Repository identity population exceeds {limit}"
+                        )
+            return sorted(
+                result,
+                key=lambda item: (
+                    item.captured_at.astimezone(UTC),
+                    item.source_table,
+                    item.source_fact_id,
+                    item.role,
+                ),
+            )
+
+    def read_repository_context_witnesses(
+        self,
+        org_id: OrgId,
+        *,
+        captured_through: datetime,
+        source_keys: set[RepositorySourceReadKey],
+        limit: int = REPOSITORY_IDENTITY_LIMIT,
+    ) -> tuple[list[RepositoryIdentityEvidence], list[RepositoryRename]]:
+        with self._snap() as snapshot:
+            """Compact scalar states; the pure resolver still interprets every witness.
+
+            Stored primary/delivery uniqueness rules out contradictory source copies.
+            Distinct observation states include source availability and raw source
+            identity/name, so invalid sources cannot conceal successful name witnesses.
+            This population proves names and claims, not complete source counts.
+            """
+            org_id = _EVIDENCE_ORG.validate_python(org_id)
+            if captured_through is None:
+                raise ValueError("repository witnesses require a capture boundary")
+            _repository_read_bounds(captured_through, limit)
+            # Queries separate table/role branches, binding only one ID per key. The
+            # existing 50,000-source ceiling leaves room below 65,535 parameters.
+            if len(source_keys) > REPOSITORY_IDENTITY_LIMIT:
+                raise OperationalReportLimitExceeded(
+                    f"Repository source filter exceeds {REPOSITORY_IDENTITY_LIMIT} keys"
+                )
+            requested = {}
+            for value in source_keys:
+                fact_table, fact_id, role = _REPOSITORY_SOURCE_KEY.validate_python(
+                    value
+                )
+                if (fact_table, role) not in _REPOSITORY_SOURCE_ROLES:
+                    raise ValueError("invalid repository source role")
+                requested.setdefault((fact_table, role), set()).add(fact_id)
+
+            sources = {}
+
+            def retain(row, fact_table, role):
+                item = _repository_evidence(row, fact_table, role)
+                sources[(fact_table, item.source_fact_id, role)] = item
+                if len(sources) > limit:
+                    raise OperationalReportLimitExceeded(
+                        f"Repository identity witness population exceeds {limit}"
+                    )
+
+            anchor = (
+                select(*_repository_projection_columns(FactTable.PUSHES, "repo"))
+                .where(
+                    *_fact_conditions(org_id, FactTable.PUSHES, False),
+                    pushes.c.captured_at <= captured_through,
+                )
+                .subquery("eligible_source_push")
+            )
+            for fact_table, role in _REPOSITORY_SOURCE_ROLES:
+                table = _FACT_TABLES[fact_table]
+                columns = _repository_projection_columns(fact_table, role)
+                state = [
+                    column
+                    for column in columns
+                    if column.name in (*_REPOSITORY_COMPONENTS, "repo")
+                ]
+                statement = select(*columns).where(
+                    *_fact_conditions(org_id, fact_table, False),
+                    table.c.captured_at <= captured_through,
+                )
+                is_observation = fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
+                if is_observation:
+                    statement = statement.outerjoin(
+                        anchor, anchor.c.source_fact_id == table.c.source_push_id
+                    ).add_columns(
+                        *(column.label(f"anchor_{column.name}") for column in anchor.c)
+                    )
+                    state.extend(
+                        (
+                            anchor.c.source_fact_id.is_not(None),
+                            anchor.c.repository_provider,
+                            anchor.c.repository_host,
+                            anchor.c.repository_id,
+                            anchor.c.repo,
+                        )
+                    )
+                queries = [
+                    statement.distinct(*state).order_by(
+                        *state, _FACT_PRIMARY_KEYS[fact_table]
+                    )
+                ]
+                if identifiers := requested.get((fact_table, role)):
+                    queries.append(
+                        statement.where(
+                            _FACT_PRIMARY_KEYS[fact_table].in_(sorted(identifiers))
+                        ).order_by(_FACT_PRIMARY_KEYS[fact_table])
+                    )
+                for query in queries:
+                    for row in snapshot._connection.execute(
+                        query.limit(limit + 1)
+                    ).mappings():
+                        retain(
+                            {column.name: row[column.name] for column in columns},
+                            fact_table,
+                            role,
+                        )
+                        if is_observation and row["anchor_source_fact_id"] is not None:
+                            retain(
+                                {
+                                    column.name: row[f"anchor_{column.name}"]
+                                    for column in anchor.c
+                                },
+                                FactTable.PUSHES,
+                                "repo",
+                            )
+
+            rename_state = [
+                repository_renames.c[field]
+                for field in (*_REPOSITORY_COMPONENTS, "old_repo", "new_repo")
+            ]
+            rename_rows = _bounded_fact_rows(
+                snapshot._connection,
+                select(repository_renames)
+                .where(
+                    *_fact_conditions(org_id, FactTable.REPOSITORY_RENAMES, False),
+                    repository_renames.c.captured_at <= captured_through,
+                )
+                .distinct(*rename_state)
+                .order_by(*rename_state, repository_renames.c.rename_id),
+                limit,
+                "Repository rename witness",
+            )
+            return (
+                sorted(
+                    sources.values(),
+                    key=lambda item: (
+                        item.captured_at.astimezone(UTC),
+                        item.source_table,
+                        item.source_fact_id,
+                        item.role,
+                    ),
+                ),
+                sorted(
+                    (RepositoryRename.model_validate(row) for row in rename_rows),
+                    key=lambda item: (item.captured_at.astimezone(UTC), item.rename_id),
+                ),
+            )
+
+    def read_inference_calls(
+        self,
+        org_id: str,
+        since: timedelta | None = None,
+        include_quarantined: bool = False,
+    ) -> list[InferenceCall]:
+        with self._conn() as connection:
+            return _read_inference_calls(
+                connection,
+                org_id,
+                include_quarantined,
+                observed_after=(
+                    datetime.now(UTC) - since if since is not None else None
+                ),
+            )
+
+    def quarantine_revision(self, org_id: str) -> int:
+        with self._conn() as connection:
+            return _quarantine_revision(connection, org_id)
+
+    def read_decisions(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        session_ids: set[str] | None = None,
+        call_ids: set[str] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[DeveloperDecision]:
+        with self._conn() as connection:
+            return _read_decisions(
+                connection,
+                org_id,
+                include_quarantined,
+                captured_through=captured_through,
+                session_ids=session_ids,
+                call_ids=call_ids,
+                limit=limit,
+            )
+
+    def read_edit_observations(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        session_ids: set[str] | None = None,
+        call_ids: set[str] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[EditObservation]:
+        with self._conn() as connection:
+            _validate_bounded_fact_read(captured_through, limit, "Edit observation")
+            if any(
+                values is not None and not values for values in (session_ids, call_ids)
+            ):
+                return []
+            conditions = []
+            if captured_through is not None:
+                conditions.append(edit_observations.c.captured_at <= captured_through)
+            if session_ids is not None:
+                conditions.append(
+                    edit_observations.c.session_id.in_(sorted(session_ids))
+                )
+            if call_ids is not None:
+                conditions.append(edit_observations.c.call_id.in_(sorted(call_ids)))
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.EDIT_OBSERVATIONS,
+                include_quarantined,
+                EditObservation,
+                conditions=conditions,
+                order_by=(
+                    edit_observations.c.occurred_at,
+                    edit_observations.c.observation_id,
+                ),
+                limit=limit,
+                label="Edit observation",
+                json_fields=("applied_text", "observed_file_text", "raw"),
+            )
+
+    def read_rejected_edits(
+        self, org_id: str, *, include_quarantined: bool = False
+    ) -> list[RejectedEdit]:
+        with self._conn() as connection:
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.REJECTED_EDITS,
+                include_quarantined,
+                RejectedEdit,
+                order_by=(rejected_edits.c.occurred_at, rejected_edits.c.rejection_id),
+                json_fields=("proposed", "raw"),
+            )
+
+    def read_retry_linkages(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[RetryLinkage]:
+        with self._conn() as connection:
+            _validate_bounded_fact_read(captured_through, limit, "Retry linkage")
+            if session_ids is not None and not session_ids:
+                return []
+            conditions = []
+            if captured_through is not None:
+                conditions.append(retry_linkages.c.captured_at <= captured_through)
+            if session_ids is not None:
+                conditions.append(retry_linkages.c.session_id.in_(sorted(session_ids)))
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.RETRY_LINKAGES,
+                include_quarantined,
+                RetryLinkage,
+                conditions=conditions,
+                order_by=(
+                    retry_linkages.c.occurred_at,
+                    retry_linkages.c.retry_linkage_id,
+                ),
+                limit=limit,
+                label="Retry linkage",
+                json_fields=("raw",),
+            )
+
+    def read_compute_allocations(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        captured_between: tuple[datetime, datetime] | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[ComputeAllocation]:
+        with self._conn() as connection:
+            _validate_bounded_fact_read(captured_through, limit, "Compute allocation")
+            if session_ids is not None and not session_ids:
+                return []
+            conditions = []
+            if captured_through is not None:
+                conditions.append(compute_allocations.c.captured_at <= captured_through)
+            if captured_between is not None:
+                conditions.extend(
+                    _captured_between_conditions(
+                        compute_allocations.c.captured_at, captured_between
+                    )
+                )
+            if session_ids is not None:
+                conditions.append(
+                    compute_allocations.c.session_id.in_(sorted(session_ids))
+                )
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.COMPUTE_ALLOCATIONS,
+                include_quarantined,
+                ComputeAllocation,
+                conditions=conditions,
+                order_by=(
+                    compute_allocations.c.session_id,
+                    compute_allocations.c.occurred_at,
+                    compute_allocations.c.allocation_id,
+                ),
+                limit=limit,
+                label="Compute allocation",
+            )
+
+    def read_ci_outcome_by_run(
+        self,
+        org_id: str,
+        provider: CIProvider,
+        run_id: str,
+        *,
+        run_attempt: int | None,
+        repository_key: RepositoryReadKey | None = None,
+        captured_through: datetime | None = None,
+    ) -> CIOutcomeProjection | None:
+        with self._conn() as connection:
+            _validate_bounded_fact_read(captured_through, None, "CI outcome")
+            conditions = [
+                *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                ci_outcomes.c.provider == provider.value,
+                ci_outcomes.c.run_id == run_id,
+                func.coalesce(ci_outcomes.c.run_attempt, 0)
+                == (run_attempt if run_attempt is not None else 0),
+            ]
+            if repository_key is not None:
+                conditions.append(
+                    _repository_selector_condition(ci_outcomes, repository_key)
+                )
+            if captured_through is not None:
+                conditions.append(ci_outcomes.c.captured_at <= captured_through)
+            rows = (
+                connection.execute(
+                    select(*_columns_except(ci_outcomes, "raw"))
+                    .where(*conditions)
+                    .limit(2)
+                )
+                .mappings()
+                .all()
+            )
+            if len(rows) > 1:
+                raise RepositoryReadAmbiguous("repository_selector_ambiguous")
+            return _ci_outcome_projection(rows[0]) if rows else None
+
+    def read_ci_outcome_summaries(
+        self,
+        org_id: str,
+        *,
+        repo: str | None = None,
+        repository_key: RepositoryReadKey | None = None,
+        result: CIResult,
+        captured_between: tuple[datetime, datetime],
+        limit: int,
+        captured_through: datetime | None = None,
+        before: tuple[datetime, str] | None = None,
+        workflow_name: str | None = None,
+        pr_number: int | None = None,
+    ) -> list[CIOutcomeProjection]:
+        with self._conn() as connection:
+            if not 1 <= limit <= 101:
+                raise ValueError("limit must be between 1 and 101")
+            if repo is not None and repository_key is not None:
+                raise ValueError(
+                    "literal and qualified repository filters cannot be combined"
+                )
+            if repo is None and repository_key is None:
+                raise ValueError("CI summaries require a repository selector")
+            captured_after, captured_before = captured_between
+            _validate_bounded_fact_read(captured_after, None, "CI outcome")
+            _validate_bounded_fact_read(captured_before, None, "CI outcome")
+            if captured_after >= captured_before:
+                raise ValueError("captured_after must precede captured_before")
+            conditions = [
+                *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                _repository_selector_condition(ci_outcomes, repository_key)
+                if repository_key is not None
+                else ci_outcomes.c.repo == repo,
+                ci_outcomes.c.result == result.value,
+                ci_outcomes.c.captured_at >= captured_after,
+                ci_outcomes.c.captured_at < captured_before,
+            ]
+            _validate_bounded_fact_read(captured_through, None, "CI outcome")
+            if captured_through is not None:
+                conditions.append(ci_outcomes.c.captured_at <= captured_through)
+            if before is not None:
+                _validate_bounded_fact_read(before[0], None, "CI outcome")
+                conditions.append(
+                    tuple_(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id) < before
+                )
+            if workflow_name is not None:
+                conditions.append(ci_outcomes.c.workflow_name == workflow_name)
+            if pr_number is not None:
+                conditions.append(ci_outcomes.c.pr_number == pr_number)
+            rows = (
+                connection.execute(
+                    select(*_columns_except(ci_outcomes, "raw"))
+                    .where(*conditions)
+                    .order_by(
+                        ci_outcomes.c.captured_at.desc(),
+                        ci_outcomes.c.outcome_id.desc(),
+                    )
+                    .limit(limit)
+                )
+                .mappings()
+                .all()
+            )
+            return [_ci_outcome_projection(row) for row in rows]
+
+    def read_ci_outcomes(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        commit_sha: CommitSha | None = None,
+        repo_commits: set[tuple[str, str]] | None = None,
+        repository_commits: set[RepositoryCommitReadKey] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[CIOutcome]:
+        with self._conn() as connection:
+            return _read_ci_outcomes(
+                connection,
+                org_id,
+                include_quarantined,
+                captured_through=captured_through,
+                commit_sha=commit_sha,
+                repo_commits=repo_commits,
+                repository_commits=repository_commits,
+                limit=limit,
+            )
+
+    def read_pushes(
+        self,
+        org_id: str,
+        *,
+        captured_between: tuple[datetime, datetime] | None = None,
+        repository_commits: set[RepositoryCommitReadKey] | None = None,
+        captured_through: datetime | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[Push]:
+        with self._conn() as connection:
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("Push cohort limit must be positive")
+            _validate_bounded_fact_read(captured_through, limit, "Push")
+            repository_condition = _repository_composite_condition(
+                pushes,
+                pushes.c.after_sha,
+                literal_keys=None,
+                qualified_keys=repository_commits,
+            )
+            conditions = []
+            if repository_condition is not None:
+                conditions.append(repository_condition)
+            if captured_through is not None:
+                conditions.append(pushes.c.captured_at <= captured_through)
+            if captured_between is not None:
+                conditions.extend(
+                    _captured_between_conditions(pushes.c.captured_at, captured_between)
+                )
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.PUSHES,
+                include_quarantined,
+                Push,
+                conditions=conditions,
+                order_by=(pushes.c.captured_at, pushes.c.push_id),
+                limit=limit,
+                label="Push",
+            )
+
+    def iter_attribution_pushes(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime,
+        repository_key: RepositoryReadKey,
+    ) -> Iterator[AttributionPush]:
+        """Stream source fields only; closing the iterator releases its cursor."""
+        with self._snap() as snapshot:
+            org_id = _EVIDENCE_ORG.validate_python(org_id)
+            if captured_through.utcoffset() is None:
+                raise ValueError("captured_through must be timezone-aware")
+            statement = (
+                select(
+                    *(pushes.c[name] for name in AttributionPush.__dataclass_fields__)
+                )
+                .where(
+                    *_fact_conditions(org_id, FactTable.PUSHES, False),
+                    pushes.c.captured_at <= captured_through,
+                    _repository_selector_condition(pushes, repository_key),
+                )
+                # Match the full Derivation's Python ID tie-break in every locale.
+                .order_by(pushes.c.captured_at, pushes.c.push_id.collate("C"))
+            )
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=256)
+            ) as rows:
+                for row in rows.mappings():
+                    yield AttributionPush(**row)
+
+    def read_session_commit_observations(
+        self,
+        org_id: str,
+        *,
+        as_of: datetime | None = None,
+        commit_sha: CommitSha | None = None,
+        repo_commits: set[tuple[str, str]] | None = None,
+        repository_commits: set[RepositoryCommitReadKey] | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[SessionCommitObservation]:
+        with self._conn() as connection:
+            if as_of is not None and as_of.tzinfo is None:
+                raise ValueError("as_of must be timezone-aware")
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("Session commit observation limit must be positive")
+            repository_condition = _repository_composite_condition(
+                session_commit_observations,
+                session_commit_observations.c.commit_sha,
+                literal_keys=repo_commits,
+                qualified_keys=repository_commits,
+                pr=False,
+                extra_bindings=len(session_ids or ()) + (commit_sha is not None),
+            )
+            conditions = []
+            if as_of is not None:
+                conditions.append(session_commit_observations.c.captured_at <= as_of)
+            if commit_sha is not None:
+                conditions.append(
+                    session_commit_observations.c.commit_sha
+                    == _COMMIT_SHA.validate_python(commit_sha)
+                )
+            if repository_condition is not None:
+                conditions.append(repository_condition)
+            if session_ids is not None:
+                conditions.append(
+                    session_commit_observations.c.session_id.in_(sorted(session_ids))
+                )
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.SESSION_COMMIT_OBSERVATIONS,
+                include_quarantined,
+                SessionCommitObservation,
+                conditions=conditions,
+                order_by=(
+                    session_commit_observations.c.captured_at,
+                    session_commit_observations.c.repo,
+                    session_commit_observations.c.commit_sha,
+                    session_commit_observations.c.session_id,
+                    session_commit_observations.c.observation_id,
+                ),
+                limit=limit,
+                label="Session commit observation",
+            )
+
+    def read_session_dossier(
+        self, org_id: str, session_id: str, *, limit: int = 500
+    ) -> SessionDossierProjection | None:
+        with self._snap() as snapshot:
+            if not 1 <= limit <= 1000:
+                raise ValueError("Session dossier limit must be between 1 and 1000")
+            session = (
+                snapshot._connection.execute(
+                    select(
+                        sessions.c.session_id,
+                        sessions.c.first_observed_at,
+                        sessions.c.last_observed_at,
+                    ).where(
+                        sessions.c.org_id == org_id,
+                        sessions.c.session_id == session_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if session is None:
+                return None
+            coverage = _session_dossier_coverage(
+                snapshot._connection, org_id, session_id
+            )
+            visible = sum(row.visible for row in coverage.values())
+            if visible > limit:
+                raise ValueError("Session exceeds the dossier limit")
+            timeline = _session_dossier_timeline(
+                snapshot._connection, org_id, session_id
+            )
+            return SessionDossierProjection(
+                **session,
+                coverage=coverage,
+                timeline=tuple(
+                    sorted(
+                        timeline,
+                        key=lambda row: (row.occurred_at, row.event_type, row.fact_id),
+                    )
+                ),
+            )
+
+    def read_delivery_summaries(
+        self,
+        org_id: str,
+        repo_commits: set[tuple[str, str]] | None = None,
+        *,
+        repository_commits: set[RepositoryCommitReadKey] | None = None,
+        captured_through: datetime | None = None,
+        limit: int = 500,
+    ) -> tuple[list[PushProjection], list[CIOutcomeProjection]]:
+        with self._snap() as snapshot:
+            if not 1 <= limit <= 1000:
+                raise ValueError("delivery summary limit must be between 1 and 1000")
+            _validate_bounded_fact_read(captured_through, None, "delivery summary")
+            if repo_commits is None and repository_commits is None:
+                raise ValueError("delivery summaries require repository commit keys")
+            push_condition = _repository_composite_condition(
+                pushes,
+                pushes.c.after_sha,
+                literal_keys=repo_commits,
+                qualified_keys=repository_commits,
+            )
+            ci_condition = _repository_composite_condition(
+                ci_outcomes,
+                ci_outcomes.c.commit_sha,
+                literal_keys=repo_commits,
+                qualified_keys=repository_commits,
+            )
+            if (
+                len(repo_commits if repo_commits is not None else repository_commits)
+                > limit
+            ):
+                raise ValueError("Session exceeds the delivery summary limit")
+            push_bounds, ci_bounds = [], []
+            if captured_through is not None:
+                push_bounds.append(pushes.c.captured_at <= captured_through)
+                ci_bounds.append(ci_outcomes.c.captured_at <= captured_through)
+            push_statement = (
+                select(
+                    pushes.c.push_id,
+                    pushes.c.provider,
+                    pushes.c.repo,
+                    pushes.c.ref,
+                    pushes.c.before_sha,
+                    pushes.c.after_sha,
+                    pushes.c.forced,
+                    pushes.c.captured_at,
+                    pushes.c.repository_provider,
+                    pushes.c.repository_host,
+                    pushes.c.repository_id,
+                )
+                .where(
+                    *_fact_conditions(org_id, FactTable.PUSHES, False),
+                    push_condition,
+                    *push_bounds,
+                )
+                .order_by(pushes.c.captured_at, pushes.c.push_id)
+                .limit(limit + 1)
+            )
+            ci_statement = (
+                select(*_columns_except(ci_outcomes, "raw"))
+                .where(
+                    *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                    ci_condition,
+                    *ci_bounds,
+                )
+                .order_by(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id)
+                .limit(limit + 1)
+            )
+            push_rows = snapshot._connection.execute(push_statement).mappings().all()
+            ci_rows = snapshot._connection.execute(ci_statement).mappings().all()
+            if len(push_rows) > limit or len(ci_rows) > limit:
+                raise ValueError("Session exceeds the delivery summary limit")
+            return (
+                [
+                    PushProjection(
+                        **{
+                            **row,
+                            "repository_provider": _coerce_repository_provider(
+                                row["repository_provider"]
+                            ),
+                        }
+                    )
+                    for row in push_rows
+                ],
+                [_ci_outcome_projection(row) for row in ci_rows],
+            )
+
+    def read_pull_request_merges(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        merged_through: datetime | None = None,
+        repo_prs: set[tuple[str, int]] | None = None,
+        repository_prs: set[RepositoryPRReadKey] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[PullRequestMerge]:
+        with self._conn() as connection:
+            _validate_bounded_fact_read(captured_through, limit, "Pull request merge")
+            if merged_through is not None and merged_through.tzinfo is None:
+                raise ValueError("merged_through must be timezone-aware")
+            repository_condition = _repository_composite_condition(
+                pull_request_merges,
+                pull_request_merges.c.pr_number,
+                literal_keys=repo_prs,
+                qualified_keys=repository_prs,
+                pr=True,
+                extra_bindings=0,
+            )
+            conditions = []
+            if captured_through is not None:
+                conditions.append(pull_request_merges.c.captured_at <= captured_through)
+            if merged_through is not None:
+                conditions.append(pull_request_merges.c.merged_at <= merged_through)
+            if repository_condition is not None:
+                conditions.append(repository_condition)
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.PULL_REQUEST_MERGES,
+                include_quarantined,
+                PullRequestMerge,
+                conditions=conditions,
+                order_by=(
+                    pull_request_merges.c.merged_at,
+                    pull_request_merges.c.repo,
+                    pull_request_merges.c.pr_number,
+                    pull_request_merges.c.merge_id,
+                ),
+                limit=limit,
+                label="Pull request merge",
+            )
+
+    def read_pull_request_revisions(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        repo_prs: set[tuple[str, int]] | None = None,
+        repository_prs: set[RepositoryPRReadKey] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[PullRequestRevision]:
+        with self._conn() as connection:
+            _validate_bounded_fact_read(
+                captured_through, limit, "Pull request revision"
+            )
+            repository_condition = _repository_composite_condition(
+                pull_request_revisions,
+                pull_request_revisions.c.pr_number,
+                literal_keys=repo_prs,
+                qualified_keys=repository_prs,
+                pr=True,
+                extra_bindings=0,
+            )
+            conditions = []
+            if captured_through is not None:
+                conditions.append(
+                    pull_request_revisions.c.captured_at <= captured_through
+                )
+            if repository_condition is not None:
+                conditions.append(repository_condition)
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.PULL_REQUEST_REVISIONS,
+                include_quarantined,
+                PullRequestRevision,
+                conditions=conditions,
+                order_by=(
+                    pull_request_revisions.c.repo,
+                    pull_request_revisions.c.pr_number,
+                    pull_request_revisions.c.head_sha,
+                    pull_request_revisions.c.base_sha,
+                    pull_request_revisions.c.revision_id,
+                ),
+                limit=limit,
+                label="Pull request revision",
+            )
+
+    def read_inference_call_summaries(
+        self,
+        org_id: str,
+        *,
+        observed_between: tuple[datetime, datetime] | None = None,
+        inference_call_ids: set[str] | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
+    ) -> list[InferenceCallSummary]:
+        with self._snap() as snapshot:
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("Inference call cohort limit must be positive")
+            conditions = list(
+                _fact_conditions(org_id, FactTable.INFERENCE_CALLS, False)
+            )
+            selected_ids = None
+            if inference_call_ids is not None:
+                selected_ids = _validated_identity_filter(inference_call_ids)
+                conditions.append(inference_calls.c.inference_call_id.in_(selected_ids))
+            selected_sessions = None
+            if session_ids is not None:
+                selected_sessions = _validated_identity_filter(session_ids)
+                conditions.append(inference_calls.c.session_id.in_(selected_sessions))
+            if observed_between is not None:
+                lower, upper = observed_between
+                if lower.tzinfo is None or upper.tzinfo is None:
+                    raise ValueError("observed_between bounds must be timezone-aware")
+                if lower >= upper:
+                    raise ValueError(
+                        "observed_between lower bound must precede upper bound"
+                    )
+                conditions.extend(
+                    [
+                        inference_calls.c.observed_at >= lower,
+                        inference_calls.c.observed_at < upper,
+                    ]
+                )
+            key = (
+                "inference_call_summaries",
+                org_id,
+                observed_between,
+                selected_ids,
+                selected_sessions,
+                limit,
+            )
+            if key in snapshot._cache:
+                return list(snapshot._cache[key])
+            statement = (
+                select(
+                    inference_calls.c.inference_call_id,
+                    inference_calls.c.org_id,
+                    inference_calls.c.session_id,
+                    inference_calls.c.user_id,
+                    inference_calls.c.gateway_provider,
+                    inference_calls.c.model_provider,
+                    inference_calls.c.model,
+                    inference_calls.c.input_tokens,
+                    inference_calls.c.output_tokens,
+                    inference_calls.c.duration_ms,
+                    inference_calls.c.model_call_id,
+                    inference_calls.c.observed_at,
+                )
+                .where(*conditions)
+                .order_by(
+                    inference_calls.c.observed_at,
+                    inference_calls.c.inference_call_id,
+                )
+            )
+            if limit is not None:
+                statement = statement.limit(limit + 1)
+            rows = snapshot._connection.execute(statement).mappings().all()
+            if limit is not None and len(rows) > limit:
+                raise OperationalReportLimitExceeded(
+                    f"Inference call cohort exceeds {limit}"
+                )
+            result = tuple(
+                InferenceCallSummary(
+                    **{
+                        **row,
+                        "gateway_provider": GatewayProvider(row["gateway_provider"]),
+                    }
+                )
+                for row in rows
+            )
+            snapshot._cache[key] = result
+            return list(result)
+
+    def read_inference_call_identity_witnesses(
+        self, org_id: str, *, call_ids: set[str], observed_through: datetime
+    ) -> list[InferenceCallIdentity]:
+        """Read at most two visible owners per requested alias in this snapshot.
+
+        Two owners prove ambiguity; these partial aliases must never replace the
+        complete identity population required by a self-contained bundle.
+        """
+        with self._snap() as snapshot:
+            org_id = _EVIDENCE_ORG.validate_python(org_id)
+            identifiers = _validated_identity_filter(call_ids)
+            if observed_through.utcoffset() is None:
+                raise ValueError("observed_through must be timezone-aware")
+            observed_through = observed_through.astimezone(UTC)
+            if not identifiers:
+                return []
+            key = (
+                "inference_call_identity_witnesses",
+                org_id,
+                observed_through,
+                identifiers,
+            )
+            if key in snapshot._cache:
+                return list(snapshot._cache[key])
+            requested = values(
+                sql_column("call_id", inference_call_aliases.c.call_id.type),
+                name="requested_aliases",
+            ).data([(identifier,) for identifier in identifiers])
+            owners = (
+                select(
+                    inference_calls.c.inference_call_id,
+                    inference_calls.c.org_id,
+                    inference_calls.c.session_id,
+                    inference_calls.c.observed_at,
+                )
+                .select_from(inference_call_aliases.join(inference_calls))
+                .where(
+                    array(
+                        [
+                            inference_call_aliases.c.org_id,
+                            inference_call_aliases.c.call_id,
+                        ]
+                    )
+                    == array([org_id, requested.c.call_id]).cast(
+                        ARRAY(inference_call_aliases.c.call_id.type)
+                    ),
+                    *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                    inference_calls.c.observed_at <= observed_through,
+                )
+                .distinct()
+                .order_by(inference_calls.c.inference_call_id)
+                .limit(2)
+                .correlate(requested)
+                .lateral("alias_owners")
+            )
+            statement = select(*owners.c, requested.c.call_id).select_from(
+                requested.join(owners, true())
+            )
+            identities = {}
+            aliases = {}
+            for row in snapshot._connection.execute(statement).mappings():
+                fact_id = row["inference_call_id"]
+                identities[fact_id] = {name: row[name] for name in owners.c}
+                aliases.setdefault(fact_id, set()).add(row["call_id"])
+            result = tuple(
+                sorted(
+                    (
+                        InferenceCallIdentity(
+                            **row, call_ids=tuple(sorted(aliases[fact_id]))
+                        )
+                        for fact_id, row in identities.items()
+                    ),
+                    key=lambda item: (
+                        item.observed_at.astimezone(UTC),
+                        item.inference_call_id,
+                    ),
+                )
+            )
+            snapshot._cache[key] = result
+            return list(result)
+
+    def read_inference_call_identities(
+        self, org_id: str, *, observed_through: datetime, limit: int
+    ) -> list[InferenceCallIdentity]:
+        """Read all visible aliases or refuse an incomplete uniqueness population.
+
+        The row budget does not bound output-message bytes or database scan work.
+        Tool aliases require decoding canonical TEXT in Python, without SQL casts.
+        """
+        with self._snap() as snapshot:
+            if type(limit) is not int or limit <= 0:
+                raise ValueError("Inference call identity limit must be positive")
+            if observed_through.utcoffset() is None:
+                raise ValueError("observed_through must be timezone-aware")
+            key = ("inference_call_identities", org_id, observed_through, limit)
+            if key in snapshot._cache:
+                return list(snapshot._cache[key])
+            statement = (
+                select(
+                    inference_calls.c.inference_call_id,
+                    inference_calls.c.org_id,
+                    inference_calls.c.session_id,
+                    inference_calls.c.model_call_id,
+                    inference_calls.c.output_messages,
+                    inference_calls.c.observed_at,
+                )
+                .where(
+                    *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                    inference_calls.c.observed_at <= observed_through,
+                )
+                .order_by(
+                    inference_calls.c.observed_at, inference_calls.c.inference_call_id
+                )
+                .limit(limit + 1)
+            )
+            _check_inference_payload_budget(
+                snapshot._connection,
+                statement,
+                ("output_messages",),
+                label="Inference call identity population",
+                limit=limit,
+            )
+            identities = []
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=1)
+            ) as rows:
+                for row in rows.mappings():
+                    if len(identities) == limit:
+                        raise OperationalReportLimitExceeded(
+                            f"Inference call identity population exceeds {limit}"
+                        )
+                    aliases = {
+                        part.id
+                        for message in _messages(row["output_messages"])
+                        for part in message.parts
+                        if isinstance(part, ToolCallPart)
+                    }
+                    if row["model_call_id"] is not None:
+                        aliases.add(row["model_call_id"])
+                    identities.append(
+                        InferenceCallIdentity(
+                            inference_call_id=row["inference_call_id"],
+                            org_id=row["org_id"],
+                            session_id=row["session_id"],
+                            observed_at=row["observed_at"],
+                            call_ids=tuple(sorted(aliases)),
+                        )
+                    )
+            snapshot._cache[key] = tuple(identities)
+            return identities
+
+    def read_attribution_candidates(
+        self,
+        org_id: str,
+        *,
+        observed_between: tuple[datetime, datetime],
+        limit: int | None = None,
+        note_session_ids: set[str] | None = None,
+        notes_observed_between: tuple[datetime, datetime] | None = None,
+    ) -> list[AttributionInferenceCall]:
+        with self._snap() as snapshot:
+            org_id = _EVIDENCE_ORG.validate_python(org_id)
+            lower, upper = observed_between
+            if lower.utcoffset() is None or upper.utcoffset() is None:
+                raise ValueError("observed_between bounds must be timezone-aware")
+            if lower > upper:
+                raise ValueError("observed_between lower bound must not exceed upper")
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("Attribution candidate limit must be positive")
+            population = and_(
+                inference_calls.c.observed_at >= lower,
+                inference_calls.c.observed_at <= upper,
+            )
+            if (note_session_ids is None) != (notes_observed_between is None):
+                raise ValueError(
+                    "note Sessions and their observation window are required together"
+                )
+            if note_session_ids is not None:
+                identifiers = _validated_identity_filter(note_session_ids)
+                note_lower, note_upper = notes_observed_between
+                if note_lower.utcoffset() is None or note_upper.utcoffset() is None:
+                    raise ValueError(
+                        "notes_observed_between bounds must be timezone-aware"
+                    )
+                if note_lower > note_upper:
+                    raise ValueError(
+                        "notes_observed_between lower bound must not exceed upper"
+                    )
+                if identifiers:
+                    population = or_(
+                        population,
+                        and_(
+                            inference_calls.c.session_id.in_(identifiers),
+                            inference_calls.c.observed_at >= note_lower,
+                            inference_calls.c.observed_at <= note_upper,
+                        ),
+                    )
+            statement = (
+                select(
+                    inference_calls.c.inference_call_id,
+                    inference_calls.c.session_id,
+                    inference_calls.c.model_call_id,
+                    inference_calls.c.output_messages,
+                    inference_calls.c.observed_at,
+                )
+                .where(
+                    *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                    population,
+                )
+                .order_by(
+                    inference_calls.c.observed_at,
+                    inference_calls.c.inference_call_id,
+                )
+            )
+            if limit is not None:
+                statement = statement.limit(limit + 1)
+            _check_inference_payload_budget(
+                snapshot._connection,
+                statement,
+                ("output_messages",),
+                label="Attribution candidate cohort",
+                limit=limit,
+                total_bytes_limit=INFERENCE_PROJECTION_BYTES_LIMIT,
+            )
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=1)
+            ) as rows:
+                return [
+                    AttributionInferenceCall(
+                        **{**row, "output_messages": _messages(row["output_messages"])}
+                    )
+                    for row in rows.mappings()
+                ]
+
+    def read_report_inference_calls(
+        self,
+        org_id: str,
+        *,
+        inference_call_ids: set[str] | None = None,
+        observed_through: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[ReportInferenceCall]:
+        """Read report evidence without retaining decoded output in the snapshot."""
+        with self._snap() as snapshot:
+            if limit is None:
+                limit = INFERENCE_REPORT_ROW_LIMIT
+            _validate_bounded_fact_read(
+                observed_through, limit, "Inference call report"
+            )
+            if inference_call_ids is not None and not inference_call_ids:
+                return []
+            conditions = _inference_content_conditions(
+                org_id,
+                inference_call_ids=inference_call_ids,
+                observed_through=observed_through,
+            )
+            statement = (
+                select(
+                    *_columns_except(
+                        inference_calls,
+                        "schema_version",
+                        "input_messages",
+                        "raw",
+                        "call_alias_count",
+                    )
+                )
+                .where(*conditions)
+                .order_by(
+                    inference_calls.c.observed_at, inference_calls.c.inference_call_id
+                )
+            )
+            if limit is not None:
+                statement = statement.limit(limit + 1)
+            _check_inference_payload_budget(
+                snapshot._connection,
+                statement,
+                ("output_messages",),
+                label="Inference call report cohort",
+                limit=limit,
+                total_bytes_limit=INFERENCE_PROJECTION_BYTES_LIMIT,
+            )
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=1)
+            ) as rows:
+                return [
+                    ReportInferenceCall(
+                        **{
+                            **row,
+                            "gateway_provider": GatewayProvider(
+                                row["gateway_provider"]
+                            ),
+                            "output_messages": _messages(row["output_messages"]),
+                        }
+                    )
+                    for row in rows.mappings()
+                ]
+
+    def read_session_inference_calls(
+        self,
+        org_id: str,
+        session_id: str,
+        *,
+        observed_through: datetime | None = None,
+    ) -> list[RolloutInferenceCall]:
+        """Read every visible call in one Session, without a cohort lower bound.
+
+        Encoded input/output size is checked before any content is transferred.
+        The snapshot retains no decoded content after the caller releases it.
+        """
+        with self._snap() as snapshot:
+            _validate_bounded_fact_read(
+                observed_through, None, "Inference call Session"
+            )
+            statement = (
+                select(*_columns_except(inference_calls, "raw", "call_alias_count"))
+                .where(
+                    *_inference_content_conditions(
+                        org_id, observed_through=observed_through
+                    ),
+                    inference_calls.c.session_id == session_id,
+                )
+                .order_by(
+                    inference_calls.c.observed_at, inference_calls.c.inference_call_id
+                )
+            )
+            _check_inference_payload_budget(
+                snapshot._connection,
+                statement,
+                ("input_messages", "output_messages"),
+                label="Inference call Session",
+                total_bytes_limit=INFERENCE_SESSION_BYTES_LIMIT,
+            )
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=1)
+            ) as rows:
+                return [_rollout_inference_call(row) for row in rows.mappings()]
+
+    def read_rollout_inference_calls(self, org_id: str) -> list[RolloutInferenceCall]:
+        """Explicitly materialize all Rollout content without a snapshot cache."""
+        with self._snap() as snapshot:
+            statement = (
+                select(*_columns_except(inference_calls, "raw", "call_alias_count"))
+                .where(*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False))
+                .order_by(
+                    inference_calls.c.observed_at, inference_calls.c.inference_call_id
+                )
+            )
+            _check_inference_payload_budget(
+                snapshot._connection,
+                statement,
+                ("input_messages", "output_messages"),
+                label="Rollout Inference call",
+            )
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=1)
+            ) as rows:
+                return [_rollout_inference_call(row) for row in rows.mappings()]
+
+    def read_decision_projections(
+        self, org_id: str
+    ) -> list[DeveloperDecisionProjection]:
+        with self._snap() as snapshot:
+            key = ("decision_projections", org_id)
+            if key in snapshot._cache:
+                return list(snapshot._cache[key])
+            rows = snapshot._connection.execute(
+                select(*_columns_except(developer_decisions, "raw"))
+                .where(*_fact_conditions(org_id, FactTable.DEVELOPER_DECISIONS, False))
+                .order_by(
+                    developer_decisions.c.occurred_at,
+                    developer_decisions.c.decision_id,
+                )
+            ).mappings()
+            result = tuple(
+                DeveloperDecisionProjection(
+                    **{
+                        **row,
+                        "agent_harness": AgentHarness(row["agent_harness"]),
+                        "interaction_mode": InteractionMode(row["interaction_mode"]),
+                    }
+                )
+                for row in rows
+            )
+            snapshot._cache[key] = result
+            return list(result)
+
+    def read_edit_observation_projections(
+        self, org_id: str
+    ) -> list[EditObservationProjection]:
+        with self._snap() as snapshot:
+            key = ("edit_observation_projections", org_id)
+            if key in snapshot._cache:
+                return list(snapshot._cache[key])
+            rows = snapshot._connection.execute(
+                select(*_columns_except(edit_observations, "raw"))
+                .where(*_fact_conditions(org_id, FactTable.EDIT_OBSERVATIONS, False))
+                .order_by(
+                    edit_observations.c.occurred_at,
+                    edit_observations.c.observation_id,
+                )
+            ).mappings()
+            result = tuple(
+                EditObservationProjection(
+                    **{
+                        **row,
+                        "agent_harness": AgentHarness(row["agent_harness"]),
+                        "applied_text": json.loads(row["applied_text"]),
+                        "observed_file_text": json.loads(row["observed_file_text"]),
+                    }
+                )
+                for row in rows
+            )
+            snapshot._cache[key] = result
+            return list(result)
+
+    def read_ci_outcome_projections(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[CIOutcomeProjection]:
+        with self._snap() as snapshot:
+            _validate_bounded_fact_read(captured_through, limit, "CI outcome")
+            if captured_through is not None:
+                captured_through = captured_through.astimezone(UTC)
+            key = ("ci_outcome_projections", org_id, captured_through, limit)
+            if key in snapshot._cache:
+                return list(snapshot._cache[key])
+            statement = (
+                select(*_columns_except(ci_outcomes, "raw"))
+                .where(*_fact_conditions(org_id, FactTable.CI_OUTCOMES, False))
+                .order_by(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id)
+            )
+            if captured_through is not None:
+                statement = statement.where(
+                    ci_outcomes.c.captured_at <= captured_through
+                )
+            rows = _bounded_fact_rows(
+                snapshot._connection, statement, limit, "CI outcome"
+            )
+            result = tuple(_ci_outcome_projection(row) for row in rows)
+            snapshot._cache[key] = result
+            return list(result)
+
+    def iter_push_gc_rows(
+        self, org_id: str, *, batch_size: int = 1000
+    ) -> Iterator[PushGCRow]:
+        with self._snap() as snapshot:
+            if batch_size < 1:
+                raise ValueError("batch_size must be at least 1")
+            cursor: tuple[datetime, str] | None = None
+            while True:
+                conditions = list(_fact_conditions(org_id, FactTable.PUSHES, False))
+                if cursor is not None:
+                    conditions.append(
+                        tuple_(pushes.c.captured_at, pushes.c.push_id) > cursor
+                    )
+                rows = (
+                    snapshot._connection.execute(
+                        select(
+                            pushes.c.push_id,
+                            pushes.c.repo,
+                            pushes.c.captured_at,
+                            pushes.c.repository_provider,
+                            pushes.c.repository_host,
+                            pushes.c.repository_id,
+                        )
+                        .where(*conditions)
+                        .order_by(pushes.c.captured_at, pushes.c.push_id)
+                        .limit(batch_size)
+                    )
+                    .mappings()
+                    .all()
+                )
+                if not rows:
+                    return
+                for row in rows:
+                    yield PushGCRow(
+                        **{
+                            name: (
+                                _coerce_repository_provider(value)
+                                if name == "repository_provider"
+                                else value
+                            )
+                            for name, value in row.items()
+                            if name != "push_id"
+                        }
+                    )
+                last = rows[-1]
+                cursor = (last["captured_at"], last["push_id"])
+
+    def iter_inference_calls_by_ids(
+        self, org_id: str, inference_call_ids: set[str]
+    ) -> Iterator[InferenceCall]:
+        """Yield full Facts in observation/identity order with one row buffered.
+
+        Close a partially consumed iterator before leaving the snapshot. The
+        snapshot owns consistency across preflight, iteration, and other reads.
+        """
+        with self._snap() as snapshot:
+            if not inference_call_ids:
+                return
+            statement = (
+                select(inference_calls)
+                .where(
+                    *_inference_content_conditions(
+                        org_id, inference_call_ids=inference_call_ids
+                    )
+                )
+                .order_by(
+                    inference_calls.c.observed_at, inference_calls.c.inference_call_id
+                )
+            )
+            _check_inference_payload_budget(
+                snapshot._connection,
+                statement,
+                ("input_messages", "output_messages", "raw"),
+                label="Inference call",
+            )
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=1)
+            ) as rows:
+                for row in rows.mappings():
+                    yield _inference_call_from_row(row)
+
+    def read_inference_calls_by_ids(
+        self, org_id: str, inference_call_ids: set[str]
+    ) -> list[InferenceCall]:
+        with self._snap() as snapshot:
+            if not inference_call_ids:
+                return []
+            return _read_inference_calls(
+                snapshot._connection,
+                org_id,
+                False,
+                inference_call_ids=inference_call_ids,
+            )
+
+    def read_decisions_by_ids(
+        self, org_id: str, decision_ids: set[str]
+    ) -> list[DeveloperDecision]:
+        with self._snap() as snapshot:
+            if not decision_ids:
+                return []
+            return _read_decisions(
+                snapshot._connection, org_id, False, decision_ids=decision_ids
+            )
+
+    def read_ci_outcomes_by_ids(
+        self, org_id: str, outcome_ids: set[str]
+    ) -> list[CIOutcome]:
+        with self._snap() as snapshot:
+            if not outcome_ids:
+                return []
+            return _read_ci_outcomes(
+                snapshot._connection, org_id, False, outcome_ids=outcome_ids
+            )
+
+
+class FactStore(_FactReadMixin):
     """The PostgreSQL fact store over a process-owned SQLAlchemy engine."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
+
+    @contextmanager
+    def _conn(self) -> Iterator[Connection]:
+        with self._engine.connect() as connection:
+            yield connection
+
+    @contextmanager
+    def _snap(self) -> Iterator[_FactSnapshot]:
+        with self.read_snapshot() as snapshot:
+            yield snapshot
 
     def store_inference_call(self, call: InferenceCall) -> bool:
         return self.store_inference_call_receipt(call).stored
@@ -918,22 +2715,6 @@ class FactStore:
             stored=stored,
         )
         return InferenceCallReceipt(fact_id=fact_id, stored=stored)
-
-    def read_inference_calls(
-        self,
-        org_id: str,
-        since: timedelta | None = None,
-        include_quarantined: bool = False,
-    ) -> list[InferenceCall]:
-        with self._engine.connect() as connection:
-            return _read_inference_calls(
-                connection,
-                org_id,
-                include_quarantined,
-                observed_after=(
-                    datetime.now(UTC) - since if since is not None else None
-                ),
-            )
 
     def read_inference_call_reconciliation(
         self, org_id: str, session_id: str, *, limit: int = 1000
@@ -1057,14 +2838,14 @@ class FactStore:
 
     def _store_session_fact_batch(
         self,
-        facts: Sequence[Any],
+        facts: Sequence[object],
         *,
-        table: Any,
+        table: Table,
         fact_table: FactTable,
         id_field: str,
         serialized_fields: tuple[str, ...] = ("raw",),
-        returning_columns: tuple[Any, ...] | None = None,
-        row_key: Any = None,
+        returning_columns: tuple[object, ...] | None = None,
+        row_key: Callable[[Mapping[str, object]], tuple[object, ...]] | None = None,
     ) -> list[bool]:
         if not facts:
             return []
@@ -1099,7 +2880,9 @@ class FactStore:
                     if did_store:
                         returned[key] -= 1
             for metadata in _session_metadata(
-                fact for (fact, _), did_store in zip(redacted, stored) if did_store
+                fact
+                for (fact, _), did_store in zip(redacted, stored, strict=True)
+                if did_store
             ):
                 connection.execute(_session_upsert_values(metadata))
         for (fact, counts), did_store in zip(redacted, stored, strict=True):
@@ -1112,7 +2895,7 @@ class FactStore:
         return stored
 
     def _store_repository_receipt(
-        self, fact: Any, table: Any, id_column: str
+        self, fact: object, table: Table, id_column: str
     ) -> RepositoryFactReceipt:
         with self._engine.begin() as connection:
             return _repository_receipt(
@@ -1132,27 +2915,6 @@ class FactStore:
             row_key=_decision_row_key,
         )
 
-    def read_decisions(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_through: datetime | None = None,
-        session_ids: set[str] | None = None,
-        call_ids: set[str] | None = None,
-        limit: int | None = None,
-    ) -> list[DeveloperDecision]:
-        with self._engine.connect() as connection:
-            return _read_decisions(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_through=captured_through,
-                session_ids=session_ids,
-                call_ids=call_ids,
-                limit=limit,
-            )
-
     def store_edit_observation(self, observation: EditObservation) -> bool:
         return self.store_edit_observations([observation])[0]
 
@@ -1167,27 +2929,6 @@ class FactStore:
             serialized_fields=("applied_text", "observed_file_text", "raw"),
         )
 
-    def read_edit_observations(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_through: datetime | None = None,
-        session_ids: set[str] | None = None,
-        call_ids: set[str] | None = None,
-        limit: int | None = None,
-    ) -> list[EditObservation]:
-        with self._engine.connect() as connection:
-            return _read_edit_observations(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_through=captured_through,
-                session_ids=session_ids,
-                call_ids=call_ids,
-                limit=limit,
-            )
-
     def store_rejected_edit(self, rejected: RejectedEdit) -> bool:
         return self.store_rejected_edits([rejected])[0]
 
@@ -1200,12 +2941,6 @@ class FactStore:
             serialized_fields=("proposed", "raw"),
         )
 
-    def read_rejected_edits(
-        self, org_id: str, include_quarantined: bool = False
-    ) -> list[RejectedEdit]:
-        with self._engine.connect() as connection:
-            return _read_rejected_edits(connection, org_id, include_quarantined)
-
     def store_retry_linkage(self, linkage: RetryLinkage) -> bool:
         return self.store_retry_linkages([linkage])[0]
 
@@ -1216,25 +2951,6 @@ class FactStore:
             fact_table=FactTable.RETRY_LINKAGES,
             id_field="retry_linkage_id",
         )
-
-    def read_retry_linkages(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_through: datetime | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-    ) -> list[RetryLinkage]:
-        with self._engine.connect() as connection:
-            return _read_retry_linkages(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_through=captured_through,
-                session_ids=session_ids,
-                limit=limit,
-            )
 
     def store_compute_allocation(self, allocation: ComputeAllocation) -> bool:
         return self.store_compute_allocation_receipt(allocation).stored
@@ -1277,27 +2993,6 @@ class FactStore:
             raise ValueError("Compute allocation ID conflicts with a retained Fact")
         return ComputeAllocationReceipt(retained, False)
 
-    def read_compute_allocations(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_through: datetime | None = None,
-        captured_between: tuple[datetime, datetime] | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-    ) -> list[ComputeAllocation]:
-        with self._engine.connect() as connection:
-            return _read_compute_allocations(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_through=captured_through,
-                captured_between=captured_between,
-                session_ids=session_ids,
-                limit=limit,
-            )
-
     def store_ci_outcome(self, outcome: CIOutcome) -> bool:
         return self.store_ci_outcome_receipt(outcome).stored
 
@@ -1317,118 +3012,11 @@ class FactStore:
         )
         return receipt
 
-    def read_ci_outcomes(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_through: datetime | None = None,
-        commit_sha: CommitSha | None = None,
-        repo_commits: set[tuple[str, str]] | None = None,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        limit: int | None = None,
-    ) -> list[CIOutcome]:
-        with self._engine.connect() as connection:
-            return _read_ci_outcomes(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_through=captured_through,
-                commit_sha=commit_sha,
-                repo_commits=repo_commits,
-                repository_commits=repository_commits,
-                limit=limit,
-            )
-
-    def read_ci_outcome_by_run(
-        self,
-        org_id: str,
-        provider: CIProvider,
-        run_id: str,
-        *,
-        run_attempt: int | None,
-        repository_key: RepositoryReadKey | None = None,
-        captured_through: datetime | None = None,
-    ) -> CIOutcomeProjection | None:
-        with self._engine.connect() as connection:
-            return _read_ci_outcome_by_run(
-                connection,
-                org_id,
-                provider,
-                run_id,
-                run_attempt=run_attempt,
-                repository_key=repository_key,
-                captured_through=captured_through,
-            )
-
-    def read_ci_outcome_summaries(
-        self,
-        org_id: str,
-        *,
-        repo: str | None = None,
-        repository_key: RepositoryReadKey | None = None,
-        result: CIResult,
-        captured_between: tuple[datetime, datetime],
-        limit: int,
-        captured_through: datetime | None = None,
-        before: tuple[datetime, str] | None = None,
-        workflow_name: str | None = None,
-        pr_number: int | None = None,
-    ) -> list[CIOutcomeProjection]:
-        with self._engine.connect() as connection:
-            return _read_ci_outcome_summaries(
-                connection,
-                org_id,
-                repo=repo,
-                repository_key=repository_key,
-                result=result,
-                captured_between=captured_between,
-                limit=limit,
-                captured_through=captured_through,
-                before=before,
-                workflow_name=workflow_name,
-                pr_number=pr_number,
-            )
-
     def store_push(self, push: Push) -> bool:
         return self.store_push_receipt(push).stored
 
     def store_push_receipt(self, push: Push) -> RepositoryFactReceipt:
         return self._store_repository_receipt(push, pushes, "push_id")
-
-    def read_pushes(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_between: tuple[datetime, datetime] | None = None,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        captured_through: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[Push]:
-        with self._engine.connect() as connection:
-            return _read_pushes(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_between=captured_between,
-                captured_through=captured_through,
-                repository_commits=repository_commits,
-                limit=limit,
-            )
-
-    def iter_attribution_pushes(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime,
-        repository_key: RepositoryReadKey,
-    ) -> Iterator[AttributionPush]:
-        """Stream one repository's visible stored Push metadata chronologically."""
-        with self.read_snapshot() as snapshot:
-            yield from snapshot.iter_attribution_pushes(
-                org_id, captured_through=captured_through, repository_key=repository_key
-            )
 
     def read_stored_push_id(self, push: Push) -> str | None:
         """Return the persisted identity for a Push natural key."""
@@ -1494,31 +3082,6 @@ class FactStore:
                     )
         return stored
 
-    def read_session_commit_observations(
-        self,
-        org_id: str,
-        *,
-        as_of: datetime | None = None,
-        commit_sha: CommitSha | None = None,
-        repo_commits: set[tuple[str, str]] | None = None,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[SessionCommitObservation]:
-        with self._engine.connect() as connection:
-            return _read_session_commit_observations(
-                connection,
-                org_id,
-                include_quarantined,
-                as_of=as_of,
-                commit_sha=commit_sha,
-                repo_commits=repo_commits,
-                repository_commits=repository_commits,
-                session_ids=session_ids,
-                limit=limit,
-            )
-
     def store_pull_request_merge(self, merge: PullRequestMerge) -> bool:
         return self.store_pull_request_merge_receipt(merge).stored
 
@@ -1526,29 +3089,6 @@ class FactStore:
         self, merge: PullRequestMerge
     ) -> RepositoryFactReceipt:
         return self._store_repository_receipt(merge, pull_request_merges, "merge_id")
-
-    def read_pull_request_merges(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_through: datetime | None = None,
-        merged_through: datetime | None = None,
-        repo_prs: set[tuple[str, int]] | None = None,
-        repository_prs: set[RepositoryPRReadKey] | None = None,
-        limit: int | None = None,
-    ) -> list[PullRequestMerge]:
-        with self._engine.connect() as connection:
-            return _read_pull_request_merges(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_through=captured_through,
-                merged_through=merged_through,
-                repo_prs=repo_prs,
-                repository_prs=repository_prs,
-                limit=limit,
-            )
 
     def store_pull_request_revision(self, revision: PullRequestRevision) -> bool:
         return self.store_pull_request_revision_receipt(revision).stored
@@ -1568,73 +3108,6 @@ class FactStore:
     ) -> RepositoryFactReceipt:
         return self._store_repository_receipt(rename, repository_renames, "rename_id")
 
-    def read_repository_renames(
-        self,
-        org_id: str,
-        *,
-        captured_through=None,
-        limit=None,
-        include_quarantined=False,
-    ):
-        with self._engine.connect() as connection:
-            return _read_repository_renames(
-                connection,
-                org_id,
-                captured_through=captured_through,
-                limit=limit,
-                include_quarantined=include_quarantined,
-            )
-
-    def read_repository_identities(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime,
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ):
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_repository_identities(
-                org_id, captured_through=captured_through, limit=limit
-            )
-
-    def read_repository_context_witnesses(
-        self,
-        org_id: OrgId,
-        *,
-        captured_through: datetime,
-        source_keys: set[RepositorySourceReadKey],
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ) -> tuple[list[RepositoryIdentityEvidence], list[RepositoryRename]]:
-        """Read complete name/claim witnesses and exact requested source proofs."""
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_repository_context_witnesses(
-                org_id,
-                captured_through=captured_through,
-                source_keys=source_keys,
-                limit=limit,
-            )
-
-    def read_pull_request_revisions(
-        self,
-        org_id: str,
-        include_quarantined: bool = False,
-        *,
-        captured_through: datetime | None = None,
-        repo_prs: set[tuple[str, int]] | None = None,
-        repository_prs: set[RepositoryPRReadKey] | None = None,
-        limit: int | None = None,
-    ) -> list[PullRequestRevision]:
-        with self._engine.connect() as connection:
-            return _read_pull_request_revisions(
-                connection,
-                org_id,
-                include_quarantined,
-                captured_through=captured_through,
-                repo_prs=repo_prs,
-                repository_prs=repository_prs,
-                limit=limit,
-            )
-
     def read_sessions(self, org_id: str) -> list[SessionRecord]:
         statement = (
             select(sessions)
@@ -1644,228 +3117,6 @@ class FactStore:
         with self._engine.connect() as connection:
             rows = connection.execute(statement).mappings().all()
         return [SessionRecord(**row) for row in rows]
-
-    def read_session_dossier(
-        self, org_id: str, session_id: str, *, limit: int = 500
-    ) -> SessionDossierProjection | None:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_session_dossier(org_id, session_id, limit=limit)
-
-    def read_evidence_inventory(
-        self, org_id: OrgId, session_id: NonEmptyId
-    ) -> EvidenceInventory:
-        """Read complete, bounded call metadata from one visibility snapshot."""
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_evidence_inventory(org_id, session_id)
-
-    def read_context_source(
-        self, org_id: OrgId, session_id: NonEmptyId
-    ) -> EvidenceContextSource:
-        """Read a complete bounded Session without hydrating raw Fact payloads."""
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_context_source(org_id, session_id)
-
-    def read_context_discovery_source(
-        self,
-        org_id: OrgId,
-        session_ids: Sequence[NonEmptyId] | set[NonEmptyId],
-        commit: ContextCommitAnchor | None = None,
-    ) -> ContextDiscoverySource:
-        """Read one bounded deployment grant without broadening its authority."""
-        org_id, session_ids = _context_discovery_scope(org_id, session_ids, commit)
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_context_discovery_source(org_id, session_ids, commit)
-
-    def read_evidence_manifest(
-        self, org_id: OrgId, session_id: NonEmptyId, inference_call_id: NonEmptyId
-    ) -> EvidenceManifest:
-        """Describe the selected call's canonical parts without emitting content."""
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        inference_call_id = _EVIDENCE_ID.validate_python(inference_call_id)
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_evidence_manifest(
-                org_id, session_id, inference_call_id
-            )
-
-    def read_evidence_parts(
-        self,
-        org_id: OrgId,
-        session_id: NonEmptyId,
-        references: Sequence[EvidenceReference],
-    ) -> EvidenceRead:
-        """Read exact occurrences without raw payloads or unrelated message sides."""
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        references = validate_evidence_references(references)
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_evidence_parts(org_id, session_id, references)
-
-    def read_delivery_summaries(
-        self,
-        org_id: str,
-        repo_commits: set[tuple[str, str]] | None = None,
-        *,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        captured_through: datetime | None = None,
-        limit: int = 500,
-    ) -> tuple[list[PushProjection], list[CIOutcomeProjection]]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_delivery_summaries(
-                org_id,
-                repo_commits,
-                repository_commits=repository_commits,
-                captured_through=captured_through,
-                limit=limit,
-            )
-
-    def read_inference_call_summaries(
-        self,
-        org_id: str,
-        *,
-        observed_between: tuple[datetime, datetime] | None = None,
-        inference_call_ids: set[str] | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-    ) -> list[InferenceCallSummary]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_inference_call_summaries(
-                org_id,
-                observed_between=observed_between,
-                inference_call_ids=inference_call_ids,
-                session_ids=session_ids,
-                limit=limit,
-            )
-
-    def read_inference_call_identity_witnesses(
-        self, org_id: str, *, call_ids: set[str], observed_through: datetime
-    ) -> list[InferenceCallIdentity]:
-        """Find unique owners or two witnesses of ambiguity for requested aliases."""
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_inference_call_identity_witnesses(
-                org_id, call_ids=call_ids, observed_through=observed_through
-            )
-
-    def read_inference_call_identities(
-        self, org_id: str, *, observed_through: datetime, limit: int
-    ) -> list[InferenceCallIdentity]:
-        """Read complete organization-wide attachment witnesses through a boundary."""
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_inference_call_identities(
-                org_id, observed_through=observed_through, limit=limit
-            )
-
-    def read_attribution_candidates(
-        self,
-        org_id: str,
-        *,
-        observed_between: tuple[datetime, datetime],
-        limit: int | None = None,
-        note_session_ids: set[str] | None = None,
-        notes_observed_between: tuple[datetime, datetime] | None = None,
-    ) -> list[AttributionInferenceCall]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_attribution_candidates(
-                org_id,
-                observed_between=observed_between,
-                limit=limit,
-                note_session_ids=note_session_ids,
-                notes_observed_between=notes_observed_between,
-            )
-
-    def read_report_inference_calls(
-        self,
-        org_id: str,
-        *,
-        inference_call_ids: set[str] | None = None,
-        observed_through: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[ReportInferenceCall]:
-        """Read bounded output and metadata for shared report algorithms."""
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_report_inference_calls(
-                org_id,
-                inference_call_ids=inference_call_ids,
-                observed_through=observed_through,
-                limit=limit,
-            )
-
-    def read_session_inference_calls(
-        self,
-        org_id: str,
-        session_id: str,
-        *,
-        observed_through: datetime | None = None,
-    ) -> list[RolloutInferenceCall]:
-        """Read one complete Session through an inclusive evidence boundary."""
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_session_inference_calls(
-                org_id, session_id, observed_through=observed_through
-            )
-
-    def iter_inference_calls_by_ids(
-        self, org_id: str, inference_call_ids: set[str]
-    ) -> Iterator[InferenceCall]:
-        """Yield selected complete Facts from one snapshot, buffering one row.
-
-        The iterator holds a database connection until exhaustion or closure.
-        Wrap it in ``contextlib.closing`` when consumption can stop early,
-        including when the loop body can raise.
-        """
-        with self.read_snapshot() as snapshot:
-            yield from snapshot.iter_inference_calls_by_ids(org_id, inference_call_ids)
-
-    def read_rollout_inference_calls(self, org_id: str) -> list[RolloutInferenceCall]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_rollout_inference_calls(org_id)
-
-    def read_decision_projections(
-        self, org_id: str
-    ) -> list[DeveloperDecisionProjection]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_decision_projections(org_id)
-
-    def read_edit_observation_projections(
-        self, org_id: str
-    ) -> list[EditObservationProjection]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_edit_observation_projections(org_id)
-
-    def read_ci_outcome_projections(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[CIOutcomeProjection]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_ci_outcome_projections(
-                org_id, captured_through=captured_through, limit=limit
-            )
-
-    def read_inference_calls_by_ids(
-        self, org_id: str, inference_call_ids: set[str]
-    ) -> list[InferenceCall]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_inference_calls_by_ids(org_id, inference_call_ids)
-
-    def read_decisions_by_ids(
-        self, org_id: str, decision_ids: set[str]
-    ) -> list[DeveloperDecision]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_decisions_by_ids(org_id, decision_ids)
-
-    def read_ci_outcomes_by_ids(
-        self, org_id: str, outcome_ids: set[str]
-    ) -> list[CIOutcome]:
-        with self.read_snapshot() as snapshot:
-            return snapshot.read_ci_outcomes_by_ids(org_id, outcome_ids)
-
-    def iter_push_gc_rows(
-        self, org_id: str, *, batch_size: int = 1000
-    ) -> Iterator[PushGCRow]:
-        with self.read_snapshot() as snapshot:
-            yield from snapshot.iter_push_gc_rows(org_id, batch_size=batch_size)
 
     def health_check(self) -> bool:
         with self._engine.connect() as connection:
@@ -1919,22 +3170,13 @@ class FactStore:
             return _count_sessions(connection, org_id)
 
     def count_fact_inventory(self, org_id: str) -> dict[str, object]:
-        """Return org Fact counts for ``GET /v1/facts`` on one connection.
-
-        Opens one connection for every table's total and visible COUNT, the
-        Sessions count, and the quarantine high-water mark, instead of one
-        connection per COUNT.
-        """
+        """Return org Fact counts for ``GET /v1/facts`` on one connection."""
         with self._engine.connect() as connection:
+            counts = _count_table_totals_and_visible(
+                connection, org_id, tuple(FactTable)
+            )
             tables = {
-                table.value: {
-                    "total": _count_facts(
-                        connection, org_id, table, include_quarantined=True
-                    ),
-                    "visible": _count_facts(
-                        connection, org_id, table, include_quarantined=False
-                    ),
-                }
+                table.value: {"total": counts[table][0], "visible": counts[table][1]}
                 for table in FactTable
             }
             return {
@@ -1946,29 +3188,13 @@ class FactStore:
     def count_session_fact_inventory(
         self, org_id: str, session_id: str
     ) -> dict[str, dict[str, int]]:
-        """Return Session Fact counts for ``GET /v1/facts/session/{id}``.
-
-        Uses one connection for every session-scoped table's total and visible
-        COUNT.
-        """
+        """Return Session Fact counts for ``GET /v1/facts/session/{id}``."""
         with self._engine.connect() as connection:
+            counts = _count_table_totals_and_visible(
+                connection, org_id, _SESSION_FACT_TABLE_ORDER, session_id=session_id
+            )
             return {
-                table.value: {
-                    "total": _count_facts(
-                        connection,
-                        org_id,
-                        table,
-                        session_id=session_id,
-                        include_quarantined=True,
-                    ),
-                    "visible": _count_facts(
-                        connection,
-                        org_id,
-                        table,
-                        session_id=session_id,
-                        include_quarantined=False,
-                    ),
-                }
+                table.value: {"total": counts[table][0], "visible": counts[table][1]}
                 for table in _SESSION_FACT_TABLE_ORDER
             }
 
@@ -2078,10 +3304,6 @@ class FactStore:
         with self._engine.connect() as connection:
             return int(connection.execute(statement).scalar_one())
 
-    def quarantine_revision(self, org_id: str) -> int:
-        with self._engine.connect() as connection:
-            return _quarantine_revision(connection, org_id)
-
     @contextmanager
     def read_snapshot(self) -> Iterator[_FactSnapshot]:
         connection = self._engine.connect()
@@ -2164,7 +3386,7 @@ class FactStore:
         return len(fact_ids)
 
 
-class _FactSnapshot:
+class _FactSnapshot(_FactReadMixin):
     """One borrowed connection's immutable PostgreSQL fact view."""
 
     @contextmanager
@@ -2365,1308 +3587,21 @@ class _FactSnapshot:
             finally:
                 items.close()
 
-    def read_evidence_inventory(
-        self, org_id: OrgId, session_id: NonEmptyId
-    ) -> EvidenceInventory:
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        revision = self.quarantine_revision(org_id)
-        found = self._connection.execute(
-            select(
-                select(1)
-                .select_from(sessions)
-                .where(sessions.c.org_id == org_id, sessions.c.session_id == session_id)
-                .exists()
-            )
-        ).scalar_one()
-        calls = []
-        quarantined = 0
-        if found:
-            conditions = _evidence_conditions(org_id, session_id)
-            count, size = _evidence_preflight(
-                self._connection, conditions, _EVIDENCE_METADATA_TEXT_COLUMNS
-            )
-            _check_inventory_limit(count)
-            _check_evidence_bytes(size)
-            total = self._connection.execute(
-                select(func.count())
-                .select_from(inference_calls)
-                .where(
-                    inference_calls.c.org_id == org_id,
-                    inference_calls.c.session_id == session_id,
-                )
-            ).scalar_one()
-            quarantined = total - count
-            rows = self._connection.execute(
-                select(*_evidence_metadata_columns()).where(*conditions)
-            ).mappings()
-            calls = [_evidence_metadata(row) for row in rows]
-        return project_evidence_inventory(
-            session_id,
-            revision,
-            found=found,
-            calls=calls,
-            quarantined_inference_calls=quarantined,
-        )
-
-    def read_context_source(
-        self, org_id: OrgId, session_id: NonEmptyId
-    ) -> EvidenceContextSource:
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        inventory = self.read_evidence_inventory(org_id, session_id)
-        if not inventory.found:
-            raise EvidenceReadError("evidence_unavailable")
-        conditions = _evidence_conditions(org_id, session_id)
-        _, size = _evidence_preflight(
-            self._connection,
-            conditions,
-            (*_EVIDENCE_METADATA_TEXT_COLUMNS, "input_messages", "output_messages"),
-        )
-        _check_evidence_bytes(size)
-        items: list[EvidenceReadItem] = []
-        rows = self._connection.execute(
-            select(
-                *_evidence_metadata_columns(),
-                inference_calls.c.input_messages,
-                inference_calls.c.output_messages,
-            ).where(*conditions)
-        ).mappings()
-        _collect_context_items(rows, lambda _row, item: items.append(item))
-        return EvidenceContextSource(
-            session_id=inventory.session_id,
-            quarantine_revision=inventory.quarantine_revision,
-            visible_inference_calls=inventory.visible_inference_calls,
-            quarantined_inference_calls=inventory.quarantined_inference_calls,
-            items=tuple(items),
-        )
-
-    def read_context_discovery_source(
-        self,
-        org_id: OrgId,
-        session_ids: Sequence[NonEmptyId] | set[NonEmptyId],
-        commit: ContextCommitAnchor | None = None,
-    ) -> ContextDiscoverySource:
-        org_id, session_ids = _context_discovery_scope(org_id, session_ids, commit)
-        revision = self.quarantine_revision(org_id)
-        found = tuple(
-            self._connection.execute(
-                select(sessions.c.session_id)
-                .where(
-                    sessions.c.org_id == org_id, sessions.c.session_id.in_(session_ids)
-                )
-                .order_by(sessions.c.session_id)
-            ).scalars()
-        )
-        conditions = [
-            *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
-            inference_calls.c.session_id.in_(session_ids),
-        ]
-        count, size = _evidence_preflight(
-            self._connection,
-            conditions,
-            (
-                "session_id",
-                *_EVIDENCE_METADATA_TEXT_COLUMNS,
-                "input_messages",
-                "output_messages",
-            ),
-        )
-        _check_inventory_limit(count)
-        matches_statement = None
-        if commit is not None:
-            matches_statement = _context_commit_matches(org_id, session_ids, commit)
-            match_source = matches_statement.subquery()
-            match_bytes = sum(
-                func.octet_length(match_source.c[name])
-                for name in ("session_id", "observation_id", "source_push_id")
-            )
-            size += int(
-                self._connection.execute(
-                    select(func.coalesce(func.sum(match_bytes), 0))
-                ).scalar_one()
-            )
-        _check_evidence_bytes(size)
-        total = self._connection.execute(
-            select(func.count())
-            .select_from(inference_calls)
-            .where(
-                inference_calls.c.org_id == org_id,
-                inference_calls.c.session_id.in_(session_ids),
-            )
-        ).scalar_one()
-        matches = (
-            {}
-            if matches_statement is None
-            else {
-                row["session_id"]: ContextCommitMatch(
-                    row["observation_id"], row["source_push_id"], row["captured_at"]
-                )
-                for row in self._connection.execute(matches_statement).mappings()
-            }
-        )
-        items: dict[NonEmptyId, list[EvidenceReadItem]] = {
-            session_id: [] for session_id in found
-        }
-        rows = self._connection.execute(
-            select(
-                inference_calls.c.session_id,
-                *_evidence_metadata_columns(),
-                inference_calls.c.input_messages,
-                inference_calls.c.output_messages,
-            ).where(*conditions)
-        ).mappings()
-        _collect_context_items(
-            rows, lambda row, item: items[row["session_id"]].append(item)
-        )
-        return ContextDiscoverySource(
-            authorized_sessions=len(session_ids),
-            quarantine_revision=revision,
-            visible_inference_calls=count,
-            quarantined_inference_calls=int(total) - count,
-            sessions=tuple(
-                ContextDiscoverySession(
-                    identifier, tuple(items[identifier]), matches.get(identifier)
-                )
-                for identifier in found
-            ),
-            commit=commit,
-        )
-
-    def read_evidence_manifest(
-        self, org_id: OrgId, session_id: NonEmptyId, inference_call_id: NonEmptyId
-    ) -> EvidenceManifest:
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        inference_call_id = _EVIDENCE_ID.validate_python(inference_call_id)
-        conditions = _evidence_conditions(org_id, session_id, {inference_call_id})
-        count, size = _evidence_preflight(
-            self._connection,
-            conditions,
-            (*_EVIDENCE_METADATA_TEXT_COLUMNS, "input_messages", "output_messages"),
-        )
-        if not count:
-            raise EvidenceReadError("evidence_unavailable")
-        _check_evidence_bytes(size)
-        row = (
-            self._connection.execute(
-                select(
-                    *_evidence_metadata_columns(),
-                    inference_calls.c.input_messages,
-                    inference_calls.c.output_messages,
-                ).where(*conditions)
-            )
-            .mappings()
-            .one()
-        )
-        return project_evidence_manifest(
-            session_id,
-            self.quarantine_revision(org_id),
-            _evidence_metadata(row),
-            _messages(row["input_messages"]),
-            _messages(row["output_messages"]),
-        )
-
-    def read_evidence_parts(
-        self,
-        org_id: OrgId,
-        session_id: NonEmptyId,
-        references: Sequence[EvidenceReference],
-    ) -> EvidenceRead:
-        org_id, session_id = _evidence_scope(org_id, session_id)
-        references = validate_evidence_references(references)
-        selected: dict[str, set[str]] = {}
-        for reference in references:
-            selected.setdefault(reference.inference_call_id, set()).add(reference.side)
-        groups: dict[tuple[str, ...], set[str]] = {}
-        for identifier, sides in selected.items():
-            groups.setdefault(tuple(sorted(sides)), set()).add(identifier)
-        statements = []
-        total_bytes = 0
-        for sides, identifiers in sorted(groups.items()):
-            conditions = _evidence_conditions(org_id, session_id, identifiers)
-            columns = tuple(f"{side}_messages" for side in sides)
-            _, size = _evidence_preflight(
-                self._connection, conditions, ("inference_call_id", *columns)
-            )
-            total_bytes += size
-            statements.append(
-                (
-                    sides,
-                    select(
-                        inference_calls.c.inference_call_id,
-                        inference_calls.c.observed_at,
-                        *(inference_calls.c[name] for name in columns),
-                    ).where(*conditions),
-                )
-            )
-        # Preflight every selected source before transferring any source column.
-        _check_evidence_bytes(total_bytes)
-        sources = {}
-        for sides, statement in statements:
-            for row in self._connection.execute(statement).mappings():
-                for side in sides:
-                    sources[(row["inference_call_id"], side)] = EvidenceMessageSource(
-                        row["observed_at"], tuple(_messages(row[f"{side}_messages"]))
-                    )
-        return project_evidence_read(
-            session_id, self.quarantine_revision(org_id), references, sources
-        )
-
-    def read_repository_renames(
-        self,
-        org_id: str,
-        *,
-        captured_through=None,
-        limit=None,
-        include_quarantined=False,
-    ):
-        return _read_repository_renames(
-            self._connection,
-            org_id,
-            captured_through=captured_through,
-            limit=limit,
-            include_quarantined=include_quarantined,
-        )
-
-    def read_repository_identities(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime,
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ):
-        return _read_repository_identities(
-            self._connection, org_id, captured_through=captured_through, limit=limit
-        )
-
-    def read_repository_context_witnesses(
-        self,
-        org_id: OrgId,
-        *,
-        captured_through: datetime,
-        source_keys: set[RepositorySourceReadKey],
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ) -> tuple[list[RepositoryIdentityEvidence], list[RepositoryRename]]:
-        return _read_repository_context_witnesses(
-            self._connection,
-            org_id,
-            captured_through=captured_through,
-            source_keys=source_keys,
-            limit=limit,
-        )
-
     def __init__(self, connection: Connection) -> None:
         self._connection = connection
         self._cache: dict[tuple[object, ...], tuple[object, ...]] = {}
 
     @contextmanager
-    def read_snapshot(self) -> Iterator[_FactSnapshot]:
+    def _conn(self) -> Iterator[Connection]:
+        yield self._connection
+
+    @contextmanager
+    def _snap(self) -> Iterator[_FactSnapshot]:
         yield self
 
-    def read_inference_calls(
-        self,
-        org_id: str,
-        since: timedelta | None = None,
-        include_quarantined: bool = False,
-    ) -> list[InferenceCall]:
-        return _read_inference_calls(
-            self._connection,
-            org_id,
-            include_quarantined,
-            observed_after=(datetime.now(UTC) - since if since is not None else None),
-        )
-
-    def quarantine_revision(self, org_id: str) -> int:
-        return _quarantine_revision(self._connection, org_id)
-
-    def read_decisions(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        session_ids: set[str] | None = None,
-        call_ids: set[str] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[DeveloperDecision]:
-        return _read_decisions(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_through=captured_through,
-            session_ids=session_ids,
-            call_ids=call_ids,
-            limit=limit,
-        )
-
-    def read_edit_observations(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        session_ids: set[str] | None = None,
-        call_ids: set[str] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[EditObservation]:
-        return _read_edit_observations(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_through=captured_through,
-            session_ids=session_ids,
-            call_ids=call_ids,
-            limit=limit,
-        )
-
-    def read_rejected_edits(
-        self, org_id: str, *, include_quarantined: bool = False
-    ) -> list[RejectedEdit]:
-        return _read_rejected_edits(self._connection, org_id, include_quarantined)
-
-    def read_retry_linkages(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[RetryLinkage]:
-        return _read_retry_linkages(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_through=captured_through,
-            session_ids=session_ids,
-            limit=limit,
-        )
-
-    def read_compute_allocations(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        captured_between: tuple[datetime, datetime] | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[ComputeAllocation]:
-        return _read_compute_allocations(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_through=captured_through,
-            captured_between=captured_between,
-            session_ids=session_ids,
-            limit=limit,
-        )
-
-    def read_ci_outcome_by_run(
-        self,
-        org_id: str,
-        provider: CIProvider,
-        run_id: str,
-        *,
-        run_attempt: int | None,
-        repository_key: RepositoryReadKey | None = None,
-        captured_through: datetime | None = None,
-    ) -> CIOutcomeProjection | None:
-        return _read_ci_outcome_by_run(
-            self._connection,
-            org_id,
-            provider,
-            run_id,
-            run_attempt=run_attempt,
-            repository_key=repository_key,
-            captured_through=captured_through,
-        )
-
-    def read_ci_outcome_summaries(
-        self,
-        org_id: str,
-        *,
-        repo: str | None = None,
-        repository_key: RepositoryReadKey | None = None,
-        result: CIResult,
-        captured_between: tuple[datetime, datetime],
-        limit: int,
-        captured_through: datetime | None = None,
-        before: tuple[datetime, str] | None = None,
-        workflow_name: str | None = None,
-        pr_number: int | None = None,
-    ) -> list[CIOutcomeProjection]:
-        return _read_ci_outcome_summaries(
-            self._connection,
-            org_id,
-            repo=repo,
-            repository_key=repository_key,
-            result=result,
-            captured_between=captured_between,
-            limit=limit,
-            captured_through=captured_through,
-            before=before,
-            workflow_name=workflow_name,
-            pr_number=pr_number,
-        )
-
-    def read_ci_outcomes(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        commit_sha: CommitSha | None = None,
-        repo_commits: set[tuple[str, str]] | None = None,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[CIOutcome]:
-        return _read_ci_outcomes(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_through=captured_through,
-            commit_sha=commit_sha,
-            repo_commits=repo_commits,
-            repository_commits=repository_commits,
-            limit=limit,
-        )
-
-    def read_pushes(
-        self,
-        org_id: str,
-        *,
-        captured_between: tuple[datetime, datetime] | None = None,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        captured_through: datetime | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[Push]:
-        return _read_pushes(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_between=captured_between,
-            captured_through=captured_through,
-            repository_commits=repository_commits,
-            limit=limit,
-        )
-
-    def iter_attribution_pushes(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime,
-        repository_key: RepositoryReadKey,
-    ) -> Iterator[AttributionPush]:
-        """Stream source fields only; closing the iterator releases its cursor."""
-        org_id = _EVIDENCE_ORG.validate_python(org_id)
-        if captured_through.utcoffset() is None:
-            raise ValueError("captured_through must be timezone-aware")
-        statement = (
-            select(*(pushes.c[name] for name in AttributionPush.__dataclass_fields__))
-            .where(
-                *_fact_conditions(org_id, FactTable.PUSHES, False),
-                pushes.c.captured_at <= captured_through,
-                _repository_selector_condition(pushes, repository_key),
-            )
-            # Match the full Derivation's Python ID tie-break in every locale.
-            .order_by(pushes.c.captured_at, pushes.c.push_id.collate("C"))
-        )
-        with self._connection.execute(
-            statement.execution_options(yield_per=256)
-        ) as rows:
-            for row in rows.mappings():
-                yield AttributionPush(**row)
-
-    def read_session_commit_observations(
-        self,
-        org_id: str,
-        *,
-        as_of: datetime | None = None,
-        commit_sha: CommitSha | None = None,
-        repo_commits: set[tuple[str, str]] | None = None,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[SessionCommitObservation]:
-        return _read_session_commit_observations(
-            self._connection,
-            org_id,
-            include_quarantined,
-            as_of=as_of,
-            commit_sha=commit_sha,
-            repo_commits=repo_commits,
-            repository_commits=repository_commits,
-            session_ids=session_ids,
-            limit=limit,
-        )
-
-    def read_session_dossier(
-        self, org_id: str, session_id: str, *, limit: int = 500
-    ) -> SessionDossierProjection | None:
-        if not 1 <= limit <= 1000:
-            raise ValueError("Session dossier limit must be between 1 and 1000")
-        session = (
-            self._connection.execute(
-                select(
-                    sessions.c.session_id,
-                    sessions.c.first_observed_at,
-                    sessions.c.last_observed_at,
-                ).where(
-                    sessions.c.org_id == org_id,
-                    sessions.c.session_id == session_id,
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if session is None:
-            return None
-        coverage = _session_dossier_coverage(self._connection, org_id, session_id)
-        visible = sum(row.visible for row in coverage.values())
-        if visible > limit:
-            raise ValueError("Session exceeds the dossier limit")
-        timeline = _session_dossier_timeline(self._connection, org_id, session_id)
-        return SessionDossierProjection(
-            **session,
-            coverage=coverage,
-            timeline=tuple(
-                sorted(
-                    timeline,
-                    key=lambda row: (row.occurred_at, row.event_type, row.fact_id),
-                )
-            ),
-        )
-
-    def read_delivery_summaries(
-        self,
-        org_id: str,
-        repo_commits: set[tuple[str, str]] | None = None,
-        *,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
-        captured_through: datetime | None = None,
-        limit: int = 500,
-    ) -> tuple[list[PushProjection], list[CIOutcomeProjection]]:
-        if not 1 <= limit <= 1000:
-            raise ValueError("delivery summary limit must be between 1 and 1000")
-        _validate_bounded_fact_read(captured_through, None, "delivery summary")
-        if repo_commits is None and repository_commits is None:
-            raise ValueError("delivery summaries require repository commit keys")
-        push_condition = _repository_composite_condition(
-            pushes,
-            pushes.c.after_sha,
-            literal_keys=repo_commits,
-            qualified_keys=repository_commits,
-        )
-        ci_condition = _repository_composite_condition(
-            ci_outcomes,
-            ci_outcomes.c.commit_sha,
-            literal_keys=repo_commits,
-            qualified_keys=repository_commits,
-        )
-        if (
-            len(repo_commits if repo_commits is not None else repository_commits)
-            > limit
-        ):
-            raise ValueError("Session exceeds the delivery summary limit")
-        push_bounds, ci_bounds = [], []
-        if captured_through is not None:
-            push_bounds.append(pushes.c.captured_at <= captured_through)
-            ci_bounds.append(ci_outcomes.c.captured_at <= captured_through)
-        push_statement = (
-            select(
-                pushes.c.push_id,
-                pushes.c.provider,
-                pushes.c.repo,
-                pushes.c.ref,
-                pushes.c.before_sha,
-                pushes.c.after_sha,
-                pushes.c.forced,
-                pushes.c.captured_at,
-                pushes.c.repository_provider,
-                pushes.c.repository_host,
-                pushes.c.repository_id,
-            )
-            .where(
-                *_fact_conditions(org_id, FactTable.PUSHES, False),
-                push_condition,
-                *push_bounds,
-            )
-            .order_by(pushes.c.captured_at, pushes.c.push_id)
-            .limit(limit + 1)
-        )
-        ci_statement = (
-            select(*_columns_except(ci_outcomes, "raw"))
-            .where(
-                *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
-                ci_condition,
-                *ci_bounds,
-            )
-            .order_by(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id)
-            .limit(limit + 1)
-        )
-        push_rows = self._connection.execute(push_statement).mappings().all()
-        ci_rows = self._connection.execute(ci_statement).mappings().all()
-        if len(push_rows) > limit or len(ci_rows) > limit:
-            raise ValueError("Session exceeds the delivery summary limit")
-        return (
-            [
-                PushProjection(
-                    **{
-                        **row,
-                        "repository_provider": _coerce_repository_provider(
-                            row["repository_provider"]
-                        ),
-                    }
-                )
-                for row in push_rows
-            ],
-            [_ci_outcome_projection(row) for row in ci_rows],
-        )
-
-    def read_pull_request_merges(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        merged_through: datetime | None = None,
-        repo_prs: set[tuple[str, int]] | None = None,
-        repository_prs: set[RepositoryPRReadKey] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[PullRequestMerge]:
-        return _read_pull_request_merges(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_through=captured_through,
-            merged_through=merged_through,
-            repo_prs=repo_prs,
-            repository_prs=repository_prs,
-            limit=limit,
-        )
-
-    def read_pull_request_revisions(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        repo_prs: set[tuple[str, int]] | None = None,
-        repository_prs: set[RepositoryPRReadKey] | None = None,
-        limit: int | None = None,
-        include_quarantined: bool = False,
-    ) -> list[PullRequestRevision]:
-        return _read_pull_request_revisions(
-            self._connection,
-            org_id,
-            include_quarantined,
-            captured_through=captured_through,
-            repo_prs=repo_prs,
-            repository_prs=repository_prs,
-            limit=limit,
-        )
-
-    def read_inference_call_summaries(
-        self,
-        org_id: str,
-        *,
-        observed_between: tuple[datetime, datetime] | None = None,
-        inference_call_ids: set[str] | None = None,
-        session_ids: set[str] | None = None,
-        limit: int | None = None,
-    ) -> list[InferenceCallSummary]:
-        if limit is not None and (type(limit) is not int or limit <= 0):
-            raise ValueError("Inference call cohort limit must be positive")
-        conditions = list(_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False))
-        selected_ids = None
-        if inference_call_ids is not None:
-            selected_ids = _validated_identity_filter(inference_call_ids)
-            conditions.append(inference_calls.c.inference_call_id.in_(selected_ids))
-        selected_sessions = None
-        if session_ids is not None:
-            selected_sessions = _validated_identity_filter(session_ids)
-            conditions.append(inference_calls.c.session_id.in_(selected_sessions))
-        if observed_between is not None:
-            lower, upper = observed_between
-            if lower.tzinfo is None or upper.tzinfo is None:
-                raise ValueError("observed_between bounds must be timezone-aware")
-            if lower >= upper:
-                raise ValueError(
-                    "observed_between lower bound must precede upper bound"
-                )
-            conditions.extend(
-                [
-                    inference_calls.c.observed_at >= lower,
-                    inference_calls.c.observed_at < upper,
-                ]
-            )
-        key = (
-            "inference_call_summaries",
-            org_id,
-            observed_between,
-            selected_ids,
-            selected_sessions,
-            limit,
-        )
-        if key in self._cache:
-            return list(self._cache[key])
-        statement = (
-            select(
-                inference_calls.c.inference_call_id,
-                inference_calls.c.org_id,
-                inference_calls.c.session_id,
-                inference_calls.c.user_id,
-                inference_calls.c.gateway_provider,
-                inference_calls.c.model_provider,
-                inference_calls.c.model,
-                inference_calls.c.input_tokens,
-                inference_calls.c.output_tokens,
-                inference_calls.c.duration_ms,
-                inference_calls.c.model_call_id,
-                inference_calls.c.observed_at,
-            )
-            .where(*conditions)
-            .order_by(
-                inference_calls.c.observed_at,
-                inference_calls.c.inference_call_id,
-            )
-        )
-        if limit is not None:
-            statement = statement.limit(limit + 1)
-        rows = self._connection.execute(statement).mappings().all()
-        if limit is not None and len(rows) > limit:
-            raise OperationalReportLimitExceeded(
-                f"Inference call cohort exceeds {limit}"
-            )
-        result = tuple(
-            InferenceCallSummary(
-                **{
-                    **row,
-                    "gateway_provider": GatewayProvider(row["gateway_provider"]),
-                }
-            )
-            for row in rows
-        )
-        self._cache[key] = result
-        return list(result)
-
-    def read_inference_call_identity_witnesses(
-        self, org_id: str, *, call_ids: set[str], observed_through: datetime
-    ) -> list[InferenceCallIdentity]:
-        """Read at most two visible owners per requested alias in this snapshot.
-
-        Two owners prove ambiguity; these partial aliases must never replace the
-        complete identity population required by a self-contained bundle.
-        """
-        org_id = _EVIDENCE_ORG.validate_python(org_id)
-        identifiers = _validated_identity_filter(call_ids)
-        if observed_through.utcoffset() is None:
-            raise ValueError("observed_through must be timezone-aware")
-        observed_through = observed_through.astimezone(UTC)
-        if not identifiers:
-            return []
-        key = (
-            "inference_call_identity_witnesses",
-            org_id,
-            observed_through,
-            identifiers,
-        )
-        if key in self._cache:
-            return list(self._cache[key])
-        requested = values(
-            sql_column("call_id", inference_call_aliases.c.call_id.type),
-            name="requested_aliases",
-        ).data([(identifier,) for identifier in identifiers])
-        owners = (
-            select(
-                inference_calls.c.inference_call_id,
-                inference_calls.c.org_id,
-                inference_calls.c.session_id,
-                inference_calls.c.observed_at,
-            )
-            .select_from(inference_call_aliases.join(inference_calls))
-            .where(
-                array(
-                    [inference_call_aliases.c.org_id, inference_call_aliases.c.call_id]
-                )
-                == array([org_id, requested.c.call_id]).cast(
-                    ARRAY(inference_call_aliases.c.call_id.type)
-                ),
-                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
-                inference_calls.c.observed_at <= observed_through,
-            )
-            .distinct()
-            .order_by(inference_calls.c.inference_call_id)
-            .limit(2)
-            .correlate(requested)
-            .lateral("alias_owners")
-        )
-        statement = select(*owners.c, requested.c.call_id).select_from(
-            requested.join(owners, true())
-        )
-        identities = {}
-        aliases = {}
-        for row in self._connection.execute(statement).mappings():
-            fact_id = row["inference_call_id"]
-            identities[fact_id] = {name: row[name] for name in owners.c.keys()}
-            aliases.setdefault(fact_id, set()).add(row["call_id"])
-        result = tuple(
-            sorted(
-                (
-                    InferenceCallIdentity(
-                        **row, call_ids=tuple(sorted(aliases[fact_id]))
-                    )
-                    for fact_id, row in identities.items()
-                ),
-                key=lambda item: (
-                    item.observed_at.astimezone(UTC),
-                    item.inference_call_id,
-                ),
-            )
-        )
-        self._cache[key] = result
-        return list(result)
-
-    def read_inference_call_identities(
-        self, org_id: str, *, observed_through: datetime, limit: int
-    ) -> list[InferenceCallIdentity]:
-        """Read all visible aliases or refuse an incomplete uniqueness population.
-
-        The row budget does not bound output-message bytes or database scan work.
-        Tool aliases require decoding canonical TEXT in Python, without SQL casts.
-        """
-        if type(limit) is not int or limit <= 0:
-            raise ValueError("Inference call identity limit must be positive")
-        if observed_through.utcoffset() is None:
-            raise ValueError("observed_through must be timezone-aware")
-        key = ("inference_call_identities", org_id, observed_through, limit)
-        if key in self._cache:
-            return list(self._cache[key])
-        statement = (
-            select(
-                inference_calls.c.inference_call_id,
-                inference_calls.c.org_id,
-                inference_calls.c.session_id,
-                inference_calls.c.model_call_id,
-                inference_calls.c.output_messages,
-                inference_calls.c.observed_at,
-            )
-            .where(
-                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
-                inference_calls.c.observed_at <= observed_through,
-            )
-            .order_by(
-                inference_calls.c.observed_at, inference_calls.c.inference_call_id
-            )
-            .limit(limit + 1)
-        )
-        _check_inference_payload_budget(
-            self._connection,
-            statement,
-            ("output_messages",),
-            label="Inference call identity population",
-            limit=limit,
-        )
-        identities = []
-        with self._connection.execute(statement.execution_options(yield_per=1)) as rows:
-            for row in rows.mappings():
-                if len(identities) == limit:
-                    raise OperationalReportLimitExceeded(
-                        f"Inference call identity population exceeds {limit}"
-                    )
-                aliases = {
-                    part.id
-                    for message in _messages(row["output_messages"])
-                    for part in message.parts
-                    if isinstance(part, ToolCallPart)
-                }
-                if row["model_call_id"] is not None:
-                    aliases.add(row["model_call_id"])
-                identities.append(
-                    InferenceCallIdentity(
-                        inference_call_id=row["inference_call_id"],
-                        org_id=row["org_id"],
-                        session_id=row["session_id"],
-                        observed_at=row["observed_at"],
-                        call_ids=tuple(sorted(aliases)),
-                    )
-                )
-        self._cache[key] = tuple(identities)
-        return identities
-
-    def read_attribution_candidates(
-        self,
-        org_id: str,
-        *,
-        observed_between: tuple[datetime, datetime],
-        limit: int | None = None,
-        note_session_ids: set[str] | None = None,
-        notes_observed_between: tuple[datetime, datetime] | None = None,
-    ) -> list[AttributionInferenceCall]:
-        org_id = _EVIDENCE_ORG.validate_python(org_id)
-        lower, upper = observed_between
-        if lower.utcoffset() is None or upper.utcoffset() is None:
-            raise ValueError("observed_between bounds must be timezone-aware")
-        if lower > upper:
-            raise ValueError("observed_between lower bound must not exceed upper")
-        if limit is not None and (type(limit) is not int or limit <= 0):
-            raise ValueError("Attribution candidate limit must be positive")
-        population = and_(
-            inference_calls.c.observed_at >= lower,
-            inference_calls.c.observed_at <= upper,
-        )
-        if (note_session_ids is None) != (notes_observed_between is None):
-            raise ValueError(
-                "note Sessions and their observation window are required together"
-            )
-        if note_session_ids is not None:
-            identifiers = _validated_identity_filter(note_session_ids)
-            note_lower, note_upper = notes_observed_between
-            if note_lower.utcoffset() is None or note_upper.utcoffset() is None:
-                raise ValueError("notes_observed_between bounds must be timezone-aware")
-            if note_lower > note_upper:
-                raise ValueError(
-                    "notes_observed_between lower bound must not exceed upper"
-                )
-            if identifiers:
-                population = or_(
-                    population,
-                    and_(
-                        inference_calls.c.session_id.in_(identifiers),
-                        inference_calls.c.observed_at >= note_lower,
-                        inference_calls.c.observed_at <= note_upper,
-                    ),
-                )
-        statement = (
-            select(
-                inference_calls.c.inference_call_id,
-                inference_calls.c.session_id,
-                inference_calls.c.model_call_id,
-                inference_calls.c.output_messages,
-                inference_calls.c.observed_at,
-            )
-            .where(
-                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
-                population,
-            )
-            .order_by(
-                inference_calls.c.observed_at,
-                inference_calls.c.inference_call_id,
-            )
-        )
-        if limit is not None:
-            statement = statement.limit(limit + 1)
-        _check_inference_payload_budget(
-            self._connection,
-            statement,
-            ("output_messages",),
-            label="Attribution candidate cohort",
-            limit=limit,
-            total_bytes_limit=INFERENCE_PROJECTION_BYTES_LIMIT,
-        )
-        with self._connection.execute(statement.execution_options(yield_per=1)) as rows:
-            return [
-                AttributionInferenceCall(
-                    **{**row, "output_messages": _messages(row["output_messages"])}
-                )
-                for row in rows.mappings()
-            ]
-
-    def read_report_inference_calls(
-        self,
-        org_id: str,
-        *,
-        inference_call_ids: set[str] | None = None,
-        observed_through: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[ReportInferenceCall]:
-        """Read report evidence without retaining decoded output in the snapshot."""
-        if limit is None:
-            limit = INFERENCE_REPORT_ROW_LIMIT
-        _validate_bounded_fact_read(observed_through, limit, "Inference call report")
-        if inference_call_ids is not None and not inference_call_ids:
-            return []
-        conditions = _inference_content_conditions(
-            org_id,
-            inference_call_ids=inference_call_ids,
-            observed_through=observed_through,
-        )
-        statement = (
-            select(
-                *_columns_except(
-                    inference_calls,
-                    "schema_version",
-                    "input_messages",
-                    "raw",
-                    "call_alias_count",
-                )
-            )
-            .where(*conditions)
-            .order_by(
-                inference_calls.c.observed_at, inference_calls.c.inference_call_id
-            )
-        )
-        if limit is not None:
-            statement = statement.limit(limit + 1)
-        _check_inference_payload_budget(
-            self._connection,
-            statement,
-            ("output_messages",),
-            label="Inference call report cohort",
-            limit=limit,
-            total_bytes_limit=INFERENCE_PROJECTION_BYTES_LIMIT,
-        )
-        with self._connection.execute(statement.execution_options(yield_per=1)) as rows:
-            return [
-                ReportInferenceCall(
-                    **{
-                        **row,
-                        "gateway_provider": GatewayProvider(row["gateway_provider"]),
-                        "output_messages": _messages(row["output_messages"]),
-                    }
-                )
-                for row in rows.mappings()
-            ]
-
-    def read_session_inference_calls(
-        self,
-        org_id: str,
-        session_id: str,
-        *,
-        observed_through: datetime | None = None,
-    ) -> list[RolloutInferenceCall]:
-        """Read every visible call in one Session, without a cohort lower bound.
-
-        Encoded input/output size is checked before any content is transferred.
-        The snapshot retains no decoded content after the caller releases it.
-        """
-        _validate_bounded_fact_read(observed_through, None, "Inference call Session")
-        statement = (
-            select(*_columns_except(inference_calls, "raw", "call_alias_count"))
-            .where(
-                *_inference_content_conditions(
-                    org_id, observed_through=observed_through
-                ),
-                inference_calls.c.session_id == session_id,
-            )
-            .order_by(
-                inference_calls.c.observed_at, inference_calls.c.inference_call_id
-            )
-        )
-        _check_inference_payload_budget(
-            self._connection,
-            statement,
-            ("input_messages", "output_messages"),
-            label="Inference call Session",
-            total_bytes_limit=INFERENCE_SESSION_BYTES_LIMIT,
-        )
-        with self._connection.execute(statement.execution_options(yield_per=1)) as rows:
-            return [_rollout_inference_call(row) for row in rows.mappings()]
-
-    def read_rollout_inference_calls(self, org_id: str) -> list[RolloutInferenceCall]:
-        """Explicitly materialize all Rollout content without a snapshot cache."""
-        statement = (
-            select(*_columns_except(inference_calls, "raw", "call_alias_count"))
-            .where(*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False))
-            .order_by(
-                inference_calls.c.observed_at, inference_calls.c.inference_call_id
-            )
-        )
-        _check_inference_payload_budget(
-            self._connection,
-            statement,
-            ("input_messages", "output_messages"),
-            label="Rollout Inference call",
-        )
-        with self._connection.execute(statement.execution_options(yield_per=1)) as rows:
-            return [_rollout_inference_call(row) for row in rows.mappings()]
-
-    def read_decision_projections(
-        self, org_id: str
-    ) -> list[DeveloperDecisionProjection]:
-        key = ("decision_projections", org_id)
-        if key in self._cache:
-            return list(self._cache[key])
-        rows = self._connection.execute(
-            select(*_columns_except(developer_decisions, "raw"))
-            .where(*_fact_conditions(org_id, FactTable.DEVELOPER_DECISIONS, False))
-            .order_by(
-                developer_decisions.c.occurred_at,
-                developer_decisions.c.decision_id,
-            )
-        ).mappings()
-        result = tuple(
-            DeveloperDecisionProjection(
-                **{
-                    **row,
-                    "agent_harness": AgentHarness(row["agent_harness"]),
-                    "interaction_mode": InteractionMode(row["interaction_mode"]),
-                }
-            )
-            for row in rows
-        )
-        self._cache[key] = result
-        return list(result)
-
-    def read_edit_observation_projections(
-        self, org_id: str
-    ) -> list[EditObservationProjection]:
-        key = ("edit_observation_projections", org_id)
-        if key in self._cache:
-            return list(self._cache[key])
-        rows = self._connection.execute(
-            select(*_columns_except(edit_observations, "raw"))
-            .where(*_fact_conditions(org_id, FactTable.EDIT_OBSERVATIONS, False))
-            .order_by(
-                edit_observations.c.occurred_at,
-                edit_observations.c.observation_id,
-            )
-        ).mappings()
-        result = tuple(
-            EditObservationProjection(
-                **{
-                    **row,
-                    "agent_harness": AgentHarness(row["agent_harness"]),
-                    "applied_text": json.loads(row["applied_text"]),
-                    "observed_file_text": json.loads(row["observed_file_text"]),
-                }
-            )
-            for row in rows
-        )
-        self._cache[key] = result
-        return list(result)
-
-    def read_ci_outcome_projections(
-        self,
-        org_id: str,
-        *,
-        captured_through: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[CIOutcomeProjection]:
-        _validate_bounded_fact_read(captured_through, limit, "CI outcome")
-        if captured_through is not None:
-            captured_through = captured_through.astimezone(UTC)
-        key = ("ci_outcome_projections", org_id, captured_through, limit)
-        if key in self._cache:
-            return list(self._cache[key])
-        statement = (
-            select(*_columns_except(ci_outcomes, "raw"))
-            .where(*_fact_conditions(org_id, FactTable.CI_OUTCOMES, False))
-            .order_by(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id)
-        )
-        if captured_through is not None:
-            statement = statement.where(ci_outcomes.c.captured_at <= captured_through)
-        rows = _bounded_fact_rows(self._connection, statement, limit, "CI outcome")
-        result = tuple(_ci_outcome_projection(row) for row in rows)
-        self._cache[key] = result
-        return list(result)
-
-    def iter_push_gc_rows(
-        self, org_id: str, *, batch_size: int = 1000
-    ) -> Iterator[PushGCRow]:
-        if batch_size < 1:
-            raise ValueError("batch_size must be at least 1")
-        cursor: tuple[datetime, str] | None = None
-        while True:
-            conditions = list(_fact_conditions(org_id, FactTable.PUSHES, False))
-            if cursor is not None:
-                conditions.append(
-                    tuple_(pushes.c.captured_at, pushes.c.push_id) > cursor
-                )
-            rows = (
-                self._connection.execute(
-                    select(
-                        pushes.c.push_id,
-                        pushes.c.repo,
-                        pushes.c.captured_at,
-                        pushes.c.repository_provider,
-                        pushes.c.repository_host,
-                        pushes.c.repository_id,
-                    )
-                    .where(*conditions)
-                    .order_by(pushes.c.captured_at, pushes.c.push_id)
-                    .limit(batch_size)
-                )
-                .mappings()
-                .all()
-            )
-            if not rows:
-                return
-            for row in rows:
-                yield PushGCRow(
-                    **{
-                        name: (
-                            _coerce_repository_provider(value)
-                            if name == "repository_provider"
-                            else value
-                        )
-                        for name, value in row.items()
-                        if name != "push_id"
-                    }
-                )
-            last = rows[-1]
-            cursor = (last["captured_at"], last["push_id"])
-
-    def iter_inference_calls_by_ids(
-        self, org_id: str, inference_call_ids: set[str]
-    ) -> Iterator[InferenceCall]:
-        """Yield full Facts in observation/identity order with one row buffered.
-
-        Close a partially consumed iterator before leaving the snapshot. The
-        snapshot owns consistency across preflight, iteration, and other reads.
-        """
-        if not inference_call_ids:
-            return
-        statement = (
-            select(inference_calls)
-            .where(
-                *_inference_content_conditions(
-                    org_id, inference_call_ids=inference_call_ids
-                )
-            )
-            .order_by(
-                inference_calls.c.observed_at, inference_calls.c.inference_call_id
-            )
-        )
-        _check_inference_payload_budget(
-            self._connection,
-            statement,
-            ("input_messages", "output_messages", "raw"),
-            label="Inference call",
-        )
-        with self._connection.execute(statement.execution_options(yield_per=1)) as rows:
-            for row in rows.mappings():
-                yield _inference_call_from_row(row)
-
-    def read_inference_calls_by_ids(
-        self, org_id: str, inference_call_ids: set[str]
-    ) -> list[InferenceCall]:
-        if not inference_call_ids:
-            return []
-        return _read_inference_calls(
-            self._connection,
-            org_id,
-            False,
-            inference_call_ids=inference_call_ids,
-        )
-
-    def read_decisions_by_ids(
-        self, org_id: str, decision_ids: set[str]
-    ) -> list[DeveloperDecision]:
-        if not decision_ids:
-            return []
-        return _read_decisions(
-            self._connection, org_id, False, decision_ids=decision_ids
-        )
-
-    def read_ci_outcomes_by_ids(
-        self, org_id: str, outcome_ids: set[str]
-    ) -> list[CIOutcome]:
-        if not outcome_ids:
-            return []
-        return _read_ci_outcomes(
-            self._connection, org_id, False, outcome_ids=outcome_ids
-        )
+    @contextmanager
+    def read_snapshot(self) -> Iterator[_FactSnapshot]:
+        yield self
 
 
 _EVIDENCE_ID = TypeAdapter(NonEmptyId)
@@ -3780,8 +3715,8 @@ def _check_inventory_limit(count: int) -> None:
 
 
 def _collect_context_items(
-    rows: Iterable[Mapping[str, Any]],
-    emit: Callable[[Mapping[str, Any], EvidenceReadItem], None],
+    rows: Iterable[Mapping[str, object]],
+    emit: Callable[[Mapping[str, object], EvidenceReadItem], None],
 ) -> None:
     part_count = 0
     for row in rows:
@@ -3963,11 +3898,16 @@ def _columns_except(table, *excluded: str) -> list[object]:
     return [column for column in table.c if column.name not in excluded]
 
 
+def _require_aware(value: datetime, message: str) -> None:
+    if value.utcoffset() is None:
+        raise ValueError(message)
+
+
 def _validate_bounded_fact_read(
     captured_through: datetime | None, limit: int | None, label: str
 ) -> None:
-    if captured_through is not None and captured_through.tzinfo is None:
-        raise ValueError("captured_through must be timezone-aware")
+    if captured_through is not None:
+        _require_aware(captured_through, "captured_through must be timezone-aware")
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError(f"{label} limit must be positive")
 
@@ -3991,14 +3931,17 @@ def _bounded_fact_rows(connection, statement, limit: int | None, label: str):
 
 
 def _captured_between_conditions(
-    column: Any, captured_between: tuple[datetime, datetime]
-) -> list[Any]:
+    column: object, captured_between: tuple[datetime, datetime]
+) -> list[object]:
     lower, upper = captured_between
-    if lower.tzinfo is None or upper.tzinfo is None:
-        raise ValueError("captured_between bounds must be timezone-aware")
+    _require_aware(lower, "captured_between bounds must be timezone-aware")
+    _require_aware(upper, "captured_between bounds must be timezone-aware")
     if lower >= upper:
         raise ValueError("captured_between lower bound must precede upper bound")
     return [column >= lower, column < upper]
+
+
+_FactModelT = TypeVar("_FactModelT")
 
 
 def _query_fact_models(
@@ -4006,14 +3949,14 @@ def _query_fact_models(
     org_id: str,
     fact_table: FactTable,
     include_quarantined: bool,
-    model: type[Any],
+    model: type[_FactModelT],
     *,
-    conditions: Sequence[Any] = (),
-    order_by: Sequence[Any],
+    conditions: Sequence[object] = (),
+    order_by: Sequence[object],
     limit: int | None = None,
     label: str | None = None,
     json_fields: tuple[str, ...] = (),
-) -> list[Any]:
+) -> list[_FactModelT]:
     table = _FACT_TABLES[fact_table]
     statement = (
         select(table)
@@ -4068,219 +4011,6 @@ def _read_decisions(
         label="Developer decision",
         json_fields=("raw",),
     )
-
-
-def _read_edit_observations(
-    connection: Connection,
-    org_id: str,
-    include_quarantined: bool,
-    *,
-    captured_through: datetime | None = None,
-    session_ids: set[str] | None = None,
-    call_ids: set[str] | None = None,
-    limit: int | None = None,
-) -> list[EditObservation]:
-    _validate_bounded_fact_read(captured_through, limit, "Edit observation")
-    if any(values is not None and not values for values in (session_ids, call_ids)):
-        return []
-    conditions = []
-    if captured_through is not None:
-        conditions.append(edit_observations.c.captured_at <= captured_through)
-    if session_ids is not None:
-        conditions.append(edit_observations.c.session_id.in_(sorted(session_ids)))
-    if call_ids is not None:
-        conditions.append(edit_observations.c.call_id.in_(sorted(call_ids)))
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.EDIT_OBSERVATIONS,
-        include_quarantined,
-        EditObservation,
-        conditions=conditions,
-        order_by=(edit_observations.c.occurred_at, edit_observations.c.observation_id),
-        limit=limit,
-        label="Edit observation",
-        json_fields=("applied_text", "observed_file_text", "raw"),
-    )
-
-
-def _read_rejected_edits(
-    connection: Connection, org_id: str, include_quarantined: bool
-) -> list[RejectedEdit]:
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.REJECTED_EDITS,
-        include_quarantined,
-        RejectedEdit,
-        order_by=(rejected_edits.c.occurred_at, rejected_edits.c.rejection_id),
-        json_fields=("proposed", "raw"),
-    )
-
-
-def _read_retry_linkages(
-    connection: Connection,
-    org_id: str,
-    include_quarantined: bool,
-    *,
-    captured_through: datetime | None = None,
-    session_ids: set[str] | None = None,
-    limit: int | None = None,
-) -> list[RetryLinkage]:
-    _validate_bounded_fact_read(captured_through, limit, "Retry linkage")
-    if session_ids is not None and not session_ids:
-        return []
-    conditions = []
-    if captured_through is not None:
-        conditions.append(retry_linkages.c.captured_at <= captured_through)
-    if session_ids is not None:
-        conditions.append(retry_linkages.c.session_id.in_(sorted(session_ids)))
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.RETRY_LINKAGES,
-        include_quarantined,
-        RetryLinkage,
-        conditions=conditions,
-        order_by=(retry_linkages.c.occurred_at, retry_linkages.c.retry_linkage_id),
-        limit=limit,
-        label="Retry linkage",
-        json_fields=("raw",),
-    )
-
-
-def _read_compute_allocations(
-    connection: Connection,
-    org_id: str,
-    include_quarantined: bool,
-    *,
-    captured_through: datetime | None = None,
-    captured_between: tuple[datetime, datetime] | None = None,
-    session_ids: set[str] | None = None,
-    limit: int | None = None,
-) -> list[ComputeAllocation]:
-    _validate_bounded_fact_read(captured_through, limit, "Compute allocation")
-    if session_ids is not None and not session_ids:
-        return []
-    conditions = []
-    if captured_through is not None:
-        conditions.append(compute_allocations.c.captured_at <= captured_through)
-    if captured_between is not None:
-        conditions.extend(
-            _captured_between_conditions(
-                compute_allocations.c.captured_at, captured_between
-            )
-        )
-    if session_ids is not None:
-        conditions.append(compute_allocations.c.session_id.in_(sorted(session_ids)))
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.COMPUTE_ALLOCATIONS,
-        include_quarantined,
-        ComputeAllocation,
-        conditions=conditions,
-        order_by=(
-            compute_allocations.c.session_id,
-            compute_allocations.c.occurred_at,
-            compute_allocations.c.allocation_id,
-        ),
-        limit=limit,
-        label="Compute allocation",
-    )
-
-
-def _read_ci_outcome_by_run(
-    connection,
-    org_id,
-    provider,
-    run_id,
-    *,
-    run_attempt,
-    repository_key=None,
-    captured_through=None,
-):
-    _validate_bounded_fact_read(captured_through, None, "CI outcome")
-    conditions = [
-        *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
-        ci_outcomes.c.provider == provider.value,
-        ci_outcomes.c.run_id == run_id,
-        func.coalesce(ci_outcomes.c.run_attempt, 0)
-        == (run_attempt if run_attempt is not None else 0),
-    ]
-    if repository_key is not None:
-        conditions.append(_repository_selector_condition(ci_outcomes, repository_key))
-    if captured_through is not None:
-        conditions.append(ci_outcomes.c.captured_at <= captured_through)
-    rows = (
-        connection.execute(
-            select(*_columns_except(ci_outcomes, "raw")).where(*conditions).limit(2)
-        )
-        .mappings()
-        .all()
-    )
-    if len(rows) > 1:
-        raise RepositoryReadAmbiguous("repository_selector_ambiguous")
-    return _ci_outcome_projection(rows[0]) if rows else None
-
-
-def _read_ci_outcome_summaries(
-    connection,
-    org_id,
-    *,
-    repo,
-    repository_key,
-    result,
-    captured_between,
-    limit,
-    captured_through=None,
-    before=None,
-    workflow_name=None,
-    pr_number=None,
-):
-    if not 1 <= limit <= 101:
-        raise ValueError("limit must be between 1 and 101")
-    if repo is not None and repository_key is not None:
-        raise ValueError("literal and qualified repository filters cannot be combined")
-    if repo is None and repository_key is None:
-        raise ValueError("CI summaries require a repository selector")
-    captured_after, captured_before = captured_between
-    _validate_bounded_fact_read(captured_after, None, "CI outcome")
-    _validate_bounded_fact_read(captured_before, None, "CI outcome")
-    if captured_after >= captured_before:
-        raise ValueError("captured_after must precede captured_before")
-    conditions = [
-        *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
-        _repository_selector_condition(ci_outcomes, repository_key)
-        if repository_key is not None
-        else ci_outcomes.c.repo == repo,
-        ci_outcomes.c.result == result.value,
-        ci_outcomes.c.captured_at >= captured_after,
-        ci_outcomes.c.captured_at < captured_before,
-    ]
-    _validate_bounded_fact_read(captured_through, None, "CI outcome")
-    if captured_through is not None:
-        conditions.append(ci_outcomes.c.captured_at <= captured_through)
-    if before is not None:
-        _validate_bounded_fact_read(before[0], None, "CI outcome")
-        conditions.append(
-            tuple_(ci_outcomes.c.captured_at, ci_outcomes.c.outcome_id) < before
-        )
-    if workflow_name is not None:
-        conditions.append(ci_outcomes.c.workflow_name == workflow_name)
-    if pr_number is not None:
-        conditions.append(ci_outcomes.c.pr_number == pr_number)
-    rows = (
-        connection.execute(
-            select(*_columns_except(ci_outcomes, "raw"))
-            .where(*conditions)
-            .order_by(ci_outcomes.c.captured_at.desc(), ci_outcomes.c.outcome_id.desc())
-            .limit(limit)
-        )
-        .mappings()
-        .all()
-    )
-    return [_ci_outcome_projection(row) for row in rows]
 
 
 def _read_ci_outcomes(
@@ -4338,29 +4068,6 @@ def _repository_read_bounds(captured_through, limit):
         )
 
 
-def _read_repository_renames(
-    connection, org_id, *, captured_through, limit, include_quarantined
-):
-    limit = REPOSITORY_IDENTITY_LIMIT if limit is None else limit
-    _repository_read_bounds(captured_through, limit)
-    conditions = (
-        [repository_renames.c.captured_at <= captured_through]
-        if captured_through is not None
-        else []
-    )
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.REPOSITORY_RENAMES,
-        include_quarantined,
-        RepositoryRename,
-        conditions=conditions,
-        order_by=(repository_renames.c.captured_at, repository_renames.c.rename_id),
-        limit=limit,
-        label="Repository rename",
-    )
-
-
 def _repository_projection_columns(fact_table, role):
     table = _FACT_TABLES[fact_table]
     prefix = "head_repository" if role == "head_repo" else "repository"
@@ -4387,260 +4094,20 @@ def _repository_evidence(row, fact_table, role):
     return RepositoryIdentityEvidence(source_table=fact_table, role=role, **values)
 
 
-def _read_repository_context_witnesses(
-    connection, org_id, *, captured_through, source_keys, limit
-):
-    """Compact scalar states; the pure resolver still interprets every witness.
-
-    Stored primary/delivery uniqueness rules out contradictory source copies.
-    Distinct observation states include source availability and raw source
-    identity/name, so invalid sources cannot conceal successful name witnesses.
-    This population proves names and claims, not complete source counts.
-    """
-    org_id = _EVIDENCE_ORG.validate_python(org_id)
-    if captured_through is None:
-        raise ValueError("repository witnesses require a capture boundary")
-    _repository_read_bounds(captured_through, limit)
-    # Queries separate table/role branches, binding only one ID per key. The
-    # existing 50,000-source ceiling leaves room below 65,535 parameters.
-    if len(source_keys) > REPOSITORY_IDENTITY_LIMIT:
-        raise OperationalReportLimitExceeded(
-            f"Repository source filter exceeds {REPOSITORY_IDENTITY_LIMIT} keys"
-        )
-    requested = {}
-    for value in source_keys:
-        fact_table, fact_id, role = _REPOSITORY_SOURCE_KEY.validate_python(value)
-        if (fact_table, role) not in _REPOSITORY_SOURCE_ROLES:
-            raise ValueError("invalid repository source role")
-        requested.setdefault((fact_table, role), set()).add(fact_id)
-
-    sources = {}
-
-    def retain(row, fact_table, role):
-        item = _repository_evidence(row, fact_table, role)
-        sources[(fact_table, item.source_fact_id, role)] = item
-        if len(sources) > limit:
-            raise OperationalReportLimitExceeded(
-                f"Repository identity witness population exceeds {limit}"
-            )
-
-    anchor = (
-        select(*_repository_projection_columns(FactTable.PUSHES, "repo"))
-        .where(
-            *_fact_conditions(org_id, FactTable.PUSHES, False),
-            pushes.c.captured_at <= captured_through,
-        )
-        .subquery("eligible_source_push")
-    )
-    for fact_table, role in _REPOSITORY_SOURCE_ROLES:
-        table = _FACT_TABLES[fact_table]
-        columns = _repository_projection_columns(fact_table, role)
-        state = [
-            column
-            for column in columns
-            if column.name in (*_REPOSITORY_COMPONENTS, "repo")
-        ]
-        statement = select(*columns).where(
-            *_fact_conditions(org_id, fact_table, False),
-            table.c.captured_at <= captured_through,
-        )
-        is_observation = fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
-        if is_observation:
-            statement = statement.outerjoin(
-                anchor, anchor.c.source_fact_id == table.c.source_push_id
-            ).add_columns(
-                *(column.label(f"anchor_{column.name}") for column in anchor.c)
-            )
-            state.extend(
-                (
-                    anchor.c.source_fact_id.is_not(None),
-                    anchor.c.repository_provider,
-                    anchor.c.repository_host,
-                    anchor.c.repository_id,
-                    anchor.c.repo,
-                )
-            )
-        queries = [
-            statement.distinct(*state).order_by(*state, _FACT_PRIMARY_KEYS[fact_table])
-        ]
-        if identifiers := requested.get((fact_table, role)):
-            queries.append(
-                statement.where(
-                    _FACT_PRIMARY_KEYS[fact_table].in_(sorted(identifiers))
-                ).order_by(_FACT_PRIMARY_KEYS[fact_table])
-            )
-        for query in queries:
-            for row in connection.execute(query.limit(limit + 1)).mappings():
-                retain(
-                    {column.name: row[column.name] for column in columns},
-                    fact_table,
-                    role,
-                )
-                if is_observation and row["anchor_source_fact_id"] is not None:
-                    retain(
-                        {
-                            column.name: row[f"anchor_{column.name}"]
-                            for column in anchor.c
-                        },
-                        FactTable.PUSHES,
-                        "repo",
-                    )
-
-    rename_state = [
-        repository_renames.c[field]
-        for field in (*_REPOSITORY_COMPONENTS, "old_repo", "new_repo")
-    ]
-    rename_rows = _bounded_fact_rows(
-        connection,
-        select(repository_renames)
-        .where(
-            *_fact_conditions(org_id, FactTable.REPOSITORY_RENAMES, False),
-            repository_renames.c.captured_at <= captured_through,
-        )
-        .distinct(*rename_state)
-        .order_by(*rename_state, repository_renames.c.rename_id),
-        limit,
-        "Repository rename witness",
-    )
-    return (
-        sorted(
-            sources.values(),
-            key=lambda item: (
-                item.captured_at.astimezone(UTC),
-                item.source_table,
-                item.source_fact_id,
-                item.role,
-            ),
-        ),
-        sorted(
-            (RepositoryRename.model_validate(row) for row in rename_rows),
-            key=lambda item: (item.captured_at.astimezone(UTC), item.rename_id),
-        ),
-    )
-
-
-def _read_repository_identities(connection, org_id, *, captured_through, limit):
-    if captured_through is None:
-        raise ValueError("repository identities require a capture boundary")
-    _repository_read_bounds(captured_through, limit)
-    result = []
-    for fact_table, role in _REPOSITORY_SOURCE_ROLES:
-        table = _FACT_TABLES[fact_table]
-        rows = connection.execute(
-            select(*_repository_projection_columns(fact_table, role))
-            .where(
-                *_fact_conditions(org_id, fact_table, False),
-                table.c.captured_at <= captured_through,
-            )
-            .order_by(table.c.captured_at, _FACT_PRIMARY_KEYS[fact_table])
-            .limit(limit + 1 - len(result))
-        ).mappings()
-        for row in rows:
-            result.append(_repository_evidence(row, fact_table, role))
-            if len(result) > limit:
-                raise OperationalReportLimitExceeded(
-                    f"Repository identity population exceeds {limit}"
-                )
-    return sorted(
-        result,
-        key=lambda item: (
-            item.captured_at.astimezone(UTC),
-            item.source_table,
-            item.source_fact_id,
-            item.role,
-        ),
-    )
-
-
-def _read_session_commit_observations(
-    connection: Connection,
-    org_id: str,
-    include_quarantined: bool,
-    *,
-    as_of: datetime | None = None,
-    commit_sha: CommitSha | None = None,
-    repo_commits: set[tuple[str, str]] | None = None,
-    repository_commits: set[RepositoryCommitReadKey] | None = None,
-    session_ids: set[str] | None = None,
-    limit: int | None = None,
-) -> list[SessionCommitObservation]:
-    if as_of is not None and as_of.tzinfo is None:
-        raise ValueError("as_of must be timezone-aware")
-    if limit is not None and (type(limit) is not int or limit <= 0):
-        raise ValueError("Session commit observation limit must be positive")
-    repository_condition = _repository_composite_condition(
-        session_commit_observations,
-        session_commit_observations.c.commit_sha,
-        literal_keys=repo_commits,
-        qualified_keys=repository_commits,
-        pr=False,
-        extra_bindings=len(session_ids or ()) + (commit_sha is not None),
-    )
-    conditions = []
-    if as_of is not None:
-        conditions.append(session_commit_observations.c.captured_at <= as_of)
-    if commit_sha is not None:
-        conditions.append(
-            session_commit_observations.c.commit_sha
-            == _COMMIT_SHA.validate_python(commit_sha)
-        )
-    if repository_condition is not None:
-        conditions.append(repository_condition)
-    if session_ids is not None:
-        conditions.append(
-            session_commit_observations.c.session_id.in_(sorted(session_ids))
-        )
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.SESSION_COMMIT_OBSERVATIONS,
-        include_quarantined,
-        SessionCommitObservation,
-        conditions=conditions,
-        order_by=(
-            session_commit_observations.c.captured_at,
-            session_commit_observations.c.repo,
-            session_commit_observations.c.commit_sha,
-            session_commit_observations.c.session_id,
-            session_commit_observations.c.observation_id,
-        ),
-        limit=limit,
-        label="Session commit observation",
-    )
-
-
 def _session_dossier_coverage(
     connection: Connection, org_id: str, session_id: str
 ) -> dict[str, SessionFactCoverage]:
-    coverage: dict[str, SessionFactCoverage] = {}
-    for fact_table in _SESSION_FACT_TABLES:
-        table = _FACT_TABLES[fact_table]
-        total = int(
-            connection.execute(
-                select(func.count())
-                .select_from(table)
-                .where(
-                    table.c.org_id == org_id,
-                    table.c.session_id == session_id,
-                )
-            ).scalar_one()
+    counts = _count_table_totals_and_visible(
+        connection, org_id, tuple(_SESSION_FACT_TABLES), session_id=session_id
+    )
+    return {
+        fact_table.value: SessionFactCoverage(
+            total=counts[fact_table][0],
+            visible=counts[fact_table][1],
+            quarantined=counts[fact_table][0] - counts[fact_table][1],
         )
-        visible = int(
-            connection.execute(
-                select(func.count())
-                .select_from(table)
-                .where(
-                    *_fact_conditions(org_id, fact_table, False),
-                    table.c.session_id == session_id,
-                )
-            ).scalar_one()
-        )
-        coverage[fact_table.value] = SessionFactCoverage(
-            total=total,
-            visible=visible,
-            quarantined=total - visible,
-        )
-    return coverage
+        for fact_table in _SESSION_FACT_TABLES
+    }
 
 
 def _session_dossier_timeline(
@@ -4800,7 +4267,7 @@ def _coerce_repository_provider(value: str | None) -> ForgeProvider | None:
     return ForgeProvider(value) if value is not None else None
 
 
-def _ci_outcome_projection(row: Mapping[str, Any]) -> CIOutcomeProjection:
+def _ci_outcome_projection(row: Mapping[str, object]) -> CIOutcomeProjection:
     return CIOutcomeProjection(
         **{
             **row,
@@ -4810,137 +4277,6 @@ def _ci_outcome_projection(row: Mapping[str, Any]) -> CIOutcomeProjection:
                 row["repository_provider"]
             ),
         }
-    )
-
-
-def _read_pushes(
-    connection: Connection,
-    org_id: str,
-    include_quarantined: bool,
-    *,
-    captured_between: tuple[datetime, datetime] | None = None,
-    repository_commits: set[RepositoryCommitReadKey] | None = None,
-    captured_through: datetime | None = None,
-    limit: int | None = None,
-) -> list[Push]:
-    if limit is not None and (type(limit) is not int or limit <= 0):
-        raise ValueError("Push cohort limit must be positive")
-    _validate_bounded_fact_read(captured_through, limit, "Push")
-    repository_condition = _repository_composite_condition(
-        pushes,
-        pushes.c.after_sha,
-        literal_keys=None,
-        qualified_keys=repository_commits,
-    )
-    conditions = []
-    if repository_condition is not None:
-        conditions.append(repository_condition)
-    if captured_through is not None:
-        conditions.append(pushes.c.captured_at <= captured_through)
-    if captured_between is not None:
-        conditions.extend(
-            _captured_between_conditions(pushes.c.captured_at, captured_between)
-        )
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.PUSHES,
-        include_quarantined,
-        Push,
-        conditions=conditions,
-        order_by=(pushes.c.captured_at, pushes.c.push_id),
-        limit=limit,
-        label="Push",
-    )
-
-
-def _read_pull_request_merges(
-    connection: Connection,
-    org_id: str,
-    include_quarantined: bool,
-    *,
-    captured_through: datetime | None = None,
-    merged_through: datetime | None = None,
-    repo_prs: set[tuple[str, int]] | None = None,
-    repository_prs: set[RepositoryPRReadKey] | None = None,
-    limit: int | None = None,
-) -> list[PullRequestMerge]:
-    _validate_bounded_fact_read(captured_through, limit, "Pull request merge")
-    if merged_through is not None and merged_through.tzinfo is None:
-        raise ValueError("merged_through must be timezone-aware")
-    repository_condition = _repository_composite_condition(
-        pull_request_merges,
-        pull_request_merges.c.pr_number,
-        literal_keys=repo_prs,
-        qualified_keys=repository_prs,
-        pr=True,
-        extra_bindings=0,
-    )
-    conditions = []
-    if captured_through is not None:
-        conditions.append(pull_request_merges.c.captured_at <= captured_through)
-    if merged_through is not None:
-        conditions.append(pull_request_merges.c.merged_at <= merged_through)
-    if repository_condition is not None:
-        conditions.append(repository_condition)
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.PULL_REQUEST_MERGES,
-        include_quarantined,
-        PullRequestMerge,
-        conditions=conditions,
-        order_by=(
-            pull_request_merges.c.merged_at,
-            pull_request_merges.c.repo,
-            pull_request_merges.c.pr_number,
-            pull_request_merges.c.merge_id,
-        ),
-        limit=limit,
-        label="Pull request merge",
-    )
-
-
-def _read_pull_request_revisions(
-    connection: Connection,
-    org_id: str,
-    include_quarantined: bool,
-    *,
-    captured_through: datetime | None = None,
-    repo_prs: set[tuple[str, int]] | None = None,
-    repository_prs: set[RepositoryPRReadKey] | None = None,
-    limit: int | None = None,
-) -> list[PullRequestRevision]:
-    _validate_bounded_fact_read(captured_through, limit, "Pull request revision")
-    repository_condition = _repository_composite_condition(
-        pull_request_revisions,
-        pull_request_revisions.c.pr_number,
-        literal_keys=repo_prs,
-        qualified_keys=repository_prs,
-        pr=True,
-        extra_bindings=0,
-    )
-    conditions = []
-    if captured_through is not None:
-        conditions.append(pull_request_revisions.c.captured_at <= captured_through)
-    if repository_condition is not None:
-        conditions.append(repository_condition)
-    return _query_fact_models(
-        connection,
-        org_id,
-        FactTable.PULL_REQUEST_REVISIONS,
-        include_quarantined,
-        PullRequestRevision,
-        conditions=conditions,
-        order_by=(
-            pull_request_revisions.c.repo,
-            pull_request_revisions.c.pr_number,
-            pull_request_revisions.c.head_sha,
-            pull_request_revisions.c.base_sha,
-            pull_request_revisions.c.revision_id,
-        ),
-        limit=limit,
-        label="Pull request revision",
     )
 
 
@@ -4985,6 +4321,39 @@ def _fact_conditions(
     )
 
 
+def _count_table_totals_and_visible(
+    connection: Connection,
+    org_id: str,
+    fact_tables: Sequence[FactTable],
+    *,
+    session_id: str | None = None,
+) -> dict[FactTable, tuple[int, int]]:
+    """Count total and visible rows across Fact tables in one UNION ALL query."""
+    subqueries = []
+    for fact_table in fact_tables:
+        table = _FACT_TABLES[fact_table]
+        org_cond, visible_cond = _fact_conditions(org_id, fact_table, False)
+        where_conds = [org_cond]
+        if session_id is not None:
+            where_conds.append(table.c.session_id == session_id)
+        subqueries.append(
+            select(
+                literal(fact_table.value).label("fact_table"),
+                func.count().label("total"),
+                func.coalesce(func.sum(case((visible_cond, 1), else_=0)), 0).label(
+                    "visible"
+                ),
+            )
+            .select_from(table)
+            .where(*where_conds)
+        )
+    rows = connection.execute(union_all(*subqueries)).mappings()
+    return {
+        FactTable(row["fact_table"]): (int(row["total"]), int(row["visible"]))
+        for row in rows
+    }
+
+
 def _count_facts(
     connection: Connection,
     org_id: str,
@@ -5009,7 +4378,7 @@ def _count_sessions(connection: Connection, org_id: str) -> int:
 
 
 def _fact_row_values(
-    fact: Any, serialized_fields: tuple[str, ...] = ("raw",)
+    fact: object, serialized_fields: tuple[str, ...] = ("raw",)
 ) -> dict[str, object]:
     values = fact.model_dump(exclude=set(serialized_fields), mode="python")
     for field in serialized_fields:

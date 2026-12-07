@@ -106,17 +106,20 @@ def cursor_api_server():
 
 
 def test_artifact_status_vocabulary_is_closed() -> None:
-    assert mod.ARTIFACT_STATUSES == frozenset(
-        {
-            "captured",
-            "not_observed",
-            "not_configured",
-            "not_available",
-            "access_denied",
-            "no_matching_record",
-            "request_failed",
-            "invalid_input",
-        }
+    assert (
+        frozenset(
+            {
+                "captured",
+                "not_observed",
+                "not_configured",
+                "not_available",
+                "access_denied",
+                "no_matching_record",
+                "request_failed",
+                "invalid_input",
+            }
+        )
+        == mod.ARTIFACT_STATUSES
     )
 
 

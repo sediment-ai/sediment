@@ -45,3 +45,26 @@ rules:
     pattern-either:
       - pattern: eval(...)
       - pattern: exec(...)
+  - id: ai-silent-except-pass
+    languages: [python]
+    severity: ERROR
+    message: Do not silently swallow broad exceptions; log or record a closed skip reason.
+    pattern: |
+      try:
+        ...
+      except Exception:
+        pass
+  - id: ai-derive-wall-clock
+    languages: [python]
+    severity: ERROR
+    message: Pure derivations must not depend on wall-clock time (ADR 0001).
+    paths:
+      include:
+        - packages/derive/sediment_derive/
+      exclude:
+        - packages/derive/sediment_derive/mirror.py
+        - packages/derive/sediment_derive/gc.py
+    pattern-either:
+      - pattern: datetime.now(...)
+      - pattern: datetime.utcnow(...)
+      - pattern: time.time()

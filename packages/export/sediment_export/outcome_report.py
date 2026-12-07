@@ -617,7 +617,7 @@ def model_ci_trials(
         )
         grouped[identity].append(row)
     trials = []
-    for (commit, call_id, file_path, _), members in sorted(
+    for (commit, call_id, file_path, _), _members in sorted(
         grouped.items(), key=lambda pair: (commit_sort_key(pair[0][0]), *pair[0][1:])
     ):
         resolution = ci_population.resolutions.get(commit)

@@ -6,7 +6,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 from enum import StrEnum
-from typing import Any, Callable, TypeVar, cast
+from typing import TypeVar, cast
+from collections.abc import Callable
 
 from .models import (
     CIOutcome,
@@ -165,7 +166,7 @@ def _redact_structured(value: str, counts: Counter[RedactionReason]) -> str:
     return REDACTION_MARKER
 
 
-def _redact_json(value: Any, counts: Counter[RedactionReason]) -> Any:
+def _redact_json(value: object, counts: Counter[RedactionReason]) -> object:
     if isinstance(value, dict):
         return {
             key: (
@@ -184,7 +185,7 @@ def _redact_json(value: Any, counts: Counter[RedactionReason]) -> Any:
     return value
 
 
-def _structured_credentials(value: Any) -> set[str]:
+def _structured_credentials(value: object) -> set[str]:
     credentials: set[str] = set()
     if isinstance(value, dict):
         for key, item in value.items():
@@ -229,10 +230,10 @@ def _redact_known_credentials(
 
 
 def _redact_known_credentials_json(
-    value: Any,
+    value: object,
     pattern: re.Pattern[str] | None,
     counts: Counter[RedactionReason],
-) -> Any:
+) -> object:
     """Propagate structured credentials through every JSON string leaf."""
     if isinstance(value, dict):
         return {
@@ -292,7 +293,7 @@ def _redact_inference_message(
 def redact_fact(fact: FactT) -> tuple[FactT, Counter[RedactionReason]]:
     """Return a redacted model copy and per-reason replacement counts."""
     counts: Counter[RedactionReason] = Counter()
-    updates: dict[str, Any] = {"raw": _redact_json(fact.raw, counts)}
+    updates: dict[str, object] = {"raw": _redact_json(fact.raw, counts)}
     if isinstance(fact, InferenceCall):
         pattern = _known_credentials_pattern(
             {

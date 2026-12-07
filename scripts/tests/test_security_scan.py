@@ -76,7 +76,7 @@ def test_retained_rescan_does_not_build_or_execute_an_old_artifact(
     assert len(commands) == 1
     assert commands[0][1] == "sbom"
     assert str(sbom) in commands[0]
-    assert not any("docker" in word or "build" == word for word in commands[0])
+    assert not any("docker" in word or word == "build" for word in commands[0])
     sbom.write_text("tampered")
     with pytest.raises(scan.ScanFailure, match="integrity"):
         scan.rescan_inventory(source, target, "trivy")

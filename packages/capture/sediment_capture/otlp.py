@@ -63,11 +63,10 @@ import json
 import logging
 import math
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
 
 from pydantic import ValidationError
 
@@ -95,12 +94,12 @@ _ACCOUNT_IDENTITY_ATTRS = frozenset(
 )
 
 
-def _as_list(value: Any) -> list[Any]:
+def _as_list(value: object) -> list[object]:
     """OTLP input is untrusted — coerce a missing/non-list field to []."""
     return value if isinstance(value, list) else []
 
 
-def _scalar(value: Any) -> Any:
+def _scalar(value: object) -> object:
     """Unwrap an OTLP AnyValue to a Python scalar; keep raw for arrays/kvlists."""
     if not isinstance(value, dict):
         return value
@@ -115,7 +114,7 @@ def _scalar(value: Any) -> Any:
     return value
 
 
-def _attrs(items: Any) -> dict[str, Any]:
+def _attrs(items: object) -> dict[str, object]:
     """Flatten an OTLP attribute list to {key: scalar}, tolerating junk.
 
     Skips any item that isn't a ``{"key": <str>, "value": ...}`` dict so one
@@ -123,14 +122,14 @@ def _attrs(items: Any) -> dict[str, Any]:
     non-string (possibly unhashable) crafted key must be dropped, not raise
     TypeError at insertion.
     """
-    out: dict[str, Any] = {}
+    out: dict[str, object] = {}
     for item in _as_list(items):
         if isinstance(item, dict) and isinstance(item.get("key"), str):
             out[item["key"]] = _scalar(item.get("value", {}))
     return out
 
 
-def _occurred_at(time_unix_nano: Any) -> datetime | None:
+def _occurred_at(time_unix_nano: object) -> datetime | None:
     """Map an OTLP timestamp to event time; None when absent or unparseable.
 
     Zero is proto3's "unset" (Codex serializes it as the string "0"), so
@@ -152,7 +151,7 @@ def _occurred_at(time_unix_nano: Any) -> datetime | None:
         return None
 
 
-def _id_or_none(value: Any) -> str | None:
+def _id_or_none(value: object) -> str | None:
     """A nullable join id: non-string or blank degrades to None — absent,
     never a padded id that raises NonEmptyId at the schema and sinks the whole
     record. For nullable id fields (call_id, user_id); a required id
@@ -163,7 +162,7 @@ def _id_or_none(value: Any) -> str | None:
     return value.strip() or None
 
 
-def _count_or_none(value: Any) -> int | None:
+def _count_or_none(value: object) -> int | None:
     """A nullable non-negative line count.
 
     Absent is the common case and means "no window covered this call" — not
@@ -181,14 +180,14 @@ def _count_or_none(value: Any) -> int | None:
     return value
 
 
-def _str_or_none(value: Any) -> str | None:
+def _str_or_none(value: object) -> str | None:
     """Non-empty str or None. OTLP attr values are untrusted: an intValue
     where a string belongs must degrade (fallback / None / skip-with-trail),
     never raise at fact construction."""
     return value if isinstance(value, str) and value else None
 
 
-def _required(value: Any, field: str, source: str, org_id: str) -> Any | None:
+def _required(value: object, field: str, source: str, org_id: str) -> object | None:
     """Gate a mandatory identity field: a missing/empty/junk value means the
     record is skipped (with a trail) — never papered over with a placeholder
     (ADR 0002) or backfilled (occurred_at is part of the dedup key)."""
@@ -201,18 +200,17 @@ def _required(value: Any, field: str, source: str, org_id: str) -> Any | None:
 
 
 def _iter_records(
-    payload: dict[str, Any],
+    payload: dict[str, object] | Sequence[tuple[dict[str, object], dict[str, object]]],
     *,
     counts: Counter[str] | None = None,
-) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-    """Walk the OTLP envelope, yielding (resource_attrs, log_record) pairs.
-
-    Tolerates untrusted input: non-list levels become empty, non-dict entries
-    are skipped. Isolates the structural walk from the record→fact mapping.
-    """
+) -> Iterator[tuple[dict[str, object], dict[str, object]]]:
+    """Walk the OTLP envelope once (or reuse pre-collected records)."""
+    if not isinstance(payload, dict):
+        yield from payload
+        return
     counts = counts if counts is not None else Counter()
 
-    def items(container: dict[str, Any], key: str) -> list[Any]:
+    def items(container: dict[str, object], key: str) -> list[object]:
         value = container.get(key, [])
         if not isinstance(value, list):
             counts["malformed_containers"] += 1
@@ -238,7 +236,7 @@ def _iter_records(
                     counts["records_malformed"] += 1
 
 
-def _body(record: dict[str, Any]) -> str:
+def _body(record: dict[str, object]) -> str:
     """The record body as a string; the discriminator for every wire that
     namespaces its event name there rather than in an attribute."""
     value = _scalar(record.get("body"))
@@ -246,8 +244,11 @@ def _body(record: dict[str, Any]) -> str:
 
 
 def _sediment_identity(
-    resource: dict[str, Any], record: dict[str, Any], attrs: dict[str, Any], org_id: str
-) -> tuple[Any, Any, Any, Any]:
+    resource: dict[str, object],
+    record: dict[str, object],
+    attrs: dict[str, object],
+    org_id: str,
+) -> tuple[datetime | None, str | None, str | None, str | None]:
     """The identity every sediment-wire record must carry:
     ``(occurred_at, session_id, call_id, file_path)``. Each is gated by
     ``_required``, so a missing one comes back None with a trail and the
@@ -270,7 +271,7 @@ def _sediment_identity(
 
 
 def _outcome(
-    event_name: str, attrs: dict[str, Any]
+    event_name: str, attrs: dict[str, object]
 ) -> tuple[bool, bool, InteractionMode] | None:
     """Return (accepted, explicit, interaction mode) for a Copilot decision."""
     if event_name == "copilot_chat.edit.feedback":
@@ -307,7 +308,7 @@ def _outcome(
 
 
 def _edit_retention_fields(
-    attrs: dict[str, Any],
+    attrs: dict[str, object],
 ) -> tuple[float | None, int | None]:
     """Extract Copilot's graded edit-retention signal from a
     ``copilot_chat.edit.survival`` record's attributes.
@@ -355,7 +356,7 @@ def _edit_retention_fields(
 
 
 def _copilot_decisions(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
@@ -478,7 +479,7 @@ _CC_EXPLICIT_SOURCES = frozenset(
 _CC_IMPLICIT_SOURCES = frozenset({"config", "hook"})
 
 
-def _cc_file_path(result_attrs: dict[str, Any]) -> str:
+def _cc_file_path(result_attrs: dict[str, object]) -> str:
     """Recover file_path from a tool_result's serialized ``tool_input``.
 
     Requires OTEL_LOG_TOOL_DETAILS=1 on the client. Long attribute values are
@@ -498,7 +499,7 @@ def _cc_file_path(result_attrs: dict[str, Any]) -> str:
     return path if isinstance(path, str) else ""
 
 
-def _cc_scrub(record: dict[str, Any]) -> dict[str, Any]:
+def _cc_scrub(record: dict[str, object]) -> dict[str, object]:
     """Copy a raw OTLP record without its account identity attributes."""
     attrs = record.get("attributes")
     if not isinstance(attrs, list):
@@ -518,7 +519,7 @@ def _cc_scrub(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _claude_code_decisions(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
@@ -537,8 +538,10 @@ def _claude_code_decisions(
     ``call_id`` (= ``tool_use_id``, unique per call) keeps the dedup key
     precise despite the empty path.
     """
-    results: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-    decisions: list[tuple[int, dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    results: dict[str, tuple[dict[str, object], dict[str, object]]] = {}
+    decisions: list[
+        tuple[int, dict[str, object], dict[str, object], dict[str, object]]
+    ] = []
     for position, (resource, record) in enumerate(_iter_records(payload)):
         body = _body(record)
         if body == _CC_RESULT:
@@ -678,7 +681,7 @@ _CX_ACCEPT = frozenset({"approved", "approved_for_session"})
 _CX_REJECT = frozenset({"denied", "abort"})
 
 
-def _cx_scrub(attrs: Any) -> Any:
+def _cx_scrub(attrs: object) -> object:
     """Drop per-developer PII from a flattened attrs dict for the ``raw`` field.
 
     ``raw`` is opaque audit provenance; it must honour the same privacy promise
@@ -690,7 +693,7 @@ def _cx_scrub(attrs: Any) -> Any:
     return {k: v for k, v in attrs.items() if k not in _ACCOUNT_IDENTITY_ATTRS}
 
 
-def _files_from_v4a(arguments: Any) -> list[str]:
+def _files_from_v4a(arguments: object) -> list[str]:
     """Extract file paths from an apply_patch V4A diff (``tool_result.arguments``).
 
     Paths follow the ``*** Add/Update/Delete File: <path>`` markers, matched
@@ -714,7 +717,7 @@ def _files_from_v4a(arguments: Any) -> list[str]:
     return paths
 
 
-def _v4a_from_shell_arguments(arguments: Any) -> str | None:
+def _v4a_from_shell_arguments(arguments: object) -> str | None:
     """Return a V4A diff from an ``exec_command`` apply_patch invocation.
 
     OpenAI-compatible providers can expose Codex's patch operation through the
@@ -740,7 +743,7 @@ def _v4a_from_shell_arguments(arguments: Any) -> str | None:
 
 
 def _codex_decisions(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
@@ -766,8 +769,10 @@ def _codex_decisions(
     Non-patch tools (``exec_command`` reads) are ignored. Best-effort per
     record.
     """
-    results: dict[str, dict[str, Any]] = {}
-    decisions: list[tuple[int, dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    results: dict[str, dict[str, object]] = {}
+    decisions: list[
+        tuple[int, dict[str, object], dict[str, object], dict[str, object]]
+    ] = []
     for position, (resource, record) in enumerate(_iter_records(payload)):
         attrs = _attrs(record.get("attributes"))
         name = attrs.get("event.name")
@@ -887,7 +892,7 @@ _SD_DECISION = "sediment.tool_decision"
 
 
 def _agent_harness(
-    value: Any, *, org_id: str, call_id: str | None
+    value: object, *, org_id: str, call_id: str | None
 ) -> AgentHarness | None:
     """Map the ``agent`` attribute to a registered ``AgentHarness``.
 
@@ -909,7 +914,7 @@ def _agent_harness(
 
 
 def _sediment_decisions(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
@@ -1029,7 +1034,7 @@ _TRANSLATORS = [
 
 
 def parse_otlp_decisions(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
@@ -1061,17 +1066,17 @@ _MAX_TEXT_BYTES = 256 * 1024
 
 
 def _parse_sediment_text_facts(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     body_name: str,
     text_keys: tuple[str, ...],
     missing_event: str,
     oversized_event: str,
     org_id: str,
-    build_fact: Any,
+    build_fact: object,
     translated_records: set[int] | None,
-) -> list[Any]:
-    out: list[Any] = []
+) -> list[object]:
+    out: list[object] = []
     for position, (resource, record) in enumerate(_iter_records(payload)):
         if _body(record) != body_name:
             continue
@@ -1122,7 +1127,7 @@ def _parse_sediment_text_facts(
 
 
 def parse_otlp_edit_observations(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
@@ -1166,7 +1171,7 @@ _REJECTED_EDIT = "sediment.rejected_edit"
 
 
 def parse_otlp_rejected_edits(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
@@ -1231,7 +1236,7 @@ def _skip_retry_linkage(
 
 
 def parse_otlp_retry_linkages(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     org_id: str,
     skip_counts: Counter[RetryLinkageSkipReason] | None = None,
@@ -1344,30 +1349,24 @@ class OTLPCaptureResult:
     malformed_containers: int
 
 
-def parse_otlp_logs(payload: dict[str, Any], *, org_id: str) -> OTLPCaptureResult:
-    """Reuse the canonical batch translators and account for every record entry.
-
-    A successful translator marks the position of the record that emits its
-    Fact. A supporting tool-result record emits none of its own and therefore
-    remains untranslated. Several Facts or translators can mark one position.
-    Positions follow the existing object-only walk, preserving diagnostic order;
-    malformed entries and non-enumerable containers are counted separately.
-    """
+def parse_otlp_logs(payload: dict[str, object], *, org_id: str) -> OTLPCaptureResult:
+    """Walk the OTLP envelope once and dispatch every translator over the cached list."""
     counts: Counter[str] = Counter()
-    objects = sum(1 for _ in _iter_records(payload, counts=counts))
+    records = list(_iter_records(payload, counts=counts))
+    objects = len(records)
     translated: set[int] = set()
     decisions = parse_otlp_decisions(
-        payload, org_id=org_id, _translated_records=translated
+        records, org_id=org_id, _translated_records=translated
     )
     observations = parse_otlp_edit_observations(
-        payload, org_id=org_id, _translated_records=translated
+        records, org_id=org_id, _translated_records=translated
     )
     rejected = parse_otlp_rejected_edits(
-        payload, org_id=org_id, _translated_records=translated
+        records, org_id=org_id, _translated_records=translated
     )
     retry_skips: Counter[RetryLinkageSkipReason] = Counter()
     retries = parse_otlp_retry_linkages(
-        payload,
+        records,
         org_id=org_id,
         skip_counts=retry_skips,
         _translated_records=translated,
