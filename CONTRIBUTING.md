@@ -66,6 +66,8 @@ that boundary is the one to respect.
   enforce this in CI. Keep only comments the code cannot express
   (upstream bug link, external constraint, or a `# ponytail:` that names
   a measured ceiling and upgrade path). Public API docstrings may stay.
+  Delete unreferenced module-level UPPER_CASE names and `_private`
+  functions, or use them; `scripts/check_dead_symbols.py` enforces this.
 - Python 3.12. Node 24 and TypeScript only under `shims/`.
 - Runtime and integration tests use real PostgreSQL and real git repos.
 - PostgreSQL tests require a PostgreSQL 17 server. Set
@@ -265,6 +267,7 @@ uv run sediment db upgrade
 uv run ruff check .
 uv run ruff format --check .
 uv run python scripts/check_comments.py
+uv run python scripts/check_dead_symbols.py
 uv run python scripts/add_spdx.py --check
 uv run python scripts/check_docs.py --base origin/main
 uv run python scripts/dump_openapi.py --check

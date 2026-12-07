@@ -37,6 +37,9 @@ changes, read the binding ADRs for your area in `docs/adr/`.
 - **Prefer no comments; solve the problem.** Restating code, deferring work
   (`TODO`/`FIXME`/`for now`), or excusing a skip fails CI (ruff FIX/ERA/PGH,
   `scripts/check_comments.py`). Keep only what code cannot express.
+- **No dead module-level symbols.** Unreferenced UPPER_CASE names and
+  `_private` functions fail CI (`scripts/check_dead_symbols.py`); delete
+  them or use them. Docs `path::symbol` citations count as references.
 - **`ponytail:`** marks a deliberate simplification; name the ceiling and
   upgrade path in the comment — never a deferral.
 - **Never simplified away:** trust-boundary validation, fail-soft Fact paths,
