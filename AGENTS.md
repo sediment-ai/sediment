@@ -40,6 +40,8 @@ changes, read the binding ADRs for your area in `docs/adr/`.
 - **No dead module-level symbols.** Unreferenced UPPER_CASE names and
   `_private` functions fail CI (`scripts/check_dead_symbols.py`); delete
   them or use them. Docs `path::symbol` citations count as references.
+- **Import a helper; do not copy its body.**
+  `scripts/check_duplicate_functions.py` fails CI on a duplicated body.
 - **`ponytail:`** marks a deliberate simplification; name the ceiling and
   upgrade path in the comment — never a deferral.
 - **Never simplified away:** trust-boundary validation, fail-soft Fact paths,

@@ -1,0 +1,8 @@
+# Allowed duplicate-function groups for scripts/check_duplicate_functions.py.
+# Blank line separates groups. Each entry is path::qualname.
+
+sim/driver/run.py::_load_sibling
+sim/driver/seed_remote.py::_load_sibling
+
+sim/precision_report.py::_load_sibling
+sim/scenarios.py::_load_sibling
