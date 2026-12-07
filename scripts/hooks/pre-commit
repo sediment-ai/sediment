@@ -37,16 +37,20 @@ if [ -n "$code_staged" ]; then
     }
 fi
 
-# Dead module-level symbols need the whole tree for reference finding, so any
-# staged Python file runs the full check (same gate as CI).
+# Whole-tree Python gates (same as CI): dead module-level symbols and
+# duplicated helper bodies. Any staged .py file runs both.
 py_staged=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.py$' || true)
 if [ -n "$py_staged" ]; then
     if ! command -v uv >/dev/null 2>&1; then
-        echo "pre-commit: uv not on PATH; cannot run check_dead_symbols.py" >&2
+        echo "pre-commit: uv not on PATH; cannot run Python contributor checks" >&2
         exit 1
     fi
     (cd "$root" && uv run --quiet python scripts/check_dead_symbols.py) || {
         echo "pre-commit: dead-symbol check failed (scripts/check_dead_symbols.py)" >&2
+        exit 1
+    }
+    (cd "$root" && uv run --quiet python scripts/check_duplicate_functions.py) || {
+        echo "pre-commit: duplicate function body (scripts/check_duplicate_functions.py)" >&2
         exit 1
     }
 fi

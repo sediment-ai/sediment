@@ -8,6 +8,9 @@
   unreferenced module-level UPPER_CASE names and `_private` functions fail
   the build. Docs `path::symbol` citations count as references; test-only
   uses keep public UPPER_CASE names and do not keep `_`-prefixed symbols.
+- Add `scripts/check_duplicate_functions.py` so CI and the opt-in pre-commit
+  hook fail on a copied non-trivial function body. Known residual pairs stay
+  in `scripts/duplicate_functions_baseline.txt` until a later consolidation.
 - Archive withdrawn request-path pruning and superseded evidence design specs
   under `docs/superpowers/archive/` with stubs at the old paths. Denylist
   those stubs (and ADR 0028) in `scripts/check_docs.py` so `AGENTS.md` cannot
