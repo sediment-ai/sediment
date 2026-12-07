@@ -273,9 +273,8 @@ def _repository_receipt(connection, fact, table, primary_key: str, values):
         values["raw"] = json.loads(values["raw"])
     retained = type(fact).model_validate(values)
     fields = ["org_id", *_REPOSITORY_COMPONENTS]
-    if not isinstance(fact, RepositoryRename):
-        if fact.repository_id is None:
-            fields.append("repo")
+    if not isinstance(fact, RepositoryRename) and fact.repository_id is None:
+        fields.append("repo")
     if isinstance(fact, Push):
         fields.extend(("provider", "ref", "before_sha", "after_sha"))
     elif isinstance(fact, SessionCommitObservation):
@@ -1099,7 +1098,9 @@ class FactStore:
                     if did_store:
                         returned[key] -= 1
             for metadata in _session_metadata(
-                fact for (fact, _), did_store in zip(redacted, stored) if did_store
+                fact
+                for (fact, _), did_store in zip(redacted, stored, strict=True)
+                if did_store
             ):
                 connection.execute(_session_upsert_values(metadata))
         for (fact, counts), did_store in zip(redacted, stored, strict=True):
@@ -3208,7 +3209,7 @@ class _FactSnapshot:
         aliases = {}
         for row in self._connection.execute(statement).mappings():
             fact_id = row["inference_call_id"]
-            identities[fact_id] = {name: row[name] for name in owners.c.keys()}
+            identities[fact_id] = {col.name: row[col.name] for col in owners.c}
             aliases.setdefault(fact_id, set()).add(row["call_id"])
         result = tuple(
             sorted(

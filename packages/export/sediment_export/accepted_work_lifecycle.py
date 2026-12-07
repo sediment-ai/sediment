@@ -218,11 +218,10 @@ def _validate_metrics(value: object) -> None:
                     raise ValueError(
                         "repository skip counts must be non-negative integers"
                     )
-        elif isinstance(field_value, dict):
-            if any(
-                type(count) is not int or count < 0 for count in field_value.values()
-            ):
-                raise ValueError(f"{item.name} counts must be non-negative integers")
+        elif isinstance(field_value, dict) and any(
+            type(count) is not int or count < 0 for count in field_value.values()
+        ):
+            raise ValueError(f"{item.name} counts must be non-negative integers")
 
 
 def _validate_keys(values: dict[str, int], vocabulary: object, name: str) -> None:

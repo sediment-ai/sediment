@@ -661,11 +661,12 @@ class _RepositoryFact(BaseModel):
                     "legacy schema version 1 cannot carry repository identity"
                 )
             provider = getattr(self, "provider", None)
-            if values[0] is not None and isinstance(provider, ForgeProvider):
-                if values[0] != provider:
-                    raise ValueError(
-                        "repository provider must match the forge provider"
-                    )
+            if (
+                values[0] is not None
+                and isinstance(provider, ForgeProvider)
+                and values[0] != provider
+            ):
+                raise ValueError("repository provider must match the forge provider")
         return self
 
 

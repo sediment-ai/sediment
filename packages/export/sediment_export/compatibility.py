@@ -219,9 +219,19 @@ def aligned_rows(
     )
 
 
+_CANONICAL_FIELD_ADAPTERS: dict[type, dict[str, TypeAdapter]] = {
+    contract: {
+        name: TypeAdapter(annotation)
+        for name, annotation in get_type_hints(contract).items()
+        if name != "tools"
+    }
+    for contract in (SFTSample, DPOPair)
+}
+
+
 def _validate_canonical(row: ExportRow, profile: CompatibilityProfile) -> None:
     contract = SFTSample if profile.objective == "sft" else DPOPair
-    annotations = get_type_hints(contract)
+    adapters = _CANONICAL_FIELD_ADAPTERS[contract]
     try:
         if set(row.body) != {item.name for item in fields(contract)}:
             raise ValueError("unknown or missing fields")
@@ -234,7 +244,7 @@ def _validate_canonical(row: ExportRow, profile: CompatibilityProfile) -> None:
                     raise ValueError("canonical tools must be empty")
                 restored[name] = []
                 continue
-            adapter = TypeAdapter(annotations[name])
+            adapter = adapters[name]
             source = adapter.validate_json(_json(value), strict=True)
             restored[name] = adapter.dump_python(source, mode="json")
     except (ValidationError, ValueError, TypeError) as exc:

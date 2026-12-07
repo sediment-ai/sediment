@@ -22,6 +22,16 @@ def unsafe(value):
     yaml.load(value, Loader=yaml.Loader)
     # ruleid: python-dynamic-eval
     eval(value)
+    # ruleid: ai-silent-except-pass
+    try:
+        int(value)
+    except Exception:
+        pass
+    # ruleid: ai-silent-except-pass
+    try:
+        int(value)
+    except Exception as _exc:
+        pass
 
 
 def safe(value):
@@ -31,3 +41,8 @@ def safe(value):
     requests.get(value, verify=True)
     # ok: python-unsafe-yaml
     yaml.safe_load(value)
+    # ok: ai-silent-except-pass
+    try:
+        int(value)
+    except ValueError:
+        return

@@ -156,6 +156,8 @@ test("applied edit tool posts a decision and fires the stamper", async () => {
   });
 
   const [post, run] = calls;
+  assert.ok(post);
+  assert.ok(run);
   assert.equal(post.kind, "post");
   const [url, payload, token] = post.args as [string, any, string | null];
   assert.equal(url, "https://ingest.example.com/v1/logs");
@@ -210,7 +212,9 @@ test("mark cwd falls back to ctx.cwd when the edit path is relative or absent", 
     isError: true,
   });
 
-  const stdin = calls[0].args[2] as any;
+  const [firstCall] = calls;
+  assert.ok(firstCall);
+  const stdin = firstCall.args[2] as any;
   assert.equal(stdin.cwd, "/home/agent");
 });
 
@@ -227,7 +231,9 @@ test("errored edit executions fire the stamper but post no decision", async () =
   });
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].kind, "run");
+  const [firstCall] = calls;
+  assert.ok(firstCall);
+  assert.equal(firstCall.kind, "run");
 });
 
 test("non-edit tools are ignored entirely", async () => {
@@ -271,9 +277,11 @@ test("rejected configured endpoint reports one credential-safe diagnostic", asyn
     });
 
     assert.equal(diagnostics.length, 1);
-    assert.match(diagnostics[0], /configured ingest endpoint rejected/);
-    assert.doesNotMatch(diagnostics[0], new RegExp(endpoint));
-    assert.doesNotMatch(diagnostics[0], new RegExp(token));
+    const [firstDiagnostic] = diagnostics;
+    assert.ok(firstDiagnostic);
+    assert.match(firstDiagnostic, /configured ingest endpoint rejected/);
+    assert.doesNotMatch(firstDiagnostic, new RegExp(endpoint));
+    assert.doesNotMatch(firstDiagnostic, new RegExp(token));
 
     deps.env.SEDIMENT_OTLP_ENDPOINT = "https://ingest.example.com";
     await runTool(pi, fakeCtx(), {
@@ -313,6 +321,8 @@ for (const optIn of [undefined, "0", "false", "1"]) {
       await pi.handlers.get(trigger)!({ reason: "quit" }, ctx);
 
       const [post, marker, ...transcripts] = calls;
+      assert.ok(post);
+      assert.ok(marker);
       assert.equal(post.kind, "post");
       assert.equal(marker.args[0], "/s/sediment_attribution.py");
       const payload = post.args[1] as any;
@@ -341,7 +351,9 @@ test("session_shutdown ships opted-in transcript pairs, except on reload", async
 
   await pi.handlers.get("session_shutdown")!({ reason: "quit" }, ctx);
   assert.equal(calls.length, 1);
-  const [script, args, stdin] = calls[0].args as [string, string[], any];
+  const [firstCall] = calls;
+  assert.ok(firstCall);
+  const [script, args, stdin] = firstCall.args as [string, string[], any];
   assert.equal(script, "/s/sediment_transcript.py");
   assert.deepEqual(args, ["--agent", "pi"]);
   assert.deepEqual(stdin, {
@@ -459,7 +471,9 @@ test("agent_settled ships pairs only when the host and content capture opt in", 
 
   await pi.handlers.get("agent_settled")!({}, fakeCtx());
   assert.equal(calls.length, 1);
-  const [script, args, stdin] = calls[0].args as [string, string[], any];
+  const [firstCall] = calls;
+  assert.ok(firstCall);
+  const [script, args, stdin] = firstCall.args as [string, string[], any];
   assert.equal(script, "/s/sediment_transcript.py");
   assert.deepEqual(args, ["--agent", "pi"]);
   assert.deepEqual(stdin, {
@@ -481,7 +495,10 @@ test("a settle then a shutdown re-ship identically, so dedup collapses them", as
   await pi.handlers.get("session_shutdown")!({ reason: "quit" }, ctx);
 
   assert.equal(calls.length, 2);
+  const [firstCall, secondCall] = calls;
+  assert.ok(firstCall);
+  assert.ok(secondCall);
   // Same session and same transcript => the same (session, call_id) keys
   // server-side, which is what first-write-wins collapses.
-  assert.deepEqual(calls[0].args, calls[1].args);
+  assert.deepEqual(firstCall.args, secondCall.args);
 });

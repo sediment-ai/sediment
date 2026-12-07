@@ -56,6 +56,20 @@ def _decode(content: bytes):
     )
 
 
+_NON_EMPTY_ID_ADAPTER: TypeAdapter[NonEmptyId] = TypeAdapter(NonEmptyId)
+_SCHEMA_VERSION_ADAPTER: TypeAdapter[EvidenceSchemaVersion] = TypeAdapter(
+    EvidenceSchemaVersion
+)
+_REFERENCES_ADAPTER: TypeAdapter[tuple[EvidenceReference, ...]] = TypeAdapter(
+    tuple[EvidenceReference, ...]
+)
+_RESPONSE_ADAPTERS: dict[type, TypeAdapter] = {
+    EvidenceInventory: TypeAdapter(EvidenceInventory),
+    EvidenceManifest: TypeAdapter(EvidenceManifest),
+    EvidenceRead: TypeAdapter(EvidenceRead),
+}
+
+
 def _selection(path: Path) -> tuple[EvidenceReference, ...]:
     with path.open("rb") as source:
         content = source.read(EVIDENCE_REQUEST_BYTES_LIMIT + 1)
@@ -64,10 +78,8 @@ def _selection(path: Path) -> tuple[EvidenceReference, ...]:
     value = _decode(content)
     if not isinstance(value, dict) or set(value) != {"schema_version", "references"}:
         raise ValueError("invalid selection envelope")
-    TypeAdapter(EvidenceSchemaVersion).validate_python(value["schema_version"])
-    references = TypeAdapter(tuple[EvidenceReference, ...]).validate_python(
-        value["references"]
-    )
+    _SCHEMA_VERSION_ADAPTER.validate_python(value["schema_version"])
+    references = _REFERENCES_ADAPTER.validate_python(value["references"])
     return validate_evidence_references(references)
 
 
@@ -91,7 +103,7 @@ def _unchanged(source, canonical) -> bool:
 
 
 def _response(content: bytes, shape):
-    adapter = TypeAdapter(shape)
+    adapter = _RESPONSE_ADAPTERS[shape]
     source = _decode(content)
     result = adapter.validate_python(source)
     if not _unchanged(source, adapter.dump_python(result)):
@@ -147,14 +159,14 @@ def _publish(destination: Path, content: bytes) -> None:
 def command(args: argparse.Namespace) -> int:
     """Run a remote evidence operation without opening the FactStore."""
     try:
-        session_id = TypeAdapter(NonEmptyId).validate_python(args.session_id)
+        session_id = _NON_EMPTY_ID_ADAPTER.validate_python(args.session_id)
         params = {"session_id": session_id}
         if args.evidence_operation == "inventory":
             content = read_evidence("/query/evidence", params=params)
             result = _response(content, EvidenceInventory)
             _inventory(result)
         elif args.evidence_operation == "inspect":
-            params["inference_call_id"] = TypeAdapter(NonEmptyId).validate_python(
+            params["inference_call_id"] = _NON_EMPTY_ID_ADAPTER.validate_python(
                 args.inference_call_id
             )
             content = read_evidence("/query/evidence/manifest", params=params)
@@ -169,9 +181,7 @@ def command(args: argparse.Namespace) -> int:
                 {
                     "schema_version": 1,
                     "session_id": session_id,
-                    "references": TypeAdapter(
-                        tuple[EvidenceReference, ...]
-                    ).dump_python(references),
+                    "references": _REFERENCES_ADAPTER.dump_python(references),
                 },
                 ensure_ascii=True,
                 allow_nan=False,

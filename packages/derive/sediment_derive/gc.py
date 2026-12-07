@@ -113,7 +113,7 @@ class MirrorGCResult:
 
 
 def gc_mirrors(
-    store: "FactStore",
+    store: FactStore,
     mirrors: MirrorManager,
     org_id: str,
     policy: MirrorGCPolicy | None = None,

@@ -319,7 +319,7 @@ def test_agent_load_denylist_rejects_archived_routes(tmp_path):
         "docs/superpowers/specs/2026-09-22-shared-evidence-admission-design.md",
         "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
     }
-    assert check_docs.AGENT_LOAD_DENYLIST == expected
+    assert expected == check_docs.AGENT_LOAD_DENYLIST
     denied = "docs/superpowers/specs/2026-09-21-context-evidence-design.md"
     (root / "AGENTS.md").write_text(f"Read `{denied}` and `docs/agents/domain.md`.\n")
     (root / "CONTEXT.md").write_text("vocab\n")

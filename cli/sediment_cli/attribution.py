@@ -491,8 +491,11 @@ def cmd_mark(tool: str) -> int:
         if not isinstance(cwd, str) or not cwd:
             cwd = os.getcwd()
         _record_marker(tool, session_id, cwd)
-    except Exception:
-        pass
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(
+            f"sediment-attribution: mark failed ({type(exc).__name__})",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -1356,8 +1359,8 @@ def cmd_push_notes(remote: str) -> int:
                 file=sys.stderr,
             )
             _log_push_failure(remote, detail)
-    except Exception:
-        pass
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        _log_event("notes-push-error", error=type(exc).__name__)
     return 0
 
 
@@ -2842,7 +2845,7 @@ def _safe_server_url(url: str) -> bool:
     try:
         parsed = urllib.parse.urlsplit(url.strip())
         host = parsed.hostname
-        parsed.port
+        _ = parsed.port
     except ValueError:
         return False
     if (
@@ -3717,12 +3720,10 @@ def _emit_fleet_bundle(out: Path, prefix: str) -> bool:
     """
     hooks_dir = out / "git-template" / "hooks"
     ok = all(
-        # a realized list, not a generator: all() would stop consuming a
-        # generator at the first False and skip the second hook's install
-        [
+        tuple(
             _install_hook_block(hooks_dir / name, _fleet_invocation(prefix, sub))
             for name, sub in _REPO_HOOKS
-        ]
+        )
     )
     (out / "sediment_attribution.py").write_bytes(Path(__file__).resolve().read_bytes())
     for name in ("transcript", "delivery"):

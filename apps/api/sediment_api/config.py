@@ -31,6 +31,11 @@ _MIN_SECRET_LENGTH = 24
 _RETRIEVAL_GRANT_BYTES_LIMIT = 16 * 1024
 
 
+_RETRIEVAL_SESSION_IDS_ADAPTER: TypeAdapter[list[NonEmptyId]] = TypeAdapter(
+    list[NonEmptyId]
+)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -146,7 +151,7 @@ class Settings(BaseSettings):
                 or any(not isinstance(item, str) for item in value)
             ):
                 raise ValueError
-            normalized = TypeAdapter(list[NonEmptyId]).validate_python(value)
+            normalized = _RETRIEVAL_SESSION_IDS_ADAPTER.validate_python(value)
             if len(set(normalized)) != len(normalized):
                 raise ValueError
         except (ValueError, TypeError, RecursionError):

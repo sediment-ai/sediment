@@ -759,14 +759,17 @@ def test_package_exports_frozen_resolver_contract(identity_api):
         assert getattr(sediment_derive, name) is getattr(identity_api, name)
         assert name in sediment_derive.__all__
     assert identity_api.REPOSITORY_IDENTITY_POLICY_VERSION == "1"
-    assert identity_api.REPOSITORY_IDENTITY_SKIP_REASONS == frozenset(
-        (
-            "repository_identity_absent",
-            "repository_identity_unresolved",
-            "repository_identity_conflict",
-            "repository_source_absent",
-            "repository_mirror_identity_unresolved",
+    assert (
+        frozenset(
+            (
+                "repository_identity_absent",
+                "repository_identity_unresolved",
+                "repository_identity_conflict",
+                "repository_source_absent",
+                "repository_mirror_identity_unresolved",
+            )
         )
+        == identity_api.REPOSITORY_IDENTITY_SKIP_REASONS
     )
 
 

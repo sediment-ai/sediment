@@ -202,17 +202,17 @@ def selection():
             "scanned_parts": 1,
             "complete_visible_scan": True,
         },
-        "skipped": {
-            key: 0
-            for key in (
+        "skipped": dict.fromkeys(
+            (
                 "reasoning_part",
                 "non_finite_number",
                 "no_match",
                 "repeated_content",
                 "item_limit",
                 "response_budget",
-            )
-        },
+            ),
+            0,
+        ),
         "items": [
             {
                 "score": 1,
