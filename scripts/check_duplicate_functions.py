@@ -58,13 +58,44 @@ class FunctionLocation:
 
 
 class _RenameLocals(ast.NodeTransformer):
+    """Rewrite this scope's locals in Name loads/stores and binding fields."""
+
     def __init__(self, mapping: dict[str, str]) -> None:
         self._mapping = mapping
 
+    def _map(self, name: str | None) -> str | None:
+        if name is None:
+            return None
+        return self._mapping.get(name, name)
+
     def visit_Name(self, node: ast.Name) -> ast.AST:
         self.generic_visit(node)
-        if node.id in self._mapping:
-            return ast.Name(id=self._mapping[node.id], ctx=node.ctx)
+        node.id = self._map(node.id) or node.id
+        return node
+
+    def visit_arg(self, node: ast.arg) -> ast.AST:
+        self.generic_visit(node)
+        node.arg = self._map(node.arg) or node.arg
+        return node
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.AST:
+        self.generic_visit(node)
+        node.name = self._map(node.name)
+        return node
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        self.generic_visit(node)
+        node.name = self._map(node.name) or node.name
+        return node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        self.generic_visit(node)
+        node.name = self._map(node.name) or node.name
+        return node
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        self.generic_visit(node)
+        node.name = self._map(node.name) or node.name
         return node
 
 
@@ -99,7 +130,7 @@ def _should_skip(rel: str) -> bool:
     return any(part in SKIP_DIR_NAMES for part in Path(rel).parts)
 
 
-def _param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+def _param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[str]:
     names = [a.arg for a in fn.args.posonlyargs]
     names.extend(a.arg for a in fn.args.args)
     if fn.args.vararg is not None:
@@ -110,22 +141,34 @@ def _param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     return names
 
 
+def _collect_scope_bindings(node: ast.AST, into: set[str]) -> None:
+    """Add names bound directly in ``node``; do not enter nested scopes."""
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        into.add(node.id)
+        return
+    if isinstance(node, ast.ExceptHandler):
+        if node.name:
+            into.add(node.name)
+        if node.type is not None:
+            _collect_scope_bindings(node.type, into)
+        for child in node.body:
+            _collect_scope_bindings(child, into)
+        return
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        into.add(node.name)
+        return
+    if isinstance(node, ast.Lambda):
+        return
+    for child in ast.iter_child_nodes(node):
+        _collect_scope_bindings(child, into)
+
+
 def _local_names(
     fn: ast.FunctionDef | ast.AsyncFunctionDef, body: list[ast.stmt]
 ) -> list[str]:
     local = {fn.name, *_param_names(fn)}
     for stmt in body:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                local.add(node.id)
-            elif isinstance(node, ast.ExceptHandler) and node.name:
-                local.add(node.name)
-            elif isinstance(
-                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-            ):
-                local.add(node.name)
-            elif isinstance(node, ast.arg):
-                local.add(node.arg)
+        _collect_scope_bindings(stmt, local)
 
     order: list[str] = []
 
@@ -136,17 +179,53 @@ def _local_names(
     add(fn.name)
     for name in _param_names(fn):
         add(name)
+
+    def visit_order(node: ast.AST) -> None:
+        if isinstance(node, ast.Name) and node.id in local:
+            add(node.id)
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            add(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            add(node.name)
+            return
+        if isinstance(node, ast.Lambda):
+            return
+        for child in ast.iter_child_nodes(node):
+            visit_order(child)
+
     for stmt in body:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Name) and node.id in local:
-                add(node.id)
-            elif isinstance(node, ast.ExceptHandler) and node.name:
-                add(node.name)
-            elif isinstance(
-                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-            ):
-                add(node.name)
+        visit_order(stmt)
     return order
+
+
+def _empty_arguments() -> ast.arguments:
+    return ast.arguments(
+        posonlyargs=[],
+        args=[],
+        vararg=None,
+        kwonlyargs=[],
+        kw_defaults=[],
+        kwarg=None,
+        defaults=[],
+    )
+
+
+def _blank_nested_scopes(node: ast.AST) -> None:
+    """Nested defs/classes are hashed on their own; blank them in the parent."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        node.args = _empty_arguments()
+        node.body = [ast.Pass()]
+        node.decorator_list = []
+        node.returns = None
+        return
+    if isinstance(node, ast.ClassDef):
+        node.bases = []
+        node.keywords = []
+        node.body = [ast.Pass()]
+        node.decorator_list = []
+        return
+    for child in ast.iter_child_nodes(node):
+        _blank_nested_scopes(child)
 
 
 def body_hash(
@@ -157,7 +236,11 @@ def body_hash(
         return None
     mapping = {name: f"v{index}" for index, name in enumerate(_local_names(fn, body))}
     renamer = _RenameLocals(mapping)
-    normalized = [renamer.visit(copy.deepcopy(stmt)) for stmt in body]
+    normalized: list[ast.stmt] = []
+    for stmt in body:
+        cloned = renamer.visit(copy.deepcopy(stmt))
+        _blank_nested_scopes(cloned)
+        normalized.append(cloned)
     dumped = ast.dump(
         ast.Module(body=normalized, type_ignores=[]),
         annotate_fields=True,
@@ -167,11 +250,7 @@ def body_hash(
 
 
 def _qualname(class_stack: list[str], fn_stack: list[str], name: str) -> str:
-    if fn_stack:
-        return ".".join((*fn_stack, name))
-    if class_stack:
-        return f"{class_stack[-1]}.{name}"
-    return name
+    return ".".join((*class_stack, *fn_stack, name))
 
 
 def collect_functions(
@@ -198,7 +277,7 @@ def collect_functions(
                         ),
                     )
                 )
-            nested_fns = [*fn_stack, qualname]
+            nested_fns = [*fn_stack, node.name]
             for child in node.body:
                 visit(child, class_stack, nested_fns)
             return

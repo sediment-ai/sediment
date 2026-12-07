@@ -144,3 +144,68 @@ def test_body_hash_stable_for_identical_ast() -> None:
     assert body_hash(fn, min_body_lines=MIN_BODY_LINES) == body_hash(
         fn, min_body_lines=MIN_BODY_LINES
     )
+
+
+def test_exception_alias_rename_still_matches() -> None:
+    left = (
+        "def parse(text):\n"
+        "    try:\n"
+        "        return int(text)\n"
+        "    except ValueError as err:\n"
+        "        if str(err):\n"
+        "            return 0\n"
+        "        return -1\n"
+        "    return 1\n"
+    )
+    right = left.replace("err", "exc").replace("parse", "read")
+    left_hash, left_loc = collect_functions(left, "a.py", min_body_lines=7)[0]
+    right_hash, right_loc = collect_functions(right, "b.py", min_body_lines=7)[0]
+    assert left_hash == right_hash
+    assert left_loc.qualname == "parse"
+    assert right_loc.qualname == "read"
+
+
+def test_nested_scope_binding_does_not_rename_outer_callee() -> None:
+    left = (
+        "def run(items):\n"
+        "    def helper(item):\n"
+        "        return item\n"
+        "    out = []\n"
+        "    for item in items:\n"
+        "        out.append(helper(item))\n"
+        "        out.append(other(item))\n"
+        "    return out\n"
+    )
+    right = (
+        "def run(items):\n"
+        "    def helper(item):\n"
+        "        return item\n"
+        "    out = []\n"
+        "    for item in items:\n"
+        "        out.append(helper(item))\n"
+        "        out.append(distinct(item))\n"
+        "    return out\n"
+    )
+    left_hash = collect_functions(left, "a.py", min_body_lines=7)[0][0]
+    right_hash = collect_functions(right, "b.py", min_body_lines=7)[0][0]
+    assert left_hash != right_hash
+
+
+def test_qualname_keeps_nested_class_and_function_scopes() -> None:
+    source = (
+        "class Outer:\n"
+        "    class Inner:\n"
+        "        def method(self, value):\n"
+        "            def nested(item):\n"
+        "                if item is None:\n"
+        "                    return []\n"
+        "                if isinstance(item, str):\n"
+        "                    return [item]\n"
+        "                if isinstance(item, list):\n"
+        "                    return [part for part in item]\n"
+        "                return [str(item)]\n"
+        "            return nested(value)\n"
+    )
+    entries = collect_functions(source, "mod.py", min_body_lines=7)
+    qualnames = {location.qualname for _, location in entries}
+    assert "Outer.Inner.method.nested" in qualnames
