@@ -439,7 +439,7 @@ def _json_chunks(value: object) -> Iterator[str]:
         yield "}"
     elif isinstance(value, datetime):
         yield from _json_chunks(
-            _cached_adapter(datetime).dump_python(value, mode="json")
+            _class_adapter(datetime).dump_python(value, mode="json")
         )
     elif value is None or isinstance(value, (bool, int, float)):
         yield json.dumps(value, allow_nan=False, separators=(",", ":"))
@@ -447,9 +447,16 @@ def _json_chunks(value: object) -> Iterator[str]:
         raise TypeError(f"unsupported query response value: {type(value).__name__}")
 
 
-@lru_cache(maxsize=64)
-def _cached_adapter(contract: object) -> TypeAdapter[object]:
+@lru_cache(maxsize=32)
+def _class_adapter(contract: type[object]) -> TypeAdapter[object]:
     """Reuse bounded compiled schemas; never retain evidence values or results."""
+    return TypeAdapter(contract)
+
+
+def _adapter_for(contract: object) -> TypeAdapter[object]:
+    """Reuse cached adapters for classes while accepting unhashable contracts."""
+    if isinstance(contract, type):
+        return _class_adapter(contract)
     return TypeAdapter(contract)
 
 
@@ -465,7 +472,7 @@ def encode_evidence_json(
     Python-mode serialization preserves descriptive surrogates for escaping.
     HTTP exception translation belongs to the API, not this shared encoder.
     """
-    adapter = _cached_adapter(contract)
+    adapter = _adapter_for(contract)
     validated = adapter.validate_python(asdict(value) if is_dataclass(value) else value)
     payload = adapter.dump_python(validated, mode="python", exclude_none=exclude_none)
     validate_evidence_numbers(payload)

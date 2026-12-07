@@ -833,8 +833,8 @@ class _FactReadMixin:
     def read_evidence_inventory(
         self, org_id: OrgId, session_id: NonEmptyId
     ) -> EvidenceInventory:
+        org_id, session_id = _evidence_scope(org_id, session_id)
         with self._snap() as snapshot:
-            org_id, session_id = _evidence_scope(org_id, session_id)
             revision = snapshot.quarantine_revision(org_id)
             found = snapshot._connection.execute(
                 select(
@@ -879,8 +879,8 @@ class _FactReadMixin:
     def read_context_source(
         self, org_id: OrgId, session_id: NonEmptyId
     ) -> EvidenceContextSource:
+        org_id, session_id = _evidence_scope(org_id, session_id)
         with self._snap() as snapshot:
-            org_id, session_id = _evidence_scope(org_id, session_id)
             inventory = snapshot.read_evidence_inventory(org_id, session_id)
             if not inventory.found:
                 raise EvidenceReadError("evidence_unavailable")
@@ -914,8 +914,8 @@ class _FactReadMixin:
         session_ids: Sequence[NonEmptyId] | set[NonEmptyId],
         commit: ContextCommitAnchor | None = None,
     ) -> ContextDiscoverySource:
+        org_id, session_ids = _context_discovery_scope(org_id, session_ids, commit)
         with self._snap() as snapshot:
-            org_id, session_ids = _context_discovery_scope(org_id, session_ids, commit)
             revision = snapshot.quarantine_revision(org_id)
             found = tuple(
                 snapshot._connection.execute(
@@ -1007,9 +1007,9 @@ class _FactReadMixin:
     def read_evidence_manifest(
         self, org_id: OrgId, session_id: NonEmptyId, inference_call_id: NonEmptyId
     ) -> EvidenceManifest:
+        org_id, session_id = _evidence_scope(org_id, session_id)
+        inference_call_id = _EVIDENCE_ID.validate_python(inference_call_id)
         with self._snap() as snapshot:
-            org_id, session_id = _evidence_scope(org_id, session_id)
-            inference_call_id = _EVIDENCE_ID.validate_python(inference_call_id)
             conditions = _evidence_conditions(org_id, session_id, {inference_call_id})
             count, size = _evidence_preflight(
                 snapshot._connection,
@@ -1044,9 +1044,9 @@ class _FactReadMixin:
         session_id: NonEmptyId,
         references: Sequence[EvidenceReference],
     ) -> EvidenceRead:
+        org_id, session_id = _evidence_scope(org_id, session_id)
+        references = validate_evidence_references(references)
         with self._snap() as snapshot:
-            org_id, session_id = _evidence_scope(org_id, session_id)
-            references = validate_evidence_references(references)
             selected: dict[str, set[str]] = {}
             for reference in references:
                 selected.setdefault(reference.inference_call_id, set()).add(
@@ -2101,7 +2101,7 @@ class _FactReadMixin:
             aliases = {}
             for row in snapshot._connection.execute(statement).mappings():
                 fact_id = row["inference_call_id"]
-                identities[fact_id] = {name: row[name] for name in owners.c}
+                identities[fact_id] = {col.name: row[col.name] for col in owners.c}
                 aliases.setdefault(fact_id, set()).add(row["call_id"])
             result = tuple(
                 sorted(

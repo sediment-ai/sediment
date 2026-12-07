@@ -245,3 +245,51 @@ def test_whitespace_workflow_path_degrades_to_none() -> None:
     outcome = parse_workflow_run(payload, org_id="acme")
     assert outcome is not None
     assert outcome.workflow_path is None
+
+
+def test_pr_common_kwargs_preserves_distinct_error_messages() -> None:
+    import pytest
+    from sediment_capture.github import _extract_pr_boundary, _pr_common_kwargs
+
+    sha = "a" * 40
+    non_string_sha = _extract_pr_boundary(
+        {"repository": {"full_name": "acme/app"}},
+        {
+            "number": 7,
+            "head": {"sha": 123, "ref": "feat", "repo": {"full_name": "acme/app"}},
+            "base": {"sha": sha, "ref": "main"},
+        },
+    )
+    with pytest.raises(ValueError, match="non-string commit sha"):
+        _pr_common_kwargs(
+            non_string_sha,
+            org_id="acme",
+            github_host="github.com",
+            source_event_id=None,
+            kind="merge",
+        )
+
+    incomplete = _extract_pr_boundary(
+        {"repository": {"full_name": "acme/app"}},
+        {
+            "number": 7,
+            "head": {"sha": sha, "ref": "", "repo": {"full_name": "acme/app"}},
+            "base": {"sha": sha, "ref": "main"},
+        },
+    )
+    with pytest.raises(ValueError, match="incomplete merge boundary"):
+        _pr_common_kwargs(
+            incomplete,
+            org_id="acme",
+            github_host="github.com",
+            source_event_id=None,
+            kind="merge",
+        )
+    with pytest.raises(ValueError, match="incomplete revision boundary"):
+        _pr_common_kwargs(
+            incomplete,
+            org_id="acme",
+            github_host="github.com",
+            source_event_id=None,
+            kind="revision",
+        )

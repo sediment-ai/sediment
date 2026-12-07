@@ -876,11 +876,10 @@ def extract_edits_pi(
                         "time_unix_nano": nanos,
                     }
                 )
-        elif role == "toolResult":
-            if not message.get("isError"):
-                tool_use_id = message.get("toolCallId")
-                if isinstance(tool_use_id, str):
-                    ok.add(tool_use_id)
+        elif role == "toolResult" and not message.get("isError"):
+            tool_use_id = message.get("toolCallId")
+            if isinstance(tool_use_id, str):
+                ok.add(tool_use_id)
     return [e for e in edits if e["tool_use_id"] in ok]
 
 

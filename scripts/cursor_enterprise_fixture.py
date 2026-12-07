@@ -1438,8 +1438,11 @@ def main(argv: list[str] | None = None) -> int:
             raw = sys.stdin.read(MAX_JSON_BYTES + 1)
             if args.state_dir is not None and len(raw.encode()) <= MAX_JSON_BYTES:
                 record_hook_payload(args.record_hook, raw, args.state_dir)
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            print(
+                f"cursor-enterprise-fixture: record-hook failed ({type(exc).__name__})",
+                file=sys.stderr,
+            )
         return 0
     if args.repository is None:
         parser.error("repository is required")

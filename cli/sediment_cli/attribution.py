@@ -491,8 +491,11 @@ def cmd_mark(tool: str) -> int:
         if not isinstance(cwd, str) or not cwd:
             cwd = os.getcwd()
         _record_marker(tool, session_id, cwd)
-    except Exception:
-        pass
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(
+            f"sediment-attribution: mark failed ({type(exc).__name__})",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -1356,8 +1359,8 @@ def cmd_push_notes(remote: str) -> int:
                 file=sys.stderr,
             )
             _log_push_failure(remote, detail)
-    except Exception:
-        pass
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        _log_event("notes-push-error", error=type(exc).__name__)
     return 0
 
 

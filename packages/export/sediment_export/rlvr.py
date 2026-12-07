@@ -1106,9 +1106,9 @@ def export_rlvr_from_rollouts(
     Requires canonical assembly or a validated bundle. This low-level API has
     no source identity population; use ``export_rlvr_from_bundle`` for bundles.
     """
-    spec = _RLVR_TARGET_SPECS.get(target)
-    if spec is None:
+    if target not in RLVR_TARGETS:
         raise ValueError(f"unsupported RLVR target: {target}")
+    spec = _RLVR_TARGET_SPECS[target]
     if mirrors is None and spec.needs_mirrors:
         raise ValueError(
             f"mirrors must be supplied for target={target!r}; "

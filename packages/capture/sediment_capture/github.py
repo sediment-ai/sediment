@@ -314,19 +314,22 @@ def _pr_common_kwargs(
     org_id: str,
     github_host: str,
     source_event_id: str | None,
+    kind: str,
 ) -> dict[str, object]:
     head_sha_value = _str_or_none(boundary.head.get("sha"))
     base_sha_value = _str_or_none(boundary.base.get("sha"))
+    if head_sha_value is None or base_sha_value is None:
+        raise ValueError("non-string commit sha")
+    head_sha = normalize_commit_sha(head_sha_value)
+    base_sha = normalize_commit_sha(base_sha_value)
     if (
-        head_sha_value is None
-        or base_sha_value is None
-        or not boundary.repo
+        not boundary.repo
         or not boundary.head_repo
         or boundary.pr_number is None
         or not boundary.head_ref
         or not boundary.base_ref
     ):
-        raise ValueError("incomplete pull request boundary")
+        raise ValueError(f"incomplete {kind} boundary")
     return {
         "org_id": org_id,
         **_repository_identity_fields(
@@ -343,9 +346,9 @@ def _pr_common_kwargs(
             role="head_repo",
         )[0],
         "head_ref": boundary.head_ref,
-        "head_sha": normalize_commit_sha(head_sha_value),
+        "head_sha": head_sha,
         "base_ref": boundary.base_ref,
-        "base_sha": normalize_commit_sha(base_sha_value),
+        "base_sha": base_sha,
         "source_event_id": _path_or_none(source_event_id),
     }
 
@@ -396,11 +399,14 @@ def parse_pull_request_merge(
             org_id=org_id,
             github_host=github_host,
             source_event_id=source_event_id,
+            kind="merge",
         )
         merge_commit_sha_value = _str_or_none(pull_request.get("merge_commit_sha"))
+        if merge_commit_sha_value is None:
+            raise ValueError("non-string commit sha")
         merged_at_value = _path_or_none(pull_request.get("merged_at"))
-        if merge_commit_sha_value is None or merged_at_value is None:
-            raise ValueError("missing merge commit or merged_at")
+        if merged_at_value is None:
+            raise ValueError("missing merged_at")
         merged_at = datetime.fromisoformat(merged_at_value.replace("Z", "+00:00"))
         if merged_at.tzinfo is None or merged_at.utcoffset() is None:
             raise ValueError("naive merged_at")
@@ -453,6 +459,7 @@ def parse_pull_request_revision(
             org_id=org_id,
             github_host=github_host,
             source_event_id=source_event_id,
+            kind="revision",
         )
         previous_head_sha = None
         if action == "synchronize":

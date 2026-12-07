@@ -136,12 +136,13 @@ class EvidenceInventoryJob(_StrictJob):
 class EvidenceManifestJob(_StrictJob):
     kind: Literal["evidence-manifest", "context-evidence-manifest"]
     session_id: NonEmptyId
-    inference_call_id: NonEmptyId
+    payload: dict[str, object]
 
 
 class EvidenceReadJob(_StrictJob):
     kind: Literal["evidence-read", "context-evidence-read"]
-    selection: query.EvidenceReadRequest
+    session_id: NonEmptyId
+    payload: dict[str, object]
 
 
 class CommitQueryJob(_StrictJob):
@@ -242,14 +243,13 @@ def _parse_job(request: WorkerRequest) -> WorkerJob:
             return EvidenceManifestJob(
                 kind=request.kind,
                 session_id=_NON_EMPTY_ID_ADAPTER.validate_python(payload["session_id"]),
-                inference_call_id=_NON_EMPTY_ID_ADAPTER.validate_python(
-                    payload["inference_call_id"]
-                ),
+                payload=payload,
             )
         case "evidence-read" | "context-evidence-read":
             return EvidenceReadJob(
                 kind=request.kind,
-                selection=query.EvidenceReadRequest.model_validate(payload),
+                session_id=_NON_EMPTY_ID_ADAPTER.validate_python(payload["session_id"]),
+                payload=payload,
             )
         case "commit":
             return CommitQueryJob(
@@ -362,11 +362,7 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
             except EvidenceReadError as exc:
                 raise HTTPException(status_code=409, detail=exc.detail) from None
         case EvidenceInventoryJob() | EvidenceManifestJob() | EvidenceReadJob():
-            session_id = (
-                job.selection.session_id
-                if isinstance(job, EvidenceReadJob)
-                else job.session_id
-            )
+            session_id = job.session_id
             if job.kind.startswith("context-"):
                 _require_context_grant(session_id)
             try:
@@ -378,13 +374,17 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
                         | type[EvidenceRead]
                     ) = EvidenceInventory
                 elif isinstance(job, EvidenceManifestJob):
+                    inference_call_id = _NON_EMPTY_ID_ADAPTER.validate_python(
+                        job.payload["inference_call_id"]
+                    )
                     value = store.read_evidence_manifest(
-                        settings.org_id, session_id, job.inference_call_id
+                        settings.org_id, session_id, inference_call_id
                     )
                     contract = EvidenceManifest
                 else:
+                    selection = query.EvidenceReadRequest.model_validate(job.payload)
                     value = store.read_evidence_parts(
-                        settings.org_id, session_id, job.selection.references
+                        settings.org_id, session_id, selection.references
                     )
                     contract = EvidenceRead
             except EvidenceReadError as exc:

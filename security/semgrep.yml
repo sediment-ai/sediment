@@ -49,11 +49,17 @@ rules:
     languages: [python]
     severity: ERROR
     message: Do not silently swallow broad exceptions; log or record a closed skip reason.
-    pattern: |
-      try:
-        ...
-      except Exception:
-        pass
+    pattern-either:
+      - pattern: |
+          try:
+            ...
+          except Exception:
+            pass
+      - pattern: |
+          try:
+            ...
+          except Exception as $EXC:
+            pass
   - id: ai-derive-wall-clock
     languages: [python]
     severity: ERROR

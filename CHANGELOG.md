@@ -4,6 +4,13 @@
 
 ### Contributor checks
 
+- Add `scripts/check_ai_lint.py` (with `--report`) and `scripts/tests/test_check_ai_lint.py`
+  to enforce package import boundaries, cloud SDK isolation to `packages/export`,
+  ADR 0001 wall-clock bans in pure `packages/derive` modules, module-level
+  `TypeAdapter` hoisting, and shrinking LOC, branch, `Any`, and max-CC budgets.
+- Expand Ruff lint rules in `pyproject.toml`, add Semgrep rules
+  (`ai-silent-except-pass`, `ai-derive-wall-clock`) in `security/semgrep.yml`,
+  and enable strict TypeScript flags plus Biome config under `shims/pi/`.
 - Add `scripts/check_dead_symbols.py` to CI and the opt-in pre-commit hook so
   unreferenced module-level UPPER_CASE names and `_private` functions fail
   the build. Docs `path::symbol` citations count as references; test-only
@@ -24,6 +31,12 @@
   condensed hand-maintained topical table plus the orphan rule rather than
   generating the index in this change; CONTEXT.md glossary stays condensed,
   not wiped (ablation B vs C).
+
+### Removed
+
+- Remove unreferenced `derive_ci_resolutions` and `derive_merge_retentions`
+  convenience wrappers from `sediment_derive`; use `derive_ci_resolution_result`
+  and `derive_merge_retention_result`.
 
 ## 0.8.0 — 2026-12-06
 
