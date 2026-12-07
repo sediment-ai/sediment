@@ -63,7 +63,7 @@ import json
 import logging
 import math
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -200,15 +200,14 @@ def _required(value: object, field: str, source: str, org_id: str) -> object | N
 
 
 def _iter_records(
-    payload: dict[str, object],
+    payload: dict[str, object] | Sequence[tuple[dict[str, object], dict[str, object]]],
     *,
     counts: Counter[str] | None = None,
 ) -> Iterator[tuple[dict[str, object], dict[str, object]]]:
-    """Walk the OTLP envelope, yielding (resource_attrs, log_record) pairs.
-
-    Tolerates untrusted input: non-list levels become empty, non-dict entries
-    are skipped. Isolates the structural walk from the record→fact mapping.
-    """
+    """Walk the OTLP envelope once (or reuse pre-collected records)."""
+    if not isinstance(payload, dict):
+        yield from payload
+        return
     counts = counts if counts is not None else Counter()
 
     def items(container: dict[str, object], key: str) -> list[object]:
@@ -1074,7 +1073,7 @@ def _parse_sediment_text_facts(
     missing_event: str,
     oversized_event: str,
     org_id: str,
-    build_fact: Callable[..., object],
+    build_fact: object,
     translated_records: set[int] | None,
 ) -> list[object]:
     out: list[object] = []
@@ -1351,29 +1350,23 @@ class OTLPCaptureResult:
 
 
 def parse_otlp_logs(payload: dict[str, object], *, org_id: str) -> OTLPCaptureResult:
-    """Reuse the canonical batch translators and account for every record entry.
-
-    A successful translator marks the position of the record that emits its
-    Fact. A supporting tool-result record emits none of its own and therefore
-    remains untranslated. Several Facts or translators can mark one position.
-    Positions follow the existing object-only walk, preserving diagnostic order;
-    malformed entries and non-enumerable containers are counted separately.
-    """
+    """Walk the OTLP envelope once and dispatch every translator over the cached list."""
     counts: Counter[str] = Counter()
-    objects = sum(1 for _ in _iter_records(payload, counts=counts))
+    records = list(_iter_records(payload, counts=counts))
+    objects = len(records)
     translated: set[int] = set()
     decisions = parse_otlp_decisions(
-        payload, org_id=org_id, _translated_records=translated
+        records, org_id=org_id, _translated_records=translated
     )
     observations = parse_otlp_edit_observations(
-        payload, org_id=org_id, _translated_records=translated
+        records, org_id=org_id, _translated_records=translated
     )
     rejected = parse_otlp_rejected_edits(
-        payload, org_id=org_id, _translated_records=translated
+        records, org_id=org_id, _translated_records=translated
     )
     retry_skips: Counter[RetryLinkageSkipReason] = Counter()
     retries = parse_otlp_retry_linkages(
-        payload,
+        records,
         org_id=org_id,
         skip_counts=retry_skips,
         _translated_records=translated,

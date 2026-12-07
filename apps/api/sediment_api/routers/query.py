@@ -32,10 +32,12 @@ from pydantic import (
 )
 from sediment_core import (
     AgentHarness,
+    CIOutcome,
     CIProvider,
     CIResult,
     ComputeAllocationSource,
     ContextCommitAnchor,
+    DeveloperDecision,
     FactStore,
     FactTable,
     EVIDENCE_REFERENCE_LIMIT,
@@ -50,6 +52,7 @@ from sediment_core import (
     ProviderRepositoryId,
     RequiredRepoSlug,
     RepositoryReadAmbiguous,
+    SessionCommitObservation,
     OperationalReportLimitExceeded,
     GatewayProvider,
     InteractionMode,
@@ -67,6 +70,7 @@ from sediment_core.store import (
     SessionTimelineProjection,
 )
 from sediment_derive import (
+    Attribution,
     AttributionSource,
     MirrorManager,
     derive_commit_attributions,
@@ -90,6 +94,7 @@ from sediment_derive.context_retrieval import (
     context_query_tokens,
 )
 from sediment_derive.repository_identity import (
+    RepositoryContext,
     RepositoryIdentity,
     RepositoryIdentitySkipReason,
     IdentifiedRepositoryKey,
@@ -764,7 +769,7 @@ def _encode_ci_cursor(captured_at: datetime, outcome_id: str, filter_key: str) -
     return base64.urlsafe_b64encode(payload).decode().rstrip("=")
 
 
-_NON_EMPTY_ID_ADAPTER = TypeAdapter(NonEmptyId)
+_NON_EMPTY_ID_ADAPTER: TypeAdapter[NonEmptyId] = TypeAdapter(NonEmptyId)
 
 
 def _decode_ci_cursor(cursor: str, filter_key: str) -> tuple[datetime, str]:
@@ -1198,6 +1203,100 @@ async def query_commit(
     )
 
 
+def _resolve_commit_attributions(
+    snapshot: FactStore,
+    commit_sha: str,
+    context: RepositoryContext,
+    note_sessions: dict[CommitKey, set[str]],
+    *,
+    selected: bool,
+    selected_key: RepositoryKey | None,
+    skipped: Counter[str],
+) -> dict[RepositoryKey, list[Attribution]]:
+    matching: dict[RepositoryKey, list[Attribution]] = {}
+    if not settings.mirror_path:
+        return matching
+    for item in derive_commit_attributions(
+        snapshot,
+        MirrorManager(settings.mirror_path),
+        settings.org_id,
+        commit_sha,
+        repository_context=context,
+        note_session_ids_by_commit={
+            commit: frozenset(sessions) for commit, sessions in note_sessions.items()
+        },
+        repository_key=selected_key,
+    ):
+        resolution = context.resolve_reference(
+            item.org_id,
+            item.repo,
+            repository_identity=item.repository_identity,
+        )
+        if resolution.key is None:
+            skipped[resolution.reason] += 1
+            continue
+        if not selected or resolution.key == selected_key:
+            matching.setdefault(resolution.key, []).append(item)
+    return matching
+
+
+def _build_commit_repo_entry(
+    repository_key: RepositoryKey,
+    *,
+    context: RepositoryContext,
+    matching: dict[RepositoryKey, list[Attribution]],
+    commit_ci: dict[RepositoryKey, list[CIOutcome]],
+    bindings: dict[tuple[CommitKey, str], tuple[SessionCommitObservation, ...]],
+    by_inference_call_id: dict[str, InferenceCallSummary],
+    joined: dict[str, list[DeveloperDecision]],
+) -> dict[str, object]:
+    best: dict[str, tuple[tuple[float, str], str, str]] = {}
+    for item in matching.get(repository_key, ()):
+        score = (item.similarity_score, item.file_path)
+        held = best.get(item.inference_call_id)
+        if held is None or score > held[0]:
+            best[item.inference_call_id] = (
+                score,
+                item.session_id,
+                item.attribution_source.value,
+            )
+    calls = _build_inference_calls(
+        by_inference_call_id,
+        [(cid, sid, source) for cid, (_, sid, source) in sorted(best.items())],
+    )
+    for call in calls:
+        call["relationship"] = "inferred_call_to_file"
+    observed_sessions = [
+        {
+            "session_id": session_id,
+            "session_commit_observation_ids": sorted(
+                {item.observation_id for item in facts}
+            ),
+        }
+        for (commit, session_id), facts in bindings.items()
+        if commit.repository == repository_key
+    ]
+    unobserved = {
+        (CommitKey(repository_key, item.commit_sha), item.session_id)
+        for item in matching.get(repository_key, ())
+        if (CommitKey(repository_key, item.commit_sha), item.session_id) not in bindings
+    }
+    return {
+        "repo": context.repo_for(repository_key),
+        "repository_identity": asdict(repository_key.identity)
+        if isinstance(repository_key, IdentifiedRepositoryKey)
+        else None,
+        "observed_repo_slugs": list(context.observed_repo_slugs(repository_key)),
+        "inference_calls": calls,
+        "decisions": sum(len(ds) for cid, ds in joined.items() if cid in best),
+        "observed_sessions": observed_sessions,
+        "session_commit_unobserved": len(unobserved),
+        "ci_outcomes": [
+            item.model_dump(mode="python") for item in commit_ci.get(repository_key, ())
+        ],
+    }
+
+
 def _run_query(
     commit_sha: str,
     store: FactStore,
@@ -1243,34 +1342,19 @@ def _run_query(
             if not selected or key[0].repository == selected_key
         }
         skipped = Counter(binding_result.skipped)
-        note_sessions = {}
+        note_sessions: dict[CommitKey, set[str]] = {}
         for commit, session_id in binding_result.bindings:
             note_sessions.setdefault(commit, set()).add(session_id)
-        matching = {}
-        if settings.mirror_path:
-            for item in derive_commit_attributions(
-                snapshot,
-                MirrorManager(settings.mirror_path),
-                settings.org_id,
-                commit_sha,
-                repository_context=context,
-                note_session_ids_by_commit={
-                    commit: frozenset(sessions)
-                    for commit, sessions in note_sessions.items()
-                },
-                repository_key=selected_key,
-            ):
-                resolution = context.resolve_reference(
-                    item.org_id,
-                    item.repo,
-                    repository_identity=item.repository_identity,
-                )
-                if resolution.key is None:
-                    skipped[resolution.reason] += 1
-                    continue
-                if not selected or resolution.key == selected_key:
-                    matching.setdefault(resolution.key, []).append(item)
-        commit_ci = {}
+        matching = _resolve_commit_attributions(
+            snapshot,
+            commit_sha,
+            context,
+            note_sessions,
+            selected=selected,
+            selected_key=selected_key,
+            skipped=skipped,
+        )
+        commit_ci: dict[RepositoryKey, list[CIOutcome]] = {}
         unresolved_ci = []
         for item in outcomes:
             resolution = context.resolve_fact(item)
@@ -1283,8 +1367,8 @@ def _run_query(
                 commit_ci.setdefault(resolution.key, []).append(item)
         if not bindings and not matching and not commit_ci and not skipped:
             return {"commit_sha": commit_sha, "attributed": False}
-        by_inference_call_id = {}
-        joined = {}
+        by_inference_call_id: dict[str, InferenceCallSummary] = {}
+        joined: dict[str, list[DeveloperDecision]] = {}
         if matching:
             matched_ids = {
                 item.inference_call_id for items in matching.values() for item in items
@@ -1316,62 +1400,19 @@ def _run_query(
             | set(commit_ci)
             | {commit.repository for commit, _session in bindings}
         )
-        repos = []
-        for repository_key in sorted(repository_keys, key=repository_sort_key):
-            best = {}
-            for item in matching.get(repository_key, ()):
-                score = (item.similarity_score, item.file_path)
-                held = best.get(item.inference_call_id)
-                if held is None or score > held[0]:
-                    best[item.inference_call_id] = (
-                        score,
-                        item.session_id,
-                        item.attribution_source.value,
-                    )
-            calls = _build_inference_calls(
-                by_inference_call_id,
-                [(cid, sid, source) for cid, (_, sid, source) in sorted(best.items())],
+        repos = [
+            _build_commit_repo_entry(
+                repository_key,
+                context=context,
+                matching=matching,
+                commit_ci=commit_ci,
+                bindings=bindings,
+                by_inference_call_id=by_inference_call_id,
+                joined=joined,
             )
-            for call in calls:
-                call["relationship"] = "inferred_call_to_file"
-            observed_sessions = [
-                {
-                    "session_id": session_id,
-                    "session_commit_observation_ids": sorted(
-                        {item.observation_id for item in facts}
-                    ),
-                }
-                for (commit, session_id), facts in bindings.items()
-                if commit.repository == repository_key
-            ]
-            unobserved = {
-                (CommitKey(repository_key, item.commit_sha), item.session_id)
-                for item in matching.get(repository_key, ())
-                if (CommitKey(repository_key, item.commit_sha), item.session_id)
-                not in bindings
-            }
-            repos.append(
-                {
-                    "repo": context.repo_for(repository_key),
-                    "repository_identity": asdict(repository_key.identity)
-                    if isinstance(repository_key, IdentifiedRepositoryKey)
-                    else None,
-                    "observed_repo_slugs": list(
-                        context.observed_repo_slugs(repository_key)
-                    ),
-                    "inference_calls": calls,
-                    "decisions": sum(
-                        len(ds) for cid, ds in joined.items() if cid in best
-                    ),
-                    "observed_sessions": observed_sessions,
-                    "session_commit_unobserved": len(unobserved),
-                    "ci_outcomes": [
-                        item.model_dump(mode="python")
-                        for item in commit_ci.get(repository_key, ())
-                    ],
-                }
-            )
-        result = {
+            for repository_key in sorted(repository_keys, key=repository_sort_key)
+        ]
+        result: dict[str, object] = {
             "commit_sha": commit_sha,
             "attributed": bool(bindings),
             "repos": repos,

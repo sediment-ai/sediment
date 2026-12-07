@@ -44,9 +44,8 @@ from .repository_identity import (
     REPOSITORY_IDENTITY_SKIP_REASONS,
     commit_sort_key,
     repository_sort_key,
-    repository_identity_evidence_of,
 )
-from .repository_context import read_repository_context
+from .repository_context import legacy_supplements_from, resolve_derivation_context
 from .survival_scoring import four_gram_containment
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
 
@@ -189,32 +188,6 @@ class MergeRetentionResult:
     membership_outcomes: list[MergeMembershipOutcome] = field(default_factory=list)
 
 
-def derive_merge_retentions(
-    store: FactStore,
-    mirrors: MirrorManager,
-    org_id: str,
-    policy: MergeRetentionPolicy | None = None,
-    *,
-    attributions: list[Attribution] | None = None,
-    scorer: RetentionScorer = four_gram_containment,
-    policy_digest: str | None = None,
-    repository_context: RepositoryContext | None = None,
-    as_of: datetime | None = None,
-) -> list[MergeRetention]:
-    """Return merge-retention rows without diagnostic counters."""
-    return derive_merge_retention_result(
-        store,
-        mirrors,
-        org_id,
-        policy,
-        attributions=attributions,
-        scorer=scorer,
-        policy_digest=policy_digest,
-        repository_context=repository_context,
-        as_of=as_of,
-    ).rows
-
-
 def derive_merge_retention_result(
     store: FactStore,
     mirrors: MirrorManager,
@@ -252,6 +225,140 @@ def derive_merge_retention_result(
             policy_digest=policy_digest,
             repository_context=repository_context,
         )
+
+
+def _qualify_merge_attributions(
+    attributions: list[Attribution],
+    org_id: str,
+    context: RepositoryContext,
+    bindings: dict[tuple[CommitKey, str], tuple[SessionCommitObservation, ...]],
+    *,
+    supplied_attributions: bool,
+    explicit_context: bool,
+    skipped: Counter[str],
+) -> list[tuple[Attribution, CommitKey]]:
+    """Bind Attributions to resolved commits that have SessionCommitObservations."""
+    qualified: list[tuple[Attribution, CommitKey]] = []
+    unobserved: set[tuple[CommitKey, str]] = set()
+    for item in attributions:
+        if item.org_id != org_id:
+            continue
+        resolved = context.resolve_reference(
+            org_id, item.repo, repository_identity=item.repository_identity
+        )
+        reason, key = resolved.reason, resolved.key
+        if (
+            supplied_attributions
+            and not explicit_context
+            and item.repository_identity is not None
+        ):
+            key, reason = None, "repository_identity_unresolved"
+        if key is not None and item.repository_identity is not None:
+            anchor = context.resolve_source(FactTable.PUSHES, item.source_push_id)
+            if anchor.key != key:
+                key, reason = None, anchor.reason or "repository_identity_conflict"
+        if key is None:
+            _skip(skipped, reason)
+            logger.warning("merge_attribution_declined reason=%s count=1", reason)
+            continue
+        commit = CommitKey(key, item.commit_sha)
+        if (commit, item.session_id) not in bindings:
+            unobserved.add((commit, item.session_id))
+            continue
+        qualified.append((replace(item, repo=context.repo_for(key)), commit))
+    if unobserved:
+        skipped[SESSION_COMMIT_UNOBSERVED] += len(unobserved)
+    qualified.sort(
+        key=lambda pair: (
+            commit_sort_key(pair[1]),
+            pair[0].file_path,
+            pair[0].inference_call_id,
+        )
+    )
+    return qualified
+
+
+def _index_merge_population(
+    merge_facts: Iterable[PullRequestMerge],
+    revision_facts: Iterable[PullRequestRevision],
+    ci_facts: Iterable[CIOutcome],
+    all_keys: set[RepositoryKey],
+    *,
+    eligible,
+    resolve,
+) -> tuple[
+    dict[RepositoryKey, list[PullRequestMerge]],
+    dict[tuple[RepositoryKey, int], list[PullRequestRevision]],
+    dict[int, RepositoryKey | None],
+    set[tuple[CommitKey, int]],
+    set[str],
+]:
+    """Index eligible merges, revisions, head keys, and CI PR memberships."""
+    # ponytail: `merges_by_repo`/`revisions_by_pull_request` key on the
+    # resolved `RepositoryKey`, not on `merge.provider`/`revision.provider`
+    # directly. `IdentifiedRepositoryKey` carries provider inside its
+    # identity, so an identified join stays provider-qualified. A
+    # `LegacyRepositoryKey` carries only `(org_id, repo)`, matching every
+    # other legacy join in this resolver (pushes, CI outcomes, session-commit
+    # observations). Two providers sharing one legacy repo slug would
+    # collide here. `ForgeProvider` has exactly one member today, so no Fact
+    # can carry a second provider value; this path stays unexercisable until
+    # a second forge exists. That forge needs `LegacyRepositoryKey` to carry
+    # provider (a resolver change, not a local one) before this join is safe.
+    merges_by_repo: dict[RepositoryKey, list[PullRequestMerge]] = {}
+    revisions_by_pull_request: dict[
+        tuple[RepositoryKey, int], list[PullRequestRevision]
+    ] = {}
+    head_keys: dict[int, RepositoryKey | None] = {}
+    ci_memberships: set[tuple[CommitKey, int]] = set()
+    unresolved_names: set[str] = set()
+    for merge in sorted(
+        merge_facts, key=lambda item: (item.repo, item.pr_number, item.merge_id)
+    ):
+        if not eligible(merge):
+            continue
+        key = resolve(merge)
+        if key is None:
+            unresolved_names.add(merge.repo)
+            continue
+        merges_by_repo.setdefault(key, []).append(merge)
+        head_key = resolve(merge, "head_repo")
+        head_keys[id(merge)] = head_key
+        all_keys.add(key)
+        if head_key is not None:
+            all_keys.add(head_key)
+    for revision in sorted(
+        revision_facts,
+        key=lambda item: (item.repo, item.pr_number, item.head_sha, item.revision_id),
+    ):
+        if not eligible(revision):
+            continue
+        key = resolve(revision)
+        if key is None:
+            unresolved_names.add(revision.repo)
+            continue
+        revisions_by_pull_request.setdefault((key, revision.pr_number), []).append(
+            revision
+        )
+        head_key = resolve(revision, "head_repo")
+        head_keys[id(revision)] = head_key
+        if head_key is not None:
+            all_keys.add(head_key)
+    for outcome in ci_facts:
+        if not eligible(outcome) or outcome.pr_number is None:
+            continue
+        key = resolve(outcome)
+        if key is not None:
+            ci_memberships.add((CommitKey(key, outcome.commit_sha), outcome.pr_number))
+        else:
+            unresolved_names.add(outcome.repo)
+    return (
+        merges_by_repo,
+        revisions_by_pull_request,
+        head_keys,
+        ci_memberships,
+        unresolved_names,
+    )
 
 
 def _derive_merge_retention_result(
@@ -306,40 +413,27 @@ def _derive_merge_retention_result(
         if session_commit_observations is None
         else session_commit_observations
     )
-    supplements = []
-    for item in preloaded:
-        for role in (
-            ("repo", "head_repo")
-            if isinstance(item, (PullRequestMerge, PullRequestRevision))
-            else ("repo",)
-        ):
-            evidence = repository_identity_evidence_of(item, role=role)
-            if evidence.repository_id is None:
-                supplements.append(evidence)
-    context = repository_context or read_repository_context(
-        store, org_id, as_of=as_of, supplemental_legacy_evidence=supplements
-    )
-    if context.org_id != org_id or (
-        as_of is not None and context.as_of != as_of.astimezone(UTC)
-    ):
-        raise ValueError("repository context must match organization and boundary")
-    if repository_context is None and as_of is None and attributions is None:
-        # Preserve Attribution's post-Push grace when selecting the implicit
-        # boundary. Explicit contexts remain exact across all consumers.
-        latest_call = max(
+    supplements = legacy_supplements_from(preloaded)
+    context = resolve_derivation_context(
+        store,
+        org_id,
+        as_of=as_of,
+        repository_context=repository_context,
+        supplemental_legacy_evidence=supplements,
+        implicit_latest=(
             (
-                row.observed_at.astimezone(UTC)
-                for row in store.read_inference_call_summaries(org_id)
-            ),
-            default=context.as_of,
-        )
-        if latest_call > context.as_of:
-            context = read_repository_context(
-                store,
-                org_id,
-                as_of=latest_call,
-                supplemental_legacy_evidence=supplements,
+                lambda ctx: max(
+                    (
+                        row.observed_at.astimezone(UTC)
+                        for row in store.read_inference_call_summaries(org_id)
+                    ),
+                    default=ctx.as_of,
+                )
             )
+            if attributions is None
+            else None
+        ),
+    )
     boundary = context.as_of
     result.as_of = boundary
     preloaded_identified = {
@@ -388,100 +482,31 @@ def _derive_merge_retention_result(
             store, mirrors, org_id, repository_context=context, as_of=boundary
         )
         attributions = attribution_result.attributions
-    qualified = []
-    unobserved = set()
-    for item in attributions:
-        if item.org_id != org_id:
-            continue
-        resolved = context.resolve_reference(
-            org_id, item.repo, repository_identity=item.repository_identity
-        )
-        reason = resolved.reason
-        key = resolved.key
-        if (
-            supplied_attributions
-            and repository_context is None
-            and item.repository_identity is not None
-        ):
-            key, reason = None, "repository_identity_unresolved"
-        if key is not None and item.repository_identity is not None:
-            anchor = context.resolve_source(FactTable.PUSHES, item.source_push_id)
-            if anchor.key != key:
-                key, reason = None, anchor.reason or "repository_identity_conflict"
-        if key is None:
-            _skip(result.skipped, reason)
-            logger.warning("merge_attribution_declined reason=%s count=1", reason)
-            continue
-        commit = CommitKey(key, item.commit_sha)
-        if (commit, item.session_id) not in bindings:
-            unobserved.add((commit, item.session_id))
-            continue
-        qualified.append((replace(item, repo=context.repo_for(key)), commit))
-    if unobserved:
-        result.skipped[SESSION_COMMIT_UNOBSERVED] += len(unobserved)
-    qualified.sort(
-        key=lambda pair: (
-            commit_sort_key(pair[1]),
-            pair[0].file_path,
-            pair[0].inference_call_id,
-        )
+    qualified = _qualify_merge_attributions(
+        attributions,
+        org_id,
+        context,
+        bindings,
+        supplied_attributions=supplied_attributions,
+        explicit_context=repository_context is not None,
+        skipped=result.skipped,
     )
     result.attributed_candidates = len(qualified)
-    # ponytail: `merges_by_repo`/`revisions_by_pull_request` key on the
-    # resolved `RepositoryKey`, not on `merge.provider`/`revision.provider`
-    # directly. `IdentifiedRepositoryKey` carries provider inside its
-    # identity, so an identified join stays provider-qualified. A
-    # `LegacyRepositoryKey` carries only `(org_id, repo)`, matching every
-    # other legacy join in this resolver (pushes, CI outcomes, session-commit
-    # observations). Two providers sharing one legacy repo slug would
-    # collide here. `ForgeProvider` has exactly one member today, so no Fact
-    # can carry a second provider value; this path stays unexercisable until
-    # a second forge exists. That forge needs `LegacyRepositoryKey` to carry
-    # provider (a resolver change, not a local one) before this join is safe.
-    merges_by_repo = {}
-    unresolved_names = set()
-    head_keys = {}
-    revisions_by_pull_request = {}
     all_keys = {commit.repository for _, commit in qualified}
-    for merge in sorted(
-        merge_facts, key=lambda item: (item.repo, item.pr_number, item.merge_id)
-    ):
-        if not eligible(merge):
-            continue
-        key = resolve(merge)
-        if key is None:
-            unresolved_names.add(merge.repo)
-            continue
-        merges_by_repo.setdefault(key, []).append(merge)
-        head_keys[id(merge)] = resolve(merge, "head_repo")
-        all_keys.add(key)
-        if head_keys[id(merge)] is not None:
-            all_keys.add(head_keys[id(merge)])
-    for revision in sorted(
+    (
+        merges_by_repo,
+        revisions_by_pull_request,
+        head_keys,
+        ci_memberships,
+        unresolved_names,
+    ) = _index_merge_population(
+        merge_facts,
         revision_facts,
-        key=lambda item: (item.repo, item.pr_number, item.head_sha, item.revision_id),
-    ):
-        if not eligible(revision):
-            continue
-        key = resolve(revision)
-        if key is None:
-            unresolved_names.add(revision.repo)
-            continue
-        revisions_by_pull_request.setdefault((key, revision.pr_number), []).append(
-            revision
-        )
-        head_keys[id(revision)] = resolve(revision, "head_repo")
-        if head_keys[id(revision)] is not None:
-            all_keys.add(head_keys[id(revision)])
-    ci_memberships = set()
-    for outcome in ci_facts:
-        if not eligible(outcome) or outcome.pr_number is None:
-            continue
-        key = resolve(outcome)
-        if key is not None:
-            ci_memberships.add((CommitKey(key, outcome.commit_sha), outcome.pr_number))
-        else:
-            unresolved_names.add(outcome.repo)
+        ci_facts,
+        all_keys,
+        eligible=eligible,
+        resolve=resolve,
+    )
     joined_repo_prs = set()
     source_diffs = {}
     membership_by_source = {}
@@ -730,16 +755,13 @@ def _score_joined_candidate(
     except MirrorError as exc:
         _log_mirror_failure("merge_retention_file_read_failed", attribution, merge, exc)
         return _skip(skipped, "file_read_failed")
-    match head_file:
-        case ReadableFile(text=head_text):
+    match (head_file, merge_file):
+        case (ReadableFile(text=head_text), ReadableFile(text=merge_text)):
             pass
-        case _:
-            return _skip(skipped, _file_skip_reason(head_file, "head_file_absent"))
-    match merge_file:
-        case ReadableFile(text=merge_text):
-            pass
-        case _:
-            return _skip(skipped, _file_skip_reason(merge_file, "merge_file_absent"))
+        case (non_readable, _) if not isinstance(non_readable, ReadableFile):
+            return _skip(skipped, _file_skip_reason(non_readable, "head_file_absent"))
+        case (_, non_readable):
+            return _skip(skipped, _file_skip_reason(non_readable, "merge_file_absent"))
     try:
         head_score = scorer(source_text, head_text)
         merge_score = scorer(source_text, merge_text)

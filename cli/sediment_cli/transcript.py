@@ -496,83 +496,60 @@ def _retry_entry_order(entry: dict) -> tuple[int, int, str]:
     return timestamp, type_order, json.dumps(entry, sort_keys=True, default=str)
 
 
-def extract_retry_linkages(entries, session_id: str | None = None) -> list[dict]:
-    """Link a human-rejected edit call to its accepted correction retry.
-
-    The rule requires the same session, Edit/Write tool, and file; a real
-    refusal for A; at least one developer text entry after A's rejection and
-    before B; and a successful result for B. Tool failures, agent-only
-    rewrites, and pure regenerate sequences emit nothing.
-    """
-    ordered = sorted(entries, key=_retry_entry_order)
-    if session_id is not None and (
-        not isinstance(session_id, str) or not session_id.strip()
-    ):
-        return []
-    ordered = [
-        entry
-        for entry in ordered
-        if isinstance(entry.get("sessionId"), str)
-        and bool(entry["sessionId"].strip())
-        and (session_id is None or entry["sessionId"] == session_id)
-    ]
-    calls, outcomes = _claude_calls(ordered, session_id)
-    calls = [call for call in calls if call["tool_name"] in _EDIT_TOOLS]
-    calls_by_id = {call["tool_use_id"]: call for call in calls}
+def _index_retry_positions(
+    ordered: list[dict], calls_by_id: dict[str, dict]
+) -> tuple[
+    dict[str, int],
+    dict[str, str | None],
+    dict[str, int],
+    dict[str, str | None],
+    dict[int, str | None],
+]:
     call_positions: dict[str, int] = {}
     call_sessions: dict[str, str | None] = {}
     outcome_positions: dict[str, int] = {}
     outcome_sessions: dict[str, str | None] = {}
     user_text_positions: dict[int, str | None] = {}
-
     for index, entry in enumerate(ordered):
-        line_sid = entry.get("sessionId")
-        effective_session = line_sid
+        effective_session = entry.get("sessionId")
         if _has_user_text(entry):
             user_text_positions[index] = effective_session
         message = entry.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
             continue
+        entry_type = entry.get("type")
         for block in content:
             if not isinstance(block, dict):
                 continue
-            if entry.get("type") == "assistant" and block.get("type") == "tool_use":
+            block_type = block.get("type")
+            if entry_type == "assistant" and block_type == "tool_use":
                 call_id = block.get("id")
                 if call_id in calls_by_id:
                     call_positions[call_id] = index
                     call_sessions[call_id] = effective_session
-            elif entry.get("type") == "user" and block.get("type") == "tool_result":
+            elif entry_type == "user" and block_type == "tool_result":
                 call_id = block.get("tool_use_id")
                 if call_id in calls_by_id:
                     outcome_positions[call_id] = index
                     outcome_sessions[call_id] = effective_session
-
-    def position(call: dict) -> int:
-        return call_positions[call["tool_use_id"]]
-
-    rejected = sorted(
-        (
-            call
-            for call in calls
-            if outcomes.get(call["tool_use_id"]) == "reject"
-            and call["tool_use_id"] in outcome_positions
-            and call_sessions.get(call["tool_use_id"])
-            == outcome_sessions.get(call["tool_use_id"])
-        ),
-        key=position,
+    return (
+        call_positions,
+        call_sessions,
+        outcome_positions,
+        outcome_sessions,
+        user_text_positions,
     )
-    accepted = sorted(
-        (
-            call
-            for call in calls
-            if outcomes.get(call["tool_use_id"]) == "ok"
-            and call["tool_use_id"] in outcome_positions
-            and call_sessions.get(call["tool_use_id"])
-            == outcome_sessions.get(call["tool_use_id"])
-        ),
-        key=position,
-    )
+
+
+def _match_retry_linkages(
+    rejected: list[dict],
+    accepted: list[dict],
+    call_positions: dict[str, int],
+    call_sessions: dict[str, str | None],
+    outcome_positions: dict[str, int],
+    user_text_positions: dict[int, str | None],
+) -> list[dict]:
     linkages = []
     for first in rejected:
         rejected_id = first["tool_use_id"]
@@ -581,10 +558,9 @@ def extract_retry_linkages(entries, session_id: str | None = None) -> list[dict]
         for retry in accepted:
             accepted_id = retry["tool_use_id"]
             retry_position = call_positions[accepted_id]
-            if retry_position <= rejection_position:
-                continue
             if (
-                retry["tool_name"] != first["tool_name"]
+                retry_position <= rejection_position
+                or retry["tool_name"] != first["tool_name"]
                 or retry["file_path"] != first["file_path"]
                 or call_sessions[accepted_id] != retry_session
             ):
@@ -606,6 +582,59 @@ def extract_retry_linkages(entries, session_id: str | None = None) -> list[dict]
             )
             break
     return linkages
+
+
+def extract_retry_linkages(entries, session_id: str | None = None) -> list[dict]:
+    """Link a human-rejected edit call to its accepted correction retry.
+
+    The rule requires the same session, Edit/Write tool, and file; a real
+    refusal for A; at least one developer text entry after A's rejection and
+    before B; and a successful result for B. Tool failures, agent-only
+    rewrites, and pure regenerate sequences emit nothing.
+    """
+    if session_id is not None and (
+        not isinstance(session_id, str) or not session_id.strip()
+    ):
+        return []
+    ordered = [
+        entry
+        for entry in sorted(entries, key=_retry_entry_order)
+        if isinstance(entry.get("sessionId"), str)
+        and bool(entry["sessionId"].strip())
+        and (session_id is None or entry["sessionId"] == session_id)
+    ]
+    calls, outcomes = _claude_calls(ordered, session_id)
+    calls = [call for call in calls if call["tool_name"] in _EDIT_TOOLS]
+    calls_by_id = {call["tool_use_id"]: call for call in calls}
+    (
+        call_positions,
+        call_sessions,
+        outcome_positions,
+        outcome_sessions,
+        user_text_positions,
+    ) = _index_retry_positions(ordered, calls_by_id)
+
+    def _eligible(expected: str) -> list[dict]:
+        return sorted(
+            (
+                call
+                for call in calls
+                if outcomes.get(call["tool_use_id"]) == expected
+                and call["tool_use_id"] in outcome_positions
+                and call_sessions.get(call["tool_use_id"])
+                == outcome_sessions.get(call["tool_use_id"])
+            ),
+            key=lambda call: call_positions[call["tool_use_id"]],
+        )
+
+    return _match_retry_linkages(
+        _eligible("reject"),
+        _eligible("ok"),
+        call_positions,
+        call_sessions,
+        outcome_positions,
+        user_text_positions,
+    )
 
 
 # pi session files are JSONL too, but entry-shaped: a {"type": "session"}
@@ -1113,18 +1142,10 @@ def _codex_native_file_edits(call_id: str, changes: dict) -> list[tuple[str, str
     return files
 
 
-def extract_edits_codex(entries, session_id: str | None = None) -> list[dict]:
-    """Extract successful native changes and supported shell patches.
-
-    One parent tool-call id can touch several files. Each authored file becomes
-    its own edit row under that ``call_id``; ``file_path`` completes the
-    EditObservation natural key so the pair joins its per-file Developer
-    decision without inventing child call ids.
-    """
-    material = list(entries)
-    cwd: object = None
-    transcript_session: object = None
-    found_session = False
+def _codex_session_header(
+    material: list[dict], session_id: str | None
+) -> tuple[bool, object, object]:
+    """Return ``(ok, transcript_session, cwd)`` from the first session_meta."""
     for entry in material:
         if entry.get("type") != "session_meta":
             continue
@@ -1140,13 +1161,113 @@ def extract_edits_codex(entries, session_id: str | None = None) -> list[dict]:
             _trail(
                 f"session file header id {transcript_session} != {session_id}; skipping session"
             )
-            return []
-        found_session = isinstance(transcript_session, str) and bool(transcript_session)
-        cwd = payload.get("cwd")
-        break
-    if session_id is not None and not found_session:
-        return []
+            return False, None, None
+        found = isinstance(transcript_session, str) and bool(transcript_session)
+        if session_id is not None and not found:
+            return False, None, None
+        return True, transcript_session, payload.get("cwd")
+    return session_id is None, None, None
 
+
+def _codex_entry_edits(
+    entry: dict,
+    transcript_session: object,
+    outputs: dict[str, list[object]],
+) -> tuple[str, str, int, object, list[tuple[str, str, str]]] | None:
+    """Parse one Codex transcript entry into ``(call_id, tool_name, nanos, arguments, file_edits)``."""
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    call_id = payload.get("call_id")
+    nanos = _nanos(entry.get("timestamp"))
+    item = payload.get("item")
+    completed_change = (
+        entry.get("type") == "event_msg"
+        and payload.get("type") == "item_completed"
+        and isinstance(item, dict)
+        and item.get("type") == "FileChange"
+    )
+    if completed_change:
+        thread_id = payload.get("thread_id")
+        if (
+            not isinstance(thread_id, str)
+            or not thread_id.strip()
+            or (transcript_session is not None and thread_id != transcript_session)
+        ):
+            _trail(
+                "malformed_patch: FileChange Session identity is absent or mismatched"
+            )
+            return None
+        # Codex 0.153.4 puts the real tool-call id and result inside item;
+        # the enclosing turn or event id cannot join a Developer decision.
+        payload = item
+        call_id = payload.get("id")
+        if not isinstance(call_id, str) or not call_id.strip() or not nanos:
+            _trail("malformed_patch: FileChange call identity or timestamp is absent")
+            return None
+        status = payload.get("status")
+        if status != "completed":
+            reason = (
+                "execution_failed"
+                if status in ("failed", "declined")
+                else "execution_status_unknown"
+            )
+            _trail(f"{reason}: patch {call_id}")
+            return None
+    if not isinstance(call_id, str) or not call_id or not nanos:
+        return None
+    if (
+        entry.get("type") == "response_item"
+        and payload.get("type") == "function_call"
+        and payload.get("name") == "exec_command"
+    ):
+        try:
+            arguments = (
+                json.loads(payload["arguments"])
+                if isinstance(payload.get("arguments"), str)
+                else None
+            )
+        except ValueError:
+            arguments = None
+        command = arguments.get("cmd") if isinstance(arguments, dict) else None
+        patch = _codex_shell_patch(command) if isinstance(command, str) else None
+        if patch is None:
+            return None
+        reason = _codex_status_reason(outputs.get(call_id, []))
+        if reason:
+            _trail(f"{reason}: patch {call_id}")
+            return None
+        return call_id, "exec_command", nanos, arguments, patch
+    if entry.get("type") == "event_msg" and (
+        completed_change
+        or (payload.get("type") == "patch_apply_end" and payload.get("success") is True)
+    ):
+        changes = payload.get("changes")
+        if not isinstance(changes, dict) or not changes:
+            _trail(f"malformed_patch: patch {call_id} changes are absent")
+            return None
+        return (
+            call_id,
+            "apply_patch",
+            nanos,
+            None,
+            _codex_native_file_edits(call_id, changes),
+        )
+    return None
+
+
+def extract_edits_codex(entries, session_id: str | None = None) -> list[dict]:
+    """Extract successful native changes and supported shell patches.
+
+    One parent tool-call id can touch several files. Each authored file becomes
+    its own edit row under that ``call_id``; ``file_path`` completes the
+    EditObservation natural key so the pair joins its per-file Developer
+    decision without inventing child call ids.
+    """
+    material = list(entries)
+    ok, transcript_session, cwd = _codex_session_header(material, session_id)
+    if not ok:
+        return []
     outputs: dict[str, list[object]] = {}
     for entry in material:
         payload = entry.get("payload")
@@ -1159,91 +1280,10 @@ def extract_edits_codex(entries, session_id: str | None = None) -> list[dict]:
             outputs.setdefault(payload["call_id"], []).append(payload.get("output"))
     edits = []
     for entry in material:
-        payload = entry.get("payload")
-        if not isinstance(payload, dict):
+        parsed = _codex_entry_edits(entry, transcript_session, outputs)
+        if parsed is None:
             continue
-        call_id = payload.get("call_id")
-        nanos = _nanos(entry.get("timestamp"))
-        item = payload.get("item")
-        completed_change = (
-            entry.get("type") == "event_msg"
-            and payload.get("type") == "item_completed"
-            and isinstance(item, dict)
-            and item.get("type") == "FileChange"
-        )
-        if completed_change:
-            thread_id = payload.get("thread_id")
-            if (
-                not isinstance(thread_id, str)
-                or not thread_id.strip()
-                or (transcript_session is not None and thread_id != transcript_session)
-            ):
-                _trail(
-                    "malformed_patch: FileChange Session identity is absent or mismatched"
-                )
-                continue
-            # Codex 0.153.4 puts the real tool-call id and result inside item;
-            # the enclosing turn or event id cannot join a Developer decision.
-            payload = item
-            call_id = payload.get("id")
-            if not isinstance(call_id, str) or not call_id.strip() or not nanos:
-                _trail(
-                    "malformed_patch: FileChange call identity or timestamp is absent"
-                )
-                continue
-            status = payload.get("status")
-            if status != "completed":
-                reason = (
-                    "execution_failed"
-                    if status in ("failed", "declined")
-                    else "execution_status_unknown"
-                )
-                _trail(f"{reason}: patch {call_id}")
-                continue
-        if not isinstance(call_id, str) or not call_id or not nanos:
-            continue
-        arguments = None
-        file_edits: list[tuple[str, str, str]] = []
-        if (
-            entry.get("type") == "response_item"
-            and payload.get("type") == "function_call"
-            and payload.get("name") == "exec_command"
-        ):
-            try:
-                arguments = (
-                    json.loads(payload["arguments"])
-                    if isinstance(payload.get("arguments"), str)
-                    else None
-                )
-            except ValueError:
-                arguments = None
-            command = arguments.get("cmd") if isinstance(arguments, dict) else None
-            if not isinstance(command, str):
-                continue
-            patch = _codex_shell_patch(command)
-            if patch is None:
-                continue
-            reason = _codex_status_reason(outputs.get(call_id, []))
-            if reason:
-                _trail(f"{reason}: patch {call_id}")
-                continue
-            file_edits = patch
-            tool_name = "exec_command"
-        elif entry.get("type") == "event_msg" and (
-            completed_change
-            or (
-                payload.get("type") == "patch_apply_end"
-                and payload.get("success") is True
-            )
-        ):
-            changes = payload.get("changes")
-            if not isinstance(changes, dict) or not changes:
-                _trail(f"malformed_patch: patch {call_id} changes are absent")
-                continue
-            file_edits = _codex_native_file_edits(call_id, changes)
-            tool_name = "apply_patch"
-        else:
-            continue
+        call_id, tool_name, nanos, arguments, file_edits = parsed
         for identity_path, read_path, applied_text in file_edits:
             resolved = _codex_edit_path(read_path, cwd, arguments)
             if resolved is None:

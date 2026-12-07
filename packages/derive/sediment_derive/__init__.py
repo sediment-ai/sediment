@@ -51,7 +51,6 @@ from .ci_resolution import (
     CIResolutionSkipReason,
     CIWorkflowResolution,
     derive_ci_resolution_result,
-    derive_ci_resolutions,
 )
 from .compute_timing import (
     COMPUTE_TIMING_IMPLEMENTATION_VERSION,
@@ -110,7 +109,6 @@ from .merge_retention import (
     MergeRetentionPolicy,
     MergeRetentionResult,
     derive_merge_retention_result,
-    derive_merge_retentions,
 )
 from .precision_harness import (
     MIN_DRIFT_CASES,
@@ -318,13 +316,11 @@ __all__ = [
     "derive_attribution_share_result",
     "derive_attributions",
     "derive_ci_resolution_result",
-    "derive_ci_resolutions",
     "derive_commit_attributions",
     "derive_compute_timing_result",
     "derive_fate_result",
     "derive_fates",
     "derive_merge_retention_result",
-    "derive_merge_retentions",
     "derive_recovery_pairs",
     "derive_recovery_result",
     "derive_rollout_result",

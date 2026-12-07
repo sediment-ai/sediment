@@ -6,11 +6,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cmp_to_key
 from pathlib import Path
+from types import ModuleType
 from typing import Literal
 
 from sediment_derive import inference_model, inference_prompt_key
@@ -158,23 +159,50 @@ def _dpo_groups(evidence, skipped):
         yield buckets[group]
 
 
-def _simple_groups(evidence, objective, skipped):
-    groups = defaultdict(list)
+@dataclass(frozen=True)
+class _ObjectiveSpec:
+    owner: ModuleType
+    project: Callable[..., object]
+    group: Callable[[_EvidenceGroups, Counter[str]], Iterator[list[int]]]
+    needs_mirrors: bool = False
+    sort_rows: bool = False
+
+
+def _sft_groups(
+    evidence: _EvidenceGroups, _skipped: Counter[str]
+) -> Iterator[list[int]]:
+    groups: dict[str, list[int]] = defaultdict(list)
+    for index in range(len(evidence.members)):
+        groups[evidence.members[index].inference_call_id].append(index)
+    for key in sorted(groups):
+        yield groups[key]
+
+
+def _diff_sft_groups(
+    evidence: _EvidenceGroups, skipped: Counter[str]
+) -> Iterator[list[int]]:
+    groups: dict[object, list[int]] = defaultdict(list)
     for index in range(len(evidence.members)):
         row = evidence.members[index]
-        if objective == "sft":
-            key = row.inference_call_id
-        elif row.abandonment is not None:
+        if row.abandonment is not None:
             skipped["abandoned"] += 1
             continue
-        else:
-            # Complete qualified commits preserve one parsed-diff skip count.
-            key = diff_sft._group_key(row)[1]
-        groups[key].append(index)
-    row = None
-    key_function = commit_sort_key if objective == "diff-sft" else None
-    for key in sorted(groups, key=key_function):
+        groups[diff_sft._group_key(row)[1]].append(index)
+    for key in sorted(groups, key=commit_sort_key):
         yield groups[key]
+
+
+_OBJECTIVES: dict[str, _ObjectiveSpec] = {
+    "sft": _ObjectiveSpec(sft, sft.project_sft, _sft_groups),
+    "dpo": _ObjectiveSpec(dpo, dpo.project_dpo, _dpo_groups),
+    "diff-sft": _ObjectiveSpec(
+        diff_sft,
+        diff_sft.project_diff_sft,
+        _diff_sft_groups,
+        needs_mirrors=True,
+        sort_rows=True,
+    ),
+}
 
 
 def _records(values, stage, name):
@@ -190,24 +218,19 @@ def project_training_bundle(
     bundle: DerivedBundle,
     *,
     objective: Literal["sft", "dpo", "diff-sft"],
-    policy=None,
-    mirrors=None,
+    policy: sft.SFTPolicy | dpo.DPOPolicy | diff_sft.DiffSFTPolicy | None = None,
+    mirrors: object = None,
     limits: BundleLimits | None = None,
     temporary_parent: Path | None = None,
     max_group_bytes: int = 128 * 1024 * 1024,
 ) -> Iterator[TrainingProjection]:
-    """Validate, project complete evidence groups, and yield unpublished rows.
-
-    Callers keep this context open through publication. The group byte budget
-    counts every artifact and each distinct full source Fact before hydration.
-    Capacity failures abort the export, never become eligibility exclusions.
-    Existing pure projectors own all evidence interpretation and skip counts.
-    """
-    if objective not in {"sft", "dpo", "diff-sft"}:
+    """Validate, project complete evidence groups, and yield unpublished rows."""
+    spec = _OBJECTIVES.get(objective)
+    if spec is None:
         raise ValueError("unsupported training objective")
     if type(max_group_bytes) is not int or max_group_bytes <= 0:
         raise ValueError("max_group_bytes must be a positive integer")
-    if objective == "diff-sft" and mirrors is None:
+    if spec.needs_mirrors and mirrors is None:
         raise ValueError("diff-SFT requires a MirrorManager")
     context = validate_derived_bundle(bundle)
     with (
@@ -223,24 +246,20 @@ def project_training_bundle(
             bundle.attributed_completions, inputs, "attributed_completions"
         )
         evidence = _EvidenceGroups(members, calls, max_group_bytes)
-        skipped = Counter()
-        groups = (
-            _dpo_groups(evidence, skipped)
-            if objective == "dpo"
-            else _simple_groups(evidence, objective, skipped)
-        )
-        owner = {"sft": sft, "dpo": dpo, "diff-sft": diff_sft}[objective]
-        projector = getattr(owner, f"project_{objective.replace('-', '_')}")
+        skipped: Counter[str] = Counter()
         rows = stage.records("rows")
-        order = []
-        for indices in groups:
-            arguments = (mirrors, policy) if objective == "diff-sft" else (policy,)
-            projection = projector(
-                evidence.hydrate(indices), calls, *arguments, repository_context=context
+        order: list[tuple[str, str, int]] = []
+        extra_args = (mirrors, policy) if spec.needs_mirrors else (policy,)
+        for indices in spec.group(evidence, skipped):
+            projection = spec.project(
+                evidence.hydrate(indices),
+                calls,
+                *extra_args,
+                repository_context=context,
             )
             skipped.update(projection.skipped)
             for sample in projection.rows:
-                if objective == "diff-sft":
+                if spec.sort_rows:
                     order.append(
                         (
                             sample.metadata.completion_id,
@@ -248,13 +267,13 @@ def project_training_bundle(
                             len(rows),
                         )
                     )
-                rows.append(owner.to_export_rows([sample])[0])
+                rows.append(spec.owner.to_export_rows([sample])[0])
             sample = None
             del projection
         rows.seal()
         result_rows = (
             _OrderedRows(rows, [index for _, _, index in sorted(order)])
-            if objective == "diff-sft"
+            if spec.sort_rows
             else rows
         )
         yield TrainingProjection(

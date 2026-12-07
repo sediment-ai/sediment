@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
@@ -270,6 +271,102 @@ def parse_push(
         return None
 
 
+@dataclass(frozen=True)
+class _PRBoundary:
+    repository: dict[str, object]
+    head_repository: dict[str, object]
+    repo: str
+    head_repo: str
+    pr_number: int | None
+    head_ref: str | None
+    base_ref: str | None
+    head: dict[str, object]
+    base: dict[str, object]
+
+
+def _extract_pr_boundary(
+    payload: dict[str, object], pull_request: dict[str, object]
+) -> _PRBoundary:
+    repository = payload.get("repository")
+    repository = repository if isinstance(repository, dict) else {}
+    head = pull_request.get("head")
+    head = head if isinstance(head, dict) else {}
+    head_repository = head.get("repo")
+    head_repository = head_repository if isinstance(head_repository, dict) else {}
+    base = pull_request.get("base")
+    base = base if isinstance(base, dict) else {}
+    return _PRBoundary(
+        repository=repository,
+        head_repository=head_repository,
+        repo=_repo_slug_or_absent(_str_or_none(repository.get("full_name"))),
+        head_repo=_repo_slug_or_absent(_str_or_none(head_repository.get("full_name"))),
+        pr_number=_positive_int_or_none(pull_request.get("number")),
+        head_ref=_path_or_none(head.get("ref")),
+        base_ref=_path_or_none(base.get("ref")),
+        head=head,
+        base=base,
+    )
+
+
+def _pr_common_kwargs(
+    boundary: _PRBoundary,
+    *,
+    org_id: str,
+    github_host: str,
+    source_event_id: str | None,
+    kind: str,
+) -> dict[str, object]:
+    head_sha_value = _str_or_none(boundary.head.get("sha"))
+    base_sha_value = _str_or_none(boundary.base.get("sha"))
+    if head_sha_value is None or base_sha_value is None:
+        raise ValueError("non-string commit sha")
+    head_sha = normalize_commit_sha(head_sha_value)
+    base_sha = normalize_commit_sha(base_sha_value)
+    if (
+        not boundary.repo
+        or not boundary.head_repo
+        or boundary.pr_number is None
+        or not boundary.head_ref
+        or not boundary.base_ref
+    ):
+        raise ValueError(f"incomplete {kind} boundary")
+    return {
+        "org_id": org_id,
+        **_repository_identity_fields(
+            boundary.repository, org_id=org_id, github_host=github_host
+        )[0],
+        "provider": ForgeProvider.GITHUB,
+        "repo": boundary.repo,
+        "pr_number": boundary.pr_number,
+        "head_repo": boundary.head_repo,
+        **_repository_identity_fields(
+            boundary.head_repository,
+            org_id=org_id,
+            github_host=github_host,
+            role="head_repo",
+        )[0],
+        "head_ref": boundary.head_ref,
+        "head_sha": head_sha,
+        "base_ref": boundary.base_ref,
+        "base_sha": base_sha,
+        "source_event_id": _path_or_none(source_event_id),
+    }
+
+
+def _decline_github_action(action: object, *, org_id: str) -> None:
+    logger.info(
+        "github_action_declined",
+        extra={
+            "org_id": org_id,
+            "source": "github",
+            "record_position": 0,
+            "reason": "unsupported_discriminator"
+            if isinstance(action, str)
+            else "malformed_discriminator",
+        },
+    )
+
+
 def parse_pull_request_merge(
     payload: dict[str, object],
     *,
@@ -280,96 +377,52 @@ def parse_pull_request_merge(
     """Parse a merged GitHub pull request into its immutable merge boundary."""
     action = payload.get("action")
     if not isinstance(action, str) or action != "closed":
-        logger.info(
-            "github_action_declined",
-            extra={
-                "org_id": org_id,
-                "source": "github",
-                "record_position": 0,
-                "reason": "unsupported_discriminator"
-                if isinstance(action, str)
-                else "malformed_discriminator",
-            },
-        )
+        _decline_github_action(action, org_id=org_id)
         return None
     pull_request = payload.get("pull_request")
     if not isinstance(pull_request, dict) or pull_request.get("merged") is not True:
         return None
-
-    repository = payload.get("repository")
-    repository = repository if isinstance(repository, dict) else {}
-    head = pull_request.get("head")
-    head = head if isinstance(head, dict) else {}
-    head_repository = head.get("repo")
-    head_repository = head_repository if isinstance(head_repository, dict) else {}
-    base = pull_request.get("base")
-    base = base if isinstance(base, dict) else {}
-
-    repo = _repo_slug_or_absent(_str_or_none(repository.get("full_name")))
-    head_repo = _repo_slug_or_absent(_str_or_none(head_repository.get("full_name")))
-    pr_number = _positive_int_or_none(pull_request.get("number"))
-    head_ref = _path_or_none(head.get("ref"))
-    base_ref = _path_or_none(base.get("ref"))
-    if _head_repository_deleted(head):
+    boundary = _extract_pr_boundary(payload, pull_request)
+    if _head_repository_deleted(boundary.head):
         logger.warning(
             "pull_request_merge_head_repository_deleted",
-            extra={"org_id": org_id, "repo": repo, "pr_number": pr_number},
+            extra={
+                "org_id": org_id,
+                "repo": boundary.repo,
+                "pr_number": boundary.pr_number,
+            },
         )
         return None
     try:
-        head_sha_value = _str_or_none(head.get("sha"))
-        base_sha_value = _str_or_none(base.get("sha"))
+        common = _pr_common_kwargs(
+            boundary,
+            org_id=org_id,
+            github_host=github_host,
+            source_event_id=source_event_id,
+            kind="merge",
+        )
         merge_commit_sha_value = _str_or_none(pull_request.get("merge_commit_sha"))
-        if (
-            head_sha_value is None
-            or base_sha_value is None
-            or merge_commit_sha_value is None
-        ):
+        if merge_commit_sha_value is None:
             raise ValueError("non-string commit sha")
-        head_sha = normalize_commit_sha(head_sha_value)
-        base_sha = normalize_commit_sha(base_sha_value)
-        merge_commit_sha = normalize_commit_sha(merge_commit_sha_value)
         merged_at_value = _path_or_none(pull_request.get("merged_at"))
         if merged_at_value is None:
             raise ValueError("missing merged_at")
         merged_at = datetime.fromisoformat(merged_at_value.replace("Z", "+00:00"))
         if merged_at.tzinfo is None or merged_at.utcoffset() is None:
             raise ValueError("naive merged_at")
-        if (
-            not repo
-            or not head_repo
-            or pr_number is None
-            or not head_ref
-            or not base_ref
-        ):
-            raise ValueError("incomplete merge boundary")
         return PullRequestMerge(
-            org_id=org_id,
-            **_repository_identity_fields(
-                repository, org_id=org_id, github_host=github_host
-            )[0],
-            provider=ForgeProvider.GITHUB,
-            repo=repo,
-            pr_number=pr_number,
-            head_repo=head_repo,
-            **_repository_identity_fields(
-                head_repository,
-                org_id=org_id,
-                github_host=github_host,
-                role="head_repo",
-            )[0],
-            head_ref=head_ref,
-            head_sha=head_sha,
-            base_ref=base_ref,
-            base_sha=base_sha,
-            merge_commit_sha=merge_commit_sha,
+            **common,
+            merge_commit_sha=normalize_commit_sha(merge_commit_sha_value),
             merged_at=merged_at,
-            source_event_id=_path_or_none(source_event_id),
         )
     except (ValueError, ValidationError):
         logger.warning(
             "pull_request_merge_invalid_boundary",
-            extra={"org_id": org_id, "repo": repo, "pr_number": pr_number},
+            extra={
+                "org_id": org_id,
+                "repo": boundary.repo,
+                "pr_number": boundary.pr_number,
+            },
         )
         return None
 
@@ -384,48 +437,30 @@ def parse_pull_request_revision(
     """Parse an observed GitHub pull request head into an immutable Fact."""
     action = payload.get("action")
     if not isinstance(action, str) or action not in {"opened", "synchronize"}:
-        logger.info(
-            "github_action_declined",
-            extra={
-                "org_id": org_id,
-                "source": "github",
-                "record_position": 0,
-                "reason": "unsupported_discriminator"
-                if isinstance(action, str)
-                else "malformed_discriminator",
-            },
-        )
+        _decline_github_action(action, org_id=org_id)
         return None, PullRequestRevisionSkipReason.UNSUPPORTED_ACTION
-
     pull_request = payload.get("pull_request")
-    pull_request = pull_request if isinstance(pull_request, dict) else {}
-    repository = payload.get("repository")
-    repository = repository if isinstance(repository, dict) else {}
-    head = pull_request.get("head")
-    head = head if isinstance(head, dict) else {}
-    head_repository = head.get("repo")
-    head_repository = head_repository if isinstance(head_repository, dict) else {}
-    base = pull_request.get("base")
-    base = base if isinstance(base, dict) else {}
-
-    repo = _repo_slug_or_absent(_str_or_none(repository.get("full_name")))
-    head_repo = _repo_slug_or_absent(_str_or_none(head_repository.get("full_name")))
-    pr_number = _positive_int_or_none(pull_request.get("number"))
-    head_ref = _path_or_none(head.get("ref"))
-    base_ref = _path_or_none(base.get("ref"))
-    if _head_repository_deleted(head):
+    boundary = _extract_pr_boundary(
+        payload, pull_request if isinstance(pull_request, dict) else {}
+    )
+    if _head_repository_deleted(boundary.head):
         logger.warning(
             "pull_request_revision_head_repository_deleted",
-            extra={"org_id": org_id, "repo": repo, "pr_number": pr_number},
+            extra={
+                "org_id": org_id,
+                "repo": boundary.repo,
+                "pr_number": boundary.pr_number,
+            },
         )
         return None, PullRequestRevisionSkipReason.HEAD_REPOSITORY_DELETED
     try:
-        head_sha_value = _str_or_none(head.get("sha"))
-        base_sha_value = _str_or_none(base.get("sha"))
-        if head_sha_value is None or base_sha_value is None:
-            raise ValueError("non-string commit sha")
-        head_sha = normalize_commit_sha(head_sha_value)
-        base_sha = normalize_commit_sha(base_sha_value)
+        common = _pr_common_kwargs(
+            boundary,
+            org_id=org_id,
+            github_host=github_host,
+            source_event_id=source_event_id,
+            kind="revision",
+        )
         previous_head_sha = None
         if action == "synchronize":
             after_value = _str_or_none(payload.get("after"))
@@ -434,52 +469,25 @@ def parse_pull_request_revision(
                 raise ValueError("missing synchronize head chain")
             after_sha = normalize_commit_sha(after_value)
             previous_head_sha = normalize_commit_sha(before_value)
-            if after_sha != head_sha:
+            if after_sha != common["head_sha"]:
                 logger.warning(
                     "pull_request_revision_synchronize_head_mismatch",
-                    extra={"org_id": org_id, "repo": repo, "pr_number": pr_number},
+                    extra={
+                        "org_id": org_id,
+                        "repo": boundary.repo,
+                        "pr_number": boundary.pr_number,
+                    },
                 )
-                return (
-                    None,
-                    PullRequestRevisionSkipReason.SYNCHRONIZE_HEAD_MISMATCH,
-                )
-        if (
-            not repo
-            or not head_repo
-            or pr_number is None
-            or not head_ref
-            or not base_ref
-        ):
-            raise ValueError("incomplete revision boundary")
-        return (
-            PullRequestRevision(
-                org_id=org_id,
-                **_repository_identity_fields(
-                    repository, org_id=org_id, github_host=github_host
-                )[0],
-                provider=ForgeProvider.GITHUB,
-                repo=repo,
-                pr_number=pr_number,
-                head_repo=head_repo,
-                **_repository_identity_fields(
-                    head_repository,
-                    org_id=org_id,
-                    github_host=github_host,
-                    role="head_repo",
-                )[0],
-                head_ref=head_ref,
-                head_sha=head_sha,
-                base_ref=base_ref,
-                base_sha=base_sha,
-                previous_head_sha=previous_head_sha,
-                source_event_id=_path_or_none(source_event_id),
-            ),
-            None,
-        )
+                return None, PullRequestRevisionSkipReason.SYNCHRONIZE_HEAD_MISMATCH
+        return PullRequestRevision(**common, previous_head_sha=previous_head_sha), None
     except (ValueError, ValidationError):
         logger.warning(
             "pull_request_revision_invalid_boundary",
-            extra={"org_id": org_id, "repo": repo, "pr_number": pr_number},
+            extra={
+                "org_id": org_id,
+                "repo": boundary.repo,
+                "pr_number": boundary.pr_number,
+            },
         )
         return None, PullRequestRevisionSkipReason.INVALID_BOUNDARY
 

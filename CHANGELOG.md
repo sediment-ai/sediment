@@ -33,6 +33,12 @@
   generating the index in this change; CONTEXT.md glossary stays condensed,
   not wiped (ablation B vs C).
 
+### Removed
+
+- Remove unreferenced `derive_ci_resolutions` and `derive_merge_retentions`
+  convenience wrappers from `sediment_derive`; use `derive_ci_resolution_result`
+  and `derive_merge_retention_result`.
+
 ## 0.8.0 — 2026-12-06
 
 ### Upgrade notes
