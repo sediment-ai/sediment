@@ -37,6 +37,20 @@ if [ -n "$code_staged" ]; then
     }
 fi
 
+# Dead module-level symbols need the whole tree for reference finding, so any
+# staged Python file runs the full check (same gate as CI).
+py_staged=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.py$' || true)
+if [ -n "$py_staged" ]; then
+    if ! command -v uv >/dev/null 2>&1; then
+        echo "pre-commit: uv not on PATH; cannot run check_dead_symbols.py" >&2
+        exit 1
+    fi
+    (cd "$root" && uv run --quiet python scripts/check_dead_symbols.py) || {
+        echo "pre-commit: dead-symbol check failed (scripts/check_dead_symbols.py)" >&2
+        exit 1
+    }
+fi
+
 # Only the surfaces the committed artifacts are generated from. The registry
 # coverage test checks every canonical type's defining module against this list.
 staged=$(git diff --cached --name-only --diff-filter=ACMR)

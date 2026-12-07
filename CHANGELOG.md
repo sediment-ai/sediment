@@ -4,6 +4,10 @@
 
 ### Contributor checks
 
+- Add `scripts/check_dead_symbols.py` to CI and the opt-in pre-commit hook so
+  unreferenced module-level UPPER_CASE names and `_private` functions fail
+  the build. Docs `path::symbol` citations count as references; test-only
+  uses keep public UPPER_CASE names and do not keep `_`-prefixed symbols.
 - Archive withdrawn request-path pruning and superseded evidence design specs
   under `docs/superpowers/archive/` with stubs at the old paths. Denylist
   those stubs (and ADR 0028) in `scripts/check_docs.py` so `AGENTS.md` cannot
