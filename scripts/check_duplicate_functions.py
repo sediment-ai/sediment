@@ -242,21 +242,68 @@ def _blank_nested_scopes(node: ast.AST) -> None:
 
 
 class _NormalizeLambdas(ast.NodeTransformer):
-    """Canonicalize lambda parameter names inside an already outer-renamed body."""
+    """Canonicalize lambda parameter names inside an already outer-renamed body.
+
+    Default expressions stay in the enclosing scope: parameter renaming
+    applies only to the parameter bindings and the lambda body.
+    """
 
     def __init__(self) -> None:
         self._index = 0
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-        self.generic_visit(node)
+        args = node.args
+        defaults = [self.visit(default) for default in args.defaults]
+        kw_defaults = [
+            self.visit(default) if default is not None else None
+            for default in args.kw_defaults
+        ]
+        body = self.visit(node.body)
+
         params = _param_names(node)
         if not params:
-            return node
+            return ast.Lambda(
+                args=ast.arguments(
+                    posonlyargs=args.posonlyargs,
+                    args=args.args,
+                    vararg=args.vararg,
+                    kwonlyargs=args.kwonlyargs,
+                    kw_defaults=kw_defaults,
+                    kwarg=args.kwarg,
+                    defaults=defaults,
+                ),
+                body=body,
+            )
+
         mapping: dict[str, str] = {}
         for name in params:
             mapping[name] = f"l{self._index}"
             self._index += 1
-        return _RenameLocals(mapping).visit(node)
+        renamer = _RenameLocals(mapping)
+        return ast.Lambda(
+            args=ast.arguments(
+                posonlyargs=[
+                    renamer.visit(copy.deepcopy(arg)) for arg in args.posonlyargs
+                ],
+                args=[renamer.visit(copy.deepcopy(arg)) for arg in args.args],
+                vararg=(
+                    renamer.visit(copy.deepcopy(args.vararg))
+                    if args.vararg is not None
+                    else None
+                ),
+                kwonlyargs=[
+                    renamer.visit(copy.deepcopy(arg)) for arg in args.kwonlyargs
+                ],
+                kw_defaults=kw_defaults,
+                kwarg=(
+                    renamer.visit(copy.deepcopy(args.kwarg))
+                    if args.kwarg is not None
+                    else None
+                ),
+                defaults=defaults,
+            ),
+            body=renamer.visit(body),
+        )
 
 
 def body_hash(

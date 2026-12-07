@@ -260,3 +260,29 @@ def test_lambda_parameter_rename_still_matches() -> None:
     left_hash = collect_functions(left, "a.py", min_body_lines=MIN_BODY_LINES)[0][0]
     right_hash = collect_functions(right, "b.py", min_body_lines=MIN_BODY_LINES)[0][0]
     assert left_hash == right_hash
+
+
+def test_lambda_default_keeps_enclosing_scope_name() -> None:
+    left = (
+        "def apply(items):\n"
+        "    mapped = [(lambda x=x: x)(item) for item in items]\n"
+        "    kept = [row for row in mapped if row]\n"
+        "    if not kept:\n"
+        "        return []\n"
+        "    if len(kept) == 1:\n"
+        "        return kept\n"
+        "    return kept[:3]\n"
+    )
+    right = (
+        "def apply(items):\n"
+        "    mapped = [(lambda y=y: y)(item) for item in items]\n"
+        "    kept = [row for row in mapped if row]\n"
+        "    if not kept:\n"
+        "        return []\n"
+        "    if len(kept) == 1:\n"
+        "        return kept\n"
+        "    return kept[:3]\n"
+    )
+    left_hash = collect_functions(left, "a.py", min_body_lines=MIN_BODY_LINES)[0][0]
+    right_hash = collect_functions(right, "b.py", min_body_lines=MIN_BODY_LINES)[0][0]
+    assert left_hash != right_hash
