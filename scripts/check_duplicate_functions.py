@@ -110,12 +110,25 @@ def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     return body
 
 
-def _body_line_count(body: list[ast.stmt]) -> int:
-    if not body:
-        return 0
-    start = body[0].lineno
-    end = body[-1].end_lineno or body[-1].lineno
-    return end - start + 1
+def _nested_scope_line_span(node: ast.AST) -> int:
+    total = 0
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            total += (child.end_lineno or child.lineno) - child.lineno + 1
+        else:
+            total += _nested_scope_line_span(child)
+    return total
+
+
+def _significant_body_line_count(body: list[ast.stmt]) -> int:
+    """Line count for the outer body only (nested defs/classes are hashed alone)."""
+    total = 0
+    for stmt in body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        span = (stmt.end_lineno or stmt.lineno) - stmt.lineno + 1
+        total += max(0, span - _nested_scope_line_span(stmt))
+    return total
 
 
 def _is_test_path(rel: str) -> bool:
@@ -228,17 +241,36 @@ def _blank_nested_scopes(node: ast.AST) -> None:
         _blank_nested_scopes(child)
 
 
+class _NormalizeLambdas(ast.NodeTransformer):
+    """Canonicalize lambda parameter names inside an already outer-renamed body."""
+
+    def __init__(self) -> None:
+        self._index = 0
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        self.generic_visit(node)
+        params = _param_names(node)
+        if not params:
+            return node
+        mapping: dict[str, str] = {}
+        for name in params:
+            mapping[name] = f"l{self._index}"
+            self._index += 1
+        return _RenameLocals(mapping).visit(node)
+
+
 def body_hash(
     fn: ast.FunctionDef | ast.AsyncFunctionDef, *, min_body_lines: int
 ) -> str | None:
     body = _strip_docstring(list(fn.body))
-    if _body_line_count(body) < min_body_lines:
+    if _significant_body_line_count(body) < min_body_lines:
         return None
     mapping = {name: f"v{index}" for index, name in enumerate(_local_names(fn, body))}
     renamer = _RenameLocals(mapping)
+    lambda_norm = _NormalizeLambdas()
     normalized: list[ast.stmt] = []
     for stmt in body:
-        cloned = renamer.visit(copy.deepcopy(stmt))
+        cloned = lambda_norm.visit(renamer.visit(copy.deepcopy(stmt)))
         _blank_nested_scopes(cloned)
         normalized.append(cloned)
     dumped = ast.dump(

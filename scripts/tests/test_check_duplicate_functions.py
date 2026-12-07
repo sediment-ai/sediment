@@ -172,8 +172,12 @@ def test_nested_scope_binding_does_not_rename_outer_callee() -> None:
         "        return item\n"
         "    out = []\n"
         "    for item in items:\n"
+        "        if item is None:\n"
+        "            continue\n"
         "        out.append(helper(item))\n"
         "        out.append(other(item))\n"
+        "    if not out:\n"
+        "        return []\n"
         "    return out\n"
     )
     right = (
@@ -182,8 +186,12 @@ def test_nested_scope_binding_does_not_rename_outer_callee() -> None:
         "        return item\n"
         "    out = []\n"
         "    for item in items:\n"
+        "        if item is None:\n"
+        "            continue\n"
         "        out.append(helper(item))\n"
         "        out.append(distinct(item))\n"
+        "    if not out:\n"
+        "        return []\n"
         "    return out\n"
     )
     left_hash = collect_functions(left, "a.py", min_body_lines=7)[0][0]
@@ -209,3 +217,46 @@ def test_qualname_keeps_nested_class_and_function_scopes() -> None:
     entries = collect_functions(source, "mod.py", min_body_lines=7)
     qualnames = {location.qualname for _, location in entries}
     assert "Outer.Inner.method.nested" in qualnames
+
+
+def test_short_wrapper_with_long_nested_helper_is_not_hashed() -> None:
+    source = (
+        "def factory(value):\n"
+        "    def helper(item):\n"
+        "        if item is None:\n"
+        "            return []\n"
+        "        if isinstance(item, str):\n"
+        "            return [item]\n"
+        "        if isinstance(item, list):\n"
+        "            return [part for part in item]\n"
+        "        return [str(item)]\n"
+        "    return helper(value)\n"
+    )
+    entries = collect_functions(source, "a.py", min_body_lines=MIN_BODY_LINES)
+    assert {location.qualname for _, location in entries} == {"factory.helper"}
+
+
+def test_lambda_parameter_rename_still_matches() -> None:
+    left = (
+        "def apply(items):\n"
+        "    mapped = list(map(lambda item: item.strip(), items))\n"
+        "    kept = [row for row in mapped if row]\n"
+        "    if not kept:\n"
+        "        return []\n"
+        "    if len(kept) == 1:\n"
+        "        return kept\n"
+        "    return kept[:3]\n"
+    )
+    right = (
+        "def apply(values):\n"
+        "    mapped = list(map(lambda value: value.strip(), values))\n"
+        "    kept = [row for row in mapped if row]\n"
+        "    if not kept:\n"
+        "        return []\n"
+        "    if len(kept) == 1:\n"
+        "        return kept\n"
+        "    return kept[:3]\n"
+    )
+    left_hash = collect_functions(left, "a.py", min_body_lines=MIN_BODY_LINES)[0][0]
+    right_hash = collect_functions(right, "b.py", min_body_lines=MIN_BODY_LINES)[0][0]
+    assert left_hash == right_hash
