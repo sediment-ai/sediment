@@ -264,17 +264,17 @@ def _check_ast_rules(
     resolved = aliases or _collect_aliases(tree)
     violations: list[str] = []
     owner = _owner_package(rel_path)
-    if owner is not None:
-        forbidden = FORBIDDEN_IMPORTS[owner]
-        for lineno, root in _imported_roots(tree, resolved):
-            if root in forbidden:
-                violations.append(
-                    f"FAIL {rel_path}:{lineno}: boundary violation: {owner} cannot import {root}"
-                )
-            if owner != "sediment_export" and root in CLOUD_SDK_ROOTS:
-                violations.append(
-                    f"FAIL {rel_path}:{lineno}: cloud SDK {root!r} restricted to packages/export"
-                )
+    forbidden = FORBIDDEN_IMPORTS[owner] if owner is not None else frozenset()
+    allows_cloud_sdk = "sediment_export" in Path(rel_path).parts
+    for lineno, root in _imported_roots(tree, resolved):
+        if root in forbidden:
+            violations.append(
+                f"FAIL {rel_path}:{lineno}: boundary violation: {owner} cannot import {root}"
+            )
+        if root in CLOUD_SDK_ROOTS and not allows_cloud_sdk:
+            violations.append(
+                f"FAIL {rel_path}:{lineno}: cloud SDK {root!r} restricted to packages/export"
+            )
 
     is_derive = rel_path.startswith("packages/derive/sediment_derive/") and (
         Path(rel_path).name not in DERIVE_WALL_CLOCK_EXCLUDED

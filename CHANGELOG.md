@@ -10,8 +10,9 @@
   `packages/derive` modules, module-level `TypeAdapter` hoisting, and an
   explicit `Any` reference budget. A dotted import counts as the package root
   it binds. The gate flags `importlib.import_module`, `importlib.__import__`,
-  and `pydantic.TypeAdapter` inside a function or a module-level lambda. Run
-  the gate in the CI suite beside the other `scripts/check_*.py` steps.
+  and `pydantic.TypeAdapter` inside a function or a module-level lambda. The
+  cloud SDK check covers every production package, including the CLI and the
+  API. Run the gate in the CI suite beside the other `scripts/check_*.py` steps.
 - Expand Ruff lint rules in `pyproject.toml`, add Semgrep rules
   (`ai-silent-except-pass`, `ai-derive-wall-clock`) in `security/semgrep.yml`,
   and enable strict TypeScript flags under `shims/pi/`.

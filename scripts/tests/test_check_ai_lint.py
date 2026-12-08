@@ -38,12 +38,22 @@ def test_cloud_sdk_restricted_to_export() -> None:
         "packages/core/sediment_core/bad.py",
         "import boto3\n",
     )
+    cli_violations = _check(
+        "cli/sediment_cli/bad.py",
+        "import boto3\n",
+    )
+    api_violations = _check(
+        "apps/api/sediment_api/bad.py",
+        "import boto3\n",
+    )
     export_violations = _check(
         "packages/export/sediment_export/ok.py",
         "import boto3\n",
     )
     assert len(core_violations) == 1
     assert "cloud SDK" in core_violations[0]
+    assert len(cli_violations) == 1 and "cloud SDK" in cli_violations[0]
+    assert len(api_violations) == 1 and "cloud SDK" in api_violations[0]
     assert export_violations == []
 
 
