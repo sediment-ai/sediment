@@ -139,23 +139,6 @@ class CIResolutionResult:
     )
 
 
-def derive_ci_resolutions(
-    outcomes: Iterable[CIOutcome | CIOutcomeProjection],
-    policy: CIResolutionPolicy | None = None,
-    *,
-    quarantine_revision: int = 0,
-    repository_context: RepositoryContext | None = None,
-) -> list[CIResolution]:
-    """Resolve CI outcomes and return only the commit resolutions."""
-
-    return derive_ci_resolution_result(
-        outcomes,
-        policy,
-        quarantine_revision=quarantine_revision,
-        repository_context=repository_context,
-    ).resolutions
-
-
 def derive_ci_resolution_result(
     outcomes: Iterable[CIOutcome | CIOutcomeProjection],
     policy: CIResolutionPolicy | None = None,

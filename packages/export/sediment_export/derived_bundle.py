@@ -13,7 +13,6 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from itertools import chain
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -1770,7 +1769,7 @@ def _list(value: object, name: str) -> list[object]:
     return value
 
 
-def _require_keys(value: dict[str, object], expected: set[str], name: str) -> None:
+def _require_keys(value: object, expected: set[str], name: str) -> None:
     if not isinstance(value, dict) or set(value) != expected:
         raise BundleValidationError(f"{name} fields do not match the bundle schema")
 
@@ -1971,41 +1970,354 @@ def _bundle_repository_context(bundle: DerivedBundle) -> RepositoryContext:
         raise BundleValidationError("repository population is invalid") from exc
 
 
-def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
-    """Reject inconsistent internal claims against declared complete identities.
+class _BundleConsistencyState:
+    """Tracks cross-artifact identity and Fact agreement during bundle validation."""
 
-    Required before bundle-based training, including in-memory exports. This
-    proves neither external producer truth nor the absence of undisclosed Facts.
-    """
-    _non_empty_string(bundle.org_id, "org_id")
-    try:
-        normalized_org = _ORG_ID.validate_python(bundle.org_id, strict=True)
-    except ValueError as exc:
-        raise BundleValidationError(f"org_id is invalid: {exc}") from exc
-    if normalized_org != bundle.org_id:
-        raise BundleValidationError("org_id must already be canonical")
-    revision = _non_negative_integer(bundle.quarantine_revision, "quarantine_revision")
-    if bundle.as_of is not None and (
-        not isinstance(bundle.as_of, datetime)
-        or bundle.as_of.tzinfo is None
-        or bundle.as_of.utcoffset() is None
-    ):
-        raise BundleValidationError("as_of must be an aware datetime or null")
-    _policy_from_manifest(bundle.policy.to_dict())
-    _scope_from_manifest(_json_value(bundle.scope))
-    _counter_mapping(bundle.skipped, "skipped")
-    _counter_mapping(bundle.excluded, "excluded")
-    _fragmentation(bundle.fragmented)
-    _string_mapping_of_mappings(bundle.mirror_revisions, "mirror_revisions")
+    def __init__(
+        self,
+        bundle: DerivedBundle,
+        context: RepositoryContext,
+        revision: int,
+        identities: dict[str, InferenceCallIdentity],
+        identities_by_session: dict[str, list[InferenceCallIdentity]],
+        calls: dict[str, int],
+        call_content_bytes: dict[str, int],
+    ) -> None:
+        self.bundle = bundle
+        self.context = context
+        self.revision = revision
+        self.identities = identities
+        self.identities_by_session = identities_by_session
+        self.calls = calls
+        self.call_content_bytes = call_content_bytes
+        self.facts: dict[tuple[type, str], bytes] = {}
+        self.carried_outcomes: dict[str, CIOutcomeProjection] = {}
+        self.artifacts: dict[tuple[object, ...], bytes] = {}
+        self.decision_views: dict[tuple[bool, str], DeveloperDecisionProjection] = {}
+        self.decision_digests: dict[tuple[bool, str], tuple[bytes, bytes]] = {}
+        self.referenced: set[str] = set()
 
-    context = _bundle_repository_context(bundle)
+    def remember_decision(
+        self, decision: DeveloperDecision, *, attributed: bool, identity: str
+    ) -> None:
+        key = (attributed, decision.decision_id)
+        payload = _canonical_digest(decision)
+        captured_fields = _canonical_digest(
+            {
+                name: getattr(decision, name)
+                for name in type(decision).model_fields
+                if name != "edit_retention_score"
+            }
+        )
+        other = self.decision_digests.get(key)
+        if other is not None and other[0] != payload:
+            raise BundleValidationError(
+                f"{identity}: conflicting decision_id {decision.decision_id!r} within artifact view"
+            )
+        opposite_key = (not attributed, decision.decision_id)
+        opposite = self.decision_views.get(opposite_key)
+        if opposite is not None:
+            derived, captured = (
+                (decision, opposite) if attributed else (opposite, decision)
+            )
+            if self.decision_digests[opposite_key][1] != captured_fields or (
+                captured.edit_retention_score is not None
+                and derived.edit_retention_score != captured.edit_retention_score
+            ):
+                raise BundleValidationError(
+                    f"{identity}: conflicting captured fields for decision_id {decision.decision_id!r}"
+                )
+        self.decision_views[key] = DeveloperDecisionProjection(
+            **{
+                item.name: getattr(decision, item.name)
+                for item in fields(DeveloperDecisionProjection)
+            }
+        )
+        self.decision_digests[key] = payload, captured_fields
 
+    def remember(self, fact: BaseModel, field_name: str, identity: str) -> None:
+        key = (type(fact), getattr(fact, field_name))
+        payload = _canonical_digest(fact)
+        if key in self.facts and self.facts[key] != payload:
+            raise BundleValidationError(
+                f"{identity}: conflicting {field_name} {key[1]!r}"
+            )
+        self.facts[key] = payload
+
+    def check_common_artifact(
+        self,
+        row: AttributedCompletion | Rollout,
+        *,
+        attributed: bool,
+        identity: str,
+        row_key: tuple[object, ...],
+    ) -> None:
+        try:
+            _validate_artifact_record(row, attributed)
+        except BundleValidationError as exc:
+            raise BundleValidationError(f"{identity}: {exc}") from exc
+        if row.org_id != self.bundle.org_id:
+            raise BundleValidationError(f"{identity}: org_id does not match manifest")
+        if row.split != split_of(row.session_id, self.bundle.policy.eval_fraction):
+            raise BundleValidationError(f"{identity}: split does not match policy")
+        expected_version = (
+            ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION
+            if attributed
+            else ROLLOUT_IMPLEMENTATION_VERSION
+        )
+        if row.provenance != Provenance(
+            expected_version, self.revision, self.bundle.policy.digest
+        ):
+            raise BundleValidationError(
+                f"{identity}: provenance does not match manifest"
+            )
+        payload = _canonical_digest(row)
+        if row_key in self.artifacts and self.artifacts[row_key] != payload:
+            raise BundleValidationError(f"{identity}: conflicting artifact identity")
+        self.artifacts[row_key] = payload
+
+    def check_carried_facts(
+        self,
+        row: AttributedCompletion | Rollout,
+        *,
+        attributed: bool,
+        identity: str,
+        call_ids: Sequence[str],
+        decisions: Sequence[DeveloperDecision],
+        outcomes: Sequence[CIOutcome],
+        commits: set[CommitKey],
+    ) -> None:
+        for call_id in call_ids:
+            call = self.identities.get(call_id) if call_id in self.calls else None
+            if call is None:
+                raise BundleValidationError(
+                    f"{identity}: inference call {call_id!r} is absent"
+                )
+            if (call.org_id, call.session_id) != (row.org_id, row.session_id):
+                raise BundleValidationError(
+                    f"{identity}: Inference call {call_id!r} org_id or session_id does not match artifact"
+                )
+            self.referenced.add(call_id)
+        for decision in decisions:
+            if (decision.org_id, decision.session_id) != (row.org_id, row.session_id):
+                raise BundleValidationError(
+                    f"{identity}: Developer decision {decision.decision_id!r} org_id or session_id does not match artifact"
+                )
+            self.remember_decision(decision, attributed=attributed, identity=identity)
+        for outcome in outcomes:
+            repo_key = self.context.resolve_fact(outcome).key
+            if (
+                outcome.org_id != row.org_id
+                or repo_key is None
+                or CommitKey(repo_key, outcome.commit_sha) not in commits
+            ):
+                raise BundleValidationError(
+                    f"{identity}: CI outcome {outcome.outcome_id!r} org_id or repository-qualified commit does not match artifact"
+                )
+            self.remember(outcome, "outcome_id", identity)
+            self.carried_outcomes[outcome.outcome_id] = CIOutcomeProjection(
+                **{
+                    item.name: getattr(outcome, item.name)
+                    for item in fields(CIOutcomeProjection)
+                }
+            )
+        for observation in row.session_commit_observations:
+            if self.bundle.as_of is None:
+                raise BundleValidationError(
+                    f"{identity}: Session observation requires non-null as_of"
+                )
+            obs_key = self.context.resolve_fact(observation).key
+            if (
+                (observation.org_id, observation.session_id)
+                != (row.org_id, row.session_id)
+                or obs_key is None
+                or CommitKey(obs_key, observation.commit_sha) not in commits
+            ):
+                raise BundleValidationError(
+                    f"{identity}: Session observation {observation.observation_id!r} org_id, session_id or repository-qualified commit does not match artifact"
+                )
+            if observation.captured_at.astimezone(UTC) > self.bundle.as_of.astimezone(
+                UTC
+            ):
+                raise BundleValidationError(
+                    f"{identity}: Session observation {observation.observation_id!r} captured_at exceeds as_of"
+                )
+            self.remember(observation, "observation_id", identity)
+
+    def validate_attributed_completions(self) -> None:
+        for row in self.bundle.attributed_completions:
+            identity = f"Attributed completion {row.inference_call_id!r} {row.repo!r}/{row.commit_sha!r}/{row.file_path!r}"
+            row_key = (
+                "attributed",
+                row.org_id,
+                row.session_id,
+                row.inference_call_id,
+                row.repository_identity,
+                row.repo,
+                row.commit_sha,
+                row.file_path,
+            )
+            self.check_common_artifact(
+                row, attributed=True, identity=identity, row_key=row_key
+            )
+            commits: set[CommitKey] = set()
+            if row.abandonment is None:
+                commit = self.context.commit_key(
+                    row.org_id,
+                    row.repo,
+                    row.commit_sha,
+                    repository_identity=row.repository_identity,
+                )
+                if commit is None:
+                    raise BundleValidationError(
+                        f"{identity}: repository identity is unresolved"
+                    )
+                if (
+                    row.repository_identity is not None
+                    or row.source_push_id is not None
+                ):
+                    source = self.context.resolve_source(
+                        FactTable.PUSHES, row.source_push_id
+                    )
+                    if source.key is None or source.key != commit.repository:
+                        raise BundleValidationError(
+                            f"{identity}: source Push identity is absent or disagrees"
+                        )
+                commits.add(commit)
+            elif row.abandonment.provenance != Provenance(
+                AbandonmentPolicy().policy_version,
+                self.revision,
+                self.bundle.policy.digest,
+            ):
+                raise BundleValidationError(
+                    f"{identity}: abandonment provenance does not match manifest"
+                )
+            self.check_carried_facts(
+                row,
+                attributed=True,
+                identity=identity,
+                call_ids=[row.inference_call_id],
+                decisions=row.decisions,
+                outcomes=row.ci_outcomes,
+                commits=commits,
+            )
+
+    def validate_rollouts(self) -> None:
+        for row in self.bundle.rollouts:
+            identity = f"Rollout Session {row.session_id!r}"
+            self.check_common_artifact(
+                row,
+                attributed=False,
+                identity=identity,
+                row_key=("rollout", row.org_id, row.session_id),
+            )
+            turns = [turn for segment in row.segments for turn in segment]
+            commits = {
+                self.context.commit_key(
+                    row.org_id,
+                    commit.repo,
+                    commit.commit_sha,
+                    repository_identity=commit.repository_identity,
+                )
+                for commit in row.commits
+            }
+            if None in commits:
+                raise BundleValidationError(
+                    f"{identity}: repository identity is unresolved"
+                )
+            self.check_carried_facts(
+                row,
+                attributed=False,
+                identity=identity,
+                call_ids=[turn.inference_call_id for turn in turns],
+                decisions=[d for turn in turns for d in turn.decisions],
+                outcomes=row.terminal_outcomes,
+                commits={c for c in commits if c is not None},
+            )
+
+    def validate_cross_artifact_replay(self) -> None:
+        ci_population = derive_ci_resolution_result(
+            self.carried_outcomes.values(), repository_context=self.context
+        )
+        if ci_population.skipped.get("conflicting_run_identity"):
+            raise BundleValidationError("bundle contains a conflicting CI run")
+        if self.calls.keys() != self.referenced:
+            raise BundleValidationError(
+                f"bundle contains an unreferenced inference call: {sorted(self.calls.keys() - self.referenced)!r}"
+            )
+        attributed_decisions = [
+            decision
+            for (attributed, _), decision in self.decision_views.items()
+            if attributed
+        ]
+        attached = join_decisions_by_call_id_result(
+            self.identities.values(), attributed_decisions
+        ).decisions_by_completion
+        attached_ids = {
+            call_id: {d.decision_id for d in decs} for call_id, decs in attached.items()
+        }
+        for row in self.bundle.attributed_completions:
+            for decision in row.decisions:
+                if decision.decision_id not in attached_ids.get(
+                    row.inference_call_id, ()
+                ):
+                    raise BundleValidationError(
+                        f"Attributed completion {row.inference_call_id!r}: Decision {decision.decision_id!r} attachment does not match"
+                    )
+        for rollout in self.bundle.rollouts:
+            name = f"Rollout Session {rollout.session_id!r}"
+            turns = [turn for segment in rollout.segments for turn in segment]
+            turn_ids = [turn.inference_call_id for turn in turns]
+            session_ids = {
+                item.inference_call_id
+                for item in self.identities_by_session.get(rollout.session_id, ())
+            }
+            if (
+                not turn_ids
+                or len(set(turn_ids)) != len(turn_ids)
+                or set(turn_ids) != session_ids
+            ):
+                raise BundleValidationError(
+                    f"{name}: incomplete or duplicate Session Turn coverage"
+                )
+            decisions = list(
+                {d.decision_id: d for turn in turns for d in turn.decisions}.values()
+            )
+            if (
+                sum(self.call_content_bytes[cid] for cid in turn_ids)
+                > INFERENCE_SESSION_BYTES_LIMIT
+            ):
+                raise BundleCapacityError(
+                    f"{name}: input/output content exceeds Session byte budget"
+                )
+            session_calls = [
+                RolloutInferenceCall(
+                    **{
+                        item.name: getattr(
+                            self.bundle.inference_calls[self.calls[cid]], item.name
+                        )
+                        for item in fields(RolloutInferenceCall)
+                    }
+                )
+                for cid in turn_ids
+            ]
+            segments, _, _ = project_session_turns(session_calls, decisions)
+            if _canonical_digest(segments) != _canonical_digest(rollout.segments):
+                raise BundleValidationError(
+                    f"{name}: Turn projection or Decision attachment does not match captured calls"
+                )
+            del session_calls, segments, turns, rollout
+
+
+def _validate_bundle_identities(
+    bundle: DerivedBundle,
+) -> tuple[dict[str, InferenceCallIdentity], dict[str, list[InferenceCallIdentity]]]:
     if not isinstance(bundle.inference_call_identities, tuple):
         raise BundleValidationError("identity population must be an explicit tuple")
     if len(bundle.inference_call_identities) > _IDENTITY_LIMIT:
         raise BundleValidationError("identity population exceeds row limit")
     identities: dict[str, InferenceCallIdentity] = {}
-    identities_by_session: dict[str, list[InferenceCallIdentity]] = {}
+    by_session: dict[str, list[InferenceCallIdentity]] = {}
     for item in bundle.inference_call_identities:
         if not isinstance(item, InferenceCallIdentity):
             raise BundleValidationError(
@@ -2022,64 +2334,15 @@ def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
         ) > bundle.as_of.astimezone(UTC):
             raise BundleValidationError(f"{name}: observed_at exceeds or lacks as_of")
         identities[witness.inference_call_id] = witness
-        identities_by_session.setdefault(witness.session_id, []).append(witness)
+        by_session.setdefault(witness.session_id, []).append(witness)
+    return identities, by_session
 
+
+def _validate_bundle_calls(
+    bundle: DerivedBundle, identities: dict[str, InferenceCallIdentity]
+) -> tuple[dict[str, int], dict[str, int]]:
     calls: dict[str, int] = {}
     call_content_bytes: dict[str, int] = {}
-    facts: dict[tuple[type, str], bytes] = {}
-    carried_outcomes: dict[str, CIOutcomeProjection] = {}
-    artifacts: dict[tuple[object, ...], bytes] = {}
-    decision_views: dict[tuple[bool, str], DeveloperDecisionProjection] = {}
-    decision_digests: dict[tuple[bool, str], tuple[bytes, bytes]] = {}
-
-    def remember_decision(
-        decision: DeveloperDecision, attributed: bool, identity: str
-    ) -> None:
-        key = (attributed, decision.decision_id)
-        payload = _canonical_digest(decision)
-        captured_fields = _canonical_digest(
-            {
-                name: getattr(decision, name)
-                for name in type(decision).model_fields
-                if name != "edit_retention_score"
-            }
-        )
-        other = decision_digests.get(key)
-        if other is not None and other[0] != payload:
-            raise BundleValidationError(
-                f"{identity}: conflicting decision_id {decision.decision_id!r} within artifact view"
-            )
-        opposite_key = (not attributed, decision.decision_id)
-        opposite = decision_views.get(opposite_key)
-        if opposite is not None:
-            derived, captured = (
-                (decision, opposite) if attributed else (opposite, decision)
-            )
-            # ADR 0015 permits derived retention only when captured score is absent.
-            if decision_digests[opposite_key][1] != captured_fields or (
-                captured.edit_retention_score is not None
-                and derived.edit_retention_score != captured.edit_retention_score
-            ):
-                raise BundleValidationError(
-                    f"{identity}: conflicting captured fields for decision_id {decision.decision_id!r}"
-                )
-        decision_views[key] = DeveloperDecisionProjection(
-            **{
-                item.name: getattr(decision, item.name)
-                for item in fields(DeveloperDecisionProjection)
-            }
-        )
-        decision_digests[key] = payload, captured_fields
-
-    def remember(fact: BaseModel, field_name: str, identity: str) -> None:
-        key = (type(fact), getattr(fact, field_name))
-        payload = _canonical_digest(fact)
-        if key in facts and facts[key] != payload:
-            raise BundleValidationError(
-                f"{identity}: conflicting {field_name} {key[1]!r}"
-            )
-        facts[key] = payload
-
     for call_index, call in enumerate(bundle.inference_calls):
         identity = f"Inference call {call.inference_call_id!r}"
         _inference_call_from_dict(_json_value(call))
@@ -2104,252 +2367,52 @@ def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
                 f"{identity}: identity evidence is absent or disagrees"
             )
         calls[call.inference_call_id] = call_index
-        # Match FactStore's ASCII JSON content envelope without retaining encoded
-        # copies or counting raw audit payloads that Session reconstruction omits.
         call_content_bytes[call.inference_call_id] = sum(
             len(chunk)
             for messages in (call.input_messages, call.output_messages)
             for chunk in _json_chunks(messages)
         )
-    call = None
-    referenced = set()
+    return calls, call_content_bytes
 
-    for row in chain(bundle.attributed_completions, bundle.rollouts):
-        attributed = isinstance(row, AttributedCompletion)
-        identity = (
-            f"Attributed completion {row.inference_call_id!r} {row.repo!r}/{row.commit_sha!r}/{row.file_path!r}"
-            if attributed
-            else f"Rollout Session {row.session_id!r}"
-        )
-        try:
-            _validate_artifact_record(row, attributed)
-        except BundleValidationError as exc:
-            raise BundleValidationError(f"{identity}: {exc}") from exc
-        if row.org_id != bundle.org_id:
-            raise BundleValidationError(f"{identity}: org_id does not match manifest")
-        if row.split != split_of(row.session_id, bundle.policy.eval_fraction):
-            raise BundleValidationError(f"{identity}: split does not match policy")
-        expected_version = (
-            ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION
-            if attributed
-            else ROLLOUT_IMPLEMENTATION_VERSION
-        )
-        if row.provenance != Provenance(
-            expected_version, revision, bundle.policy.digest
-        ):
-            raise BundleValidationError(
-                f"{identity}: provenance does not match manifest"
-            )
-        row_key = (
-            (
-                "attributed",
-                row.org_id,
-                row.session_id,
-                row.inference_call_id,
-                row.repository_identity,
-                row.repo,
-                row.commit_sha,
-                row.file_path,
-            )
-            if attributed
-            else ("rollout", row.org_id, row.session_id)
-        )
-        payload = _canonical_digest(row)
-        if row_key in artifacts and artifacts[row_key] != payload:
-            raise BundleValidationError(f"{identity}: conflicting artifact identity")
-        artifacts[row_key] = payload
-        if attributed:
-            ids = [row.inference_call_id]
-            decisions = row.decisions
-            outcomes = row.ci_outcomes
-            commits = set()
-            if row.abandonment is None:
-                commit = context.commit_key(
-                    row.org_id,
-                    row.repo,
-                    row.commit_sha,
-                    repository_identity=row.repository_identity,
-                )
-                if commit is None:
-                    raise BundleValidationError(
-                        f"{identity}: repository identity is unresolved"
-                    )
-                if (
-                    row.repository_identity is not None
-                    or row.source_push_id is not None
-                ):
-                    source = context.resolve_source(
-                        FactTable.PUSHES, row.source_push_id
-                    )
-                    if source.key is None or source.key != commit.repository:
-                        raise BundleValidationError(
-                            f"{identity}: source Push identity is absent or disagrees"
-                        )
-                commits.add(commit)
-            if row.abandonment is not None and row.abandonment.provenance != Provenance(
-                AbandonmentPolicy().policy_version, revision, bundle.policy.digest
-            ):
-                raise BundleValidationError(
-                    f"{identity}: abandonment provenance does not match manifest"
-                )
-        else:
-            turns = [turn for segment in row.segments for turn in segment]
-            ids = [turn.inference_call_id for turn in turns]
-            decisions = [decision for turn in turns for decision in turn.decisions]
-            outcomes = row.terminal_outcomes
-            commits = {
-                context.commit_key(
-                    row.org_id,
-                    commit.repo,
-                    commit.commit_sha,
-                    repository_identity=commit.repository_identity,
-                )
-                for commit in row.commits
-            }
-            if None in commits:
-                raise BundleValidationError(
-                    f"{identity}: repository identity is unresolved"
-                )
-        for call_id in ids:
-            call = identities.get(call_id) if call_id in calls else None
-            if call is None:
-                raise BundleValidationError(
-                    f"{identity}: inference call {call_id!r} is absent"
-                )
-            if (call.org_id, call.session_id) != (row.org_id, row.session_id):
-                raise BundleValidationError(
-                    f"{identity}: Inference call {call_id!r} org_id or session_id does not match artifact"
-                )
-            referenced.add(call_id)
-        for decision in decisions:
-            if (decision.org_id, decision.session_id) != (row.org_id, row.session_id):
-                raise BundleValidationError(
-                    f"{identity}: Developer decision {decision.decision_id!r} org_id or session_id does not match artifact"
-                )
-            remember_decision(decision, attributed, identity)
-        for outcome in outcomes:
-            if (
-                outcome.org_id != row.org_id
-                or context.resolve_fact(outcome).key is None
-                or CommitKey(context.resolve_fact(outcome).key, outcome.commit_sha)
-                not in commits
-            ):
-                raise BundleValidationError(
-                    f"{identity}: CI outcome {outcome.outcome_id!r} org_id or repository-qualified commit does not match artifact"
-                )
-            remember(outcome, "outcome_id", identity)
-            carried_outcomes[outcome.outcome_id] = CIOutcomeProjection(
-                **{
-                    item.name: getattr(outcome, item.name)
-                    for item in fields(CIOutcomeProjection)
-                }
-            )
-        for observation in row.session_commit_observations:
-            if bundle.as_of is None:
-                raise BundleValidationError(
-                    f"{identity}: Session observation requires non-null as_of"
-                )
-            if (
-                (observation.org_id, observation.session_id)
-                != (
-                    row.org_id,
-                    row.session_id,
-                )
-                or context.resolve_fact(observation).key is None
-                or CommitKey(
-                    context.resolve_fact(observation).key, observation.commit_sha
-                )
-                not in commits
-            ):
-                raise BundleValidationError(
-                    f"{identity}: Session observation {observation.observation_id!r} org_id, session_id or repository-qualified commit does not match artifact"
-                )
-            if observation.captured_at.astimezone(UTC) > bundle.as_of.astimezone(UTC):
-                raise BundleValidationError(
-                    f"{identity}: Session observation {observation.observation_id!r} captured_at exceeds as_of"
-                )
-            remember(observation, "observation_id", identity)
-    row = turns = decisions = outcomes = None
-    # Exact repeated copies were checked before coalescing them. A contradictory
-    # run visible across artifacts cannot become clean in a per-commit export.
-    ci_population = derive_ci_resolution_result(
-        carried_outcomes.values(), repository_context=context
+
+def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
+    """Reject inconsistent internal claims against declared complete identities."""
+    _non_empty_string(bundle.org_id, "org_id")
+    try:
+        normalized_org = _ORG_ID.validate_python(bundle.org_id, strict=True)
+    except ValueError as exc:
+        raise BundleValidationError(f"org_id is invalid: {exc}") from exc
+    if normalized_org != bundle.org_id:
+        raise BundleValidationError("org_id must already be canonical")
+    revision = _non_negative_integer(bundle.quarantine_revision, "quarantine_revision")
+    if bundle.as_of is not None and (
+        not isinstance(bundle.as_of, datetime)
+        or bundle.as_of.tzinfo is None
+        or bundle.as_of.utcoffset() is None
+    ):
+        raise BundleValidationError("as_of must be an aware datetime or null")
+    _policy_from_manifest(bundle.policy.to_dict())
+    _scope_from_manifest(_json_value(bundle.scope))
+    _counter_mapping(bundle.skipped, "skipped")
+    _counter_mapping(bundle.excluded, "excluded")
+    _fragmentation(bundle.fragmented)
+    _string_mapping_of_mappings(bundle.mirror_revisions, "mirror_revisions")
+
+    context = _bundle_repository_context(bundle)
+    identities, identities_by_session = _validate_bundle_identities(bundle)
+    calls, call_content_bytes = _validate_bundle_calls(bundle, identities)
+    state = _BundleConsistencyState(
+        bundle,
+        context,
+        revision,
+        identities,
+        identities_by_session,
+        calls,
+        call_content_bytes,
     )
-    if ci_population.skipped.get("conflicting_run_identity"):
-        raise BundleValidationError("bundle contains a conflicting CI run")
-    if calls.keys() != referenced:
-        raise BundleValidationError(
-            f"bundle contains an unreferenced inference call: {sorted(calls.keys() - referenced)!r}"
-        )
-
-    # One organization-wide index for all carried Attributed completion claims.
-    # Repeated artifact copies of one checked Decision are not separate Facts.
-    attributed_decisions = [
-        decision for (attributed, _), decision in decision_views.items() if attributed
-    ]
-    attached = join_decisions_by_call_id_result(
-        identities.values(), attributed_decisions
-    ).decisions_by_completion
-    attached_ids = {
-        call_id: {decision.decision_id for decision in decisions}
-        for call_id, decisions in attached.items()
-    }
-    for row in bundle.attributed_completions:
-        for decision in row.decisions:
-            if decision.decision_id not in attached_ids.get(row.inference_call_id, ()):
-                raise BundleValidationError(
-                    f"Attributed completion {row.inference_call_id!r}: Decision {decision.decision_id!r} attachment does not match"
-                )
-    for rollout in bundle.rollouts:
-        name = f"Rollout Session {rollout.session_id!r}"
-        turns = [turn for segment in rollout.segments for turn in segment]
-        turn_ids = [turn.inference_call_id for turn in turns]
-        session_ids = {
-            item.inference_call_id
-            for item in identities_by_session.get(rollout.session_id, ())
-        }
-        if (
-            not turn_ids
-            or len(set(turn_ids)) != len(turn_ids)
-            or set(turn_ids) != session_ids
-        ):
-            raise BundleValidationError(
-                f"{name}: incomplete or duplicate Session Turn coverage"
-            )
-        # Session scope stays deliberate: a different Session's alias cannot
-        # invalidate a Rollout Decision under the existing canonical owner.
-        decisions = list(
-            {
-                decision.decision_id: decision
-                for turn in turns
-                for decision in turn.decisions
-            }.values()
-        )
-        if sum(call_content_bytes[call_id] for call_id in turn_ids) > (
-            INFERENCE_SESSION_BYTES_LIMIT
-        ):
-            raise BundleCapacityError(
-                f"{name}: input/output content exceeds Session byte budget"
-            )
-        session_calls = []
-        for call_id in turn_ids:
-            source = bundle.inference_calls[calls[call_id]]
-            session_calls.append(
-                RolloutInferenceCall(
-                    **{
-                        item.name: getattr(source, item.name)
-                        for item in fields(RolloutInferenceCall)
-                    }
-                )
-            )
-            del source
-        segments, _, _ = project_session_turns(session_calls, decisions)
-        if _canonical_digest(segments) != _canonical_digest(rollout.segments):
-            raise BundleValidationError(
-                f"{name}: Turn projection or Decision attachment does not match captured calls"
-            )
-        del session_calls, segments, turns, rollout
-
+    state.validate_attributed_completions()
+    state.validate_rollouts()
+    state.validate_cross_artifact_replay()
     return context
 
 

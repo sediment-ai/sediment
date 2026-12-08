@@ -1012,6 +1012,86 @@ def export_rlvr_from_bundle(
     return summary
 
 
+@dataclass(frozen=True)
+class _RLVRTargetSpec:
+    needs_mirrors: bool
+    emits_tasks: bool
+    emits_rollouts: bool
+    emits_manifest: bool
+
+
+_RLVR_TARGET_SPECS: dict[RLVRTarget, _RLVRTargetSpec] = {
+    "sediment": _RLVRTargetSpec(True, True, True, True),
+    "swe-bench": _RLVRTargetSpec(True, True, False, False),
+    "nemo-gym": _RLVRTargetSpec(False, False, True, False),
+}
+
+
+def _stage_rlvr_rollout(
+    target: RLVRTarget,
+    rollout: Rollout,
+    mirrors: MirrorManager | None,
+    commands: VerifierCommands,
+    repository_context: RepositoryContext | None,
+    tasks,
+    trajectories,
+    task_skipped: Counter[str],
+    trajectory_skipped: Counter[str],
+) -> None:
+    if target == "sediment":
+        task_proj = project_sediment_tasks(
+            (rollout,), mirrors, commands, repository_context=repository_context
+        )
+        tasks.extend(task_proj.rows)
+        task_skipped.update(task_proj.skipped)
+        rollout_proj = project_sediment_rollouts(
+            (rollout,), repository_context=repository_context
+        )
+        trajectories.extend(rollout_proj.rows)
+        trajectory_skipped.update(rollout_proj.skipped)
+    elif target == "swe-bench":
+        task_proj = project_swe_bench_tasks(
+            (rollout,), mirrors, commands, repository_context=repository_context
+        )
+        tasks.extend(task_proj.rows)
+        task_skipped.update(task_proj.skipped)
+    else:
+        rollout_proj = project_nemo_gym_rollouts(
+            (rollout,), commands, repository_context=repository_context
+        )
+        trajectories.extend(rollout_proj.rows)
+        trajectory_skipped.update(rollout_proj.skipped)
+
+
+def _prepare_rlvr_manifest(
+    tasks,
+    prepared: Path,
+    *,
+    split_enabled: bool,
+    remaining: int,
+) -> Path | None:
+    manifest = build_manifest(
+        tasks,
+        OpenEnvRuntimeSettings(),
+        split_enabled=split_enabled,
+        nemo_gym_settings=NemoGymRuntimeSettings(),
+    )
+    if manifest is not None:
+        import yaml
+        from sediment_core import OperationalReportLimitExceeded
+
+        manifest_bytes = len(
+            yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False).encode(
+                "utf-8"
+            )
+        )
+        if manifest_bytes > remaining:
+            raise OperationalReportLimitExceeded(
+                "RLVR manifest exceeds remaining encoded byte budget"
+            )
+    return write_manifest(manifest, prepared)
+
+
 def export_rlvr_from_rollouts(
     rollouts: Sequence[Rollout],
     mirrors: MirrorManager | None,
@@ -1025,22 +1105,11 @@ def export_rlvr_from_rollouts(
 
     Requires canonical assembly or a validated bundle. This low-level API has
     no source identity population; use ``export_rlvr_from_bundle`` for bundles.
-
-    ``mirrors`` resolves reference patches for the ``sediment`` and ``swe-bench``
-    targets, which read the bare git mirror even from a frozen bundle because raw
-    git diffs are not carried in a derived bundle. It may be ``None`` only for
-    ``target="nemo-gym"``, whose projection is mirror-free: it projects purely
-    from captured Rollout Segments. Passing ``None`` for any target that
-    resolves reference patches is a programming error.
-
-    A repeatable file-backed Sequence keeps only the active complete Rollout
-    resident. Every selected artifact is prepared privately before publication;
-    filesystem replacements remain atomic per file, not across all files.
     """
-
     if target not in RLVR_TARGETS:
         raise ValueError(f"unsupported RLVR target: {target}")
-    if mirrors is None and target != "nemo-gym":
+    spec = _RLVR_TARGET_SPECS[target]
+    if mirrors is None and spec.needs_mirrors:
         raise ValueError(
             f"mirrors must be supplied for target={target!r}; "
             "only 'nemo-gym' projects without a mirror"
@@ -1052,45 +1121,27 @@ def export_rlvr_from_rollouts(
         ExportRowStore(temporary_parent=out) as stage,
     ):
         commands = VerifierCommandsSettings().resolve()
-        runtime_settings = OpenEnvRuntimeSettings() if target == "sediment" else None
-        nemo_settings = NemoGymRuntimeSettings() if target == "sediment" else None
         tasks = stage.records("tasks")
         trajectories = stage.records("rollouts")
-        task_skipped, trajectory_skipped = Counter(), Counter()
+        task_skipped: Counter[str] = Counter()
+        trajectory_skipped: Counter[str] = Counter()
         # Stable ordinal ties preserve duplicate Rollouts without retaining them.
-        ordered = []
-        for index in range(len(rollouts)):
-            row = rollouts[index]
-            ordered.append((row.org_id, row.session_id, index))
-            del row
-        ordered.sort()
+        ordered = sorted(
+            (rollouts[index].org_id, rollouts[index].session_id, index)
+            for index in range(len(rollouts))
+        )
         for _, _, index in ordered:
-            rollout = rollouts[index]
-            if target == "sediment":
-                projection = project_sediment_tasks(
-                    (rollout,), mirrors, commands, repository_context=repository_context
-                )
-                tasks.extend(projection.rows)
-                task_skipped.update(projection.skipped)
-                del projection
-                projection = project_sediment_rollouts(
-                    (rollout,), repository_context=repository_context
-                )
-                trajectories.extend(projection.rows)
-                trajectory_skipped.update(projection.skipped)
-            elif target == "swe-bench":
-                projection = project_swe_bench_tasks(
-                    (rollout,), mirrors, commands, repository_context=repository_context
-                )
-                tasks.extend(projection.rows)
-                task_skipped.update(projection.skipped)
-            else:
-                projection = project_nemo_gym_rollouts(
-                    (rollout,), commands, repository_context=repository_context
-                )
-                trajectories.extend(projection.rows)
-                trajectory_skipped.update(projection.skipped)
-            del rollout, projection
+            _stage_rlvr_rollout(
+                target,
+                rollouts[index],
+                mirrors,
+                commands,
+                repository_context,
+                tasks,
+                trajectories,
+                task_skipped,
+                trajectory_skipped,
+            )
         tasks.seal()
         trajectories.seal()
 
@@ -1102,49 +1153,28 @@ def export_rlvr_from_rollouts(
             - trajectories.encoded_bytes
         )
         prepared_files: dict[str, int] = {}
-        if target != "nemo-gym":
-            prepared_files.update(
-                write_jsonl(
-                    tasks,
-                    prepared / "tasks.jsonl",
-                    split_enabled=split_enabled,
-                    max_bytes=remaining,
-                ).written
-            )
-            remaining -= sum(Path(path).stat().st_size for path in prepared_files)
-        if target != "swe-bench":
-            trajectory_files = write_jsonl(
-                trajectories,
-                prepared / "rollouts.jsonl",
+        for enabled, rows, filename in (
+            (spec.emits_tasks, tasks, "tasks.jsonl"),
+            (spec.emits_rollouts, trajectories, "rollouts.jsonl"),
+        ):
+            if not enabled:
+                continue
+            batch = write_jsonl(
+                rows,
+                prepared / filename,
                 split_enabled=split_enabled,
                 max_bytes=remaining,
             ).written
-            prepared_files.update(trajectory_files)
-            remaining -= sum(Path(path).stat().st_size for path in trajectory_files)
-        prepared_manifest = None
-        if target == "sediment":
-            manifest = build_manifest(
-                tasks,
-                runtime_settings,
-                split_enabled=split_enabled,
-                nemo_gym_settings=nemo_settings,
+            prepared_files.update(batch)
+            remaining -= sum(Path(path).stat().st_size for path in batch)
+
+        prepared_manifest = (
+            _prepare_rlvr_manifest(
+                tasks, prepared, split_enabled=split_enabled, remaining=remaining
             )
-            # Bound the small taskset metadata before writing its prepared file.
-            if manifest is not None:
-                import yaml
-                from sediment_core import OperationalReportLimitExceeded
-
-                manifest_bytes = len(
-                    yaml.safe_dump(
-                        manifest, sort_keys=False, default_flow_style=False
-                    ).encode("utf-8")
-                )
-                if manifest_bytes > remaining:
-                    raise OperationalReportLimitExceeded(
-                        "RLVR manifest exceeds remaining encoded byte budget"
-                    )
-            prepared_manifest = write_manifest(manifest, prepared)
-
+            if spec.emits_manifest
+            else None
+        )
         written: dict[str, int] = {}
         for source, count in prepared_files.items():
             destination = out / Path(source).name

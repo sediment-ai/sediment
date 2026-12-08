@@ -31,8 +31,13 @@ from .mirror import MirrorManager
 from .provenance import Provenance
 from .rollout import CommitRef
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
-from .repository_context import read_repository_context
-from .repository_identity import RepositoryContext, repository_identity_evidence_of
+from .repository_context import (
+    decline_preloaded_identified,
+    legacy_supplements_from,
+    resolve_derivation_context,
+    validate_context_boundary,
+)
+from .repository_identity import RepositoryContext
 
 logger = logging.getLogger("sediment.derive.abandonment")
 
@@ -191,28 +196,20 @@ def _derive_abandonment(
 ) -> AbandonmentResult:
     """Derive abandonment inside the caller's fact snapshot."""
 
-    if as_of is not None and as_of.utcoffset() is None:
-        raise ValueError("as_of must be an aware datetime")
-    if repository_context is not None:
-        if repository_context.org_id != org_id or (
-            as_of is not None and repository_context.as_of != as_of.astimezone(UTC)
-        ):
-            raise ValueError("repository context must match organization and boundary")
-        as_of = repository_context.as_of
+    as_of = validate_context_boundary(org_id, as_of, repository_context)
     policy = policy or AbandonmentPolicy()
     provenance = Provenance(
         policy_version=policy.policy_version,
         quarantine_revision=store.quarantine_revision(org_id),
         policy_digest=policy_digest,
     )
-    result = AbandonmentResult(provenance=provenance)
+    result = AbandonmentResult(provenance=provenance, as_of=as_of)
 
     decision_facts = (
         store.read_decision_projections(org_id)
         if decisions is None
         else list(decisions)
     )
-    result.as_of = as_of
     if not decision_facts:
         return result
     push_facts = store.read_pushes(org_id) if pushes is None else list(pushes)
@@ -229,48 +226,31 @@ def _derive_abandonment(
     preloaded_without_context = (
         session_commit_observations is not None and repository_context is None
     )
-    context = repository_context or read_repository_context(
+    context = resolve_derivation_context(
         store,
         org_id,
         as_of=as_of,
+        repository_context=repository_context,
         supplemental_legacy_evidence=(
-            repository_identity_evidence_of(item)
-            for item in observation_facts
-            if preloaded_without_context and item.repository_id is None
+            legacy_supplements_from(observation_facts)
+            if preloaded_without_context
+            else ()
+        ),
+        implicit_latest=lambda _ctx: _as_of(
+            decision_facts, push_facts, completion_facts
         ),
     )
-    effective_as_of = as_of or max(
-        context.as_of, _as_of(decision_facts, push_facts, completion_facts)
-    )
-    if context.as_of != effective_as_of:
-        context = read_repository_context(
-            store,
-            org_id,
-            as_of=effective_as_of,
-            supplemental_legacy_evidence=(
-                repository_identity_evidence_of(item)
-                for item in observation_facts
-                if preloaded_without_context and item.repository_id is None
-            ),
-        )
+    effective_as_of = context.as_of
     result.as_of = effective_as_of
     if preloaded_without_context:
-        declined = [
-            item
-            for item in observation_facts
-            if item.repository_id is not None
-            and item.org_id == org_id
-            and item.captured_at.astimezone(UTC) <= effective_as_of
-        ]
-        if declined:
-            result.skipped["repository_identity_unresolved"] += len(declined)
-            logger.warning(
-                "abandonment_repository_declined reason=repository_identity_unresolved count=%d",
-                len(declined),
-            )
-        observation_facts = [
-            item for item in observation_facts if item.repository_id is None
-        ]
+        observation_facts = decline_preloaded_identified(
+            observation_facts,
+            org_id,
+            effective_as_of,
+            result.skipped,
+            log=logger,
+            message="abandonment_repository_declined reason=repository_identity_unresolved count=%d",
+        )
     binding_result = bind_session_commit_keys_result(
         observation_facts, org_id, as_of=effective_as_of, repository_context=context
     )

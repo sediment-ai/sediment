@@ -93,6 +93,7 @@ from typing import Literal, assert_never
 from sediment_core import CIOutcome, CIResult, FactStore, NonEmptyId
 
 from .attribution import AttributionPolicy, AttributionSource, derive_attributions
+from .repository_context import resolve_derivation_context
 from .ci_resolution import (
     CI_RESOLUTION_SKIP_REASONS,
     CIResolutionPolicy,
@@ -101,7 +102,6 @@ from .ci_resolution import (
 )
 from .mirror import MirrorError, MirrorManager, RepoMirror
 from .provenance import Provenance
-from .repository_context import read_repository_context
 from .repository_identity import (
     CommitKey,
     RepositoryContext,
@@ -288,25 +288,19 @@ def _derive_recovery_result(
 ) -> RecoveryResult:
     """Derive recovery pairs inside the caller's fact snapshot."""
 
-    if as_of is not None and as_of.utcoffset() is None:
-        raise ValueError("as_of must be an aware datetime")
-    context = repository_context or read_repository_context(store, org_id, as_of=as_of)
-    if context.org_id != org_id or (
-        as_of is not None and context.as_of != as_of.astimezone(UTC)
-    ):
-        raise ValueError("repository context must match organization and boundary")
-    if repository_context is None and as_of is None:
-        # Attribution permits calls observed after a Push. A repository-only
-        # boundary would cut that existing grace window at the latest Push.
-        boundary = max(
+    context = resolve_derivation_context(
+        store,
+        org_id,
+        as_of=as_of,
+        repository_context=repository_context,
+        implicit_latest=lambda ctx: max(
             (
                 row.observed_at.astimezone(UTC)
                 for row in store.read_inference_call_summaries(org_id)
             ),
-            default=context.as_of,
-        )
-        if boundary > context.as_of:
-            context = read_repository_context(store, org_id, as_of=boundary)
+            default=ctx.as_of,
+        ),
+    )
     policy = policy or RecoveryPolicy()
     provenance = Provenance(
         policy_version=policy.policy_version,

@@ -47,6 +47,12 @@
 - `push-notes` exits 0 when it can't create the attribution log. The pre-push
   hook prints the exception type on stderr and doesn't abort `git push`.
 
+### Removed
+
+- Remove unreferenced `derive_ci_resolutions` and `derive_merge_retentions`
+  convenience wrappers from `sediment_derive`; use `derive_ci_resolution_result`
+  and `derive_merge_retention_result`.
+
 ## 0.8.0 — 2026-12-06
 
 ### Upgrade notes
