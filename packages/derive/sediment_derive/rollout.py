@@ -25,7 +25,7 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import Literal
 
 from sediment_core import (
     SessionCommitObservation,
@@ -608,7 +608,7 @@ def _fragment_reason(
     return None
 
 
-def _canonical_history(messages: list[InferenceMessage]) -> list[tuple[str, Any]]:
+def _canonical_history(messages: list[InferenceMessage]) -> list[tuple[str, object]]:
     """Compare roles and ordered semantic parts, excluding finish_reason.
 
     TextPart content stays literal. Provider cache metadata is translated at
@@ -623,7 +623,7 @@ def _canonical_history(messages: list[InferenceMessage]) -> list[tuple[str, Any]
     ]
 
 
-def _semantic_value(value: Any) -> Any:
+def _semantic_value(value: object) -> object:
     """Keep structured equality while making non-finite categories reflexive."""
     if isinstance(value, dict):
         return {key: _semantic_value(item) for key, item in value.items()}

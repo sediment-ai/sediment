@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .attribution import AttributionSource, Attribution, derive_attributions
 from .mirror import MirrorManager
@@ -165,7 +165,7 @@ def evaluate_attribution_precision(
 
 
 def generate_precision_report_for_org(
-    store: "FactStore",
+    store: FactStore,
     mirrors: MirrorManager,
     org_id: str,
     manifest: list[GroundTruthRow],
@@ -187,7 +187,7 @@ def generate_precision_report_for_org(
     )
 
 
-def _row_from_json(item: Any, line_number: int) -> GroundTruthRow:
+def _row_from_json(item: object, line_number: int) -> GroundTruthRow:
     if not isinstance(item, dict):
         raise ValueError(f"ground-truth manifest line {line_number} must be an object")
     scenario = _required_str(item, "scenario", line_number)
@@ -228,7 +228,7 @@ def _row_from_json(item: Any, line_number: int) -> GroundTruthRow:
     )
 
 
-def _required_str(item: dict[str, Any], field: str, line_number: int) -> str:
+def _required_str(item: dict[str, object], field: str, line_number: int) -> str:
     try:
         value = item[field]
     except KeyError as exc:
@@ -242,7 +242,7 @@ def _required_str(item: dict[str, Any], field: str, line_number: int) -> str:
     return value
 
 
-def _expected_repository(value: Any, line_number: int) -> RepositoryKey | None:
+def _expected_repository(value: object, line_number: int) -> RepositoryKey | None:
     if value is None:
         return None
     try:
@@ -265,7 +265,7 @@ def _expected_repository(value: Any, line_number: int) -> RepositoryKey | None:
     )
 
 
-def _optional_str(item: dict[str, Any], field: str, line_number: int) -> str | None:
+def _optional_str(item: dict[str, object], field: str, line_number: int) -> str | None:
     value = item.get(field)
     if value is None:
         return None
@@ -277,7 +277,7 @@ def _optional_str(item: dict[str, Any], field: str, line_number: int) -> str | N
 
 
 def _expected_attribution(
-    item: dict[str, Any], line_number: int
+    item: dict[str, object], line_number: int
 ) -> AttributionSource | None:
     value = item.get("expected_attribution")
     if value is None:
@@ -296,7 +296,7 @@ def _expected_attribution(
         ) from exc
 
 
-def _expected_reward_min(item: dict[str, Any], line_number: int) -> float | None:
+def _expected_reward_min(item: dict[str, object], line_number: int) -> float | None:
     try:
         value = item["expected_reward_min"]
     except KeyError as exc:
@@ -322,7 +322,7 @@ def _attributions_by_source(
     by_source: dict[AttributionSource, list[Attribution]] = {
         s: [] for s in _SOURCE_ORDER
     }
-    skipped: dict[AttributionSource, int] = {s: 0 for s in _SOURCE_ORDER}
+    skipped: dict[AttributionSource, int] = dict.fromkeys(_SOURCE_ORDER, 0)
     for attribution in attributions:
         source = AttributionSource(attribution.attribution_source)
         if attribution.inference_call_id not in labelled_inference_call_ids:
@@ -381,7 +381,7 @@ def _labelled_cases_for_source(
     source: AttributionSource,
     manifest: list[GroundTruthRow],
     attributions: list[Attribution],
-    scorer: "_AttributionPredictionScorer",
+    scorer: _AttributionPredictionScorer,
 ) -> list[LabeledCase]:
     expected_keys = {
         _expected_key(row)

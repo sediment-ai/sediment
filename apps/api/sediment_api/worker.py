@@ -7,11 +7,11 @@ from dataclasses import asdict, dataclass
 import json
 import logging
 import sys
-from typing import Any, Literal
+from typing import Annotated, Literal, assert_never
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sediment_core import (
     EVIDENCE_RESPONSE_BYTES_LIMIT,
     EvidenceInventory,
@@ -95,6 +95,103 @@ class _Diagnostics(logging.Handler):
         sys.stderr.flush()
 
 
+_NON_EMPTY_ID_ADAPTER: TypeAdapter[NonEmptyId] = TypeAdapter(NonEmptyId)
+_COMMIT_SHA_ADAPTER: TypeAdapter[CommitSha] = TypeAdapter(CommitSha)
+_REPO_SLUG_ADAPTER: TypeAdapter[RepoSlug] = TypeAdapter(RepoSlug)
+_REQUIRED_REPO_SLUG_ADAPTER: TypeAdapter[RequiredRepoSlug] = TypeAdapter(
+    RequiredRepoSlug
+)
+_REPO_IDENTITY_ADAPTER: TypeAdapter[RepositoryIdentity] = TypeAdapter(
+    RepositoryIdentity
+)
+_AWARE_DATETIME_ADAPTER: TypeAdapter[AwareDatetime] = TypeAdapter(AwareDatetime)
+_OPT_REPO_SLUG_ADAPTER: TypeAdapter[RepoSlug | None] = TypeAdapter(RepoSlug | None)
+_OPT_STR_ADAPTER: TypeAdapter[str | None] = TypeAdapter(str | None)
+
+
+class _StrictJob(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ContextDiscoverJob(_StrictJob):
+    kind: Literal["context-discover"] = "context-discover"
+    selection: query.ContextDiscoveryRequest
+
+
+class ContextRetrieveJob(_StrictJob):
+    kind: Literal["context-retrieve"] = "context-retrieve"
+    selection: query.ContextRetrievalRequest
+
+
+class ContextSelectedJob(_StrictJob):
+    kind: Literal["context-selected"] = "context-selected"
+    selection: query.ContextSelectedRequest
+
+
+class EvidenceInventoryJob(_StrictJob):
+    kind: Literal["evidence-inventory", "context-evidence-inventory"]
+    session_id: NonEmptyId
+
+
+class EvidenceManifestJob(_StrictJob):
+    kind: Literal["evidence-manifest", "context-evidence-manifest"]
+    session_id: NonEmptyId
+    payload: dict[str, object]
+
+
+class EvidenceReadJob(_StrictJob):
+    kind: Literal["evidence-read", "context-evidence-read"]
+    session_id: NonEmptyId
+    payload: dict[str, object]
+
+
+class CommitQueryJob(_StrictJob):
+    kind: Literal["commit"] = "commit"
+    sha: CommitSha
+    repo: RequiredRepoSlug | None = None
+    repository_identity: RepositoryIdentity | None = None
+    as_of: AwareDatetime | None = None
+
+
+class SessionQueryJob(_StrictJob):
+    kind: Literal["session"] = "session"
+    session_id: NonEmptyId
+
+
+class ReportJob(_StrictJob):
+    kind: Literal["model-report", "lifecycle-report"]
+    payload: dict[str, object]
+
+
+class PushMirrorJob(_StrictJob):
+    kind: Literal["push"] = "push"
+    push: Push
+    fetch_repo: RepoSlug | None = None
+    fetch_clone_url: str | None = None
+
+
+class RenameMirrorJob(_StrictJob):
+    kind: Literal["rename"] = "rename"
+    old_repo: RepoSlug
+    new_repo: RepoSlug
+
+
+WorkerJob = Annotated[
+    ContextDiscoverJob
+    | ContextRetrieveJob
+    | ContextSelectedJob
+    | EvidenceInventoryJob
+    | EvidenceManifestJob
+    | EvidenceReadJob
+    | CommitQueryJob
+    | SessionQueryJob
+    | ReportJob
+    | PushMirrorJob
+    | RenameMirrorJob,
+    Field(discriminator="kind"),
+]
+
+
 @dataclass(frozen=True)
 class WorkerRequest:
     """Private subprocess envelope; captured Facts retain their canonical models."""
@@ -116,23 +213,108 @@ class WorkerRequest:
         "context-evidence-manifest",
         "context-evidence-read",
     ]
-    payload: dict[str, Any]
+    payload: dict[str, object]
 
 
-def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
+_WORKER_REQUEST_ADAPTER: TypeAdapter[WorkerRequest] = TypeAdapter(WorkerRequest)
+
+
+def _parse_job(request: WorkerRequest) -> WorkerJob:
     payload = request.payload
     match request.kind:
         case "context-discover":
-            selection = query.ContextDiscoveryRequest.model_validate(payload)
-            session_ids = settings.context_session_ids
-            if not session_ids:
-                raise HTTPException(
-                    status_code=404, detail="Context retrieval is disabled"
-                )
+            return ContextDiscoverJob(
+                selection=query.ContextDiscoveryRequest.model_validate(payload)
+            )
+        case "context-retrieve":
+            return ContextRetrieveJob(
+                selection=query.ContextRetrievalRequest.model_validate(payload)
+            )
+        case "context-selected":
+            return ContextSelectedJob(
+                selection=query.ContextSelectedRequest.model_validate(payload)
+            )
+        case "evidence-inventory" | "context-evidence-inventory":
+            return EvidenceInventoryJob(
+                kind=request.kind,
+                session_id=_NON_EMPTY_ID_ADAPTER.validate_python(payload["session_id"]),
+            )
+        case "evidence-manifest" | "context-evidence-manifest":
+            return EvidenceManifestJob(
+                kind=request.kind,
+                session_id=_NON_EMPTY_ID_ADAPTER.validate_python(payload["session_id"]),
+                payload=payload,
+            )
+        case "evidence-read" | "context-evidence-read":
+            return EvidenceReadJob(
+                kind=request.kind,
+                session_id=_NON_EMPTY_ID_ADAPTER.validate_python(payload["session_id"]),
+                payload=payload,
+            )
+        case "commit":
+            return CommitQueryJob(
+                sha=_COMMIT_SHA_ADAPTER.validate_python(payload["sha"]),
+                repo=(
+                    _REQUIRED_REPO_SLUG_ADAPTER.validate_python(payload["repo"])
+                    if payload.get("repo") is not None
+                    else None
+                ),
+                repository_identity=(
+                    _REPO_IDENTITY_ADAPTER.validate_python(
+                        payload["repository_identity"]
+                    )
+                    if payload.get("repository_identity") is not None
+                    else None
+                ),
+                as_of=(
+                    _AWARE_DATETIME_ADAPTER.validate_python(payload["as_of"])
+                    if payload.get("as_of") is not None
+                    else None
+                ),
+            )
+        case "session":
+            return SessionQueryJob(
+                session_id=_NON_EMPTY_ID_ADAPTER.validate_python(payload["session_id"])
+            )
+        case "model-report" | "lifecycle-report":
+            return ReportJob(kind=request.kind, payload=payload)
+        case "push":
+            return PushMirrorJob(
+                push=Push.model_validate(payload["push"]),
+                fetch_repo=_OPT_REPO_SLUG_ADAPTER.validate_python(
+                    payload.get("fetch_repo")
+                ),
+                fetch_clone_url=_OPT_STR_ADAPTER.validate_python(
+                    payload.get("fetch_clone_url")
+                ),
+            )
+        case "rename":
+            return RenameMirrorJob(
+                old_repo=_REPO_SLUG_ADAPTER.validate_python(payload["old_repo"]),
+                new_repo=_REPO_SLUG_ADAPTER.validate_python(payload["new_repo"]),
+            )
+        case _:
+            assert_never(request.kind)
+
+
+def _require_context_grant(session_id: NonEmptyId | None = None) -> None:
+    if not settings.context_session_ids:
+        raise HTTPException(status_code=404, detail="Context retrieval is disabled")
+    if session_id is not None:
+        require_context_session(session_id)
+
+
+def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
+    job = _parse_job(request)
+    match job:
+        case ContextDiscoverJob(selection=selection):
+            _require_context_grant()
             try:
                 with store.read_snapshot() as snapshot:
                     with snapshot.stream_context_discovery_source(
-                        settings.org_id, session_ids, commit=selection.commit
+                        settings.org_id,
+                        settings.context_session_ids,
+                        commit=selection.commit,
                     ) as (metadata, items):
                         value = discover_context_stream(
                             metadata,
@@ -145,29 +327,29 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
                         )
             except EvidenceReadError as exc:
                 raise HTTPException(status_code=409, detail=exc.detail) from None
-        case "context-retrieve" | "context-selected":
-            if request.kind == "context-selected":
-                selection = query.ContextSelectedRequest.model_validate(payload)
-                if not settings.context_session_ids:
-                    raise HTTPException(
-                        status_code=404, detail="Context retrieval is disabled"
-                    )
-                require_context_session(selection.session_id)
-                session_id = selection.session_id
+        case (
+            ContextRetrieveJob(selection=selection)
+            | ContextSelectedJob(selection=selection)
+        ):
+            if isinstance(job, ContextSelectedJob):
+                _require_context_grant(job.selection.session_id)
+                session_id = job.selection.session_id
             else:
-                selection = query.ContextRetrievalRequest.model_validate(payload)
                 if settings.retrieval_session_id is None:
                     raise HTTPException(
                         status_code=404, detail="Context retrieval is disabled"
                     )
-                session_id = TypeAdapter(NonEmptyId).validate_python(
+                session_id = _NON_EMPTY_ID_ADAPTER.validate_python(
                     settings.retrieval_session_id
                 )
             try:
                 with store.read_snapshot() as snapshot:
                     with snapshot.stream_context_source(
                         settings.org_id, session_id
-                    ) as (metadata, items):
+                    ) as (
+                        metadata,
+                        items,
+                    ):
                         value = retrieve_context_stream(
                             metadata,
                             items,
@@ -179,38 +361,30 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
                         )
             except EvidenceReadError as exc:
                 raise HTTPException(status_code=409, detail=exc.detail) from None
-        case (
-            "evidence-inventory"
-            | "evidence-manifest"
-            | "evidence-read"
-            | "context-evidence-inventory"
-            | "context-evidence-manifest"
-            | "context-evidence-read"
-        ):
-            session_id = TypeAdapter(NonEmptyId).validate_python(payload["session_id"])
-            if request.kind.startswith("context-"):
-                if not settings.context_session_ids:
-                    raise HTTPException(
-                        status_code=404, detail="Context retrieval is disabled"
-                    )
-                require_context_session(session_id)
-            operation = request.kind.removeprefix("context-")
+        case EvidenceInventoryJob() | EvidenceManifestJob() | EvidenceReadJob():
+            session_id = job.session_id
+            if job.kind.startswith("context-"):
+                _require_context_grant(session_id)
             try:
-                if operation == "evidence-inventory":
+                if isinstance(job, EvidenceInventoryJob):
                     value = store.read_evidence_inventory(settings.org_id, session_id)
-                    contract = EvidenceInventory
-                elif operation == "evidence-manifest":
-                    inference_call_id = TypeAdapter(NonEmptyId).validate_python(
-                        payload["inference_call_id"]
+                    contract: (
+                        type[EvidenceInventory]
+                        | type[EvidenceManifest]
+                        | type[EvidenceRead]
+                    ) = EvidenceInventory
+                elif isinstance(job, EvidenceManifestJob):
+                    inference_call_id = _NON_EMPTY_ID_ADAPTER.validate_python(
+                        job.payload["inference_call_id"]
                     )
                     value = store.read_evidence_manifest(
                         settings.org_id, session_id, inference_call_id
                     )
                     contract = EvidenceManifest
                 else:
-                    selection = query.EvidenceReadRequest.model_validate(payload)
+                    selection = query.EvidenceReadRequest.model_validate(job.payload)
                     value = store.read_evidence_parts(
-                        settings.org_id, selection.session_id, selection.references
+                        settings.org_id, session_id, selection.references
                     )
                     contract = EvidenceRead
             except EvidenceReadError as exc:
@@ -218,25 +392,24 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
             return query._query_response(
                 value, contract, max_bytes=EVIDENCE_RESPONSE_BYTES_LIMIT
             )
-        case "commit":
-            sha = TypeAdapter(CommitSha).validate_python(payload["sha"])
-            options = {}
-            for name, shape in (
-                ("repo", RequiredRepoSlug),
-                ("repository_identity", RepositoryIdentity),
-                ("as_of", AwareDatetime),
-            ):
-                if payload.get(name) is not None:
-                    options[name] = TypeAdapter(shape).validate_python(payload[name])
+        case CommitQueryJob():
+            options = {
+                k: v
+                for k, v in (
+                    ("repo", job.repo),
+                    ("repository_identity", job.repository_identity),
+                    ("as_of", job.as_of),
+                )
+                if v is not None
+            }
             try:
-                value = query._run_query(sha, store, **options)
+                value = query._run_query(job.sha, store, **options)
             except OperationalReportLimitExceeded:
                 raise HTTPException(
                     status_code=409, detail={"reason": "repository_evidence_limit"}
                 ) from None
-            return query._query_response(value, dict[str, Any])
-        case "session":
-            session_id = TypeAdapter(NonEmptyId).validate_python(payload["session_id"])
+            return query._query_response(value, dict[str, object])
+        case SessionQueryJob(session_id=session_id):
             try:
                 value = query._run_session_query(session_id, store)
             except OperationalReportLimitExceeded:
@@ -250,7 +423,7 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
                 query.SessionDossierFound | query.SessionDossierNotFound,
                 exclude_none=True,
             )
-        case "model-report" | "lifecycle-report":
+        case ReportJob(kind=kind, payload=payload):
             from .routers import reports
             from .services.operational_reports import (
                 LifecycleReportRequest,
@@ -264,7 +437,7 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
             )
             mirrors = MirrorManager(settings.mirror_path or "./mirrors")
             try:
-                if request.kind == "model-report":
+                if kind == "model-report":
                     result = model_report_payload(
                         store, mirrors, settings.org_id, scope
                     )
@@ -283,32 +456,27 @@ def _dispatch(request: WorkerRequest, store: FactStore) -> Response:
             return reports._report_response(
                 reports.ReportEnvelope(scope=bounds, report=result)
             )
-        case "push":
+        case PushMirrorJob():
             from .routers import forge
 
-            push = Push.model_validate(payload["push"])
-            if push.org_id != settings.org_id:
+            if job.push.org_id != settings.org_id:
                 raise ValueError("worker organization mismatch")
             forge._refresh_mirror(
-                push,
+                job.push,
                 store,
-                fetch_repo=TypeAdapter(RepoSlug | None).validate_python(
-                    payload.get("fetch_repo")
-                ),
-                fetch_clone_url=TypeAdapter(str | None).validate_python(
-                    payload.get("fetch_clone_url")
-                ),
+                fetch_repo=job.fetch_repo,
+                fetch_clone_url=job.fetch_clone_url,
             )
             return JSONResponse({"completed": True})
-        case "rename":
-            old_repo = TypeAdapter(RepoSlug).validate_python(payload["old_repo"])
-            new_repo = TypeAdapter(RepoSlug).validate_python(payload["new_repo"])
-            if not old_repo or not new_repo or not settings.mirror_path:
+        case RenameMirrorJob():
+            if not job.old_repo or not job.new_repo or not settings.mirror_path:
                 raise ValueError("mirror rename requires configured repository paths")
             moved = MirrorManager(settings.mirror_path).rename(
-                settings.org_id, old_repo, new_repo
+                settings.org_id, job.old_repo, job.new_repo
             )
             return JSONResponse({"renamed": moved})
+        case _:
+            assert_never(job)
 
 
 def execute(request: WorkerRequest) -> Response:
@@ -358,7 +526,7 @@ def main() -> int:
         envelope = json.loads(data)
         if not isinstance(envelope, dict) or set(envelope) != {"kind", "payload"}:
             return 1
-        request = TypeAdapter(WorkerRequest).validate_python(envelope)
+        request = _WORKER_REQUEST_ADAPTER.validate_python(envelope)
         response = execute(request)
         sys.stdout.buffer.write(str(response.status_code).encode() + b"\n")
         sys.stdout.buffer.write(response.body)

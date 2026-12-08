@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal, TypeVar
 
 from pydantic import Field, TypeAdapter
 from sqlalchemy import (
@@ -1057,14 +1057,14 @@ class FactStore:
 
     def _store_session_fact_batch(
         self,
-        facts: Sequence[Any],
+        facts: Sequence[object],
         *,
-        table: Any,
+        table: object,
         fact_table: FactTable,
         id_field: str,
         serialized_fields: tuple[str, ...] = ("raw",),
-        returning_columns: tuple[Any, ...] | None = None,
-        row_key: Any = None,
+        returning_columns: tuple[object, ...] | None = None,
+        row_key: Callable[[Mapping[str, object]], tuple[object, ...]] | None = None,
     ) -> list[bool]:
         if not facts:
             return []
@@ -1112,7 +1112,7 @@ class FactStore:
         return stored
 
     def _store_repository_receipt(
-        self, fact: Any, table: Any, id_column: str
+        self, fact: object, table: object, id_column: str
     ) -> RepositoryFactReceipt:
         with self._engine.begin() as connection:
             return _repository_receipt(
@@ -3780,8 +3780,8 @@ def _check_inventory_limit(count: int) -> None:
 
 
 def _collect_context_items(
-    rows: Iterable[Mapping[str, Any]],
-    emit: Callable[[Mapping[str, Any], EvidenceReadItem], None],
+    rows: Iterable[Mapping[str, object]],
+    emit: Callable[[Mapping[str, object], EvidenceReadItem], None],
 ) -> None:
     part_count = 0
     for row in rows:
@@ -3991,8 +3991,8 @@ def _bounded_fact_rows(connection, statement, limit: int | None, label: str):
 
 
 def _captured_between_conditions(
-    column: Any, captured_between: tuple[datetime, datetime]
-) -> list[Any]:
+    column: object, captured_between: tuple[datetime, datetime]
+) -> list[object]:
     lower, upper = captured_between
     if lower.tzinfo is None or upper.tzinfo is None:
         raise ValueError("captured_between bounds must be timezone-aware")
@@ -4001,19 +4001,22 @@ def _captured_between_conditions(
     return [column >= lower, column < upper]
 
 
+_FactModelT = TypeVar("_FactModelT")
+
+
 def _query_fact_models(
     connection: Connection,
     org_id: str,
     fact_table: FactTable,
     include_quarantined: bool,
-    model: type[Any],
+    model: type[_FactModelT],
     *,
-    conditions: Sequence[Any] = (),
-    order_by: Sequence[Any],
+    conditions: Sequence[object] = (),
+    order_by: Sequence[object],
     limit: int | None = None,
     label: str | None = None,
     json_fields: tuple[str, ...] = (),
-) -> list[Any]:
+) -> list[_FactModelT]:
     table = _FACT_TABLES[fact_table]
     statement = (
         select(table)
@@ -4800,7 +4803,7 @@ def _coerce_repository_provider(value: str | None) -> ForgeProvider | None:
     return ForgeProvider(value) if value is not None else None
 
 
-def _ci_outcome_projection(row: Mapping[str, Any]) -> CIOutcomeProjection:
+def _ci_outcome_projection(row: Mapping[str, object]) -> CIOutcomeProjection:
     return CIOutcomeProjection(
         **{
             **row,
@@ -5009,7 +5012,7 @@ def _count_sessions(connection: Connection, org_id: str) -> int:
 
 
 def _fact_row_values(
-    fact: Any, serialized_fields: tuple[str, ...] = ("raw",)
+    fact: object, serialized_fields: tuple[str, ...] = ("raw",)
 ) -> dict[str, object]:
     values = fact.model_dump(exclude=set(serialized_fields), mode="python")
     for field in serialized_fields:

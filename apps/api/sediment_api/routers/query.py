@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -126,8 +126,8 @@ _QUERY_REPRESENTATION_RESPONSES = {
 
 
 def _query_response(
-    value: Any,
-    contract: Any,
+    value: object,
+    contract: object,
     *,
     exclude_none: bool = False,
     max_bytes: int | None = None,
@@ -720,7 +720,7 @@ def _query_repository(context, repo, identity) -> RepositoryKey | None:
 
 def _ci_summary_fields(
     outcome: CIOutcomeProjection, as_of: datetime | None
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "outcome_id": outcome.outcome_id,
         "provider": outcome.provider,
@@ -1161,7 +1161,7 @@ def _valid_sha(sha: str) -> str:
 
 @router.get(
     "/commit/{sha}",
-    response_model=dict[str, Any],
+    response_model=dict[str, object],
     responses=_QUERY_REPRESENTATION_RESPONSES,
 )
 async def query_commit(
@@ -1202,7 +1202,7 @@ def _run_query(
     repo: RequiredRepoSlug | None = None,
     repository_identity: RepositoryIdentity | None = None,
     as_of: datetime | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Read exact CI/Session evidence beside labeled inferred call diagnostics."""
     boundary = as_of if as_of is not None else datetime.now(UTC)
     with store.read_snapshot() as snapshot:
@@ -1383,14 +1383,14 @@ def _run_query(
 def _build_inference_calls(
     by_inference_call_id: dict[str, InferenceCallSummary],
     entries: Sequence[tuple[str, str, str]],
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """Resolve inference-call, session, and attribution-source triples into the
     endpoint's inference-call shape, reading model/provider/user_id from stored
     facts. ``session_id`` and ``attribution_source`` come from the attribution, not
     the fact row. The session_id on the fact is
     the session that produced the inference call (ADR 0002), and attribution
     names the attribution source (`git_notes` or `jaccard`)."""
-    result: list[dict[str, Any]] = []
+    result: list[dict[str, object]] = []
     for inference_call_id, session_id, attribution_source in entries:
         call = by_inference_call_id.get(inference_call_id)
         # An inference call may have been quarantined between attribution and

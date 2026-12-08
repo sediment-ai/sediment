@@ -18,8 +18,6 @@ GET /v1/facts/session/{session_id} — counts for one session, used to verify
 
 from __future__ import annotations
 
-from typing import Any
-
 from fastapi import APIRouter, Depends, HTTPException
 from sediment_core import FactStore, NonEmptyId
 
@@ -31,7 +29,7 @@ router = APIRouter(tags=["v1"])
 
 
 @router.get("/me")
-def me(identity: CredentialIdentity = Depends(verify_token)) -> dict[str, Any]:
+def me(identity: CredentialIdentity = Depends(verify_token)) -> dict[str, object]:
     """Auth probe for ``sediment login``: the deployment's tenant and the API
     version, reported verbatim so the client can detect skew."""
     result = {
@@ -52,7 +50,7 @@ def me(identity: CredentialIdentity = Depends(verify_token)) -> dict[str, Any]:
 def facts(
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """One entry per ``FactTable``: total rows and the derivation-facing
     ("visible" = not quarantined) count.  Sessions are upserted metadata,
     not quarantinable facts, so they carry a bare count with no visible
@@ -67,7 +65,7 @@ def session_facts(
     session_id: NonEmptyId,
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Fact counts for one session, so a client can verify its own writes
     without treating unrelated organization-wide totals as evidence."""
     return {
@@ -81,7 +79,7 @@ def session_inference_calls(
     session_id: NonEmptyId,
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Return the narrow fields needed to reconcile one Session's usage.
 
     Prompts, responses, raw provider payloads, and user identity stay absent.
@@ -113,7 +111,7 @@ def session_compatibility_evidence(
     session_id: NonEmptyId,
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Return bounded decision, Edit observation, and inference join fields."""
     try:
         calls = store.read_compatibility_inference_evidence(settings.org_id, session_id)

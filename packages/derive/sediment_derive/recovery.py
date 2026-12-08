@@ -88,7 +88,7 @@ import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, assert_never
 
 from sediment_core import CIOutcome, CIResult, FactStore, NonEmptyId
 
@@ -421,7 +421,7 @@ def _derive_recovery_result(
                     continue
                 if pending_failed is None:
                     continue
-                sample, skipped, diff_line_count = _try_pair(
+                attempt = _try_pair(
                     mirror,
                     repository,
                     org_id,
@@ -433,28 +433,28 @@ def _derive_recovery_result(
                     policy,
                     provenance,
                 )
-                if sample is not None:
-                    sample = replace(
-                        sample,
-                        failed_attribution_evidence=attribution_evidence_by_commit.get(
-                            CommitKey(repository, sample.failed_commit_sha), ()
-                        ),
-                        fixed_attribution_evidence=attribution_evidence_by_commit.get(
-                            CommitKey(repository, sample.fixed_commit_sha), ()
-                        ),
-                    )
-                # The FAILED is spent on the next PASSED regardless of whether the
-                # candidate pair survives the ancestry/size gates. The next
-                # PASSED is the only candidate fix; later PASSEDs are not searched.
                 pending_failed = None
-                if sample is not None:
-                    result.pairs.append(sample)
-                    if diff_line_count is not None:
+                match attempt:
+                    case RecoveryPaired(sample=sample, diff_line_count=diff_line_count):
+                        result.pairs.append(
+                            replace(
+                                sample,
+                                failed_attribution_evidence=attribution_evidence_by_commit.get(
+                                    CommitKey(repository, sample.failed_commit_sha), ()
+                                ),
+                                fixed_attribution_evidence=attribution_evidence_by_commit.get(
+                                    CommitKey(repository, sample.fixed_commit_sha), ()
+                                ),
+                            )
+                        )
                         result.kept_diff_line_counts.append(diff_line_count)
-                elif skipped is not None:
-                    result.skipped[skipped] += 1
-                    if skipped == "diff_oversized" and diff_line_count is not None:
+                    case DiffOversized(diff_line_count=diff_line_count):
+                        result.skipped["diff_oversized"] += 1
                         result.dropped_diff_line_counts.append(diff_line_count)
+                    case TransitionSkipped(reason=reason):
+                        result.skipped[reason] += 1
+                    case _:
+                        assert_never(attempt)
     return result
 
 
@@ -479,6 +479,27 @@ def _candidate_transition_count(ordered: list[CIOutcome]) -> int:
     return count
 
 
+@dataclass(frozen=True)
+class RecoveryPaired:
+    sample: RecoverySample
+    diff_line_count: int
+
+
+@dataclass(frozen=True)
+class DiffOversized:
+    diff_line_count: int
+
+
+@dataclass(frozen=True)
+class TransitionSkipped:
+    reason: Literal[
+        "same_commit", "ancestry_check_failed", "not_ancestor", "diff_unavailable"
+    ]
+
+
+PairAttempt = RecoveryPaired | DiffOversized | TransitionSkipped
+
+
 def _try_pair(
     mirror: RepoMirror,
     repository: RepositoryKey,
@@ -490,22 +511,15 @@ def _try_pair(
     completions_by_commit: dict[CommitKey, list[str]],
     policy: RecoveryPolicy,
     provenance: Provenance,
-) -> tuple[RecoverySample | None, str | None, int | None]:
-    """One candidate (FAILED, PASSED) pair through the ancestry guard, the
-    diff extraction, and the size cap. Returns the sample or skip reason plus
-    the changed-line count when the diff reached the size gate — never raises
-    out of the derivation for an ordinary skip."""
+) -> PairAttempt:
+    """Evaluate one (FAILED, PASSED) transition through ancestry, diff, and size gates."""
     failed_sha, fixed_sha = failed.commit_sha, fixed.commit_sha
     if failed_sha == fixed_sha:
-        # The same workflow re-run to green on the identical commit (a flaky
-        # rerun) — no diff exists to recover from, so this is not a recovery
-        # pair, and spending the FAILED on it is correct: the rerun proved
-        # the commit was never really red.
         logger.debug(
             "recovery_pair_same_commit",
             extra={"repo": repo, "branch": branch, "commit": failed_sha},
         )
-        return None, "same_commit", None
+        return TransitionSkipped("same_commit")
     try:
         is_ancestor = mirror.is_ancestor(failed_sha, fixed_sha)
     except MirrorError as exc:
@@ -519,10 +533,8 @@ def _try_pair(
                 "error": str(exc),
             },
         )
-        return None, "ancestry_check_failed", None
+        return TransitionSkipped("ancestry_check_failed")
     if not is_ancestor:
-        # Force-push, reordered webhook delivery, or branch-name reuse: the
-        # "fixed" commit doesn't actually descend from the "failed" one.
         logger.debug(
             "recovery_pair_not_ancestor",
             extra={
@@ -532,7 +544,7 @@ def _try_pair(
                 "fixed_commit": fixed_sha,
             },
         )
-        return None, "not_ancestor", None
+        return TransitionSkipped("not_ancestor")
 
     try:
         diff = mirror.diff_range(failed_sha, fixed_sha)
@@ -547,7 +559,7 @@ def _try_pair(
                 "error": str(exc),
             },
         )
-        return None, "diff_unavailable", None
+        return TransitionSkipped("diff_unavailable")
 
     line_count = _diff_line_count(diff)
     if line_count > policy.max_recovery_diff_lines:
@@ -562,10 +574,10 @@ def _try_pair(
                 "max_lines": policy.max_recovery_diff_lines,
             },
         )
-        return None, "diff_oversized", line_count
+        return DiffOversized(line_count)
 
-    return (
-        RecoverySample(
+    return RecoveryPaired(
+        sample=RecoverySample(
             org_id=org_id,
             repo=repo,
             branch=branch,
@@ -585,8 +597,7 @@ def _try_pair(
             provenance=provenance,
             repository_identity=getattr(repository, "identity", None),
         ),
-        None,
-        line_count,
+        diff_line_count=line_count,
     )
 
 

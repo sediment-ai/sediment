@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter
 
@@ -172,6 +172,14 @@ class EvidenceContextSource:
     items: tuple[EvidenceReadItem, ...]
 
 
+_ANCHOR_ADAPTERS: tuple[tuple[str, TypeAdapter[object]], ...] = (
+    ("repository_provider", TypeAdapter(ForgeProvider)),
+    ("repository_host", TypeAdapter(ForgeHost)),
+    ("repository_id", TypeAdapter(ProviderRepositoryId)),
+    ("commit_sha", TypeAdapter(CommitSha)),
+)
+
+
 @dataclass(frozen=True)
 class ContextCommitAnchor:
     """An exact repository-qualified commit hint, never read authority."""
@@ -184,15 +192,8 @@ class ContextCommitAnchor:
     commit_sha: CommitSha
 
     def __post_init__(self) -> None:
-        for name, kind in (
-            ("repository_provider", ForgeProvider),
-            ("repository_host", ForgeHost),
-            ("repository_id", ProviderRepositoryId),
-            ("commit_sha", CommitSha),
-        ):
-            object.__setattr__(
-                self, name, TypeAdapter(kind).validate_python(getattr(self, name))
-            )
+        for name, adapter in _ANCHOR_ADAPTERS:
+            object.__setattr__(self, name, adapter.validate_python(getattr(self, name)))
 
 
 @dataclass(frozen=True)
@@ -393,7 +394,7 @@ def project_evidence_read(
     )
 
 
-def validate_evidence_numbers(value: Any) -> None:
+def validate_evidence_numbers(value: object) -> None:
     """Refuse non-finite JSON numbers without including captured values."""
     if isinstance(value, float) and not math.isfinite(value):
         raise EvidenceReadError("non_finite_number")
@@ -406,7 +407,7 @@ def validate_evidence_numbers(value: Any) -> None:
             validate_evidence_numbers(item)
 
 
-def _json_chunks(value: Any) -> Iterator[str]:
+def _json_chunks(value: object) -> Iterator[str]:
     """Match compact ASCII JSON while bounding each escaped string fragment."""
     if isinstance(value, str):
         yield '"'
@@ -447,14 +448,21 @@ def _json_chunks(value: Any) -> Iterator[str]:
 
 
 @lru_cache(maxsize=32)
-def _class_adapter(contract: type) -> TypeAdapter:
+def _class_adapter(contract: type[object]) -> TypeAdapter[object]:
     """Reuse bounded compiled schemas; never retain evidence values or results."""
     return TypeAdapter(contract)
 
 
+def _adapter_for(contract: object) -> TypeAdapter[object]:
+    """Reuse cached adapters for classes while accepting unhashable contracts."""
+    if isinstance(contract, type):
+        return _class_adapter(contract)
+    return TypeAdapter(contract)
+
+
 def encode_evidence_json(
-    value: Any,
-    contract: Any,
+    value: object,
+    contract: object,
     *,
     exclude_none: bool = False,
     max_bytes: int | None = None,
@@ -464,11 +472,7 @@ def encode_evidence_json(
     Python-mode serialization preserves descriptive surrogates for escaping.
     HTTP exception translation belongs to the API, not this shared encoder.
     """
-    adapter = (
-        _class_adapter(contract)
-        if isinstance(contract, type)
-        else TypeAdapter(contract)
-    )
+    adapter = _adapter_for(contract)
     validated = adapter.validate_python(asdict(value) if is_dataclass(value) else value)
     payload = adapter.dump_python(validated, mode="python", exclude_none=exclude_none)
     validate_evidence_numbers(payload)
