@@ -8,10 +8,18 @@
   `scripts/tests/test_check_ai_lint.py` to enforce package import boundaries,
   cloud SDK isolation to `packages/export`, ADR 0001 wall-clock bans in pure
   `packages/derive` modules, module-level `TypeAdapter` hoisting, and an
-  explicit `Any` reference budget.
+  explicit `Any` reference budget. A dotted import counts as the package root
+  it binds. The gate flags `importlib.import_module`, `importlib.__import__`,
+  and `pydantic.TypeAdapter` inside a function or a module-level lambda. Run
+  the gate in the CI suite beside the other `scripts/check_*.py` steps.
 - Expand Ruff lint rules in `pyproject.toml`, add Semgrep rules
   (`ai-silent-except-pass`, `ai-derive-wall-clock`) in `security/semgrep.yml`,
-  and enable strict TypeScript flags plus Biome config under `shims/pi/`.
+  and enable strict TypeScript flags under `shims/pi/`.
+- Remove unrun `shims/pi/biome.json`. Decision: leave Biome unwired. That
+  config sets `noExplicitAny` and `noNonNullAssertion` to error, and the pi
+  shim plus its tests use non-null assertions and `as any` throughout
+  `shims/pi/lib/retrieval.ts` and the test tree. Running it would rewrite the
+  capture shim.
 - Add `scripts/check_dead_symbols.py` to CI and the opt-in pre-commit hook so
   unreferenced module-level UPPER_CASE names and `_private` functions fail
   the build. Docs `path::symbol` citations count as references; test-only
@@ -32,6 +40,11 @@
   condensed hand-maintained topical table plus the orphan rule rather than
   generating the index in this change; CONTEXT.md glossary stays condensed,
   not wiped (ablation B vs C).
+
+### Command line
+
+- `push-notes` exits 0 when it can't create the attribution log. The pre-push
+  hook prints the exception type on stderr and doesn't abort `git push`.
 
 ## 0.8.0 — 2026-12-06
 

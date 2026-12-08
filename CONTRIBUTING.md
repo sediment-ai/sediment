@@ -273,6 +273,7 @@ uv run ruff format --check .
 uv run python scripts/check_comments.py
 uv run python scripts/check_dead_symbols.py
 uv run python scripts/check_duplicate_functions.py
+uv run python scripts/check_ai_lint.py
 uv run python scripts/add_spdx.py --check
 uv run python scripts/check_docs.py --base origin/main
 uv run python scripts/dump_openapi.py --check
