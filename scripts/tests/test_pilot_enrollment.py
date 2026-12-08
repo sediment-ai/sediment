@@ -892,19 +892,19 @@ def test_delivery_doctor_observes_real_worker_without_writes(enrollment, tmp_pat
     try:
         import time
 
-        # The worker holds worker.lock before its first batch creates
-        # enqueue.lock, so wait for both before the snapshot.
         deadline = time.monotonic() + 3
+        buffer_file = directory / delivery.DB_FILENAME
         while (
-            not delivery.status(directory)["worker_running"]
-            or not (directory / "enqueue.lock").exists()
+            not delivery.status(directory)["worker_running"] or not buffer_file.exists()
         ) and time.monotonic() < deadline:
             time.sleep(0.01)
         assert delivery.status(directory)["worker_running"]
-        assert (directory / "enqueue.lock").exists()
+        assert buffer_file.exists()
+        # Exclude SQLite's volatile -shm WAL-index file, whose read-mark updates on RO open.
         before = {
             path.name: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode)
             for path in directory.iterdir()
+            if not path.name.endswith("-shm")
         }
         result = run(repo, "doctor", env={"SEDIMENT_DELIVERY_DIR": str(directory)})
         assert result.returncode == 0, result.stdout + result.stderr
@@ -916,8 +916,10 @@ def test_delivery_doctor_observes_real_worker_without_writes(enrollment, tmp_pat
         after = {
             path.name: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode)
             for path in directory.iterdir()
+            if not path.name.endswith("-shm")
         }
         assert after == before
+        assert all(p.stat().st_mode & 0o777 == 0o600 for p in directory.iterdir())
     finally:
         stopped.set()
         worker.join(timeout=3)

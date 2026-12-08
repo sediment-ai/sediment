@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Bounded, opt-in transport of immutable prepared HTTP bodies (ADR 0017).
+"""Bounded, opt-in SQLite WAL transport of immutable prepared HTTP bodies (ADR 0017).
 
-This module is Python 3.12 stdlib-only so a standalone copy is also a supported
-gateway/fleet implementation. Transport receipts never establish OTLP Fact counts.
+Python 3.12 stdlib-only so a standalone copy is also a supported gateway/fleet
+implementation. Transport receipts never establish OTLP Fact counts.
 """
 
 from __future__ import annotations
@@ -10,18 +10,18 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import errno
 import fcntl
 import hashlib
 import http.client
 import ipaddress
 import json
 import logging
-import math
 import os
-import re
 import secrets
 import signal
 import socket
+import sqlite3
 import ssl
 import stat
 import sys
@@ -29,14 +29,16 @@ import threading
 import time
 import urllib.parse
 import uuid
-from collections import Counter
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from collections.abc import Mapping
+from types import FrameType
+from typing import Literal, assert_never
 
 FORMAT_VERSION = 1
+DB_FILENAME = "delivery.sqlite3"
 MAX_ACTIVE_BYTES = 256 * 1024 * 1024
 MAX_ACTIVE_ENTRIES = 2048
 MAX_ENTRY_BYTES = 8 * 1024 * 1024
@@ -48,38 +50,58 @@ MAX_BATCH_ATTEMPTS = 32
 HTTP_TIMEOUT_SECONDS = 5
 MAX_BACKOFF_SECONDS = 60
 MAX_RESPONSE_BYTES = 65536
-_MAX_HEADER_BYTES = 16384
-_TERMINAL = {"acknowledged", "skipped", "declined"}
-_REASONS = {
-    "buffered",
-    "already_buffered",
-    "gateway_stored",
-    "gateway_duplicate",
-    "otlp_delivered",
-    "no_session",
-    "invalid_acknowledgment",
-    "transport_failure",
-    "retryable_http",
-    "authentication_rejected",
-    "client_rejected",
-    "redirect_rejected",
-    "configuration_missing",
-    "configuration_invalid",
-    "destination_changed",
-    "credentials_missing",
-    "credentials_invalid",
-    "buffer_full",
-    "entry_too_large",
-    "unsafe_storage",
-    "storage_unavailable",
-    "storage_busy",
-    "worker_busy",
-    "expired",
-    "identity_conflict",
-    "invalid_record",
-    "invalid_request",
-    "buffer_disabled",
-}
+BUSY_TIMEOUT_MS = 2000
+
+Channel = Literal["gateway", "otlp"]
+DispositionStatus = Literal[
+    "queued", "pending", "blocked", "acknowledged", "skipped", "declined"
+]
+_Sig = Callable[[int, FrameType | None], object] | int | signal.Handlers | None
+_Summary = dict[str, int | bool | str]
+_Status = dict[str, int | float | bool | dict[str, int] | None]
+
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS deliveries (
+        delivery_id TEXT PRIMARY KEY CHECK (
+            length(delivery_id) = 36
+            AND delivery_id GLOB '????????-????-????-????-????????????'
+        ),
+        channel TEXT CHECK (channel IS NULL OR channel IN ('gateway', 'otlp')),
+        destination TEXT,
+        body BLOB,
+        sha256 TEXT,
+        captured_at TEXT,
+        enqueued_at REAL CHECK (enqueued_at IS NULL OR enqueued_at >= 0),
+        status TEXT NOT NULL CHECK (
+            status IN ('pending', 'blocked', 'acknowledged', 'skipped', 'declined')
+        ),
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+        next_attempt REAL NOT NULL DEFAULT 0 CHECK (next_attempt >= 0),
+        reason TEXT NOT NULL,
+        fact_id TEXT,
+        stored INTEGER CHECK (stored IS NULL OR stored IN (0, 1)),
+        completed_at REAL CHECK (completed_at IS NULL OR completed_at >= 0),
+        CHECK (
+            (completed_at IS NULL AND status IN ('pending', 'blocked')
+             AND channel IS NOT NULL AND body IS NOT NULL AND sha256 IS NOT NULL
+             AND enqueued_at IS NOT NULL AND fact_id IS NULL AND stored IS NULL)
+            OR (completed_at IS NOT NULL AND body IS NULL AND sha256 IS NULL AND (
+                (status = 'acknowledged' AND reason = 'gateway_stored'
+                 AND stored = 1 AND length(fact_id) BETWEEN 1 AND 1024)
+                OR (status = 'acknowledged' AND reason = 'gateway_duplicate'
+                    AND stored = 0 AND length(fact_id) BETWEEN 1 AND 1024)
+                OR (fact_id IS NULL AND stored IS NULL AND (
+                    (status = 'acknowledged' AND reason = 'otlp_delivered')
+                    OR (status = 'skipped' AND reason = 'no_session')
+                    OR (status = 'declined'
+                        AND reason IN ('buffer_full', 'expired', 'invalid_record'))
+                ))
+            ))
+        )
+    ) STRICT""",
+    "CREATE INDEX IF NOT EXISTS idx_deliveries_due "
+    "ON deliveries (completed_at, next_attempt, enqueued_at, delivery_id)",
+)
 logger = logging.getLogger("sediment.delivery")
 # A timed-out OS resolver may finish later; only one resolver can remain alive.
 _DNS_LOCK = threading.Lock()
@@ -88,7 +110,7 @@ _DNS_LOCK = threading.Lock()
 class DeliveryError(ValueError):
     """A closed, content-free transport failure."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
 
@@ -96,35 +118,35 @@ class DeliveryError(ValueError):
 @dataclass(frozen=True)
 class Disposition:
     delivery_id: str
-    status: str
+    status: DispositionStatus
     reason: str
     fact_id: str | None = None
     stored: bool | None = None
     fallback_reason: str | None = None
 
-    def as_dict(self) -> dict:
-        result = {
+    def as_dict(self) -> dict[str, str | int | bool | None]:
+        out: dict[str, str | int | bool | None] = {
             "format_version": FORMAT_VERSION,
             "delivery_id": self.delivery_id,
             "status": self.status,
             "reason": self.reason,
         }
         if self.fact_id is not None:
-            result.update(fact_id=self.fact_id, stored=self.stored)
+            out.update(fact_id=self.fact_id, stored=self.stored)
         if self.fallback_reason is not None:
-            result["fallback_reason"] = self.fallback_reason
-        return result
+            out["fallback_reason"] = self.fallback_reason
+        return out
 
 
 @dataclass(frozen=True)
 class DeliveryRequest:
-    channel: str
+    channel: Channel
     destination: str
     body: bytes
     captured_at: str
     delivery_id: str
 
-    def as_dict(self) -> dict:
+    def as_dict(self) -> dict[str, str]:
         return {
             "channel": self.channel,
             "destination": self.destination,
@@ -134,69 +156,71 @@ class DeliveryRequest:
         }
 
 
-def _uuid(value: str) -> str:
-    if not isinstance(value, str):
-        raise DeliveryError("invalid_request")
+def _uuid(val: object) -> str:
     try:
-        return str(uuid.UUID(value))
+        if not isinstance(val, str):
+            raise ValueError
+        return str(uuid.UUID(val))
     except ValueError:
         raise DeliveryError("invalid_request") from None
 
 
-def _instant(value: str) -> str:
-    if not isinstance(value, str):
-        raise DeliveryError("invalid_request")
+def _instant(val: object) -> str:
     try:
-        instant = datetime.fromisoformat(value)
-        if instant.tzinfo is None or instant.utcoffset() is None:
+        if not isinstance(val, str):
             raise ValueError
-        return instant.astimezone(UTC).isoformat()
+        dt = datetime.fromisoformat(val)
+        if dt.tzinfo is None or dt.utcoffset() is None:
+            raise ValueError
+        return dt.astimezone(UTC).isoformat()
     except (ValueError, OverflowError):
         raise DeliveryError("invalid_request") from None
 
 
-def _destination(channel: str, value: str) -> str:
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _destination(channel: object, value: object) -> str:
     if (
         not isinstance(channel, str)
         or channel not in {"gateway", "otlp"}
         or not isinstance(value, str)
+        or len(value) > 2048
     ):
-        raise DeliveryError("invalid_request")
-    if len(value) > 2048:
         raise DeliveryError("invalid_request")
     value = value.strip().rstrip("/")
     if not value or any(ord(c) < 33 or ord(c) == 127 for c in value):
         raise DeliveryError("invalid_request")
     try:
-        parsed = urllib.parse.urlsplit(value)
-        host, port = parsed.hostname, parsed.port
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not host
-            or parsed.username is not None
-            or parsed.password is not None
-            or "?" in value
-            or "#" in value
-            or parsed.netloc.endswith(":")
-            or "\\" in value
-            or port == 0
-        ):
-            raise ValueError
+        p = urllib.parse.urlsplit(value)
+        host, port = p.hostname, p.port
         path = "/ingest/gateway" if channel == "gateway" else "/v1/logs"
-        if parsed.path not in {"", "/", path}:
-            raise ValueError
+        bad_http = (
+            channel == "otlp" and p.scheme == "http" and not _is_loopback(host or "")
+        )
         if (
-            channel == "otlp"
-            and parsed.scheme == "http"
-            and host != "localhost"
-            and not ipaddress.ip_address(host).is_loopback
+            p.scheme not in {"http", "https"}
+            or not host
+            or p.username is not None
+            or p.password is not None
+            or any(ch in value for ch in "?#\\")
+            or p.netloc.endswith(":")
+            or port == 0
+            or p.path not in {"", "/", path}
+            or bad_http
         ):
             raise ValueError
         host.encode("ascii")
-        authority = f"[{host}]" if ":" in host else host
+        auth = f"[{host}]" if ":" in host else host
         if port is not None:
-            authority += f":{port}"
-        return urllib.parse.urlunsplit((parsed.scheme, authority, path, "", ""))
+            auth = f"{auth}:{port}"
+        return urllib.parse.urlunsplit((p.scheme, auth, path, "", ""))
     except (ValueError, UnicodeError):
         raise DeliveryError("invalid_request") from None
 
@@ -213,187 +237,165 @@ def prepare_request(
         raise DeliveryError("invalid_request")
     if len(body) > MAX_ENTRY_BYTES:
         raise DeliveryError("entry_too_large")
+    chan: Channel
+    if channel == "gateway":
+        chan = "gateway"
+    elif channel == "otlp":
+        chan = "otlp"
+    else:
+        raise DeliveryError("invalid_request")
+    ts = datetime.now(UTC).isoformat() if captured_at is None else captured_at
+    did = str(uuid.uuid4()) if delivery_id is None else _uuid(delivery_id)
     return DeliveryRequest(
-        channel=channel,
-        destination=_destination(channel, destination),
-        body=body,
-        captured_at=_instant(
-            captured_at if captured_at is not None else datetime.now(UTC).isoformat()
-        ),
-        delivery_id=_uuid(delivery_id)
-        if delivery_id is not None
-        else str(uuid.uuid4()),
+        chan, _destination(chan, destination), body, _instant(ts), did
     )
 
 
-def _validated(request: DeliveryRequest) -> DeliveryRequest:
-    if not isinstance(request, DeliveryRequest):
+def _validated(req: DeliveryRequest) -> DeliveryRequest:
+    if not isinstance(req, DeliveryRequest):
         raise DeliveryError("invalid_request")
     return prepare_request(
-        request.channel,
-        request.destination,
-        request.body,
-        captured_at=request.captured_at,
-        delivery_id=request.delivery_id,
+        req.channel,
+        req.destination,
+        req.body,
+        captured_at=req.captured_at,
+        delivery_id=req.delivery_id,
     )
 
 
-def _report(disposition: Disposition) -> Disposition:
+def _report(disp: Disposition) -> Disposition:
     logger.warning(
         "delivery_disposition delivery_id=%s status=%s reason=%s",
-        disposition.delivery_id,
-        disposition.status,
-        disposition.reason,
+        disp.delivery_id,
+        disp.status,
+        disp.reason,
     )
-    return disposition
+    return disp
 
 
-def _json(data: bytes | str):
-    def object_pairs(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError
-            result[key] = value
-        return result
+def _json(data: bytes | str) -> object:
+    def no_dupes(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out = dict(pairs)
+        if len(out) != len(pairs):
+            raise ValueError
+        return out
 
-    def constant(value):
+    def reject(_v: str) -> object:
         raise ValueError
 
     try:
-        return json.loads(data, object_pairs_hook=object_pairs, parse_constant=constant)
+        return json.loads(data, object_pairs_hook=no_dupes, parse_constant=reject)
     except RecursionError:
         raise ValueError from None
 
 
-def _encoded(value) -> bytes:
-    return json.dumps(
-        value, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
-    ).encode()
-
-
 def configured_destination(channel: str, env: Mapping[str, str] | None = None) -> str:
     env = os.environ if env is None else env
-    name = "SEDIMENT_INGEST_URL" if channel == "gateway" else "SEDIMENT_OTLP_ENDPOINT"
-    value = env.get(name)
-    if not value:
+    key = "SEDIMENT_INGEST_URL" if channel == "gateway" else "SEDIMENT_OTLP_ENDPOINT"
+    val = env.get(key)
+    if not val:
         raise DeliveryError("configuration_missing")
     try:
-        destination = _destination(channel, value)
-        parsed = urllib.parse.urlsplit(destination)
-        if channel == "gateway" and parsed.scheme == "http":
-            try:
-                loopback = ipaddress.ip_address(parsed.hostname).is_loopback
-            except ValueError:
-                loopback = parsed.hostname == "localhost"
-            if not loopback:
-                origin = env.get("SEDIMENT_GATEWAY_LOCAL_HTTP_ORIGIN", "")
-                # Only this active, exact origin authorizes plaintext gateway
-                # delivery. Prepared records never store or enable the exception.
-                if any(ord(c) < 33 or ord(c) == 127 for c in origin):
-                    raise DeliveryError("configuration_invalid")
-                allowed = urllib.parse.urlsplit(_destination("gateway", origin))
-                raw = urllib.parse.urlsplit(origin)
-                if (
-                    raw.path not in {"", "/"}
-                    or allowed.scheme != "http"
-                    or (parsed.scheme, parsed.hostname, parsed.port)
-                    != (allowed.scheme, allowed.hostname, allowed.port)
-                ):
-                    raise DeliveryError("configuration_invalid")
-        return destination
+        dest = _destination(channel, val)
+        p = urllib.parse.urlsplit(dest)
+        host = p.hostname or ""
+        if channel == "gateway" and p.scheme == "http" and not _is_loopback(host):
+            origin = env.get("SEDIMENT_GATEWAY_LOCAL_HTTP_ORIGIN", "")
+            if any(ord(c) < 33 or ord(c) == 127 for c in origin):
+                raise DeliveryError("configuration_invalid")
+            ok = urllib.parse.urlsplit(_destination("gateway", origin))
+            same = (p.scheme, host, p.port) == (ok.scheme, ok.hostname, ok.port)
+            if (
+                urllib.parse.urlsplit(origin).path not in {"", "/"}
+                or ok.scheme != "http"
+                or not same
+            ):
+                raise DeliveryError("configuration_invalid")
+        return dest
     except DeliveryError:
         raise DeliveryError("configuration_invalid") from None
 
 
 def _credential(channel: str, env: Mapping[str, str]) -> str:
-    token = env.get(
-        "SEDIMENT_API_BEARER_TOKEN"
-        if channel == "gateway"
-        else "SEDIMENT_INGEST_TOKEN",
-        "",
+    key = (
+        "SEDIMENT_API_BEARER_TOKEN" if channel == "gateway" else "SEDIMENT_INGEST_TOKEN"
     )
-    if not token and channel == "otlp":
+    tok = env.get(key, "")
+    if not tok and channel == "otlp":
         for field in env.get("OTEL_EXPORTER_OTLP_HEADERS", "").split(","):
-            key, separator, value = field.partition("=")
-            if separator and key.strip().lower() == "authorization":
-                value = urllib.parse.unquote(value).strip()
-                if value.lower().startswith("bearer "):
-                    token = value[7:]
+            k, sep, v = field.partition("=")
+            if sep and k.strip().lower() == "authorization":
+                v = urllib.parse.unquote(v).strip()
+                if v.lower().startswith("bearer "):
+                    tok = v[7:]
                     break
-    if not token:
+    if not tok:
         raise DeliveryError("credentials_missing")
-    if not isinstance(token, str) or any(ord(c) < 32 or ord(c) > 126 for c in token):
+    if not isinstance(tok, str) or any(ord(c) < 32 or ord(c) > 126 for c in tok):
         raise DeliveryError("credentials_invalid")
-    return token
+    return tok
 
 
-def _configuration(request: DeliveryRequest, env: Mapping[str, str]) -> str:
-    if configured_destination(request.channel, env) != request.destination:
+def _configuration(req: DeliveryRequest, env: Mapping[str, str]) -> str:
+    if configured_destination(req.channel, env) != req.destination:
         raise DeliveryError("destination_changed")
-    return _credential(request.channel, env)
+    return _credential(req.channel, env)
 
 
-def _acknowledgment(request: DeliveryRequest, body: bytes) -> Disposition:
-    invalid = Disposition(request.delivery_id, "pending", "invalid_acknowledgment")
+def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
+    invalid = Disposition(req.delivery_id, "pending", "invalid_acknowledgment")
     try:
-        result = _json(body)
+        res = _json(body)
     except (ValueError, UnicodeError):
         return invalid
-    if not isinstance(result, dict):
+    if not isinstance(res, dict):
         return invalid
-    if request.channel == "otlp":
+    if req.channel == "otlp":
         return (
-            Disposition(request.delivery_id, "acknowledged", "otlp_delivered")
-            if result == {}
+            Disposition(req.delivery_id, "acknowledged", "otlp_delivered")
+            if res == {}
             else invalid
         )
-    if set(result) == {"fact_id", "stored"}:
-        fact_id = result["fact_id"]
-        if (
-            isinstance(fact_id, str)
-            and fact_id.strip() == fact_id
-            and fact_id
-            and len(fact_id) <= 1024
-            and not any(ord(c) < 32 for c in fact_id)
-            and type(result["stored"]) is bool
-        ):
-            return Disposition(
-                request.delivery_id,
-                "acknowledged",
-                "gateway_stored" if result["stored"] else "gateway_duplicate",
-                fact_id,
-                result["stored"],
-            )
+    if set(res) == {"fact_id", "stored"}:
+        fid, stored = res["fact_id"], res["stored"]
+        valid_fid = (
+            isinstance(fid, str)
+            and 0 < len(fid) <= 1024
+            and fid.strip() == fid
+            and not any(ord(c) < 32 for c in fid)
+        )
+        if valid_fid and type(stored) is bool and isinstance(fid, str):
+            rsn = "gateway_stored" if stored else "gateway_duplicate"
+            return Disposition(req.delivery_id, "acknowledged", rsn, fid, stored)
     if (
-        set(result) == {"skipped", "reason"}
-        and result["skipped"] is True
-        and result["reason"] == "no_session"
+        set(res) == {"skipped", "reason"}
+        and res["skipped"] is True
+        and res["reason"] == "no_session"
     ):
-        return Disposition(request.delivery_id, "skipped", "no_session")
+        return Disposition(req.delivery_id, "skipped", "no_session")
     return invalid
 
 
-def _remaining(deadline: float) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
+def _left(deadline: float) -> float:
+    rem = deadline - time.monotonic()
+    if rem <= 0:
         raise TimeoutError
-    return remaining
+    return rem
 
 
-def _connect(host: str, port: int, *, secure: bool, deadline: float):
-    # socket's timeout excludes DNS. Bound the caller's wait and the number of
-    # outstanding OS lookups; a late resolver never receives or sends a payload.
-    if not _DNS_LOCK.acquire(timeout=_remaining(deadline)):
+def _connect(host: str, port: int, *, secure: bool, deadline: float) -> socket.socket:
+    # socket's timeout excludes DNS. Bound wait and live OS resolvers.
+    if not _DNS_LOCK.acquire(timeout=_left(deadline)):
         raise TimeoutError
     done = threading.Event()
-    addresses, errors = [], []
+    addrs: list[tuple[int, int, int, str, tuple[object, ...]]] = []
+    errs: list[OSError] = []
 
-    def resolve():
+    def resolve() -> None:
         try:
-            addresses.extend(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+            addrs.extend(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
         except OSError as exc:
-            errors.append(exc)
+            errs.append(exc)
         finally:
             _DNS_LOCK.release()
             done.set()
@@ -403,22 +405,23 @@ def _connect(host: str, port: int, *, secure: bool, deadline: float):
     except RuntimeError:
         _DNS_LOCK.release()
         raise OSError from None
-    if not done.wait(_remaining(deadline)):
+    if not done.wait(_left(deadline)):
         raise TimeoutError
-    if errors:
-        raise errors[0]
-    for family, kind, protocol, _, address in addresses:
-        connection = socket.socket(family, kind, protocol)
+    if errs:
+        raise errs[0]
+    for family, kind, proto, _, addr in addrs:
+        sock = socket.socket(family, kind, proto)
         try:
-            connection.settimeout(_remaining(deadline))
-            connection.connect(address)
+            sock.settimeout(_left(deadline))
+            sock.connect(addr)
             if secure:
-                context = ssl.create_default_context()
-                connection.settimeout(_remaining(deadline))
-                connection = context.wrap_socket(connection, server_hostname=host)
-            return connection
+                ctx = ssl.create_default_context()
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                sock.settimeout(_left(deadline))
+                sock = ctx.wrap_socket(sock, server_hostname=host)
+            return sock
         except OSError:
-            connection.close()
+            sock.close()
     raise OSError
 
 
@@ -427,538 +430,368 @@ def send_once(
 ) -> Disposition:
     """One bounded HTTP attempt; no redirects, retries, or stored credentials."""
     env = os.environ if env is None else env
-    delivery_id = str(uuid.uuid4())
+    did = str(uuid.uuid4())
     try:
         request = _validated(request)
-        delivery_id = request.delivery_id
-        token = _configuration(request, env)
+        did, token = request.delivery_id, _configuration(request, env)
     except DeliveryError as exc:
-        return _report(Disposition(delivery_id, "blocked", exc.reason))
-    parsed = urllib.parse.urlsplit(request.destination)
-    connection_type = (
-        http.client.HTTPSConnection
-        if parsed.scheme == "https"
-        else http.client.HTTPConnection
-    )
-    connection = connection_type(
-        parsed.hostname, parsed.port, timeout=HTTP_TIMEOUT_SECONDS
-    )
-    timer = None
+        return _report(Disposition(did, "blocked", exc.reason))
+    p = urllib.parse.urlsplit(request.destination)
+    host, secure = p.hostname or "", p.scheme == "https"
+    cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+    conn = cls(host, p.port, timeout=HTTP_TIMEOUT_SECONDS)
+    timer: threading.Timer | None = None
     try:
         deadline = time.monotonic() + HTTP_TIMEOUT_SECONDS
-        transport = _connect(
-            parsed.hostname,
-            parsed.port or (443 if parsed.scheme == "https" else 80),
-            secure=parsed.scheme == "https",
-            deadline=deadline,
-        )
-        connection.sock = transport
+        port = p.port or (443 if secure else 80)
+        transport = _connect(host, port, secure=secure, deadline=deadline)
+        conn.sock = transport
 
-        def interrupt():
-            try:
+        def interrupt() -> None:
+            with suppress(OSError):
                 transport.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
 
         # An inactivity timeout alone permits an endless slow response/header.
-        timer = threading.Timer(_remaining(deadline), interrupt)
+        timer = threading.Timer(_left(deadline), interrupt)
         timer.daemon = True
         timer.start()
-        connection.request(
-            "POST",
-            parsed.path,
-            body=request.body,
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": "sediment-delivery/1",
-                "Authorization": f"Bearer {token}",
-            },
-        )
-        response = connection.getresponse()
-        code = response.status
+        hdrs = {
+            "Content-Type": "application/json",
+            "User-Agent": "sediment-delivery/1",
+            "Authorization": f"Bearer {token}",
+        }
+        conn.request("POST", p.path, body=request.body, headers=hdrs)
+        resp = conn.getresponse()
+        code = resp.status
         if code in {408, 429} or 500 <= code <= 599:
-            result = Disposition(delivery_id, "pending", "retryable_http")
+            result = Disposition(did, "pending", "retryable_http")
         elif code in {401, 403}:
-            result = Disposition(delivery_id, "blocked", "authentication_rejected")
-        elif 300 <= code <= 399:
-            result = Disposition(delivery_id, "blocked", "redirect_rejected")
-        elif 400 <= code <= 499:
-            result = Disposition(delivery_id, "blocked", "client_rejected")
+            result = Disposition(did, "blocked", "authentication_rejected")
+        elif 300 <= code <= 499:
+            rsn = "redirect_rejected" if code < 400 else "client_rejected"
+            result = Disposition(did, "blocked", rsn)
         elif code != 200:
-            result = Disposition(delivery_id, "pending", "invalid_acknowledgment")
+            result = Disposition(did, "pending", "invalid_acknowledgment")
         else:
             body = bytearray()
             while len(body) <= MAX_RESPONSE_BYTES:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError
-                if connection.sock is not None:
-                    connection.sock.settimeout(remaining)
-                part = response.read1(min(8192, MAX_RESPONSE_BYTES + 1 - len(body)))
+                if conn.sock is not None:
+                    conn.sock.settimeout(_left(deadline))
+                part = resp.read1(min(8192, MAX_RESPONSE_BYTES + 1 - len(body)))
                 if not part:
                     break
                 body.extend(part)
-            _remaining(deadline)
-            if response.length not in {None, 0} and len(body) <= MAX_RESPONSE_BYTES:
+            _left(deadline)
+            if resp.length not in {None, 0} and len(body) <= MAX_RESPONSE_BYTES:
                 raise http.client.IncompleteRead(bytes(body))
             result = (
                 _acknowledgment(request, bytes(body))
                 if len(body) <= MAX_RESPONSE_BYTES
-                else Disposition(delivery_id, "pending", "invalid_acknowledgment")
+                else Disposition(did, "pending", "invalid_acknowledgment")
             )
     except (OSError, http.client.HTTPException, ValueError):
-        result = Disposition(delivery_id, "pending", "transport_failure")
+        result = Disposition(did, "pending", "transport_failure")
     finally:
         if timer is not None:
             timer.cancel()
-        connection.close()
+        conn.close()
     return _report(result)
 
 
-class _Queue:
-    """An opened private directory; relative operations cannot follow record links."""
+def _check_stat(info: os.stat_result, *, directory: bool = False) -> None:
+    ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+    # Reject hard links (st_nlink > 1); tolerate st_nlink == 0 during concurrent WAL unlink.
+    if (
+        not ok
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != (0o700 if directory else 0o600)
+        or (not directory and info.st_nlink > 1)
+    ):
+        raise DeliveryError("unsafe_storage")
 
-    def __init__(self, path: str | Path, *, create: bool):
-        self.path = Path(path)
-        self.fd = -1
-        if not self.path.is_absolute():
-            raise DeliveryError("unsafe_storage")
-        try:
-            self.fd = self._open_directory(create=create)
-            self._check(os.fstat(self.fd), directory=True)
-            for name in os.listdir(self.fd):
-                try:
-                    self._check(os.stat(name, dir_fd=self.fd, follow_symlinks=False))
-                except FileNotFoundError:
-                    # Another publisher/worker may have renamed or removed it.
-                    pass
-        except Exception:
-            if self.fd != -1:
-                os.close(self.fd)
-                self.fd = -1
-            raise
 
-    def _open_directory(self, *, create: bool) -> int:
-        parts = list(self.path.parts[1:])
-        if ".." in parts:
-            raise DeliveryError("unsafe_storage")
-        # macOS exposes these root-owned OS aliases. All remaining components,
-        # including user-created ancestor links, are opened without following links.
-        if sys.platform == "darwin" and parts and parts[0] in {"tmp", "var"}:
-            alias = Path("/") / parts[0]
-            info = alias.lstat()
-            if (
-                stat.S_ISLNK(info.st_mode)
-                and info.st_uid == 0
-                and os.readlink(alias) == "private/" + parts[0]
-            ):
-                parts.insert(0, "private")
-        directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            for index, part in enumerate(parts):
-                try:
-                    child = os.open(
-                        part,
-                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=directory,
-                    )
-                except FileNotFoundError:
-                    if not create:
-                        raise
-                    try:
-                        os.mkdir(part, 0o700, dir_fd=directory)
-                        os.fsync(directory)
-                    except FileExistsError:
-                        pass
-                    child = os.open(
-                        part,
-                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=directory,
-                    )
-                os.close(directory)
-                directory = child
-                info = os.fstat(directory)
-                if index != len(parts) - 1 and (
-                    info.st_uid not in {0, os.getuid()}
-                    or (
-                        stat.S_IMODE(info.st_mode) & 0o022
-                        and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)
-                    )
-                ):
-                    raise DeliveryError("unsafe_storage")
-            return directory
-        except Exception:
-            os.close(directory)
-            raise
-
-    @staticmethod
-    def _check(info, *, directory=False):
-        correct_type = (
-            stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
-        )
-        mode = 0o700 if directory else 0o600
+def _open_private_dir(path: str | Path, *, create: bool) -> tuple[int, Path]:
+    target = Path(path)
+    parts = list(target.parts[1:])
+    if not target.is_absolute() or ".." in parts:
+        raise DeliveryError("unsafe_storage")
+    # macOS exposes root-owned /tmp and /var aliases; all other links fail closed.
+    if sys.platform == "darwin" and parts and parts[0] in {"tmp", "var"}:
+        alias = Path("/") / parts[0]
+        info = alias.lstat()
         if (
-            not correct_type
-            or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) != mode
-            or (not directory and info.st_nlink != 1)
+            stat.S_ISLNK(info.st_mode)
+            and info.st_uid == 0
+            and os.readlink(alias) == f"private/{parts[0]}"
         ):
-            raise DeliveryError("unsafe_storage")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        os.close(self.fd)
-
-    def read(self, name: str, limit: int) -> bytes:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.fd)
-        with os.fdopen(fd, "rb") as stream:
-            self._check(os.fstat(stream.fileno()))
-            data = stream.read(limit + 1)
-        if len(data) > limit:
-            raise DeliveryError("invalid_record")
-        return data
-
-    def atomic(self, name: str, data: bytes):
-        temporary = f".tmp-{uuid.uuid4()}"
-        fd = os.open(
-            temporary,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-            0o600,
-            dir_fd=self.fd,
-        )
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.rename(temporary, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-            os.fsync(self.fd)
-        finally:
-            self.remove(temporary)
-
-    def remove(self, name):
-        try:
-            os.unlink(name, dir_fd=self.fd)
-        except FileNotFoundError:
-            pass
-
-    @contextmanager
-    def lock(self, name: str, *, wait: bool = True, create: bool = True):
-        flags = os.O_RDWR | os.O_NOFOLLOW
-        fd = -1
-        if create:
-            # Racing plain O_CREAT opens of one name can fail with ENOENT on
-            # APFS; exclusive creation, then opening the winner's file, does not.
-            # Lock files are never removed, so the second open cannot miss.
+            parts.insert(0, "private")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    dir_fd = os.open("/", flags)
+    try:
+        for i, part in enumerate(parts):
             try:
-                fd = os.open(
-                    name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.fd
-                )
-            except FileExistsError:
-                pass
-        if fd == -1:
-            fd = os.open(name, flags, dir_fd=self.fd)
-        try:
-            self._check(os.fstat(fd))
-            deadline = time.monotonic() + 1
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if not wait or time.monotonic() >= deadline:
-                        raise DeliveryError(
-                            "worker_busy" if name == "worker.lock" else "storage_busy"
-                        ) from None
-                    time.sleep(0.01)
-            yield
-        finally:
-            os.close(fd)
-
-    def names(self, suffix):
-        return sorted(name for name in os.listdir(self.fd) if name.endswith(suffix))
+                child = os.open(part, flags, dir_fd=dir_fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with suppress(FileExistsError):
+                    os.mkdir(part, 0o700, dir_fd=dir_fd)
+                    os.fsync(dir_fd)
+                child = os.open(part, flags, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = child
+            info = os.fstat(dir_fd)
+            sticky = info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+            if i != len(parts) - 1 and (
+                info.st_uid not in {0, os.getuid()}
+                or (bool(stat.S_IMODE(info.st_mode) & 0o022) and not sticky)
+            ):
+                raise DeliveryError("unsafe_storage")
+        _check_stat(os.fstat(dir_fd), directory=True)
+        for name in os.listdir(dir_fd):
+            with suppress(FileNotFoundError):
+                _check_stat(os.stat(name, dir_fd=dir_fd, follow_symlinks=False))
+        return dir_fd, Path("/", *parts)
+    except Exception:
+        os.close(dir_fd)
+        raise
 
 
 def _failure(exc: Exception) -> str:
     if isinstance(exc, DeliveryError):
         return exc.reason
-    if isinstance(exc, OSError) and exc.errno in {40, 62, 20}:
+    if isinstance(exc, sqlite3.OperationalError):
+        msg = str(exc).lower()
+        return (
+            "storage_busy"
+            if "locked" in msg or "busy" in msg
+            else "storage_unavailable"
+        )
+    if isinstance(exc, OSError) and exc.errno in {errno.ELOOP, errno.ENOTDIR}:
         return "unsafe_storage"
     return "storage_unavailable"
 
 
-def _header(queue: _Queue, name: str) -> dict:
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=queue.fd)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        queue._check(info)
-        line = stream.readline(_MAX_HEADER_BYTES + 1)
+@contextmanager
+def _tx(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN IMMEDIATE")
     try:
-        header = _json(line)
-        required = {
-            "format_version",
-            "delivery_id",
-            "channel",
-            "destination",
-            "captured_at",
-            "enqueued_at",
-            "bytes",
-            "sha256",
-        }
-        if (
-            not line.endswith(b"\n")
-            or len(line) > _MAX_HEADER_BYTES
-            or not isinstance(header, dict)
-            or set(header) != required
-        ):
-            raise ValueError
-        if (
-            type(header["format_version"]) is not int
-            or header["format_version"] != FORMAT_VERSION
-        ):
-            raise ValueError
-        if (
-            _uuid(header["delivery_id"]) + ".entry" != name
-            or _destination(header["channel"], header["destination"])
-            != header["destination"]
-        ):
-            raise ValueError
-        _instant(header["captured_at"])
-        if (
-            not _number(header["enqueued_at"])
-            or type(header["bytes"]) is not int
-            or not 0 <= header["bytes"] <= MAX_ENTRY_BYTES
-        ):
-            raise ValueError
-        if (
-            info.st_size != len(line) + header["bytes"]
-            or not isinstance(header["sha256"], str)
-            or not re.fullmatch("[0-9a-f]{64}", header["sha256"])
-        ):
-            raise ValueError
-    except (ValueError, TypeError, KeyError):
-        raise DeliveryError("invalid_record") from None
-    return header
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    if conn.in_transaction:
+        conn.execute("COMMIT")
 
 
-def _number(value):
+@contextmanager
+def _open_db(
+    directory: str | Path, *, create: bool, read_only: bool = False
+) -> Iterator[tuple[sqlite3.Connection | None, int]]:
+    dir_fd, canonical = _open_private_dir(directory, create=create)
     try:
-        return type(value) in {int, float} and math.isfinite(value) and value >= 0
-    except OverflowError:
-        return False
-
-
-def _request(queue: _Queue, header: dict) -> DeliveryRequest:
-    data = queue.read(
-        header["delivery_id"] + ".entry", MAX_ENTRY_BYTES + _MAX_HEADER_BYTES
-    )
-    _, _, body = data.partition(b"\n")
-    if (
-        len(body) != header["bytes"]
-        or hashlib.sha256(body).hexdigest() != header["sha256"]
-    ):
-        raise DeliveryError("invalid_record")
-    return prepare_request(
-        header["channel"],
-        header["destination"],
-        body,
-        captured_at=header["captured_at"],
-        delivery_id=header["delivery_id"],
-    )
-
-
-def _state(queue: _Queue, delivery_id: str) -> dict:
-    try:
-        state = _json(queue.read(delivery_id + ".state", _MAX_HEADER_BYTES))
-    except FileNotFoundError:
-        return {
-            "status": "pending",
-            "attempts": 0,
-            "next_attempt": 0,
-            "reason": "buffered",
-        }
-    except (ValueError, UnicodeError):
-        raise DeliveryError("invalid_record") from None
-    if (
-        not isinstance(state, dict)
-        or set(state) != {"status", "attempts", "next_attempt", "reason"}
-        or not isinstance(state["status"], str)
-        or state["status"] not in {"pending", "blocked"}
-        or type(state["attempts"]) is not int
-        or state["attempts"] < 0
-        or not _number(state["next_attempt"])
-        or not isinstance(state["reason"], str)
-        or state["reason"] not in _REASONS
-    ):
-        raise DeliveryError("invalid_record")
-    return state
-
-
-def _receipt(queue: _Queue, disposition: Disposition, now: float):
-    queue.atomic(
-        disposition.delivery_id + ".receipt",
-        _encoded({**disposition.as_dict(), "completed_at": now}),
-    )
-    queue.remove(disposition.delivery_id + ".entry")
-    queue.remove(disposition.delivery_id + ".state")
-    os.fsync(queue.fd)
-
-
-def _read_receipt(queue: _Queue, name: str) -> dict:
-    try:
-        receipt = _json(queue.read(name, _MAX_HEADER_BYTES))
-        required = {"format_version", "delivery_id", "status", "reason", "completed_at"}
-        if not isinstance(receipt, dict) or set(receipt) not in (
-            required,
-            required | {"fact_id", "stored"},
-        ):
-            raise ValueError
-        if (
-            type(receipt["format_version"]) is not int
-            or receipt["format_version"] != FORMAT_VERSION
-        ):
-            raise ValueError
-        if _uuid(receipt["delivery_id"]) + ".receipt" != name or not _number(
-            receipt["completed_at"]
-        ):
-            raise ValueError
-        status, reason = receipt["status"], receipt["reason"]
-        if (
-            not isinstance(status, str)
-            or status not in _TERMINAL
-            or not isinstance(reason, str)
-            or reason not in _REASONS
-        ):
-            raise ValueError
-        if status == "acknowledged" and reason in {
-            "gateway_stored",
-            "gateway_duplicate",
-        }:
-            fact_id = receipt.get("fact_id")
-            if (
-                not isinstance(fact_id, str)
-                or not fact_id
-                or fact_id.strip() != fact_id
-                or len(fact_id) > 1024
-                or any(ord(c) < 32 for c in fact_id)
-                or type(receipt.get("stored")) is not bool
-                or receipt["stored"] != (reason == "gateway_stored")
-            ):
-                raise ValueError
-        elif (
-            set(receipt) != required
-            or (status == "acknowledged" and reason != "otlp_delivered")
-            or (status == "skipped" and reason != "no_session")
-            or (
-                status == "declined"
-                and reason not in {"buffer_full", "expired", "invalid_record"}
-            )
-        ):
-            raise ValueError
-        return receipt
-    except (ValueError, TypeError, KeyError):
-        raise DeliveryError("invalid_record") from None
-
-
-def _maintenance(queue: _Queue, now: float):
-    # Validate before any deletion: a malformed receipt cannot erase its payload.
-    receipts = {name: _read_receipt(queue, name) for name in queue.names(".receipt")}
-    # Enqueue lock excludes unfinished publishers. Only our temporary names go.
-    for name in os.listdir(queue.fd):
-        if re.fullmatch(r"\.tmp-[0-9a-f-]{36}", name):
-            queue.remove(name)
-    for name in queue.names(".entry"):
-        delivery_id = name.removesuffix(".entry")
-        if (
-            not re.fullmatch(r"[0-9a-f-]{36}", delivery_id)
-            or _uuid(delivery_id) != delivery_id
-        ):
-            raise DeliveryError("invalid_record")
-        if delivery_id + ".receipt" in receipts:
-            # A crash after receipt publication can leave the acknowledged body.
-            queue.remove(name)
-            queue.remove(delivery_id + ".state")
-            continue
+        if create:
+            with suppress(FileExistsError):
+                fl = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                os.close(os.open(DB_FILENAME, fl, 0o600, dir_fd=dir_fd))
+                os.fsync(dir_fd)
         try:
-            header = _header(queue, name)
-            if now - header["enqueued_at"] < REPLAY_WINDOW_SECONDS:
-                continue
-            reason = "expired"
-        except DeliveryError as exc:
-            if exc.reason != "invalid_record":
+            _check_stat(os.stat(DB_FILENAME, dir_fd=dir_fd, follow_symlinks=False))
+        except FileNotFoundError:
+            if create:
                 raise
-            reason = "invalid_record"
-        _receipt(queue, _report(Disposition(delivery_id, "declined", reason)), now)
-    retained = []
-    for name in queue.names(".receipt"):
-        completed = _read_receipt(queue, name)["completed_at"]
-        if now - completed >= RECEIPT_RETENTION_SECONDS:
-            queue.remove(name)
-        else:
-            retained.append((completed, name))
-    for _, name in sorted(retained)[: max(0, len(retained) - MAX_RECEIPTS)]:
-        queue.remove(name)
-    os.fsync(queue.fd)
+            yield None, dir_fd
+            return
+        store = canonical / DB_FILENAME
+        target = (
+            f"file:{urllib.parse.quote(str(store))}?mode=ro"
+            if read_only
+            else str(store)
+        )
+        timeout = BUSY_TIMEOUT_MS / 1000
+        with closing(
+            sqlite3.connect(
+                target, uri=read_only, timeout=timeout, isolation_level=None
+            )
+        ) as conn:
+            if read_only:
+                conn.execute("PRAGMA query_only=ON")
+                yield conn, dir_fd
+                return
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    mode = conn.execute("PRAGMA journal_mode").fetchone()
+                    if not mode or str(mode[0]).lower() != "wal":
+                        conn.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if _failure(exc) != "storage_busy" or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA secure_delete=ON")
+            ver = conn.execute("PRAGMA user_version").fetchone()
+            if not ver or ver[0] != FORMAT_VERSION:
+                with _tx(conn):
+                    for sql in _SCHEMA:
+                        conn.execute(sql)
+                    conn.execute(f"PRAGMA user_version={FORMAT_VERSION}")
+            yield conn, dir_fd
+    finally:
+        os.close(dir_fd)
+
+
+def _checkpoint(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.OperationalError as exc:
+        if _failure(exc) != "storage_busy":
+            raise
+
+
+def _record_receipt(conn: sqlite3.Connection, disp: Disposition, now: float) -> None:
+    stored = None if disp.stored is None else int(disp.stored)
+    sql = (
+        "INSERT INTO deliveries (delivery_id, status, reason, fact_id, stored, "
+        "completed_at, body, sha256) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL) "
+        "ON CONFLICT(delivery_id) DO UPDATE SET status=excluded.status, "
+        "reason=excluded.reason, fact_id=excluded.fact_id, stored=excluded.stored, "
+        "completed_at=excluded.completed_at, body=NULL, sha256=NULL"
+    )
+    conn.execute(
+        sql, (disp.delivery_id, disp.status, disp.reason, disp.fact_id, stored, now)
+    )
+
+
+def _insert_entry(conn: sqlite3.Connection, req: DeliveryRequest, now: float) -> None:
+    sql = (
+        "INSERT INTO deliveries (delivery_id, channel, destination, body, sha256, "
+        "captured_at, enqueued_at, status, attempts, next_attempt, reason) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, 'buffered')"
+    )
+    digest = hashlib.sha256(req.body).hexdigest()
+    conn.execute(
+        sql,
+        (
+            req.delivery_id,
+            req.channel,
+            req.destination,
+            req.body,
+            digest,
+            req.captured_at,
+            now,
+        ),
+    )
+
+
+def _prune_receipts(conn: sqlite3.Connection, now: float) -> None:
+    sql = (
+        "DELETE FROM deliveries WHERE completed_at IS NOT NULL AND ("
+        "? - completed_at >= ? OR delivery_id IN ("
+        "SELECT delivery_id FROM deliveries WHERE completed_at IS NOT NULL "
+        "ORDER BY completed_at DESC, delivery_id DESC LIMIT -1 OFFSET ?))"
+    )
+    conn.execute(sql, (now, RECEIPT_RETENTION_SECONDS, MAX_RECEIPTS))
+
+
+def _maintenance(conn: sqlite3.Connection, now: float) -> bool:
+    expired = conn.execute(
+        "UPDATE deliveries SET status='declined', reason='expired', fact_id=NULL, "
+        "stored=NULL, completed_at=?, body=NULL, sha256=NULL "
+        "WHERE completed_at IS NULL AND ? - enqueued_at >= ? RETURNING delivery_id",
+        (now, now, REPLAY_WINDOW_SECONDS),
+    ).fetchall()
+    for (did,) in expired:
+        _report(Disposition(str(did), "declined", "expired"))
+    _prune_receipts(conn, now)
+    return bool(expired)
+
+
+@contextmanager
+def _worker_lock(dir_fd: int) -> Iterator[None]:
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise DeliveryError("worker_busy") from None
+    try:
+        yield
+    finally:
+        fcntl.flock(dir_fd, fcntl.LOCK_UN)
+
+
+def _worker_running(dir_fd: int) -> bool:
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(dir_fd, fcntl.LOCK_UN)
+    return False
+
+
+def _enqueue_tx(
+    conn: sqlite3.Connection, req: DeliveryRequest, now: float
+) -> Disposition:
+    did = req.delivery_id
+    existing = conn.execute(
+        "SELECT channel, destination, body, captured_at, completed_at "
+        "FROM deliveries WHERE delivery_id = ?",
+        (did,),
+    ).fetchone()
+    if existing is not None:
+        same = existing[4] is None and existing[:4] == (
+            req.channel,
+            req.destination,
+            req.body,
+            req.captured_at,
+        )
+        return (
+            Disposition(did, "queued", "already_buffered")
+            if same
+            else Disposition(did, "declined", "identity_conflict")
+        )
+    cnt, used = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(body)), 0) FROM deliveries WHERE completed_at IS NULL"
+    ).fetchone()
+    if int(cnt) >= MAX_ACTIVE_ENTRIES or int(used) + len(req.body) > MAX_ACTIVE_BYTES:
+        result = Disposition(did, "declined", "buffer_full")
+        conn.execute("SAVEPOINT bf")
+        try:
+            _record_receipt(conn, result, now)
+            _prune_receipts(conn, now)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            conn.execute("ROLLBACK TO SAVEPOINT bf")
+            logger.warning(
+                "delivery_receipt_failed delivery_id=%s reason=%s disposition=%s",
+                did,
+                _failure(exc),
+                result.reason,
+            )
+        conn.execute("RELEASE SAVEPOINT bf")
+        return result
+    _insert_entry(conn, req, now)
+    return Disposition(did, "queued", "buffered")
 
 
 def enqueue(request: DeliveryRequest, directory: str | Path) -> Disposition:
-    """Publish exact bytes and fsync before returning queued; never perform HTTP."""
-    delivery_id = str(uuid.uuid4())
+    """Persist exact bytes in WAL mode before returning queued; never perform HTTP."""
+    did = str(uuid.uuid4())
     try:
         request = _validated(request)
-        delivery_id = request.delivery_id
-        with _Queue(directory, create=True) as queue, queue.lock("enqueue.lock"):
-            now = time.time()
-            _maintenance(queue, now)
-            names = queue.names(".entry")
-            if delivery_id + ".entry" in names:
-                original = _request(queue, _header(queue, delivery_id + ".entry"))
-                if original != request:
-                    return _report(
-                        Disposition(delivery_id, "declined", "identity_conflict")
-                    )
-                return _report(Disposition(delivery_id, "queued", "already_buffered"))
-            if delivery_id + ".receipt" in queue.names(".receipt"):
-                return _report(
-                    Disposition(delivery_id, "declined", "identity_conflict")
-                )
-            used = sum(_header(queue, name)["bytes"] for name in names)
-            if (
-                len(names) >= MAX_ACTIVE_ENTRIES
-                or used + len(request.body) > MAX_ACTIVE_BYTES
-            ):
-                result = Disposition(delivery_id, "declined", "buffer_full")
-                try:
-                    _receipt(queue, result, now)
-                    _maintenance(queue, now)
-                except (OSError, ValueError) as exc:
-                    # A failed diagnostic must not erase the capacity decision
-                    # and make the caller treat this as eligible for fallback.
-                    logger.warning(
-                        "delivery_receipt_failed delivery_id=%s reason=%s disposition=%s",
-                        delivery_id,
-                        _failure(exc),
-                        result.reason,
-                    )
-                return _report(result)
-            header = {
-                "format_version": FORMAT_VERSION,
-                "delivery_id": delivery_id,
-                "channel": request.channel,
-                "destination": request.destination,
-                "captured_at": request.captured_at,
-                "enqueued_at": now,
-                "bytes": len(request.body),
-                "sha256": hashlib.sha256(request.body).hexdigest(),
-            }
-            queue.atomic(
-                delivery_id + ".entry", _encoded(header) + b"\n" + request.body
-            )
-        return _report(Disposition(delivery_id, "queued", "buffered"))
-    except (OSError, ValueError) as exc:
-        return _report(Disposition(delivery_id, "declined", _failure(exc)))
+        did = request.delivery_id
+        with _open_db(directory, create=True) as (conn, _):
+            if conn is None:
+                raise DeliveryError("storage_unavailable")
+            with _tx(conn):
+                now = time.time()
+                deleted = _maintenance(conn, now)
+                result = _enqueue_tx(conn, request, now)
+            if deleted:
+                _checkpoint(conn)
+        return _report(result)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        return _report(Disposition(did, "declined", _failure(exc)))
 
 
 def deliver(
@@ -967,25 +800,25 @@ def deliver(
     """Enqueue when enabled; storage faults degrade to one best-effort attempt."""
     env = os.environ if env is None else env
     directory = env.get("SEDIMENT_DELIVERY_DIR", "").strip()
-    if directory:
-        result = enqueue(request, directory)
-        if result.status != "declined" or result.reason not in {
-            "unsafe_storage",
-            "storage_unavailable",
-            "storage_busy",
-        }:
-            return result
-        logger.warning(
-            "delivery_mode delivery_id=%s mode=best_effort reason=%s",
-            result.delivery_id,
-            result.reason,
-        )
-        return replace(send_once(request, env=env), fallback_reason=result.reason)
-    logger.warning("delivery_mode best_effort reason=buffer_disabled")
-    return send_once(request, env=env)
+    if not directory:
+        logger.warning("delivery_mode best_effort reason=buffer_disabled")
+        return send_once(request, env=env)
+    result = enqueue(request, directory)
+    if result.status != "declined" or result.reason not in {
+        "unsafe_storage",
+        "storage_unavailable",
+        "storage_busy",
+    }:
+        return result
+    logger.warning(
+        "delivery_mode delivery_id=%s mode=best_effort reason=%s",
+        result.delivery_id,
+        result.reason,
+    )
+    return replace(send_once(request, env=env), fallback_reason=result.reason)
 
 
-def _summary() -> dict:
+def _summary(**extra: int | bool | str) -> _Summary:
     return {
         "format_version": FORMAT_VERSION,
         "attempted": 0,
@@ -994,115 +827,96 @@ def _summary() -> dict:
         "pending": 0,
         "blocked": 0,
         "worker_busy": False,
+        **extra,
     }
 
 
 def _batch(
-    queue: _Queue,
+    conn: sqlite3.Connection,
     env: Mapping[str, str],
     *,
     retry_blocked: bool,
     stop_event: threading.Event | None = None,
-) -> dict:
+) -> _Summary:
     summary = _summary()
-    with queue.lock("enqueue.lock"):
-        _maintenance(queue, time.time())
-        candidates = []
-        for name in queue.names(".entry"):
-            header = _header(queue, name)
-            delivery_id = header["delivery_id"]
-            try:
-                due = (
-                    _state(queue, delivery_id)["next_attempt"] or header["enqueued_at"]
-                )
-            except DeliveryError as exc:
-                if exc.reason != "invalid_record":
-                    raise
-                _receipt(
-                    queue,
-                    _report(Disposition(delivery_id, "declined", "invalid_record")),
-                    time.time(),
-                )
-                continue
-            candidates.append((due, header))
-        # Schedule by due time, including enqueue time for untouched entries.
-        # Slow failures cannot reclaim every slot, nor can new arrivals starve retries.
-        headers = [
-            header
-            for _, header in sorted(
-                candidates,
-                key=lambda pair: (
-                    pair[0],
-                    pair[1]["enqueued_at"],
-                    pair[1]["delivery_id"],
-                ),
-            )
+    if conn.execute("SELECT 1 FROM deliveries LIMIT 1").fetchone() is None:
+        return summary
+    with _tx(conn):
+        now = time.time()
+        deleted = _maintenance(conn, now)
+        due_sql = (
+            "SELECT delivery_id FROM deliveries WHERE completed_at IS NULL "
+            "AND (? OR status = 'pending') AND (status = 'blocked' OR next_attempt <= ?) "
+            "ORDER BY CASE WHEN next_attempt > 0 THEN next_attempt ELSE enqueued_at END, "
+            "enqueued_at, delivery_id"
+        )
+        candidates = [
+            str(r[0]) for r in conn.execute(due_sql, (int(retry_blocked), now))
         ]
-    for header in headers:
-        if summary["attempted"] >= MAX_BATCH_ATTEMPTS or (
-            stop_event is not None and stop_event.is_set()
+    for did in candidates:
+        if int(summary["attempted"]) >= MAX_BATCH_ATTEMPTS or (
+            stop_event and stop_event.is_set()
         ):
             break
-        delivery_id = header["delivery_id"]
-        with queue.lock("enqueue.lock"):
-            if delivery_id + ".entry" not in queue.names(".entry"):
-                continue
-            if time.time() - header["enqueued_at"] >= REPLAY_WINDOW_SECONDS:
-                _receipt(
-                    queue,
-                    _report(Disposition(delivery_id, "declined", "expired")),
-                    time.time(),
+        row = conn.execute(
+            "SELECT channel, destination, body, sha256, captured_at, enqueued_at, attempts "
+            "FROM deliveries WHERE delivery_id = ? AND completed_at IS NULL",
+            (did,),
+        ).fetchone()
+        if row is None:
+            continue
+        chan, dest, body, digest, cap_at, enq_at, attempts = row
+        now = time.time()
+        if now - float(enq_at) >= REPLAY_WINDOW_SECONDS:
+            with _tx(conn):
+                _record_receipt(
+                    conn, _report(Disposition(did, "declined", "expired")), now
                 )
-                continue
-            try:
-                state = _state(queue, delivery_id)
-                if state["status"] == "blocked" and not retry_blocked:
-                    continue
-                if state["status"] != "blocked" and state["next_attempt"] > time.time():
-                    continue
-                request = _request(queue, header)
-            except DeliveryError as exc:
-                if exc.reason != "invalid_record":
-                    raise
-                _receipt(
-                    queue,
-                    _report(Disposition(delivery_id, "declined", "invalid_record")),
-                    time.time(),
+            deleted = True
+            continue
+        if not isinstance(body, bytes) or hashlib.sha256(body).hexdigest() != digest:
+            with _tx(conn):
+                _record_receipt(
+                    conn, _report(Disposition(did, "declined", "invalid_record")), now
                 )
-                continue
+            deleted = True
+            continue
+        chan_lit: Channel = "gateway" if chan == "gateway" else "otlp"
+        req = DeliveryRequest(chan_lit, str(dest), body, str(cap_at), did)
         try:
-            _configuration(request, env)
+            _configuration(req, env)
         except DeliveryError as exc:
-            result = _report(Disposition(delivery_id, "blocked", exc.reason))
+            result = _report(Disposition(did, "blocked", exc.reason))
         else:
-            result = send_once(request, env=env)
-            summary["attempted"] += 1
-        with queue.lock("enqueue.lock"):
+            result = send_once(req, env=env)
+            summary["attempted"] = int(summary["attempted"]) + 1
+        with _tx(conn):
             now = time.time()
-            # An enqueue can expire this entry while HTTP runs outside the lock.
-            # Its terminal receipt wins; do not resurrect a deleted transport copy.
-            if delivery_id + ".entry" not in queue.names(".entry"):
-                continue
-            if result.status in _TERMINAL:
-                _receipt(queue, result, now)
-            else:
-                attempts = state["attempts"] + 1
-                ceiling = min(MAX_BACKOFF_SECONDS, 2 ** min(attempts, 6))
-                delay = ceiling / 2 + secrets.randbelow(1001) / 1000 * ceiling / 2
-                queue.atomic(
-                    delivery_id + ".state",
-                    _encoded(
-                        {
-                            "status": result.status,
-                            "attempts": attempts,
-                            "next_attempt": now + delay,
-                            "reason": result.reason,
-                        }
-                    ),
-                )
-            summary[result.status] += 1
-    with queue.lock("enqueue.lock"):
-        _maintenance(queue, time.time())
+            match result.status:
+                case "acknowledged" | "skipped" | "declined":
+                    _record_receipt(conn, result, now)
+                    deleted = True
+                    if result.status != "declined":
+                        summary[result.status] = int(summary[result.status]) + 1
+                case "pending" | "blocked":
+                    nxt = int(attempts) + 1
+                    ceil = min(MAX_BACKOFF_SECONDS, 2 ** min(nxt, 6))
+                    delay = ceil / 2 + secrets.randbelow(1001) / 1000 * ceil / 2
+                    cur = conn.execute(
+                        "UPDATE deliveries SET status=?, attempts=?, next_attempt=?, reason=? "
+                        "WHERE delivery_id=? AND completed_at IS NULL",
+                        (result.status, nxt, now + delay, result.reason, did),
+                    )
+                    if cur.rowcount:
+                        summary[result.status] = int(summary[result.status]) + 1
+                case "queued":
+                    raise DeliveryError("invalid_record")
+                case _ as unreachable:
+                    assert_never(unreachable)
+    if deleted:
+        with _tx(conn):
+            _prune_receipts(conn, time.time())
+        _checkpoint(conn)
     return summary
 
 
@@ -1111,17 +925,19 @@ def replay(
     *,
     env: Mapping[str, str] | None = None,
     retry_blocked: bool = False,
-) -> dict:
+) -> _Summary:
     """Drain up to 32 due entries once each; a failed entry never monopolizes work."""
     env = os.environ if env is None else env
-    with _Queue(directory, create=False) as queue:
+    with _open_db(directory, create=False) as (conn, dir_fd):
+        if conn is None:
+            return _summary()
         try:
-            with queue.lock("worker.lock", wait=False):
-                return _batch(queue, env, retry_blocked=retry_blocked)
+            with _worker_lock(dir_fd):
+                return _batch(conn, env, retry_blocked=retry_blocked)
         except DeliveryError as exc:
             if exc.reason != "worker_busy":
                 raise
-            return {**_summary(), "worker_busy": True}
+            return _summary(worker_busy=True)
 
 
 def watch(
@@ -1130,48 +946,39 @@ def watch(
     env: Mapping[str, str] | None = None,
     stop_event: threading.Event | None = None,
     retry_blocked: bool = False,
-) -> dict:
-    """Own one worker until stopped, finishing at most its in-flight HTTP attempt.
-
-    An explicitly enrolled worker initializes its private directory and locks
-    before the first enqueue. Status never initializes storage.
-    """
+) -> _Summary:
+    """Own one worker until stopped, finishing at most its in-flight HTTP attempt."""
     env = os.environ if env is None else env
     stopped = threading.Event() if stop_event is None else stop_event
     result = _summary()
-    while not stopped.is_set():
-        try:
-            queue = _Queue(directory, create=True)
-        except (OSError, ValueError) as exc:
-            logger.warning("delivery_worker reason=%s", _failure(exc))
-            return {**result, "error": _failure(exc)}
-        with queue:
-            try:
-                with queue.lock("worker.lock", wait=False):
-                    while not stopped.is_set():
-                        try:
-                            result = _batch(
-                                queue,
-                                env,
-                                retry_blocked=retry_blocked,
-                                stop_event=stopped,
-                            )
-                            retry_blocked = False
-                        except (OSError, ValueError) as exc:
-                            logger.warning("delivery_worker reason=%s", _failure(exc))
-                            result = {**_summary(), "error": _failure(exc)}
-                        stopped.wait(1)
-            except (OSError, ValueError) as exc:
-                if isinstance(exc, DeliveryError) and exc.reason == "worker_busy":
-                    return {**result, "worker_busy": True}
-                logger.warning("delivery_worker reason=%s", _failure(exc))
-                return {**result, "error": _failure(exc)}
+    if stopped.is_set():
+        return result
+    try:
+        with _open_db(directory, create=True) as (conn, dir_fd):
+            if conn is None:
+                raise DeliveryError("storage_unavailable")
+            with _worker_lock(dir_fd):
+                while not stopped.is_set():
+                    try:
+                        result = _batch(
+                            conn, env, retry_blocked=retry_blocked, stop_event=stopped
+                        )
+                        retry_blocked = False
+                    except (OSError, ValueError, sqlite3.Error) as exc:
+                        logger.warning("delivery_worker reason=%s", _failure(exc))
+                        result = _summary(error=_failure(exc))
+                    stopped.wait(1)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        if isinstance(exc, DeliveryError) and exc.reason == "worker_busy":
+            return {**result, "worker_busy": True}
+        logger.warning("delivery_worker reason=%s", _failure(exc))
+        return {**result, "error": _failure(exc)}
     return result
 
 
-def status(directory: str | Path) -> dict:
+def status(directory: str | Path) -> _Status:
     """Inspect without creating directories, records, or worker enrollment."""
-    result = {
+    out: _Status = {
         "format_version": FORMAT_VERSION,
         "pending": 0,
         "pending_bytes": 0,
@@ -1183,54 +990,44 @@ def status(directory: str | Path) -> dict:
         "worker_running": False,
     }
     try:
-        queue = _Queue(directory, create=False)
-    except FileNotFoundError:
-        return result
-    with queue:
-        try:
-            with queue.lock("worker.lock", wait=False, create=False):
-                pass
-        except FileNotFoundError:
-            pass
-        except DeliveryError as exc:
-            if exc.reason != "worker_busy":
-                raise
-            result["worker_running"] = True
-        if "enqueue.lock" not in os.listdir(queue.fd):
+        with _open_db(directory, create=False, read_only=True) as (conn, dir_fd):
             if (
-                queue.names(".entry")
-                or queue.names(".receipt")
-                or queue.names(".state")
+                conn is None
+                or not (ver := conn.execute("PRAGMA user_version").fetchone())
+                or ver[0] == 0
             ):
+                return out
+            if ver[0] != FORMAT_VERSION:
                 raise DeliveryError("invalid_record")
-            return result
-        with queue.lock("enqueue.lock", create=False):
-            now, ages = time.time(), []
-            receipt_names = {
-                name: _read_receipt(queue, name) for name in queue.names(".receipt")
-            }
-            for name in queue.names(".entry"):
-                header = _header(queue, name)
-                if header["delivery_id"] + ".receipt" in receipt_names:
-                    continue
-                state = _state(queue, header["delivery_id"])
-                category = "blocked" if state["status"] == "blocked" else "pending"
-                result[category] += 1
-                result[category + "_bytes"] += header["bytes"]
-                result["active_bytes"] += header["bytes"]
-                if category == "pending":
-                    ages.append(max(0, now - header["enqueued_at"]))
-            result["oldest_pending_age_seconds"] = max(ages) if ages else None
-            counts = Counter(receipt["reason"] for receipt in receipt_names.values())
-            result["receipts"] = dict(sorted(counts.items()))
-    return result
+            now = time.time()
+            agg = (
+                "SELECT status, COUNT(*), COALESCE(SUM(LENGTH(body)), 0), MAX(? - enqueued_at) "
+                "FROM deliveries WHERE completed_at IS NULL GROUP BY status"
+            )
+            for st, cnt, nbytes, max_age in conn.execute(agg, (now,)):
+                out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
+                if st == "pending" and max_age is not None:
+                    out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
+            out["active_bytes"] = int(out["pending_bytes"] or 0) + int(
+                out["blocked_bytes"] or 0
+            )
+            out["receipts"] = dict(
+                conn.execute(
+                    "SELECT reason, COUNT(*) FROM deliveries "
+                    "WHERE completed_at IS NOT NULL GROUP BY reason ORDER BY reason"
+                )
+            )
+            out["worker_running"] = _worker_running(dir_fd)
+            return out
+    except FileNotFoundError:
+        return out
+    except sqlite3.Error as exc:
+        raise DeliveryError(_failure(exc)) from None
 
 
 def build_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog=prog,
-        description="Deliver prepared capture payloads; OTLP acknowledgment is not a Fact count.",
-    )
+    desc = "Deliver prepared capture payloads; OTLP acknowledgment is not a Fact count."
+    parser = argparse.ArgumentParser(prog=prog, description=desc)
     sub = parser.add_subparsers(dest="command", required=True)
     for command, help_text in (
         ("enqueue", "durably enqueue a bounded JSON request from stdin"),
@@ -1261,30 +1058,31 @@ def build_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
     return parser
 
 
-def request_from_dict(value: dict) -> DeliveryRequest:
+def request_from_dict(value: object) -> DeliveryRequest:
+    allowed = {"channel", "destination", "body_base64", "captured_at", "delivery_id"}
     if (
         not isinstance(value, dict)
         or not {"channel", "destination", "body_base64"} <= set(value)
-        or set(value)
-        - {"channel", "destination", "body_base64", "captured_at", "delivery_id"}
+        or set(value) - allowed
     ):
         raise DeliveryError("invalid_request")
-    if (
-        not isinstance(value["body_base64"], str)
-        or len(value["body_base64"]) > ((MAX_ENTRY_BYTES + 2) // 3) * 4
-    ):
+    raw = value["body_base64"]
+    if not isinstance(raw, str) or len(raw) > ((MAX_ENTRY_BYTES + 2) // 3) * 4:
         raise DeliveryError("entry_too_large")
     try:
-        body = base64.b64decode(value["body_base64"], validate=True)
+        body = base64.b64decode(raw, validate=True)
     except (ValueError, binascii.Error):
         raise DeliveryError("invalid_request") from None
-    return prepare_request(
-        value["channel"],
-        value["destination"],
-        body,
-        captured_at=value.get("captured_at"),
-        delivery_id=value.get("delivery_id"),
-    )
+    chan, dest = value["channel"], value["destination"]
+    cap, did = value.get("captured_at"), value.get("delivery_id")
+    if not (
+        isinstance(chan, str)
+        and isinstance(dest, str)
+        and (cap is None or isinstance(cap, str))
+        and (did is None or isinstance(did, str))
+    ):
+        raise DeliveryError("invalid_request")
+    return prepare_request(chan, dest, body, captured_at=cap, delivery_id=did)
 
 
 def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
@@ -1305,44 +1103,42 @@ def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
             try:
                 request = request_from_dict(_json(data))
             except (ValueError, TypeError, RecursionError) as exc:
-                raise DeliveryError(
+                rsn = (
                     exc.reason if isinstance(exc, DeliveryError) else "invalid_request"
-                ) from None
+                )
+                raise DeliveryError(rsn) from None
             result = (
                 deliver(request, env={**os.environ, "SEDIMENT_DELIVERY_DIR": directory})
                 if fallback
                 else enqueue(request, directory)
             )
             print(json.dumps(result.as_dict(), sort_keys=True))
-            return (
-                0
-                if result.status == "queued"
-                or (fallback and result.status in {"acknowledged", "skipped"})
-                else 1
+            ok = result.status == "queued" or (
+                fallback and result.status in {"acknowledged", "skipped"}
             )
+            return 0 if ok else 1
         if args.command == "status":
             print(json.dumps(status(directory), sort_keys=True))
             return 0
         stopped = threading.Event()
-        prior = {}
+        prior: dict[int, _Sig] = {}
         if args.watch:
             for signum in (signal.SIGINT, signal.SIGTERM):
                 prior[signum] = signal.signal(signum, lambda *_: stopped.set())
         try:
-            result = (
+            summary = (
                 watch(directory, stop_event=stopped, retry_blocked=args.retry_blocked)
                 if args.watch
                 else replay(directory, retry_blocked=args.retry_blocked)
             )
-            print(json.dumps(result, sort_keys=True), flush=True)
-            return 1 if "error" in result else 0
+            print(json.dumps(summary, sort_keys=True), flush=True)
+            return 1 if "error" in summary else 0
         finally:
             for signum, handler in prior.items():
                 signal.signal(signum, handler)
-    except (OSError, ValueError) as exc:
-        reason = _failure(exc)
-        result = _report(Disposition(str(uuid.uuid4()), "declined", reason))
-        print(json.dumps(result.as_dict(), sort_keys=True))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        declined = _report(Disposition(str(uuid.uuid4()), "declined", _failure(exc)))
+        print(json.dumps(declined.as_dict(), sort_keys=True))
         return 1
 
 

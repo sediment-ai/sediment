@@ -706,23 +706,29 @@ def exercise_installed_pipeline(
         )
 
         def queued_requests():
+            import sqlite3
+
             requests = []
-            for path in queue.glob("*.entry"):
-                header, _, body = path.read_bytes().partition(b"\n")
-                metadata = json.loads(header)
+            buffer_file = queue / delivery.DB_FILENAME
+            if not buffer_file.exists():
+                return requests
+            with sqlite3.connect(str(buffer_file)) as conn:
+                rows = conn.execute(
+                    "SELECT delivery_id, channel, destination, body, sha256, captured_at "
+                    "FROM deliveries WHERE completed_at IS NULL"
+                ).fetchall()
+            for delivery_id, channel, destination, body, digest, captured_at in rows:
                 require(
-                    metadata["format_version"] == delivery.FORMAT_VERSION
-                    and metadata["sha256"] == hashlib.sha256(body).hexdigest()
-                    and metadata["bytes"] == len(body),
+                    digest == hashlib.sha256(body).hexdigest(),
                     "prepared delivery record changed bytes",
                 )
                 requests.append(
                     delivery.prepare_request(
-                        metadata["channel"],
-                        metadata["destination"],
+                        channel,
+                        destination,
                         body,
-                        captured_at=metadata["captured_at"],
-                        delivery_id=metadata["delivery_id"],
+                        captured_at=captured_at,
+                        delivery_id=delivery_id,
                     )
                 )
             return requests
@@ -917,7 +923,10 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 time.sleep(0.05)
             committed_before_retry = (
                 lost_ack["receipt"]["stored"] is True
-                and (queue / (lost_ack["delivery_id"] + ".entry")).exists()
+                and any(
+                    req.delivery_id == lost_ack["delivery_id"]
+                    for req in queued_requests()
+                )
                 and any(
                     call.inference_call_id == lost_ack["receipt"]["fact_id"]
                     for call in store.read_inference_calls(org)
@@ -1322,10 +1331,22 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                     sha256_after=hashlib.sha256(reports_after[name]).hexdigest(),
                     scope=report_params,
                 )
-            terminal_receipts = [
-                json.loads(path.read_bytes())
-                for path in sorted(queue.glob("*.receipt"))
-            ]
+            import sqlite3
+
+            with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+                terminal_receipts = [
+                    {
+                        "delivery_id": did,
+                        "status": st,
+                        "reason": rsn,
+                        "fact_id": fid,
+                        "stored": None if stored is None else bool(stored),
+                    }
+                    for did, st, rsn, fid, stored in conn.execute(
+                        "SELECT delivery_id, status, reason, fact_id, stored "
+                        "FROM deliveries WHERE completed_at IS NOT NULL ORDER BY delivery_id"
+                    ).fetchall()
+                ]
             lost_receipt = next(
                 item
                 for item in terminal_receipts

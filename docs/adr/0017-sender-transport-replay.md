@@ -56,19 +56,40 @@ recovered or counted from the buffer alone.
 
 ### Transport records and acknowledgment
 
-`cli/sediment_cli/delivery.py` owns the shared transport contract. A published
-record retains the prepared body, format version, delivery ID, capture instant,
-channel, destination, byte count, and checksum. Transport authorization headers
-and copied environment values stay outside the record. Replay reads the active
-credential, verifies the original destination, and preserves the prepared bytes.
+`cli/sediment_cli/delivery.py` owns the shared transport contract using a
+single stdlib SQLite database (`delivery.sqlite3`, mode `0600`) inside the
+private `0700` directory. A published row in `deliveries` retains the prepared
+body, delivery ID, capture instant, channel, destination, SHA-256 checksum,
+and retry schedule. `PRAGMA user_version` records the buffer format version.
+Transport authorization headers and copied environment values stay outside the
+database. Replay reads the active credential, verifies the original
+destination, and preserves the prepared bytes.
 
-Enqueue holds a short lock for capacity accounting and publication. It flushes
-and syncs a private temporary file before atomic publication, then syncs the
-directory. An interrupted unpublished file isn't delivered. Retry state and
-content-free terminal receipts remain separate from immutable payload bytes.
-A separate process lock gives one worker ownership of the directory; network
-requests don't hold the enqueue lock. After a lost acknowledgment, redelivery
+The buffer opens `delivery.sqlite3` with `PRAGMA journal_mode=WAL`,
+`PRAGMA synchronous=FULL`, `PRAGMA secure_delete=ON`, and a bounded
+`busy_timeout`. Enqueue and state transitions run inside short
+`BEGIN IMMEDIATE` transactions without custom lockfiles or temporary rename
+files. Uncommitted writes roll back automatically after a process crash, so
+interrupted publishes aren't delivered. Terminal transitions clear the payload
+body and write the content-free receipt in the same transaction;
+`PRAGMA secure_delete=ON` and `PRAGMA wal_checkpoint(TRUNCATE)` scrub deleted
+payload bytes from database pages and WAL frames. A `STRICT` table with SQLite
+`CHECK` constraints enforces record and receipt invariants natively. A
+non-blocking `flock` on the validated buffer directory file descriptor
+coordinates one active replay worker without custom lockfiles or holding
+database locks during HTTP requests, and the operating system releases it
+automatically if the worker crashes. After a lost acknowledgment, redelivery
 relies on PostgreSQL uniqueness rather than sender-side Fact deduplication.
+
+Every open walks the directory path without following symlinks (except macOS
+root-owned `/tmp` and `/var` aliases), requires owner-only `0700` directory
+permissions and safe ancestors, and refuses any non-regular, hard-linked, or
+non-`0600` file inside the directory with `unsafe_storage`. Decision: ignore
+legacy `.entry`, `.state`, `.receipt`, and lock files on upgrade instead of
+migrating or deleting them. Drain pending legacy buffers with
+`sediment delivery replay` before you upgrade the sender; private (`0600`)
+leftover files remain untouched while unsafe or symlinked files still trigger
+`unsafe_storage` and visible direct fallback.
 
 A gateway acknowledgment requires the retained `fact_id` and Boolean `stored`,
 or the recognized `skipped: true` / `reason: no_session` envelope. An OTLP `{}`
