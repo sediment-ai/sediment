@@ -418,6 +418,22 @@ def test_registry_metadata_names_the_github_project_without_a_catalog_source():
         "owner/repo",
         True,
     )
+    assert scan.github_repository("ssh://git@github.com:443/owner/repo.git#main") == (
+        "owner/repo",
+        True,
+    )
+    assert scan.github_repository("git@github.com:org/name.git#v1.2.3") == (
+        "org/name",
+        True,
+    )
+    assert scan.github_repository("git+ssh://git@github.com:org/name.git?foo=1") == (
+        "org/name",
+        True,
+    )
+    assert scan.github_repository("ssh://git@github.com:org/name/tree/main") == (
+        "org/name",
+        False,
+    )
     assert (
         scan.github_repository("https://example.com/?q=git@github.com:evil/repo")
         is None
@@ -490,7 +506,7 @@ def test_unlisted_release_passes_until_it_is_withdrawn_or_archived(
             "info": {
                 "yanked": False,
                 "project_urls": {
-                    "Source": "git+ssh://git@github.com:old/abandoned.git"
+                    "Source": "git+ssh://git@github.com:old/abandoned.git#main"
                 },
             }
         },

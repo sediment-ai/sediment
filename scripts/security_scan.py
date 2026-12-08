@@ -634,24 +634,27 @@ def _named_repo(owner: str, name: str, root: bool) -> tuple[str, bool] | None:
 def _colon_github_repository(text: str) -> tuple[str, bool] | None:
     """Parse SCP colon form only when that form is the entire URL.
 
-    ``ssh://git@github.com:443/owner/repo.git`` keeps 443 as a port. A colon
-    form embedded in another URL is not a repository locator.
+    A fragment, query, or extra path stays on that repository. A numeric
+    port stays a port. A colon form embedded in another URL is not a locator.
     """
+    locator = text.split("#", 1)[0].split("?", 1)[0]
     bare = re.fullmatch(
-        r"git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
-        text,
+        r"git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(/.*)?",
+        locator,
         re.IGNORECASE,
     )
     if bare:
-        return _named_repo(bare.group(1), bare.group(2), True)
+        extra = bare.group(3)
+        return _named_repo(bare.group(1), bare.group(2), not extra or extra == "/")
     scheme = re.fullmatch(
         r"[a-z][a-z0-9+.-]*://(?:[^/\s@]+@)?github\.com:"
-        r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
-        text,
+        r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(/.*)?",
+        locator,
         re.IGNORECASE,
     )
     if scheme and not scheme.group(1).isdigit():
-        return _named_repo(scheme.group(1), scheme.group(2), True)
+        extra = scheme.group(3)
+        return _named_repo(scheme.group(1), scheme.group(2), not extra or extra == "/")
     return None
 
 
