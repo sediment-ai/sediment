@@ -286,6 +286,21 @@ def _log_event(event: str, **fields: str) -> None:
         fh.write(line + "\n")
 
 
+def _log_event_best_effort(event: str, **fields: str) -> None:
+    """Append one attribution-log line, or print the ``OSError`` type.
+
+    ``push-notes`` is a pre-push hook and always exits 0. A second ``OSError``
+    from this write must not escape the handler that already caught one.
+    """
+    try:
+        _log_event(event, **fields)
+    except OSError as exc:
+        print(
+            f"sediment-attribution: log failed ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+
+
 def _post_commit_installed(hooks_dir: Path | None) -> bool:
     """True when the repo's effective post-commit hook carries our block.
     An unresolvable hooks dir counts as installed — stay quiet rather than
@@ -1312,18 +1327,20 @@ def _push_failure_detail(result: subprocess.CompletedProcess) -> str:
     return f"exit {result.returncode}"
 
 
-def _log_push_failure(remote: str, detail: str) -> None:
+def _log_push_failure(remote: str, detail: str, *, best_effort: bool = False) -> None:
     """Log a ``notes-push-failed`` event naming the checkout when known.
 
     ``git_dir`` matches ``unhooked-repo`` so ``doctor`` can point at the
     failing checkout the way it points at unhooked ones. ``remote`` is
-    logged without URL userinfo.
+    logged without URL userinfo. ``best_effort`` keeps a log ``OSError``
+    inside the pre-push hook.
     """
     fields: dict[str, str] = {"remote": _strip_userinfo(remote), "detail": detail}
     git_dir = _git_dir(os.getcwd())
     if git_dir is not None:
         fields["git_dir"] = str(git_dir)
-    _log_event("notes-push-failed", **fields)
+    record = _log_event_best_effort if best_effort else _log_event
+    record("notes-push-failed", **fields)
 
 
 def cmd_push_notes(remote: str) -> int:
@@ -1348,7 +1365,9 @@ def cmd_push_notes(remote: str) -> int:
         if not _is_notes_remote(remote):
             # A push to a fork is ordinary, so it is a skip and no failure.
             # Content-free: a pushed URL can carry credentials.
-            _log_event("notes-push-skipped", git_dir=str(_git_dir(os.getcwd()) or ""))
+            _log_event_best_effort(
+                "notes-push-skipped", git_dir=str(_git_dir(os.getcwd()) or "")
+            )
             return 0
         result = _reconciled_push(remote)
         if result.returncode != 0:
@@ -1358,9 +1377,9 @@ def cmd_push_notes(remote: str) -> int:
                 f"failed (push continues): {detail}",
                 file=sys.stderr,
             )
-            _log_push_failure(remote, detail)
+            _log_push_failure(remote, detail, best_effort=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        _log_event("notes-push-error", error=type(exc).__name__)
+        _log_event_best_effort("notes-push-error", error=type(exc).__name__)
     return 0
 
 
