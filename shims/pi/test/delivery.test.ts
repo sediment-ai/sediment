@@ -135,14 +135,19 @@ for (const installed of [false, true]) {
     assert.equal(first.stdout.trim(), "completed");
     assert.doesNotMatch(first.stderr, /channel=decision/);
     assert.equal(bodies.length, 0, "enqueue must not wait for network delivery");
-    const entries = readdirSync(directory).filter((name) => name.endsWith(".entry"));
-    assert.equal(entries.length, 1);
-    const entryName = entries[0];
-    assert.ok(entryName);
-    const entry = readFileSync(join(directory, entryName));
-    const separator = entry.indexOf(10);
-    const header = JSON.parse(entry.subarray(0, separator).toString());
-    const body = entry.subarray(separator + 1);
+    const dbPath = join(directory, "delivery.sqlite3");
+    assert.equal(existsSync(dbPath), true);
+    const queued = JSON.parse(execFileSync(python, [
+      "-c",
+      "import base64, json, sqlite3, sys; " +
+      "conn = sqlite3.connect(sys.argv[1]); " +
+      "rows = conn.execute('SELECT delivery_id, captured_at, body FROM deliveries WHERE completed_at IS NULL').fetchall(); " +
+      "print(json.dumps([{'delivery_id': r[0], 'captured_at': r[1], 'body_b64': base64.b64encode(r[2]).decode()} for r in rows]))",
+      dbPath,
+    ], { encoding: "utf8" }));
+    assert.equal(queued.length, 1);
+    const header = queued[0];
+    const body = Buffer.from(header.body_b64, "base64");
     assert.match(header.delivery_id, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
     assert.equal(Date.parse(header.captured_at), observedMs);
     const [record] = JSON.parse(body.toString()).resourceLogs[0].scopeLogs[0].logRecords;
@@ -153,10 +158,17 @@ for (const installed of [false, true]) {
     assert.equal(restarted.stdout.trim(), "completed");
     assert.equal(bodies.length, 1);
     assert.deepEqual(bodies[0], body, "replay must send the exact prepared body");
-    assert.equal(existsSync(join(directory, entryName)), false);
-    const receipt = JSON.parse(readFileSync(join(directory, `${header.delivery_id}.receipt`), "utf8"));
+    const receipt = JSON.parse(execFileSync(python, [
+      "-c",
+      "import json, sqlite3, sys; " +
+      "conn = sqlite3.connect(sys.argv[1]); " +
+      "row = conn.execute('SELECT status, reason, body FROM deliveries WHERE delivery_id = ?', (sys.argv[2],)).fetchone(); " +
+      "print(json.dumps({'status': row[0], 'reason': row[1], 'body_cleared': row[2] is None}))",
+      dbPath, header.delivery_id,
+    ], { encoding: "utf8" }));
     assert.equal(receipt.status, "acknowledged");
     assert.equal(receipt.reason, "otlp_delivered");
+    assert.equal(receipt.body_cleared, true);
   });
 }
 
@@ -218,9 +230,17 @@ test("startup drain timeout leaves every prepared body intact and pi continues",
   const { endpoint, bodies } = await receiver(t, "{}", 200, true);
   const env = { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory };
   for (let index = 0; index < 3; index++) await runExtension(root, env);
-  const entries = readdirSync(directory).filter((name) => name.endsWith(".entry"));
-  assert.equal(entries.length, 3);
-  const prepared = entries.map((name) => readFileSync(join(directory, name)));
+  const dbPath = join(directory, "delivery.sqlite3");
+  const snapshot = (): [string, string][] => JSON.parse(execFileSync(python, [
+    "-c",
+    "import base64, json, sqlite3, sys; " +
+    "conn = sqlite3.connect(sys.argv[1]); " +
+    "rows = conn.execute('SELECT delivery_id, body FROM deliveries WHERE completed_at IS NULL ORDER BY enqueued_at, delivery_id').fetchall(); " +
+    "print(json.dumps([[r[0], base64.b64encode(r[1]).decode()] for r in rows]))",
+    dbPath,
+  ], { encoding: "utf8" }));
+  const prepared = snapshot();
+  assert.equal(prepared.length, 3);
   rmSync(join(root, "marked"));
   const started = performance.now();
   const result = await runExtension(root, env, { startup: true });
@@ -228,7 +248,10 @@ test("startup drain timeout leaves every prepared body intact and pi continues",
   assert.equal(result.stdout.trim(), "completed");
   assert.ok(performance.now() - started < 13_000);
   assert.ok(bodies.length >= 1);
-  assert.deepEqual(entries.map((name) => readFileSync(join(directory, name))), prepared);
+  const after = new Map(snapshot());
+  for (const [id, bodyB64] of prepared) {
+    assert.equal(after.get(id), bodyB64);
+  }
   assert.equal(readFileSync(join(root, "marked"), "utf8"), "yes");
 });
 

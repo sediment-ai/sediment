@@ -7,6 +7,7 @@ import importlib
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -350,20 +351,24 @@ def test_storage_fault_falls_back_once_with_original_request(
     delivery, tmp_path, monkeypatch, caplog, fault, channel
 ):
     import errno
-    import fcntl
 
     queue = tmp_path / "queue"
     queue.mkdir(mode=0o755 if fault == "unsafe_storage" else 0o700)
-    lock = None
+    blocker = None
     if fault == "storage_unavailable":
 
         def disk_full(*args):
             raise OSError(errno.ENOSPC, "synthetic private filesystem detail")
 
-        monkeypatch.setattr(delivery._Queue, "atomic", disk_full)
+        monkeypatch.setattr(delivery, "_insert_entry", disk_full)
     elif fault == "storage_busy":
-        lock = os.open(queue / "enqueue.lock", os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        seed = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"seed")
+        assert delivery.enqueue(seed, queue).status == "queued"
+        monkeypatch.setattr(delivery, "BUSY_TIMEOUT_MS", 100)
+        blocker = sqlite3.connect(
+            str(queue / delivery.DB_FILENAME), isolation_level=None
+        )
+        blocker.execute("BEGIN IMMEDIATE")
     body = b'{ "source": "synthetic private payload", "timeUnixNano":"123" }\n'
     reply = b"{}" if channel == "otlp" else b'{"fact_id":"retained","stored":false}'
     try:
@@ -392,8 +397,15 @@ def test_storage_fault_falls_back_once_with_original_request(
             if channel == "gateway":
                 assert result.fact_id == "retained" and result.stored is False
     finally:
-        if lock is not None:
-            os.close(lock)
+        if blocker is not None:
+            blocker.execute("ROLLBACK")
+            blocker.close()
+    if fault == "storage_busy":
+        assert delivery.status(queue)["pending"] == 1
+    elif fault == "unsafe_storage":
+        assert list(queue.iterdir()) == []
+    else:
+        assert delivery.status(queue)["pending"] == 0
 
 
 @pytest.mark.parametrize(
@@ -449,17 +461,12 @@ def test_failed_fallback_is_not_queued_or_acknowledged(delivery, tmp_path, reply
 def test_full_buffer_receipt_failure_preserves_terminal_decline(
     delivery, tmp_path, monkeypatch, caplog
 ):
-    import errno
-
     monkeypatch.setattr(delivery, "MAX_ACTIVE_ENTRIES", 0)
-    original = delivery._Queue.atomic
 
-    def receipt_disk_full(queue, name, data):
-        if name.endswith(".receipt"):
-            raise OSError(errno.ENOSPC, "synthetic private filesystem detail")
-        return original(queue, name, data)
+    def receipt_disk_full(*args):
+        raise sqlite3.OperationalError("synthetic private filesystem detail")
 
-    monkeypatch.setattr(delivery._Queue, "atomic", receipt_disk_full)
+    monkeypatch.setattr(delivery, "_record_receipt", receipt_disk_full)
     with server([(200, b"{}")]) as (url, received):
         request = delivery.prepare_request("otlp", url, b"original")
         result = delivery.deliver(
@@ -547,12 +554,18 @@ def test_malformed_receipt_cannot_delete_pending_payload(delivery, tmp_path):
     queue = tmp_path / "queue"
     request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve me")
     delivery.enqueue(request, queue)
-    receipt = queue / (request.delivery_id + ".receipt")
-    receipt.write_text("{}")
-    receipt.chmod(0o600)
+    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        conn.execute(
+            "INSERT INTO deliveries (delivery_id, status, reason, completed_at) "
+            "VALUES ('bad-id', 'acknowledged', 'otlp_delivered', 1.0)"
+        )
     with pytest.raises(delivery.DeliveryError, match="invalid_record"):
         delivery.replay(queue, env={})
-    assert (queue / (request.delivery_id + ".entry")).exists()
+    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        row = conn.execute(
+            "SELECT body FROM deliveries WHERE delivery_id = ?", (request.delivery_id,)
+        ).fetchone()
+    assert row == (b"preserve me",)
 
 
 def test_corrupt_state_is_declined_without_starving_other_entries(delivery, tmp_path):
@@ -562,9 +575,11 @@ def test_corrupt_state_is_declined_without_starving_other_entries(delivery, tmp_
         second = delivery.prepare_request("otlp", url, b"second")
         delivery.enqueue(first, queue)
         delivery.enqueue(second, queue)
-        state = queue / (first.delivery_id + ".state")
-        state.write_text('{"status":[]}')
-        state.chmod(0o600)
+        with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+            conn.execute(
+                "UPDATE deliveries SET status = 'corrupt' WHERE delivery_id = ?",
+                (first.delivery_id,),
+            )
         result = delivery.replay(
             queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         )
@@ -685,14 +700,13 @@ def test_process_death_before_publication_never_sends_partial_body(delivery, tmp
     with server([(200, b"{}")]) as (url, received):
         request = delivery.prepare_request("otlp", url, b"complete prepared body")
         code = """
-import json, os, stat, sys
+import json, os, sys
 from sediment_cli import delivery as d
-original = d.os.fsync
-def interrupted(fd):
-    original(fd)
-    if stat.S_ISREG(os.fstat(fd).st_mode):
-        os._exit(73)
-d.os.fsync = interrupted
+original = d._insert_entry
+def interrupted(conn, req, now):
+    original(conn, req, now)
+    os._exit(73)
+d._insert_entry = interrupted
 d.enqueue(d.request_from_dict(json.load(sys.stdin)), os.environ['SEDIMENT_DELIVERY_DIR'])
 """
         env = {
@@ -702,11 +716,9 @@ d.enqueue(d.request_from_dict(json.load(sys.stdin)), os.environ['SEDIMENT_DELIVE
         }
         interrupted = _process(code, env, stdin=json.dumps(request.as_dict()))
         assert interrupted.returncode == 73
-        assert list(queue.glob(".tmp-*"))
         assert delivery.status(queue)["pending"] == 0
         assert delivery.replay(queue, env=env)["attempted"] == 0
         assert received == []
-        assert not list(queue.glob(".tmp-*"))
         assert delivery.enqueue(request, queue).status == "queued"
         assert delivery.replay(queue, env=env)["attempted"] == 1
         assert received[0][1] == request.body
@@ -728,18 +740,15 @@ def test_process_death_at_ack_boundary_preserves_transport_truth(
         delivery.enqueue(request, queue)
         setup = (
             """
-original = d._Queue.remove
-def stop(self, name):
-    if name.endswith('.entry'):
-        os._exit(73)
-    return original(self, name)
-d._Queue.remove = stop
+def stop(*args):
+    os._exit(73)
+d._checkpoint = stop
 """
             if crash_after_receipt
             else """
 def stop(*args):
     os._exit(73)
-d._receipt = stop
+d._record_receipt = stop
 """
         )
         code = (
@@ -753,7 +762,9 @@ d._receipt = stop
             "SEDIMENT_API_BEARER_TOKEN": "t",
         }
         assert _process(code, env).returncode == 73
-        assert (queue / (request.delivery_id + ".entry")).exists()
+        # Dead worker lease recovers immediately without blocking replay.
+        assert delivery.status(queue)["worker_running"] is False
+        assert delivery.status(queue)["pending"] == (0 if crash_after_receipt else 1)
         resumed = subprocess.run(
             [sys.executable, "-m", "sediment_cli.delivery", "replay"],
             env={**os.environ, **env},
@@ -765,10 +776,12 @@ d._receipt = stop
         assert len(received) == (1 if crash_after_receipt else 2)
         assert all(row[1] == body for row in received)
         assert delivery.status(queue)["pending"] == 0
-        receipt = json.loads((queue / (request.delivery_id + ".receipt")).read_text())
-        assert receipt["delivery_id"] == request.delivery_id
-        assert receipt["fact_id"] == "retained"
-        assert receipt["stored"] is crash_after_receipt
+        with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+            row = conn.execute(
+                "SELECT delivery_id, fact_id, stored, body FROM deliveries WHERE delivery_id = ?",
+                (request.delivery_id,),
+            ).fetchone()
+        assert row == (request.delivery_id, "retained", int(crash_after_receipt), None)
 
 
 def test_real_watch_process_owns_lock_and_sigterm_is_graceful(delivery, tmp_path):
@@ -908,22 +921,20 @@ def test_ancestor_symlink_and_nonterminal_receipt_are_rejected(delivery, tmp_pat
     assert not (target / "queue").exists()
     queue = tmp_path / "queue"
     delivery.enqueue(request, queue)
-    receipt = queue / (request.delivery_id + ".receipt")
-    receipt.write_text(
-        json.dumps(
-            {
-                "format_version": 1,
-                "delivery_id": request.delivery_id,
-                "completed_at": delivery.time.time(),
-                "status": "declined",
-                "reason": "buffered",
-            }
+    other_id = "00000000-0000-4000-8000-000000000001"
+    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        conn.execute(
+            "INSERT INTO deliveries (delivery_id, status, reason, completed_at) "
+            "VALUES (?, 'declined', 'buffered', ?)",
+            (other_id, delivery.time.time()),
         )
-    )
-    receipt.chmod(0o600)
     with pytest.raises(delivery.DeliveryError, match="invalid_record"):
         delivery.replay(queue, env={})
-    assert (queue / (request.delivery_id + ".entry")).exists()
+    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        row = conn.execute(
+            "SELECT body FROM deliveries WHERE delivery_id = ?", (request.delivery_id,)
+        ).fetchone()
+    assert row == (b"preserve",)
 
 
 def test_slow_failing_full_batch_cannot_starve_fresh_entry(
@@ -1042,21 +1053,23 @@ def test_corrupt_payload_is_declined_and_private_files_required(delivery, tmp_pa
     queue = tmp_path / "queue"
     request = delivery.prepare_request("otlp", "http://localhost:9", b"preserve")
     delivery.enqueue(request, queue)
-    entry = queue / (request.delivery_id + ".entry")
-    content = entry.read_bytes()
-    entry.write_bytes(content[:-1] + b"X")
+    db_path = queue / delivery.DB_FILENAME
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            "UPDATE deliveries SET body = ? WHERE delivery_id = ?",
+            (b"preservX", request.delivery_id),
+        )
     assert delivery.replay(queue, env={})["attempted"] == 0
     assert delivery.status(queue)["receipts"] == {"invalid_record": 1}
-    receipt = next(queue.glob("*.receipt"))
-    receipt.chmod(0o640)
+    db_path.chmod(0o640)
     assert (
         delivery.enqueue(
             delivery.prepare_request("otlp", "http://localhost:9", b"another"), queue
         ).reason
         == "unsafe_storage"
     )
-    receipt.chmod(0o600)
-    os.link(receipt, tmp_path / "linked-receipt")
+    db_path.chmod(0o600)
+    os.link(db_path, tmp_path / "linked-db")
     assert (
         delivery.enqueue(
             delivery.prepare_request("otlp", "http://localhost:9", b"another"), queue
@@ -1135,7 +1148,18 @@ def test_concurrent_publishers_preserve_every_complete_record(delivery, tmp_path
             assert process.returncode == 0, errors
             assert json.loads(output)["status"] == "queued"
         assert delivery.status(queue)["pending"] == 8
-        assert len(list(queue.glob("*.entry"))) == 8
+        assert not list(queue.glob("*.entry"))
+        assert not list(queue.glob("*.lock"))
+        db_path = queue / delivery.DB_FILENAME
+        assert db_path.stat().st_mode & 0o777 == 0o600
+        with sqlite3.connect(str(db_path)) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM deliveries WHERE completed_at IS NULL"
+                ).fetchone()[0]
+                == 8
+            )
     finally:
         for process in children:
             if process.poll() is None:
@@ -1302,3 +1326,91 @@ def test_gateway_local_origin_direct_and_replay_use_live_policy(
         assert delivery.replay(queue, env=env, retry_blocked=True)["acknowledged"] == 1
         assert len(received) == 2
         assert received[0] == received[1]
+
+
+def test_concurrent_multiprocess_enqueue_and_drain_loses_zero_envelopes(
+    delivery, tmp_path
+):
+    import time
+
+    queue = tmp_path / "queue"
+    expected = {f'{{"seq":{i}}}'.encode() for i in range(16)}
+    with server([(200, b"{}")]) as (url, received):
+        env = {
+            **os.environ,
+            "SEDIMENT_DELIVERY_DIR": str(queue),
+            "SEDIMENT_OTLP_ENDPOINT": url,
+            "SEDIMENT_INGEST_TOKEN": "token",
+        }
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "sediment_cli.delivery", "replay", "--watch"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        publishers = []
+        try:
+            for body in expected:
+                req = delivery.prepare_request("otlp", url, body)
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "sediment_cli.delivery",
+                        "enqueue",
+                        "--directory",
+                        str(queue),
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                assert proc.stdin is not None
+                proc.stdin.write(json.dumps(req.as_dict()))
+                proc.stdin.close()
+                proc.stdin = None
+                publishers.append(proc)
+            for proc in publishers:
+                out, err = proc.communicate(timeout=10)
+                assert proc.returncode == 0, err
+                assert json.loads(out)["status"] == "queued"
+            deadline = time.monotonic() + 10
+            while len(received) < len(expected) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            worker.terminate()
+            _, worker_err = worker.communicate(timeout=5)
+            assert worker.returncode == 0, worker_err
+        finally:
+            for proc in publishers:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate(timeout=3)
+            if worker.poll() is None:
+                worker.kill()
+                worker.communicate(timeout=3)
+        assert {body for _, body, _ in received} == expected
+        assert len(received) == len(expected)
+        assert delivery.status(queue)["pending"] == 0
+        assert delivery.status(queue)["receipts"] == {"otlp_delivered": len(expected)}
+
+
+def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
+    delivery, tmp_path
+):
+    queue = tmp_path / "queue"
+    queue.mkdir(mode=0o700)
+    legacy = queue / "00000000-0000-4000-8000-000000000099.entry"
+    legacy.write_bytes(b"legacy-spool-bytes")
+    legacy.chmod(0o600)
+    with server([(200, b"{}")]) as (url, received):
+        request = delivery.prepare_request("otlp", url, b'{"sqlite":true}')
+        assert delivery.enqueue(request, queue).status == "queued"
+        assert delivery.status(queue)["pending"] == 1
+        result = delivery.replay(
+            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        )
+        assert result["acknowledged"] == 1
+        assert received == [("/v1/logs", b'{"sqlite":true}', "Bearer t")]
+        assert legacy.read_bytes() == b"legacy-spool-bytes"

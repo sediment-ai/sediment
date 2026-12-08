@@ -2765,11 +2765,17 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
             "claude-code",
         )
         assert result.returncode == 0, result.stderr
-        entries = [
-            path.read_bytes().split(b"\n", 1) for path in directory.glob("*.entry")
-        ]
-        entries.sort(key=lambda entry: json.loads(entry[0])["enqueued_at"])
-        originals = [body for _, body in entries]
+        import sqlite3
+
+        db_path = directory / delivery.DB_FILENAME
+        with sqlite3.connect(str(db_path)) as conn:
+            originals = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT body FROM deliveries WHERE completed_at IS NULL "
+                    "ORDER BY enqueued_at, delivery_id"
+                ).fetchall()
+            ]
         assert len(originals) == 2
         assert received == []
         assert not list(delta_cache.rglob("*.json"))
@@ -2812,10 +2818,10 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
         )
         assert sum(stored_counts) == 32
         # Make retry scheduling due explicitly; don't sleep or change payloads.
-        for path in directory.glob("*.state"):
-            state = json.loads(path.read_bytes())
-            state["next_attempt"] = 0
-            path.write_text(json.dumps(state))
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.execute(
+                "UPDATE deliveries SET next_attempt = 0 WHERE completed_at IS NULL"
+            )
         second = replay()
         assert second["attempted"] == second["acknowledged"] == 2
         assert sorted(received[2:]) == sorted(originals)
