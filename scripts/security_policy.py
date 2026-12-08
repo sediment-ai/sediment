@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Evaluate retained scanner evidence and the reviewed maintenance catalog.
+"""Evaluate scanner evidence, vulnerability dispositions, and runtime support.
 
-This module evaluates evidence; it doesn't generate SBOMs or infer upstream
-support from an absence of known vulnerabilities.
+A resolved dependency version is not an allowlist entry. It fails for a known
+vulnerability, a yanked or deprecated release, or an archived upstream project.
+Runtime lines require the maintenance catalog.
 """
 
 from __future__ import annotations
@@ -131,25 +132,22 @@ def _version(value: str) -> tuple[int, ...]:
 def check_maintenance(
     components: list[dict], runtimes: dict[str, str], catalog: dict, today: date
 ) -> list[str]:
-    """Match every observed component to an explicit, time-bounded review."""
+    """Require each runtime on a catalogued line, at or above its minimum, before EOL.
+
+    Package versions are not matched against the catalog. An empty component
+    inventory fails closed.
+    """
     errors = []
     try:
-        if catalog["schema_version"] != 1 or not _review_valid(catalog, today):
-            errors.append("maintenance catalog has no valid review")
-        if not components or not runtimes:
+        if catalog.get("schema_version") != 1:
+            return ["maintenance catalog schema is unsupported"]
+        if (
+            not isinstance(components, list)
+            or not components
+            or not isinstance(runtimes, dict)
+            or not runtimes
+        ):
             errors.append("missing component or runtime inventory")
-        for component in components:
-            identity = f"{component['ecosystem']}/{component['name']}"
-            entry = catalog["packages"].get(identity, {})
-            if (
-                entry.get("status") != "maintained"
-                or component["version"] not in entry.get("versions", [])
-                or not _source(entry.get("source"))
-                or not _source(entry.get("evidence"))
-            ):
-                errors.append(
-                    f"{identity} {component['version']}: unsupported or unreviewed"
-                )
         for name, value in runtimes.items():
             version = _version(value)
             line = (
@@ -294,18 +292,20 @@ def check_bundled_libraries(
     return []
 
 
-def check_upstream(entry: dict, package: dict, repository: dict | None) -> list[str]:
-    """Check registry withdrawal and the explicitly reviewed source location."""
+def check_upstream(package: dict, repository: dict | None) -> list[str]:
+    """Reject a yanked or deprecated release and an archived GitHub project.
+
+    ``repository`` is ``None`` when registry metadata names no GitHub project.
+    A fetched project must be present, open, and not disabled.
+    """
     errors = []
     if package.get("yanked") is not False or package.get("deprecated"):
         errors.append("registry metadata missing, withdrawn, or deprecated")
-    if "github.com/" in entry.get("source", ""):
-        if (
-            not repository
-            or repository.get("archived") is not False
-            or repository.get("disabled") is not False
-        ):
-            errors.append("upstream repository missing, archived, or disabled")
+    if repository is not None and (
+        repository.get("archived") is not False
+        or repository.get("disabled") is not False
+    ):
+        errors.append("upstream repository missing, archived, or disabled")
     return errors
 
 

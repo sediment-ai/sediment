@@ -222,7 +222,7 @@ def test_final_inventory_binds_native_probe_bytes(tmp_path, monkeypatch):
     "version,stale,end_of_support",
     [("16.15", "16.14", "2028-11-09"), ("18.6", "18.5", "2030-11-14")],
 )
-def test_loaded_host_libpq_is_reviewed_and_latest_patch_is_still_required(
+def test_loaded_host_libpq_meets_its_support_line_and_latest_patch(
     tmp_path, monkeypatch, version, stale, end_of_support
 ):
     from datetime import date
@@ -230,16 +230,10 @@ def test_loaded_host_libpq_is_reviewed_and_latest_patch_is_still_required(
     policy = module("security_policy")
     scan = module("security_scan")
     catalog = json.loads((ROOT / "security/maintenance.json").read_text())
-    parent = {"ecosystem": "pypi", "name": "psycopg", "version": "3.3.5"}
-    assert (
-        policy.check_maintenance(
-            [parent],
-            {"libpq": version},
-            catalog,
-            date.fromisoformat(catalog["reviewed_on"]),
-        )
-        == []
-    )
+    parent = {"ecosystem": "pypi", "name": "psycopg", "version": "3.3.10"}
+    today = date(2026, 12, 8)
+    assert policy.check_maintenance([parent], {"libpq": version}, catalog, today) == []
+    assert policy.check_maintenance([parent], {"libpq": stale}, catalog, today)
     major = version.split(".")[0]
     entry = catalog["runtimes"]["libpq"][major]
     assert entry["end_of_support"] == end_of_support

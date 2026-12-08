@@ -7,8 +7,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   # Pull requests scan artifacts only when their diff touches a scan input, so
-  # a daily full run catches new advisories, package releases, and expiring
-  # reviews. security-drift.yml files each failure on main as an issue.
+  # a daily full run catches new advisories, withdrawn releases, and expiring
+  # vulnerability dispositions. security-drift.yml files each failure on main
+  # as an issue.
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:

@@ -575,18 +575,38 @@ uv run --python 3.12.16 --no-project python scripts/security_scan.py rescan \
 ```
 
 The command verifies retained hashes and scans the existing SBOM with fresh
-advisory data. It also checks the reviewed maintenance catalog and public
-upstream metadata. It doesn't rebuild or run the historical artifact.
+advisory data. It also checks runtime support in
+[the maintenance catalog](security/maintenance.json) and public registry
+metadata. It doesn't rebuild or run the historical artifact.
 A source scanner checks only the local reviewed rules; it doesn't replace a
 manual review of authentication, data access, or deployment configuration.
 
 ### Maintain the release policy
 
-When a dependency or image changes, review its upstream support policy and exact
-resolved versions. Update [the maintenance catalog](security/maintenance.json)
-with primary evidence and a review expiry within 30 days. Repository activity
-alone doesn't override an explicit version support policy. Debian-maintained
-backports have a distinct provider from their upstream release line.
+Dependabot proposes dependency updates through the uv, npm, GitHub Actions, and
+Docker routine groups. Accept a clean release by merging that update. The
+security gate doesn't need a maintenance-catalog edit for the bump.
+
+A resolved Python or npm version passes when three conditions hold:
+
+- pip-audit, `npm audit`, or the image scanner reports no vulnerability, or the
+  finding has an exact disposition
+- The registry lists the version as not yanked and not deprecated
+- When that metadata names a GitHub repository, the project is not archived or
+  disabled
+
+[The maintenance catalog](security/maintenance.json) records support windows and
+runtime end-of-support dates. `idna`, `python-dotenv`, and `typing-extensions`
+set `support_window` to `latest_stable`, because those projects ship security
+fixes only on the latest stable release. `grpcio`, `grpcio-status`, and
+`litellm` use a fixed count of active minor lines in `scripts/security_scan.py`.
+A pin that already matches the release that policy requires passes without a
+catalog edit. Runtime lines for Python, Node, PostgreSQL, libpq, and OpenSSL,
+including the Debian libpq and OpenSSL packages, record a minimum version and
+an end-of-support date. A patch on a listed line at or above that minimum
+passes without a catalog edit. Debian packages and the upstream projects they
+build remain separate lines. Adding a release line, or changing a minimum or
+an end-of-support date, is a catalog edit.
 
 When a scanner reports a vulnerability, apply an available fix. If the finding
 has no fix, document its exact scope, prerequisites, residual risk, evidence,
@@ -620,9 +640,10 @@ gate doesn't cover it. Dependabot proposes pin updates. Before you accept one,
 run `scripts/tests/test_container_images.py -k gateway` and the pilot Compose
 test against the new image.
 
-Run the security workflow and the normal test suite after updating the policy.
-A stale review, unsupported version, incomplete inventory, unavailable metadata
-source, or scanner error blocks the gate. Keep failed evidence for investigation.
+Run the security workflow and the normal test suite after a dependency or
+policy change. A stale disposition, an unsupported runtime, an incomplete
+inventory, an unavailable metadata source, or a scanner error blocks the gate.
+Keep failed evidence for investigation.
 
 The gate also compares each Python, Node, PostgreSQL, libpq, and OpenSSL
 runtime with the latest upstream patch on its release line. Packagers such as

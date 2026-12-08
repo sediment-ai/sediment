@@ -32,9 +32,10 @@ and record deployed versions.
 Release publication requires checks of the exact resolved client installation,
 production pi dependencies, and final API and PostgreSQL images on each offered
 architecture. The optional Compose gateway runs an upstream LiteLLM image that
-these checks don't cover; its operator applies LiteLLM's updates. The checks cover known vulnerabilities,
-reviewed maintenance policies, runtime support, local static rules, and existing
-secret scanning. Scanner failures and missing evidence fail the checks.
+these checks don't cover; its operator applies LiteLLM's updates. The checks
+cover known vulnerabilities, registry withdrawal, archived upstream projects,
+runtime support, local static rules, and existing secret scanning. Scanner
+failures and missing evidence fail the checks.
 
 Known vulnerabilities with available fixes block release. An unfixed high or
 critical finding requires an exact, evidenced disposition with a named owner

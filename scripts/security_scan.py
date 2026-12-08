@@ -614,6 +614,127 @@ def collect_pi(out: Path) -> Path:
         )
 
 
+_GITHUB_SOURCE_KEYS = frozenset(
+    {"source", "source code", "repository", "code", "github"}
+)
+_GITHUB_HOME_KEYS = frozenset({"homepage", "home"})
+_GITHUB_SKIP_OWNERS = frozenset({"sponsors", "orgs", "settings"})
+
+
+def _named_repo(owner: str, name: str, root: bool) -> tuple[str, bool] | None:
+    if name.lower().endswith(".git"):
+        name = name[: -len(".git")]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        return None
+    return f"{owner}/{name}", root
+
+
+def _colon_github_repository(text: str) -> tuple[str, bool] | None:
+    """Parse SCP colon form only when that form is the entire URL.
+
+    A fragment, query, or extra path stays on that repository. A numeric
+    port stays a port. A colon form embedded in another URL is not a locator.
+    """
+    locator = text.split("#", 1)[0].split("?", 1)[0]
+    bare = re.fullmatch(
+        r"git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(/.*)?",
+        locator,
+        re.IGNORECASE,
+    )
+    if bare:
+        extra = bare.group(3)
+        return _named_repo(bare.group(1), bare.group(2), not extra or extra == "/")
+    scheme = re.fullmatch(
+        r"[a-z][a-z0-9+.-]*://(?:[^/\s@]+@)?github\.com:"
+        r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(/.*)?",
+        locator,
+        re.IGNORECASE,
+    )
+    if scheme and not scheme.group(1).isdigit():
+        extra = scheme.group(3)
+        return _named_repo(scheme.group(1), scheme.group(2), not extra or extra == "/")
+    return None
+
+
+def github_repository(value: object) -> tuple[str, bool] | None:
+    """Return ``owner/name`` and whether ``value`` names the repository root."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    shortcut = re.fullmatch(
+        r"github:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(/[^\s#]*)?(?:#\S*)?",
+        text,
+        re.IGNORECASE,
+    )
+    if shortcut:
+        return _named_repo(
+            shortcut.group(1), shortcut.group(2), shortcut.group(3) is None
+        )
+    if "github.com" not in text.lower():
+        return None
+    colon = _colon_github_repository(text)
+    if colon:
+        return colon
+    if text.startswith("git+"):
+        text = text[4:]
+    if "://" not in text:
+        text = "https://" + text
+    parts = urlsplit(text)
+    try:
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
+    if host not in {"github.com", "www.github.com"}:
+        return None
+    segments = [segment for segment in parts.path.split("/") if segment]
+    if len(segments) < 2:
+        return None
+    return _named_repo(segments[0], segments[1], len(segments) == 2)
+
+
+def registry_github_repository(package: dict) -> str | None:
+    """Choose the GitHub project named by registry metadata, when it names one."""
+    ranked: list[tuple[int, int, int, str]] = []
+    index = 0
+
+    def add(rank: int, value: object) -> None:
+        nonlocal index
+        found = github_repository(value)
+        index += 1
+        if found is None:
+            return
+        name, root = found
+        if name.split("/", 1)[0].lower() in _GITHUB_SKIP_OWNERS:
+            return
+        ranked.append((rank, 0 if root else 1, index, name))
+
+    repository = package.get("repository")
+    if isinstance(repository, dict):
+        add(0, repository.get("url"))
+    else:
+        add(0, repository)
+    urls = package.get("project_urls")
+    if isinstance(urls, dict):
+        for key, value in urls.items():
+            label = key.strip().lower() if isinstance(key, str) else ""
+            if label in _GITHUB_SOURCE_KEYS:
+                rank = 0
+            elif label in _GITHUB_HOME_KEYS:
+                rank = 1
+            else:
+                rank = 2
+            add(rank, value)
+    add(1, package.get("home_page"))
+    if not ranked:
+        return None
+    ranked.sort()
+    return ranked[0][3]
+
+
 def _json_url(url: str) -> dict:
     request = urllib.request.Request(
         url, headers={"User-Agent": "Sediment-maintenance-check"}
@@ -623,7 +744,11 @@ def _json_url(url: str) -> dict:
 
 
 def live_maintenance(components: list[dict], catalog: dict, out: Path) -> list[str]:
-    """Verify public metadata only; no private source or captured data is sent."""
+    """Check public registry metadata. No private source or captured data is sent.
+
+    A missing catalog entry passes. A catalog ``support_window`` selects the
+    latest-release policy for that project.
+    """
     items = {
         (c["ecosystem"], c["name"], c["version"])
         for c in components
@@ -633,8 +758,11 @@ def live_maintenance(components: list[dict], catalog: dict, out: Path) -> list[s
     repositories = {}
     evidence = []
     errors = []
+    packages = catalog.get("packages", {})
+    if not isinstance(packages, dict):
+        packages = {}
     for ecosystem, name, version in sorted(items):
-        entry = catalog["packages"].get(f"{ecosystem}/{name}", {})
+        entry = packages.get(f"{ecosystem}/{name}", {})
         try:
             if ecosystem == "pypi":
                 package = _json_url(
@@ -647,16 +775,15 @@ def live_maintenance(components: list[dict], catalog: dict, out: Path) -> list[s
                 package["yanked"] = (
                     False  # npm withdrawal returns a failing HTTP request.
                 )
+            repository_name = registry_github_repository(package)
             repository = None
-            source = urlsplit(entry.get("source", ""))
-            if source.hostname == "github.com":
-                repository_name = "/".join(source.path.strip("/").split("/")[:2])
+            if repository_name:
                 if repository_name not in repositories:
                     repositories[repository_name] = json.loads(
                         run(["gh", "api", f"repos/{repository_name}"])
                     )
                 repository = repositories[repository_name]
-            problems = check_upstream(entry, package, repository)
+            problems = check_upstream(package, repository)
             window = {"litellm": 4, "grpcio": 2, "grpcio-status": 2}.get(name)
             if ecosystem == "pypi" and (window or entry.get("support_window")):
                 releases = _json_url(f"https://pypi.org/pypi/{quote(name)}/json")[
@@ -671,7 +798,11 @@ def live_maintenance(components: list[dict], catalog: dict, out: Path) -> list[s
                     "ecosystem": ecosystem,
                     "name": name,
                     "version": version,
-                    "source": entry.get("source"),
+                    "source": (
+                        f"https://github.com/{repository_name}"
+                        if repository_name
+                        else None
+                    ),
                     "yanked": package.get("yanked"),
                     "deprecated": package.get("deprecated"),
                     "archived": repository.get("archived") if repository else None,

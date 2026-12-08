@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Security gates reject incomplete evidence as well as known bad components."""
 
-import copy
 import importlib.util
 from datetime import date
 from pathlib import Path
@@ -166,52 +165,51 @@ def test_source_review_preflight_requires_matching_unexpired_reviews():
 def catalog():
     return {
         "schema_version": 1,
-        "owner": "Sediment maintainers",
-        "reviewed_on": "2026-09-12",
-        "expires_on": "2026-10-12",
-        "packages": {
-            "pypi/example": {
-                "versions": ["1.0"],
-                "status": "maintained",
-                "source": "https://github.com/example/example",
-                "evidence": "https://github.com/example/example/releases",
-            }
-        },
         "runtimes": {
             "python": {"3.12": {"minimum": "3.12.14", "end_of_support": "2028-10-31"}}
         },
     }
 
 
-def test_maintenance_tracks_exact_components_and_runtime_independently():
+def test_unlisted_dependency_versions_do_not_fail_runtime_support():
     check = policy_module().check_maintenance
-    components = [{"ecosystem": "pypi", "name": "example", "version": "1.0"}]
+    components = [{"ecosystem": "pypi", "name": "psycopg", "version": "3.3.10"}]
     runtime = {"python": "3.12.14"}
     assert check(components, runtime, catalog(), date(2026, 9, 12)) == []
-    for field, value in [("name", "unreviewed"), ("version", "1.1")]:
-        assert check(
-            [{**components[0], field: value}], runtime, catalog(), date(2026, 9, 12)
+    assert (
+        check(
+            [{"ecosystem": "pypi", "name": "unlisted", "version": "9.9.9"}],
+            runtime,
+            catalog(),
+            date(2026, 10, 13),
         )
+        == []
+    )
     assert check(components, {"python": "3.9.6"}, catalog(), date(2026, 9, 12))
     assert check(components, {"python": "3.12.13"}, catalog(), date(2026, 9, 12))
     assert check(components, {}, catalog(), date(2026, 9, 12))
-    assert check(components, runtime, catalog(), date(2026, 10, 13))
-    for change in [{"status": "discontinued"}, {"source": ""}, {"evidence": ""}]:
-        altered = copy.deepcopy(catalog())
-        altered["packages"]["pypi/example"].update(change)
-        assert check(components, runtime, altered, date(2026, 9, 12))
+    assert check([], runtime, catalog(), date(2026, 9, 12))
+    assert check(components, runtime, catalog(), date(2028, 11, 1))
+    assert check(components, runtime, {"schema_version": 2}, date(2026, 9, 12)) == [
+        "maintenance catalog schema is unsupported"
+    ]
 
 
 def test_registry_and_repository_errors_are_not_maintenance_approval():
     check = policy_module().check_upstream
-    approved = {"source": "https://github.com/example/example"}
     package = {"yanked": False}
     repository = {"archived": False, "disabled": False}
-    assert check(approved, package, repository) == []
-    for invalid in [{}, {"error": "offline"}, {"yanked": True}]:
-        assert check(approved, invalid, repository)
+    assert check(package, repository) == []
+    assert check(package, None) == []
+    for invalid in [
+        {},
+        {"error": "offline"},
+        {"yanked": True},
+        {"yanked": False, "deprecated": "use the successor"},
+    ]:
+        assert check(invalid, repository)
     for invalid in [{}, {"archived": True, "disabled": False}, {"error": "offline"}]:
-        assert check(approved, package, invalid)
+        assert check(package, invalid)
 
 
 def test_retained_inventory_detects_changed_or_missing_evidence(tmp_path):
