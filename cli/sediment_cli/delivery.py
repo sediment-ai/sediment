@@ -650,14 +650,38 @@ def _open_db(
             current = 0 if not ver else int(ver[0])
             if current not in {0, FORMAT_VERSION}:
                 raise DeliveryError("invalid_record")
-            if current != FORMAT_VERSION:
+            stored = ""
+            if current == FORMAT_VERSION:
+                row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+                ).fetchone()
+                stored = "" if row is None or row[0] is None else str(row[0])
+            if current != FORMAT_VERSION or _UUID_GLOB not in stored:
                 with _tx(conn):
-                    for sql in _SCHEMA:
-                        conn.execute(sql)
-                    conn.execute(f"PRAGMA user_version = {int(FORMAT_VERSION)}")
+                    _install_deliveries(conn)
+                    if current != FORMAT_VERSION:
+                        conn.execute(f"PRAGMA user_version = {int(FORMAT_VERSION)}")
             yield conn, dir_fd
     finally:
         os.close(dir_fd)
+
+
+def _install_deliveries(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS deliveries_next")
+    conn.execute(
+        _SCHEMA[0].replace(
+            "CREATE TABLE IF NOT EXISTS deliveries",
+            "CREATE TABLE deliveries_next",
+            1,
+        )
+    )
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+    ).fetchone():
+        conn.execute("INSERT INTO deliveries_next SELECT * FROM deliveries")
+        conn.execute("DROP TABLE deliveries")
+    conn.execute("ALTER TABLE deliveries_next RENAME TO deliveries")
+    conn.execute(_SCHEMA[1])
 
 
 def _checkpoint(conn: sqlite3.Connection) -> None:
@@ -912,6 +936,14 @@ def _batch(
         with _tx(conn):
             if _expire_overdue(conn, time.time(), did):
                 deleted = True
+                continue
+            if (
+                conn.execute(
+                    "SELECT 1 FROM deliveries WHERE delivery_id = ? AND completed_at IS NULL",
+                    (did,),
+                ).fetchone()
+                is None
+            ):
                 continue
         if not isinstance(body, bytes) or hashlib.sha256(body).hexdigest() != digest:
             with _tx(conn):

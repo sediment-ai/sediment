@@ -967,6 +967,71 @@ def test_slow_failing_full_batch_cannot_starve_fresh_entry(
         assert received[32][1] == b"32"
 
 
+def test_already_expired_row_is_not_sent(delivery, tmp_path, monkeypatch):
+    queue = tmp_path / "queue"
+    clock = [delivery.time.time()]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    real_expire = delivery._expire_overdue
+
+    def hide_completed_expire(conn, now, delivery_id=None):
+        if delivery_id is None:
+            return False
+        real_expire(conn, now, delivery_id)
+        return False
+
+    monkeypatch.setattr(delivery, "_expire_overdue", hide_completed_expire)
+    with server([(200, b"{}")]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        request = delivery.prepare_request("otlp", url, b"do-not-send")
+        assert delivery.enqueue(request, queue).status == "queued"
+        clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
+        assert delivery.replay(queue, env=env)["attempted"] == 0
+        assert received == []
+        assert delivery.status(queue)["receipts"] == {"expired": 1}
+
+
+def test_existing_buffer_gains_hex_id_check(delivery, tmp_path):
+    queue = tmp_path / "queue"
+    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve")
+    assert delivery.enqueue(request, queue).status == "queued"
+    database = queue / delivery.DB_FILENAME
+    with sqlite3.connect(database) as conn:
+        create_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+        ).fetchone()[0]
+        weakened = create_sql.replace(
+            delivery._UUID_GLOB, "????????-????-????-????-????????????"
+        )
+        conn.execute("ALTER TABLE deliveries RENAME TO deliveries_old")
+        conn.execute(weakened)
+        conn.execute("INSERT INTO deliveries SELECT * FROM deliveries_old")
+        conn.execute("DROP TABLE deliveries_old")
+    assert (
+        delivery.enqueue(
+            delivery.prepare_request("otlp", "http://127.0.0.1:9", b"more"), queue
+        ).status
+        == "queued"
+    )
+    with sqlite3.connect(database) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO deliveries (delivery_id, channel, destination, body, "
+                "sha256, captured_at, enqueued_at, status, reason) VALUES "
+                "(?, 'otlp', 'http://127.0.0.1:9/v1/logs', X'78', ?, ?, ?, "
+                "'pending', 'buffered')",
+                (
+                    "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+                    "00" * 32,
+                    request.captured_at,
+                    delivery.time.time(),
+                ),
+            )
+        assert conn.execute(
+            "SELECT body FROM deliveries WHERE delivery_id = ?",
+            (request.delivery_id,),
+        ).fetchone() == (b"preserve",)
+
+
 def test_expiration_is_rechecked_before_each_http_attempt(
     delivery, tmp_path, monkeypatch
 ):
