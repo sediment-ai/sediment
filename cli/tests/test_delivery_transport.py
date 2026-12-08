@@ -1476,6 +1476,45 @@ def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
         assert legacy.read_bytes() == b"legacy-spool-bytes"
 
 
+def test_inprocess_status_does_not_drop_worker_lock(delivery, tmp_path, monkeypatch):
+    queue = tmp_path / "queue"
+    original = delivery.send_once
+    seen: dict[str, object] = {}
+
+    def during_send(request, *, env):
+        seen["running"] = delivery.status(queue)["worker_running"]
+        seen["busy"] = delivery.replay(queue, env=env)["worker_busy"]
+        return original(request, env=env)
+
+    monkeypatch.setattr(delivery, "send_once", during_send)
+    with server([(200, b"{}")]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        request = delivery.prepare_request("otlp", url, b"held")
+        assert delivery.enqueue(request, queue).status == "queued"
+        assert delivery.replay(queue, env=env)["acknowledged"] == 1
+        assert received == [("/v1/logs", b"held", "Bearer t")]
+    assert seen == {"running": True, "busy": True}
+
+
+def test_corrupt_destination_is_scrubbed_as_invalid_record(delivery, tmp_path):
+    queue = tmp_path / "queue"
+    with server([(200, b"{}")]) as (url, received):
+        request = delivery.prepare_request("otlp", url, b"keep-shape")
+        assert delivery.enqueue(request, queue).status == "queued"
+        with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+            conn.execute(
+                "UPDATE deliveries SET destination = ? WHERE delivery_id = ?",
+                ("not a url", request.delivery_id),
+            )
+        result = delivery.replay(
+            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        )
+        assert result["attempted"] == 0
+        assert received == []
+        assert delivery.status(queue)["pending"] == 0
+        assert delivery.status(queue)["receipts"] == {"invalid_record": 1}
+
+
 def test_worker_lock_blocks_second_worker_across_long_batch(
     delivery, tmp_path, monkeypatch
 ):

@@ -774,19 +774,29 @@ def _maintenance(conn: sqlite3.Connection, now: float) -> bool:
     return expired
 
 
+_worker_owner = False
+
+
 @contextmanager
 def _worker_lock(dir_fd: int) -> Iterator[None]:
+    global _worker_owner
     try:
         fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise DeliveryError("worker_busy") from None
+    _worker_owner = True
     try:
         yield
     finally:
+        _worker_owner = False
         fcntl.flock(dir_fd, fcntl.LOCK_UN)
 
 
 def _worker_running(dir_fd: int) -> bool:
+    # BSD flock is per process. Unlocking a second descriptor in this process
+    # would drop the worker lock status() is trying to observe.
+    if _worker_owner:
+        return True
     try:
         fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -953,7 +963,19 @@ def _batch(
             deleted = True
             continue
         chan_lit: Channel = "gateway" if chan == "gateway" else "otlp"
-        req = DeliveryRequest(chan_lit, str(dest), body, str(cap_at), did)
+        try:
+            req = _validated(
+                DeliveryRequest(chan_lit, str(dest), body, str(cap_at), did)
+            )
+        except DeliveryError:
+            with _tx(conn):
+                _record_receipt(
+                    conn,
+                    _report(Disposition(did, "declined", "invalid_record")),
+                    time.time(),
+                )
+            deleted = True
+            continue
         try:
             _configuration(req, env)
         except DeliveryError as exc:
