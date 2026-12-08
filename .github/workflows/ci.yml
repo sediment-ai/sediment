@@ -77,6 +77,7 @@ jobs:
       - run: uv run python scripts/check_comments.py
       - run: uv run python scripts/check_dead_symbols.py
       - run: uv run python scripts/check_duplicate_functions.py
+      - run: uv run python scripts/check_ai_lint.py
       - run: uv run python scripts/add_spdx.py --check
       # PRs also run the diff-mode CHANGELOG-touch check; pushes to
       # main have no base to diff against, so they run the static checks only.

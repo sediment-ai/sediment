@@ -1152,6 +1152,9 @@ def _parse_scope_time(value: str | None, name: str) -> datetime | None:
     return parsed
 
 
+_NON_EMPTY_ID_ADAPTER: TypeAdapter[NonEmptyId] = TypeAdapter(NonEmptyId)
+
+
 def _prepare_store_command(args: argparse.Namespace) -> None:
     """Validate store-command semantics before settings or connectivity."""
     if args.command in {"quarantine", "release", "quarantine-inference-calls"}:
@@ -1159,12 +1162,12 @@ def _prepare_store_command(args: argparse.Namespace) -> None:
         # trust boundary without constructing or persisting a placeholder fact.
         QuarantineRecord._reason_required(args.reason)
     if args.command in {"quarantine", "release"}:
-        TypeAdapter(NonEmptyId).validate_python(args.fact_id)
+        _NON_EMPTY_ID_ADAPTER.validate_python(args.fact_id)
     if args.command == "quarantine-log" and not args.all and args.tail < 1:
         raise ValueError("--tail must be >= 1")
     if args.command == "quarantine-inference-calls":
         if args.session_id is not None:
-            TypeAdapter(NonEmptyId).validate_python(args.session_id)
+            _NON_EMPTY_ID_ADAPTER.validate_python(args.session_id)
         filters = _resolve_quarantine_inference_filters(args)
         args._quarantine_inference_filters = filters
         provider, between = filters
@@ -1634,7 +1637,8 @@ class _VersionAction(argparse._VersionAction):
     def __call__(self, parser, namespace, values, option_string=None):
         banner = ui.version_banner(__version__)
         if banner is None:
-            return super().__call__(parser, namespace, values, option_string)
+            super().__call__(parser, namespace, values, option_string)
+            return
         # argparse's help formatter folds whitespace, which distorts the mark.
         parser._print_message(banner, sys.stdout)
         parser.exit()

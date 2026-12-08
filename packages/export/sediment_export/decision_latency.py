@@ -144,7 +144,7 @@ def _milliseconds_between(start: datetime, end: datetime) -> float:
 
 
 def _empty_skips() -> Counter[SkipReason]:
-    return Counter({reason: 0 for reason in SKIP_REASONS})
+    return Counter(dict.fromkeys(SKIP_REASONS, 0))
 
 
 def _bucket(label: str, observations: list[_Observation]) -> DecisionLatencyBucket:

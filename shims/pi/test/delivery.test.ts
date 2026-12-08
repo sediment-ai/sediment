@@ -107,7 +107,9 @@ for (const installed of [false, true]) {
     assert.match(result.stderr, /delivery_mode channel=decision mode=best_effort reason=unsafe_storage/);
     assert.doesNotMatch(result.stderr, /capture_failed|synthetic-private-source-and-token/);
     assert.deepEqual(readdirSync(directory), []);
-    const [record] = JSON.parse(bodies[0].toString()).resourceLogs[0].scopeLogs[0].logRecords;
+    const firstBody = bodies[0];
+    assert.ok(firstBody);
+    const [record] = JSON.parse(firstBody.toString()).resourceLogs[0].scopeLogs[0].logRecords;
     assert.equal(record.timeUnixNano, "1789171200123000000");
     assert.deepEqual(record.attributes.find((attr: any) => attr.key === "tool_use_id").value, { stringValue: "call-original" });
     assert.deepEqual(record.attributes.find((attr: any) => attr.key === "session.id").value, { stringValue: "session-original" });
@@ -135,7 +137,9 @@ for (const installed of [false, true]) {
     assert.equal(bodies.length, 0, "enqueue must not wait for network delivery");
     const entries = readdirSync(directory).filter((name) => name.endsWith(".entry"));
     assert.equal(entries.length, 1);
-    const entry = readFileSync(join(directory, entries[0]));
+    const entryName = entries[0];
+    assert.ok(entryName);
+    const entry = readFileSync(join(directory, entryName));
     const separator = entry.indexOf(10);
     const header = JSON.parse(entry.subarray(0, separator).toString());
     const body = entry.subarray(separator + 1);
@@ -149,7 +153,7 @@ for (const installed of [false, true]) {
     assert.equal(restarted.stdout.trim(), "completed");
     assert.equal(bodies.length, 1);
     assert.deepEqual(bodies[0], body, "replay must send the exact prepared body");
-    assert.equal(existsSync(join(directory, entries[0])), false);
+    assert.equal(existsSync(join(directory, entryName)), false);
     const receipt = JSON.parse(readFileSync(join(directory, `${header.delivery_id}.receipt`), "utf8"));
     assert.equal(receipt.status, "acknowledged");
     assert.equal(receipt.reason, "otlp_delivered");

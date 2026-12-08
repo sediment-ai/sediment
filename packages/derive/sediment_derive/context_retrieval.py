@@ -56,8 +56,42 @@ CONTEXT_DISCOVERY_SKIP_REASONS = (
     "response_budget",
 )
 _QUERY_STOPWORDS = frozenset(
-    "a an and are as at be by did do does for from how i in is it of on or "
-    "that the this to was were what when where which who why with".split()
+    [
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "with",
+    ]
 )
 
 
@@ -339,7 +373,7 @@ def retrieve_context_stream(
     if len(metadata.sessions) != 1:
         raise ValueError("retrieval scan requires one found Session")
     session_id = metadata.sessions[0].session_id
-    skipped = Counter({reason: 0 for reason in CONTEXT_SKIP_REASONS})
+    skipped = Counter(dict.fromkeys(CONTEXT_SKIP_REASONS, 0))
     groups: dict[str, tuple[ContextRetrievalItem, int]] = {}
     scanned_parts = state_bytes = 0
     for identifier, item in items:
@@ -414,7 +448,7 @@ def discover_context_stream(
     """
     query_tokens = context_query_tokens(query)
     _validate_response_budget(max_bytes)
-    skipped = Counter({reason: 0 for reason in CONTEXT_DISCOVERY_SKIP_REASONS})
+    skipped = Counter(dict.fromkeys(CONTEXT_DISCOVERY_SKIP_REASONS, 0))
     sessions: dict[NonEmptyId, tuple[int, ContextRetrievalItem | None, int]] = {
         session.session_id: (0, None, 0) for session in metadata.sessions
     }
@@ -498,7 +532,7 @@ def retrieve_context(
     """Select complete original parts; never persist or synthesize evidence."""
     query_tokens = context_query_tokens(query)
     _validate_response_budget(max_bytes)
-    skipped = Counter({reason: 0 for reason in CONTEXT_SKIP_REASONS})
+    skipped = Counter(dict.fromkeys(CONTEXT_SKIP_REASONS, 0))
     candidates = []
     for item in source.items:
         candidate = _candidate(item, query_tokens, skipped, "no_match")
@@ -557,7 +591,7 @@ def discover_context(
     """Rank authorized Sessions without inventing previews or repository scope."""
     query_tokens = context_query_tokens(query)
     _validate_response_budget(max_bytes)
-    skipped = Counter({reason: 0 for reason in CONTEXT_DISCOVERY_SKIP_REASONS})
+    skipped = Counter(dict.fromkeys(CONTEXT_DISCOVERY_SKIP_REASONS, 0))
     candidates = []
     scanned_parts = matched_parts = 0
     for session in source.sessions:

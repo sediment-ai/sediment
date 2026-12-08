@@ -764,6 +764,9 @@ def _encode_ci_cursor(captured_at: datetime, outcome_id: str, filter_key: str) -
     return base64.urlsafe_b64encode(payload).decode().rstrip("=")
 
 
+_NON_EMPTY_ID_ADAPTER = TypeAdapter(NonEmptyId)
+
+
 def _decode_ci_cursor(cursor: str, filter_key: str) -> tuple[datetime, str]:
     try:
         padding = "=" * (-len(cursor) % 4)
@@ -773,7 +776,7 @@ def _decode_ci_cursor(cursor: str, filter_key: str) -> tuple[datetime, str]:
         parsed = datetime.fromisoformat(captured_at)
         if parsed.tzinfo is None:
             raise ValueError
-        outcome_id = TypeAdapter(NonEmptyId).validate_python(outcome_id)
+        outcome_id = _NON_EMPTY_ID_ADAPTER.validate_python(outcome_id)
         if cursor_filter_key != filter_key:
             raise HTTPException(
                 status_code=422,

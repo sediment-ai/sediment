@@ -46,10 +46,46 @@ target-version = "py312"
 include = ["*.py", "*.pyi", "*.ipynb", "**/pyproject.toml"]
 
 [tool.ruff.lint]
-# E/F: the pre-0.16 contract. FIX/ERA/PGH/RUF100: no deferred-work tags, no
-# commented-out code, no unused or blanket noqa or type: ignore. Pair with
-# scripts/check_comments.py for cross-language excuse phrases and density.
-select = ["E4", "E7", "E9", "F", "ERA", "FIX", "PGH003", "PGH004", "RUF100"]
+# E/F/B/PIE/RUF (including RUF100): correctness and unused-noqa enforcement.
+# SIM/C4/RET/PERF/UP: simplicity and modern Python 3.12 idioms.
+# FIX/ERA/PGH: no deferred-work tags, commented-out code, or blanket ignores.
+# check_ai_lint.py: boundaries, cloud SDKs, derive wall-clock, TypeAdapter, Any budget.
+# check_comments.py: cross-language excuse phrases and comment density.
+select = [
+    "E4",
+    "E7",
+    "E9",
+    "F",
+    "B",
+    "C4",
+    "PIE",
+    "PERF",
+    "UP",
+    "RET",
+    "SIM",
+    "RUF",
+    "ERA",
+    "FIX",
+    "PGH003",
+    "PGH004",
+]
+ignore = [
+    "B008",    # FastAPI Depends(...) in route defaults
+    "C408",    # dict() keyword style in tests/fixtures
+    "PERF401", # explicit append loops where readability wins
+    "RUF001",  # intentional em-dash / multiplication sign in CLI/report strings
+    "RUF002",  # intentional em-dash / unicode in docstrings
+    "RUF003",  # intentional em-dash / unicode in comments
+    "RUF005",  # tuple concatenation style
+    "RUF012",  # ClassVar annotations in Pydantic/test helpers
+    "RUF043",  # pytest.raises regex patterns
+    "RUF059",  # descriptive unused unpacked variables
+    "SIM105",  # explicit try/except/pass clarity
+    "SIM108",  # explicit if/else over long ternary
+    "SIM117",  # nested with blocks for readability
+    "UP040",   # TypeAlias compatibility
+    "UP047",   # PEP 695 generic syntax compatibility
+]
 
 [tool.ruff.lint.per-file-ignores]
 # Semgrep ruleid/ok markers look like commented-out code to eradicate.
@@ -59,6 +95,9 @@ select = ["E4", "E7", "E9", "F", "ERA", "FIX", "PGH003", "PGH004", "RUF100"]
 "packages/export/tests/test_outcome_report.py" = ["ERA001"]
 "packages/export/tests/test_significance.py" = ["ERA001"]
 "packages/export/tests/test_similarity_score_calibration.py" = ["ERA001"]
+# Legacy tests and scripts outside the strict production gate.
+"**/tests/**" = ["B007", "B020", "B023", "B905", "C414", "PERF402", "PIE810", "RUF007", "RUF015", "SIM103", "SIM110", "UP022"]
+"scripts/**" = ["B007", "B023", "B904", "B905", "PIE810", "SIM102", "SIM115", "UP007", "UP022"]
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "apps", "cli", "scripts", "sim", "litellm"]

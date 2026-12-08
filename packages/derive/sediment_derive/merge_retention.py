@@ -806,7 +806,7 @@ def _normalize_scores(head: object, merged: object) -> tuple[float, float] | Non
 
 def _skip(skipped: Counter[str], reason: str) -> None:
     skipped[reason] += 1
-    return None
+    return
 
 
 def _log_mirror_failure(

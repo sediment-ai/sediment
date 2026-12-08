@@ -32,7 +32,7 @@ T0 = datetime(2026, 9, 20, tzinfo=UTC)
 IDENTITY = dict(
     repository_provider="github", repository_host="github.com", repository_id="101"
 )
-LEGACY = {field: None for field in IDENTITY}
+LEGACY = dict.fromkeys(IDENTITY)
 
 
 def _push(identifier, **changes):

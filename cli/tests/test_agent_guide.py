@@ -51,9 +51,9 @@ def _unresolved(text: str) -> list[str]:
         if parts.scheme or parts.netloc:
             continue
         path = (DOCS_COPY.parent / parts.path).resolve()
-        if path not in pages:
-            missing.append(link)
-        elif parts.fragment and parts.fragment not in _heading_anchors(path):
+        if path not in pages or (
+            parts.fragment and parts.fragment not in _heading_anchors(path)
+        ):
             missing.append(link)
     return missing
 

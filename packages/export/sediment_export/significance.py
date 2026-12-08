@@ -576,7 +576,9 @@ def _decay_trend_test(
     block_effects = [
         abs(cohens_h(sum(block_a) / len(block_a), sum(block_b) / len(block_b)))
         for block_a, block_b in zip(
-            _disjoint_blocks(outcomes_a, blocks), _disjoint_blocks(outcomes_b, blocks)
+            _disjoint_blocks(outcomes_a, blocks),
+            _disjoint_blocks(outcomes_b, blocks),
+            strict=True,
         )
         if block_a and block_b
     ]

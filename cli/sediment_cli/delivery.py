@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Mapping
+from collections.abc import Mapping
 
 FORMAT_VERSION = 1
 MAX_ACTIVE_BYTES = 256 * 1024 * 1024
@@ -185,9 +185,13 @@ def _destination(channel: str, value: str) -> str:
         path = "/ingest/gateway" if channel == "gateway" else "/v1/logs"
         if parsed.path not in {"", "/", path}:
             raise ValueError
-        if channel == "otlp" and parsed.scheme == "http" and host != "localhost":
-            if not ipaddress.ip_address(host).is_loopback:
-                raise ValueError
+        if (
+            channel == "otlp"
+            and parsed.scheme == "http"
+            and host != "localhost"
+            and not ipaddress.ip_address(host).is_loopback
+        ):
+            raise ValueError
         host.encode("ascii")
         authority = f"[{host}]" if ":" in host else host
         if port is not None:

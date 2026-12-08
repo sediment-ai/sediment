@@ -245,13 +245,11 @@ def _participates_in_external_timeline(observation: EditObservation) -> bool:
         return False
     if tool_name == "MultiEdit" and missing_counts:
         return False
-    if (
+    return not (
         tool_name is None
         and getattr(observation, "edit_part_index", None) is not None
         and missing_counts
-    ):
-        return False
-    return True
+    )
 
 
 def _file_timeline(observations: list[EditObservation]) -> list[EditObservation]:

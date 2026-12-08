@@ -887,6 +887,28 @@ def test_push_notes_never_fails_on_bad_remote(tmp_path: Path) -> None:
     assert run_cli(["push-notes", "nonexistent"], cwd=repo).returncode == 0
 
 
+def test_push_notes_exits_zero_when_the_skip_log_cannot_be_created(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path / "r")
+    origin = tmp_path / "origin.git"
+    fork = tmp_path / "fork.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(fork)], check=True)
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "remote", "add", "fork", str(fork))
+    mark(repo)
+    run_cli(["stamp"], cwd=repo)
+    assert git(repo, "rev-parse", "--verify", "--quiet", NOTES_REF)
+    pushed = run_cli(
+        ["push-notes", "fork"],
+        cwd=repo,
+        extra_env={"SEDIMENT_ATTRIBUTION_LOG": "/dev/null/attribution.log"},
+    )
+    assert pushed.returncode == 0
+    assert "log failed (FileExistsError)" in pushed.stderr
+
+
 def test_push_notes_reconciles_diverged_ref(tmp_path: Path) -> None:
     # Machine B stamped before ever fetching the remote notes ref, so its
     # notes history has a disjoint root and a plain non-merging

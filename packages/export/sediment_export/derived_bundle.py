@@ -390,9 +390,12 @@ class DerivationScope:
                 value.tzinfo is None or value.utcoffset() is None
             ):
                 raise ValueError(f"{name} must be timezone-aware")
-        if self.since is not None and self.until is not None:
-            if self.since >= self.until:
-                raise ValueError("since must be earlier than until")
+        if (
+            self.since is not None
+            and self.until is not None
+            and self.since >= self.until
+        ):
+            raise ValueError("since must be earlier than until")
         if self.users is not None:
             normalized = tuple(sorted({user.strip() for user in self.users}))
             if not normalized or "" in normalized:
@@ -1857,9 +1860,12 @@ def _check_unchanged(value: object, canonical: object, name: str) -> None:
         for index, (original, item) in enumerate(zip(value, canonical, strict=True)):
             _check_unchanged(original, item, f"{name}[{index}]")
         return
-    if type(canonical) is float and type(value) in (int, float):
-        if value == canonical or (math.isnan(value) and math.isnan(canonical)):
-            return
+    if (
+        type(canonical) is float
+        and type(value) in (int, float)
+        and (value == canonical or (math.isnan(value) and math.isnan(canonical)))
+    ):
+        return
     if type(value) is not type(canonical) or value != canonical:
         raise BundleValidationError(f"{name} value was coerced or normalized")
 

@@ -27,7 +27,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
+from collections.abc import Callable, Iterator
 
 
 COLLECTOR_VERSION = "1"
@@ -579,7 +580,7 @@ def preflight_repository(
     repository: Path,
     *,
     platform_name: str | None = None,
-    cursor_version: str | None | object = _DETECT_CURSOR,
+    cursor_version: str | object | None = _DETECT_CURSOR,
     python_version: tuple[int, int] | None = None,
 ) -> RepositoryPreflight:
     """Refuse an unsuitable repository before the collector writes anything."""
@@ -1259,7 +1260,7 @@ def run_collector(
     open_cursor_fn: Callable[[Path], None] = open_cursor_workspace,
     capture_steps_fn: Callable[..., dict[str, ArtifactResult]] = guide_capture_steps,
     platform_name: str | None = None,
-    cursor_version: str | None | object = _DETECT_CURSOR,
+    cursor_version: str | object | None = _DETECT_CURSOR,
     macos_version: str | None = None,
 ) -> Path:
     """Run one isolated collection and return the sanitized ZIP path."""
@@ -1437,8 +1438,11 @@ def main(argv: list[str] | None = None) -> int:
             raw = sys.stdin.read(MAX_JSON_BYTES + 1)
             if args.state_dir is not None and len(raw.encode()) <= MAX_JSON_BYTES:
                 record_hook_payload(args.record_hook, raw, args.state_dir)
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            print(
+                f"cursor-enterprise-fixture: record-hook failed ({type(exc).__name__})",
+                file=sys.stderr,
+            )
         return 0
     if args.repository is None:
         parser.error("repository is required")

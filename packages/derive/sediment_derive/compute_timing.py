@@ -129,9 +129,7 @@ class ComputeTimingResult:
     provenance: Provenance
     timings: list[SessionComputeTiming] = field(default_factory=list)
     skipped: Counter[str] = field(
-        default_factory=lambda: Counter(
-            {reason: 0 for reason in COMPUTE_TIMING_SKIP_REASONS}
-        )
+        default_factory=lambda: Counter(dict.fromkeys(COMPUTE_TIMING_SKIP_REASONS, 0))
     )
 
 

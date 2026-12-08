@@ -333,10 +333,22 @@ def test_zero_discount():
     },
 ]
 
-_BACKSTORY_WORDS = (
-    "reconcile dunning ledger payout chargeback settlement remittance "
-    "proforma quote credit rebate arrears retainer accrual"
-).split()
+_BACKSTORY_WORDS = [
+    "reconcile",
+    "dunning",
+    "ledger",
+    "payout",
+    "chargeback",
+    "settlement",
+    "remittance",
+    "proforma",
+    "quote",
+    "credit",
+    "rebate",
+    "arrears",
+    "retainer",
+    "accrual",
+]
 
 
 class _Repo:
