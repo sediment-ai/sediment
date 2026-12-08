@@ -893,13 +893,13 @@ def test_delivery_doctor_observes_real_worker_without_writes(enrollment, tmp_pat
         import time
 
         deadline = time.monotonic() + 3
-        db_path = directory / delivery.DB_FILENAME
+        buffer_file = directory / delivery.DB_FILENAME
         while (
-            not delivery.status(directory)["worker_running"] or not db_path.exists()
+            not delivery.status(directory)["worker_running"] or not buffer_file.exists()
         ) and time.monotonic() < deadline:
             time.sleep(0.01)
         assert delivery.status(directory)["worker_running"]
-        assert db_path.exists()
+        assert buffer_file.exists()
         # Exclude SQLite's volatile -shm WAL-index file, whose read-mark updates on RO open.
         before = {
             path.name: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode)

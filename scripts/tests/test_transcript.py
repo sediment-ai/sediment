@@ -2767,8 +2767,8 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
         assert result.returncode == 0, result.stderr
         import sqlite3
 
-        db_path = directory / delivery.DB_FILENAME
-        with sqlite3.connect(str(db_path)) as conn:
+        buffer_file = directory / delivery.DB_FILENAME
+        with sqlite3.connect(str(buffer_file)) as conn:
             originals = [
                 row[0]
                 for row in conn.execute(
@@ -2818,7 +2818,7 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
         )
         assert sum(stored_counts) == 32
         # Make retry scheduling due explicitly; don't sleep or change payloads.
-        with sqlite3.connect(str(db_path)) as conn:
+        with sqlite3.connect(str(buffer_file)) as conn:
             conn.execute(
                 "UPDATE deliveries SET next_attempt = 0 WHERE completed_at IS NULL"
             )

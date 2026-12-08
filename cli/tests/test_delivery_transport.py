@@ -1053,23 +1053,23 @@ def test_corrupt_payload_is_declined_and_private_files_required(delivery, tmp_pa
     queue = tmp_path / "queue"
     request = delivery.prepare_request("otlp", "http://localhost:9", b"preserve")
     delivery.enqueue(request, queue)
-    db_path = queue / delivery.DB_FILENAME
-    with sqlite3.connect(str(db_path)) as conn:
+    buffer_file = queue / delivery.DB_FILENAME
+    with sqlite3.connect(str(buffer_file)) as conn:
         conn.execute(
             "UPDATE deliveries SET body = ? WHERE delivery_id = ?",
             (b"preservX", request.delivery_id),
         )
     assert delivery.replay(queue, env={})["attempted"] == 0
     assert delivery.status(queue)["receipts"] == {"invalid_record": 1}
-    db_path.chmod(0o640)
+    buffer_file.chmod(0o640)
     assert (
         delivery.enqueue(
             delivery.prepare_request("otlp", "http://localhost:9", b"another"), queue
         ).reason
         == "unsafe_storage"
     )
-    db_path.chmod(0o600)
-    os.link(db_path, tmp_path / "linked-db")
+    buffer_file.chmod(0o600)
+    os.link(buffer_file, tmp_path / "linked-db")
     assert (
         delivery.enqueue(
             delivery.prepare_request("otlp", "http://localhost:9", b"another"), queue
@@ -1150,9 +1150,9 @@ def test_concurrent_publishers_preserve_every_complete_record(delivery, tmp_path
         assert delivery.status(queue)["pending"] == 8
         assert not list(queue.glob("*.entry"))
         assert not list(queue.glob("*.lock"))
-        db_path = queue / delivery.DB_FILENAME
-        assert db_path.stat().st_mode & 0o777 == 0o600
-        with sqlite3.connect(str(db_path)) as conn:
+        buffer_file = queue / delivery.DB_FILENAME
+        assert buffer_file.stat().st_mode & 0o777 == 0o600
+        with sqlite3.connect(str(buffer_file)) as conn:
             assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
             assert (
                 conn.execute(
@@ -1414,3 +1414,50 @@ def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
         assert result["acknowledged"] == 1
         assert received == [("/v1/logs", b'{"sqlite":true}', "Bearer t")]
         assert legacy.read_bytes() == b"legacy-spool-bytes"
+
+
+def test_worker_lease_renews_across_long_batch_and_blocks_second_worker(
+    delivery, tmp_path, monkeypatch
+):
+    queue = tmp_path / "queue"
+    clock = [delivery.time.time()]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    original = delivery.send_once
+    busy_observations: list[bool] = []
+
+    def slow_send(request, *, env):
+        clock[0] += 12
+        if len(busy_observations) == 0 and clock[0] > start + delivery._LEASE_SECONDS:
+            busy_observations.append(
+                bool(delivery.replay(queue, env=env)["worker_busy"])
+            )
+        return original(request, env=env)
+
+    monkeypatch.setattr(delivery, "send_once", slow_send)
+    with server([(200, b"{}")] * 5) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        for i in range(5):
+            req = delivery.prepare_request("otlp", url, f"msg-{i}".encode())
+            assert delivery.enqueue(req, queue).status == "queued"
+        start = clock[0]
+        summary = delivery.replay(queue, env=env)
+        assert summary["acknowledged"] == 5
+        assert busy_observations == [True]
+        assert len(received) == 5
+
+
+def test_enqueue_early_return_still_checkpoints_expired_payloads(
+    delivery, tmp_path, monkeypatch
+):
+    queue = tmp_path / "queue"
+    clock = [delivery.time.time()]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    secret = b"expired-secret-body-must-vanish-from-wal"
+    old_req = delivery.prepare_request("otlp", "http://127.0.0.1:9", secret)
+    assert delivery.enqueue(old_req, queue).status == "queued"
+    clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
+    dup = delivery.enqueue(old_req, queue)
+    assert dup.status == "declined"
+    assert dup.reason == "identity_conflict"
+    on_disk = b"".join(p.read_bytes() for p in queue.iterdir() if p.is_file())
+    assert secret not in on_disk

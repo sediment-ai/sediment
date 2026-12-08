@@ -709,10 +709,10 @@ def exercise_installed_pipeline(
             import sqlite3
 
             requests = []
-            db_path = queue / delivery.DB_FILENAME
-            if not db_path.exists():
+            buffer_file = queue / delivery.DB_FILENAME
+            if not buffer_file.exists():
                 return requests
-            with sqlite3.connect(str(db_path)) as conn:
+            with sqlite3.connect(str(buffer_file)) as conn:
                 rows = conn.execute(
                     "SELECT delivery_id, channel, destination, body, sha256, captured_at "
                     "FROM deliveries WHERE completed_at IS NULL"
