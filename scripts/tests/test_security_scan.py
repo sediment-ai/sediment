@@ -414,6 +414,14 @@ def test_registry_metadata_names_the_github_project_without_a_catalog_source():
         "org/name",
         True,
     )
+    assert scan.github_repository("ssh://git@github.com:443/owner/repo.git") == (
+        "owner/repo",
+        True,
+    )
+    assert (
+        scan.github_repository("https://example.com/?q=git@github.com:evil/repo")
+        is None
+    )
     assert scan.github_repository("github:org/name") == ("org/name", True)
     assert scan.github_repository("github:org/name.git#v1.2.3") == ("org/name", True)
     assert scan.github_repository("github:org/name/tree/main") == ("org/name", False)

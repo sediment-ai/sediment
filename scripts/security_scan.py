@@ -631,6 +631,30 @@ def _named_repo(owner: str, name: str, root: bool) -> tuple[str, bool] | None:
     return f"{owner}/{name}", root
 
 
+def _colon_github_repository(text: str) -> tuple[str, bool] | None:
+    """Parse SCP colon form only when that form is the entire URL.
+
+    ``ssh://git@github.com:443/owner/repo.git`` keeps 443 as a port. A colon
+    form embedded in another URL is not a repository locator.
+    """
+    bare = re.fullmatch(
+        r"git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
+        text,
+        re.IGNORECASE,
+    )
+    if bare:
+        return _named_repo(bare.group(1), bare.group(2), True)
+    scheme = re.fullmatch(
+        r"[a-z][a-z0-9+.-]*://(?:[^/\s@]+@)?github\.com:"
+        r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
+        text,
+        re.IGNORECASE,
+    )
+    if scheme and not scheme.group(1).isdigit():
+        return _named_repo(scheme.group(1), scheme.group(2), True)
+    return None
+
+
 def github_repository(value: object) -> tuple[str, bool] | None:
     """Return ``owner/name`` and whether ``value`` names the repository root."""
     if not isinstance(value, str):
@@ -649,17 +673,9 @@ def github_repository(value: object) -> tuple[str, bool] | None:
         )
     if "github.com" not in text.lower():
         return None
-    # Colon-form SSH (`git@github.com:owner/name`) hides the owner from urlsplit,
-    # including when a scheme such as git+ssh:// is wrapped around it.
-    scp = re.search(
-        r"git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?=$|[/?#])",
-        text,
-        re.IGNORECASE,
-    )
-    if scp:
-        return _named_repo(
-            scp.group(1), scp.group(2), not text[scp.end() :].startswith("/")
-        )
+    colon = _colon_github_repository(text)
+    if colon:
+        return colon
     if text.startswith("git+"):
         text = text[4:]
     if "://" not in text:
