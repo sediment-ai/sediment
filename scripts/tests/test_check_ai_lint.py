@@ -65,6 +65,38 @@ def test_dynamic_import_bypasses_rejected() -> None:
     assert len(builtin) == 1 and "boundary violation" in builtin[0]
 
 
+def test_dotted_importlib_import_module_is_a_cloud_sdk_import() -> None:
+    violations = _check(
+        "packages/core/sediment_core/bad.py",
+        'import importlib.util\nimportlib.import_module("boto3")\n',
+    )
+    assert len(violations) == 1 and "cloud SDK" in violations[0]
+
+
+def test_later_submodule_import_does_not_hide_importlib() -> None:
+    violations = _check(
+        "packages/core/sediment_core/bad.py",
+        'import importlib\nimport importlib.util\nimportlib.import_module("boto3")\n',
+    )
+    assert len(violations) == 1 and "cloud SDK" in violations[0]
+
+
+def test_importlib_dunder_import_is_a_cloud_sdk_import() -> None:
+    violations = _check(
+        "packages/core/sediment_core/bad.py",
+        'import importlib.util\nimportlib.__import__("boto3")\n',
+    )
+    assert len(violations) == 1 and "cloud SDK" in violations[0]
+
+
+def test_submodule_alias_is_not_the_package_root() -> None:
+    violations = _check(
+        "packages/core/sediment_core/bad.py",
+        'import importlib.util as util\nutil.import_module("boto3")\n',
+    )
+    assert violations == []
+
+
 def test_wall_clock_banned_in_pure_derive_including_aliases() -> None:
     direct = _check(
         "packages/derive/sediment_derive/attribution.py",
@@ -103,6 +135,15 @@ def test_any_counting_catches_aliases_and_attribute_access() -> None:
     assert _any_count("from typing import Any as X\n") == 1
     assert _any_count("import typing\ndef f(v: typing.Any) -> None:\n    pass\n") == 1
     assert _any_count("import typing as t\ndef f(v: t.Any) -> None:\n    pass\n") == 1
+    assert (
+        _any_count("import typing.io\ndef f(v: typing.Any) -> None:\n    pass\n") == 1
+    )
+    assert (
+        _any_count(
+            "import typing\nimport typing.io\ndef f(v: typing.Any) -> None:\n    pass\n"
+        )
+        == 1
+    )
 
 
 def test_inner_type_adapter_rejected_including_lru_cache_and_aliases() -> None:
@@ -130,10 +171,29 @@ def test_inner_type_adapter_rejected_including_lru_cache_and_aliases() -> None:
         "packages/core/sediment_core/ok.py",
         "from pydantic import TypeAdapter\n_A = TypeAdapter(int)\n",
     )
-    for found in (bad, lru_bypass, aliased, attr):
+    dotted = _check(
+        "packages/core/sediment_core/bad.py",
+        "import pydantic.dataclasses\n"
+        "def f(x):\n"
+        "    return pydantic.TypeAdapter(int).validate_python(x)\n",
+    )
+    module_lambda = _check(
+        "packages/core/sediment_core/bad.py",
+        "from pydantic import TypeAdapter\n"
+        "_load = lambda value: TypeAdapter(int).validate_python(value)\n",
+    )
+    submodule_alias = _check(
+        "packages/core/sediment_core/ok.py",
+        "import pydantic.dataclasses as dc\n"
+        "def f(x):\n"
+        "    return dc.TypeAdapter(int).validate_python(x)\n",
+    )
+    for found in (bad, lru_bypass, aliased, attr, dotted, module_lambda):
         assert len(found) == 1 and "TypeAdapter" in found[0]
+    assert "lambda" in module_lambda[0]
     assert allowlisted == []
     assert hoisted == []
+    assert submodule_alias == []
 
 
 def test_repo_passes_ai_lint_gate() -> None:
