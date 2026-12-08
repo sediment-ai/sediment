@@ -69,6 +69,19 @@ class _ImportAliases:
     aliased_any_names: frozenset[str]
 
 
+def _alias_module(alias: ast.alias) -> tuple[str, str]:
+    """Return the bound name and the module that name refers to.
+
+    ``import pkg.sub`` binds ``pkg`` to the package. ``import pkg.sub as leaf``
+    binds ``leaf`` to the submodule, which is not that package.
+    """
+    root = alias.name.split(".")[0]
+    local = alias.asname or root
+    if alias.asname and "." in alias.name:
+        return local, alias.name
+    return local, root
+
+
 def _collect_aliases(tree: ast.AST) -> _ImportAliases:
     modules: dict[str, str] = {}
     symbols: dict[str, tuple[str, str]] = {}
@@ -76,8 +89,8 @@ def _collect_aliases(tree: ast.AST) -> _ImportAliases:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                local = alias.asname or alias.name.split(".")[0]
-                modules[local] = alias.name
+                local, module = _alias_module(alias)
+                modules[local] = module
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             for alias in node.names:
                 if alias.name == "*":
@@ -136,19 +149,21 @@ def _dynamic_import_target(node: ast.Call, aliases: _ImportAliases) -> str | Non
         return None
     if not isinstance(node.args[0].value, str):
         return None
+    target = node.args[0].value
     func = node.func
     if isinstance(func, ast.Name):
         if func.id == "__import__":
-            return node.args[0].value
+            return target
         if aliases.symbols.get(func.id) == ("importlib", "import_module"):
-            return node.args[0].value
-    elif (
+            return target
+        return None
+    if (
         isinstance(func, ast.Attribute)
-        and func.attr == "import_module"
         and isinstance(func.value, ast.Name)
         and aliases.modules.get(func.value.id) == "importlib"
+        and func.attr in {"import_module", "__import__"}
     ):
-        return node.args[0].value
+        return target
     return None
 
 
@@ -192,6 +207,49 @@ def _is_type_adapter_call(node: ast.Call, aliases: _ImportAliases) -> bool:
     )
 
 
+def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    return parents
+
+
+def _enclosing_callable(
+    node: ast.AST, parents: dict[ast.AST, ast.AST]
+) -> ast.AST | None:
+    current = parents.get(node)
+    while current is not None:
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return current
+        current = parents.get(current)
+    return None
+
+
+def _type_adapter_violations(
+    rel_path: str, tree: ast.AST, aliases: _ImportAliases
+) -> list[str]:
+    parents = _parents(tree)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _is_type_adapter_call(node, aliases):
+            continue
+        owner = _enclosing_callable(node, parents)
+        if isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (rel_path, owner.name) in TYPE_ADAPTER_ALLOWLIST:
+                continue
+            where = f"function {owner.name!r}"
+        elif isinstance(owner, ast.Lambda):
+            where = "lambda"
+        else:
+            continue
+        violations.append(
+            f"FAIL {rel_path}:{node.lineno}: TypeAdapter instantiated inside "
+            f"{where}; hoist to module scope"
+        )
+    return violations
+
+
 def _owner_package(rel_path: str) -> str | None:
     parts = Path(rel_path).parts
     for candidate in FORBIDDEN_IMPORTS:
@@ -206,17 +264,17 @@ def _check_ast_rules(
     resolved = aliases or _collect_aliases(tree)
     violations: list[str] = []
     owner = _owner_package(rel_path)
-    if owner is not None:
-        forbidden = FORBIDDEN_IMPORTS[owner]
-        for lineno, root in _imported_roots(tree, resolved):
-            if root in forbidden:
-                violations.append(
-                    f"FAIL {rel_path}:{lineno}: boundary violation: {owner} cannot import {root}"
-                )
-            if owner != "sediment_export" and root in CLOUD_SDK_ROOTS:
-                violations.append(
-                    f"FAIL {rel_path}:{lineno}: cloud SDK {root!r} restricted to packages/export"
-                )
+    forbidden = FORBIDDEN_IMPORTS[owner] if owner is not None else frozenset()
+    allows_cloud_sdk = "sediment_export" in Path(rel_path).parts
+    for lineno, root in _imported_roots(tree, resolved):
+        if root in forbidden:
+            violations.append(
+                f"FAIL {rel_path}:{lineno}: boundary violation: {owner} cannot import {root}"
+            )
+        if root in CLOUD_SDK_ROOTS and not allows_cloud_sdk:
+            violations.append(
+                f"FAIL {rel_path}:{lineno}: cloud SDK {root!r} restricted to packages/export"
+            )
 
     is_derive = rel_path.startswith("packages/derive/sediment_derive/") and (
         Path(rel_path).name not in DERIVE_WALL_CLOCK_EXCLUDED
@@ -230,16 +288,7 @@ def _check_ast_rules(
             violations.append(
                 f"FAIL {rel_path}:{node.lineno}: wall-clock call in pure derivation module"
             )
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if (rel_path, node.name) in TYPE_ADAPTER_ALLOWLIST:
-                continue
-            for child in ast.walk(node):
-                if isinstance(child, ast.Call) and _is_type_adapter_call(
-                    child, resolved
-                ):
-                    violations.append(
-                        f"FAIL {rel_path}:{child.lineno}: TypeAdapter instantiated inside function {node.name!r}; hoist to module scope"
-                    )
+    violations.extend(_type_adapter_violations(rel_path, tree, resolved))
     return violations
 
 

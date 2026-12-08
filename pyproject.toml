@@ -49,8 +49,8 @@ include = ["*.py", "*.pyi", "*.ipynb", "**/pyproject.toml"]
 # E/F/B/PIE/RUF (including RUF100): correctness and unused-noqa enforcement.
 # SIM/C4/RET/PERF/UP: simplicity and modern Python 3.12 idioms.
 # FIX/ERA/PGH: no deferred-work tags, commented-out code, or blanket ignores.
-# Function complexity and Any budgets are enforced in scripts/check_ai_lint.py;
-# cross-language excuse phrases and comment density in scripts/check_comments.py.
+# check_ai_lint.py: boundaries, cloud SDKs, derive wall-clock, TypeAdapter, Any budget.
+# check_comments.py: cross-language excuse phrases and comment density.
 select = [
     "E4",
     "E7",
