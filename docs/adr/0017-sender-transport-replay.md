@@ -73,11 +73,13 @@ files. Uncommitted writes roll back automatically after a process crash, so
 interrupted publishes aren't delivered. Terminal transitions clear the payload
 body and write the content-free receipt in the same transaction;
 `PRAGMA secure_delete=ON` and `PRAGMA wal_checkpoint(TRUNCATE)` scrub deleted
-payload bytes from database pages and WAL frames. A single-row `worker_lease`
-table coordinates one active replay worker without holding database locks
-during HTTP requests; a dead worker process releases its stale lease on the
-next check. After a lost acknowledgment, redelivery relies on PostgreSQL
-uniqueness rather than sender-side Fact deduplication.
+payload bytes from database pages and WAL frames. A `STRICT` table with SQLite
+`CHECK` constraints enforces record and receipt invariants natively. A
+non-blocking `flock` on the validated buffer directory file descriptor
+coordinates one active replay worker without custom lockfiles or holding
+database locks during HTTP requests, and the operating system releases it
+automatically if the worker crashes. After a lost acknowledgment, redelivery
+relies on PostgreSQL uniqueness rather than sender-side Fact deduplication.
 
 Every open walks the directory path without following symlinks (except macOS
 root-owned `/tmp` and `/var` aliases), requires owner-only `0700` directory

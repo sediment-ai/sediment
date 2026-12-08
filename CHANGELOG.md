@@ -48,9 +48,9 @@
   `cli/sediment_cli/delivery.py` with a single stdlib SQLite WAL database
   (`delivery.sqlite3`, mode `0600`) under `SEDIMENT_DELIVERY_DIR` (ADR 0017).
   Concurrent hook processes enqueue and drain through `BEGIN IMMEDIATE`
-  transactions and a `worker_lease` table without custom lockfiles; terminal
-  transitions scrub payload bytes via `PRAGMA secure_delete=ON` and WAL
-  truncation. Upgrade note: drain any pending legacy `.entry` spool with
+  transactions and a non-blocking `flock` on the validated buffer directory
+  descriptor without custom lockfiles; terminal transitions scrub payload bytes
+  via `PRAGMA secure_delete=ON` and WAL truncation. Upgrade note: drain any pending legacy `.entry` spool with
   `sediment delivery replay` before upgrading; the SQLite transport ignores
   leftover private legacy files on disk.
 - `push-notes` exits 0 when it can't create the attribution log. The pre-push

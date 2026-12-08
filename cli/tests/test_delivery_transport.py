@@ -555,13 +555,11 @@ def test_malformed_receipt_cannot_delete_pending_payload(delivery, tmp_path):
     request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve me")
     delivery.enqueue(request, queue)
     with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
-        conn.execute(
-            "INSERT INTO deliveries (delivery_id, status, reason, completed_at) "
-            "VALUES ('bad-id', 'acknowledged', 'otlp_delivered', 1.0)"
-        )
-    with pytest.raises(delivery.DeliveryError, match="invalid_record"):
-        delivery.replay(queue, env={})
-    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO deliveries (delivery_id, status, reason, completed_at) "
+                "VALUES ('bad-id', 'acknowledged', 'otlp_delivered', 1.0)"
+            )
         row = conn.execute(
             "SELECT body FROM deliveries WHERE delivery_id = ?", (request.delivery_id,)
         ).fetchone()
@@ -576,9 +574,14 @@ def test_corrupt_state_is_declined_without_starving_other_entries(delivery, tmp_
         delivery.enqueue(first, queue)
         delivery.enqueue(second, queue)
         with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE deliveries SET status = 'corrupt' WHERE delivery_id = ?",
+                    (first.delivery_id,),
+                )
             conn.execute(
-                "UPDATE deliveries SET status = 'corrupt' WHERE delivery_id = ?",
-                (first.delivery_id,),
+                "UPDATE deliveries SET body = ? WHERE delivery_id = ?",
+                (b"tampered", first.delivery_id),
             )
         result = delivery.replay(
             queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
@@ -671,7 +674,6 @@ def test_untrusted_nested_json_and_huge_numbers_are_declined(delivery, tmp_path)
             env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
         )
         assert result.reason == "invalid_acknowledgment"
-    assert delivery._number(10**1000) is False
     for field in ({"channel": []}, {"destination": []}, {"body_base64": []}):
         with pytest.raises(delivery.DeliveryError):
             delivery.request_from_dict(
@@ -923,14 +925,12 @@ def test_ancestor_symlink_and_nonterminal_receipt_are_rejected(delivery, tmp_pat
     delivery.enqueue(request, queue)
     other_id = "00000000-0000-4000-8000-000000000001"
     with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
-        conn.execute(
-            "INSERT INTO deliveries (delivery_id, status, reason, completed_at) "
-            "VALUES (?, 'declined', 'buffered', ?)",
-            (other_id, delivery.time.time()),
-        )
-    with pytest.raises(delivery.DeliveryError, match="invalid_record"):
-        delivery.replay(queue, env={})
-    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO deliveries (delivery_id, status, reason, completed_at) "
+                "VALUES (?, 'declined', 'buffered', ?)",
+                (other_id, delivery.time.time()),
+            )
         row = conn.execute(
             "SELECT body FROM deliveries WHERE delivery_id = ?", (request.delivery_id,)
         ).fetchone()
@@ -1416,7 +1416,7 @@ def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
         assert legacy.read_bytes() == b"legacy-spool-bytes"
 
 
-def test_worker_lease_renews_across_long_batch_and_blocks_second_worker(
+def test_worker_lock_blocks_second_worker_across_long_batch(
     delivery, tmp_path, monkeypatch
 ):
     queue = tmp_path / "queue"
@@ -1426,8 +1426,8 @@ def test_worker_lease_renews_across_long_batch_and_blocks_second_worker(
     busy_observations: list[bool] = []
 
     def slow_send(request, *, env):
-        clock[0] += 12
-        if len(busy_observations) == 0 and clock[0] > start + delivery._LEASE_SECONDS:
+        clock[0] += 20
+        if len(busy_observations) == 0 and clock[0] > start + 60:
             busy_observations.append(
                 bool(delivery.replay(queue, env=env)["worker_busy"])
             )
