@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- A resolved Python or npm version passes the security gate without an entry
+  in `security/maintenance.json`. The gate fails a known vulnerability, a
+  yanked or deprecated release, and an archived or disabled GitHub project.
+  Runtime lines in that catalog keep a minimum version and an end-of-support
+  date. Python, Node, PostgreSQL, libpq, and OpenSSL fail 14 days after
+  upstream tags a newer patch. Vulnerability dispositions are unchanged.
+
 ### Contributor checks
 
 - Add `scripts/check_ai_lint.py` (with `--report`) and

@@ -314,6 +314,7 @@ def test_evaluation_rejects_missing_required_scanner_evidence(tmp_path):
     }
     errors = scan.evaluate(manifest, tmp_path, tmp_path, catalog, [], online=False)
     assert any("required scanner" in error for error in errors)
+    assert not any("unsupported or unreviewed" in error for error in errors)
 
 
 def test_production_npm_inventory_handles_nested_versions_and_missing_data():
@@ -388,3 +389,150 @@ def test_image_scan_must_cover_each_executed_python_distribution():
         scan.require_python_scan_coverage(
             observed, [dict(p, version="0.0") for p in observed]
         )
+
+
+def test_registry_metadata_names_the_github_project_without_a_catalog_source():
+    scan = module()
+    assert scan.github_repository("https://github.com/psycopg/psycopg") == (
+        "psycopg/psycopg",
+        True,
+    )
+    assert scan.github_repository("git+https://github.com/org/name.git") == (
+        "org/name",
+        True,
+    )
+    assert scan.github_repository("git@github.com:org/name.git") == ("org/name", True)
+    assert scan.github_repository("https://github.com/org/name/issues") == (
+        "org/name",
+        False,
+    )
+    assert scan.github_repository("https://example.com/github.com/org/name") is None
+    psycopg = {
+        "project_urls": {
+            "Code": "https://github.com/psycopg/psycopg",
+            "Funding": "https://github.com/sponsors/dvarrazzo",
+            "Issue Tracker": "https://github.com/psycopg/psycopg/issues",
+        }
+    }
+    assert scan.registry_github_repository(psycopg) == "psycopg/psycopg"
+    typing_extensions = {
+        "project_urls": {
+            "Q & A": "https://github.com/python/typing/discussions",
+            "Repository": "https://github.com/python/typing_extensions",
+        }
+    }
+    assert scan.registry_github_repository(typing_extensions) == (
+        "python/typing_extensions"
+    )
+    assert (
+        scan.registry_github_repository(
+            {"project_urls": {"Issue Tracker": "https://github.com/sqlalchemy/mako"}}
+        )
+        == "sqlalchemy/mako"
+    )
+    assert scan.registry_github_repository(
+        {"repository": {"url": "git+https://github.com/npm/cli.git"}}
+    ) == ("npm/cli")
+
+
+def test_unlisted_release_passes_until_it_is_withdrawn_or_archived(
+    monkeypatch, tmp_path
+):
+    import json
+
+    scan = module()
+    pages = {
+        "https://pypi.org/pypi/psycopg/3.3.10/json": {
+            "info": {
+                "yanked": False,
+                "project_urls": {"Code": "https://github.com/psycopg/psycopg"},
+            }
+        },
+        "https://pypi.org/pypi/abandoned/1.0.0/json": {
+            "info": {
+                "yanked": False,
+                "project_urls": {"Source": "https://github.com/old/abandoned"},
+            }
+        },
+        "https://pypi.org/pypi/local-only/1.0.0/json": {
+            "info": {
+                "yanked": False,
+                "project_urls": {"Homepage": "https://example.com"},
+            }
+        },
+        "https://registry.npmjs.org/left-pad/1.0.0": {
+            "deprecated": "superseded",
+            "repository": {"url": "git+https://github.com/left-pad/left-pad.git"},
+        },
+    }
+
+    def json_url(url):
+        if url not in pages:
+            raise AssertionError(url)
+        return pages[url]
+
+    repos = {
+        "repos/psycopg/psycopg": {"archived": False, "disabled": False},
+        "repos/old/abandoned": {"archived": True, "disabled": False},
+        "repos/left-pad/left-pad": {"archived": False, "disabled": False},
+    }
+
+    def run(command, **kwargs):
+        assert command[:2] == ["gh", "api"]
+        return json.dumps(repos[command[2]])
+
+    monkeypatch.setattr(scan, "_json_url", json_url)
+    monkeypatch.setattr(scan, "run", run)
+    out = tmp_path / "upstream.json"
+    assert (
+        scan.live_maintenance(
+            [{"ecosystem": "pypi", "name": "psycopg", "version": "3.3.10"}],
+            {"packages": {}},
+            out,
+        )
+        == []
+    )
+    assert json.loads(out.read_text())["packages"][0]["source"] == (
+        "https://github.com/psycopg/psycopg"
+    )
+    assert scan.live_maintenance(
+        [{"ecosystem": "pypi", "name": "abandoned", "version": "1.0.0"}],
+        {},
+        out,
+    ) == ["abandoned 1.0.0: upstream repository missing, archived, or disabled"]
+    assert (
+        scan.live_maintenance(
+            [{"ecosystem": "pypi", "name": "local-only", "version": "1.0.0"}],
+            {},
+            out,
+        )
+        == []
+    )
+    assert scan.live_maintenance(
+        [{"ecosystem": "npm", "name": "left-pad", "version": "1.0.0"}],
+        {},
+        out,
+    ) == ["left-pad 1.0.0: registry metadata missing, withdrawn, or deprecated"]
+
+
+def test_latest_stable_window_does_not_require_a_version_allowlist(
+    monkeypatch, tmp_path
+):
+    scan = module()
+
+    def json_url(url):
+        if url.endswith("/1.0/json"):
+            return {"info": {"yanked": False, "project_urls": {}}}
+        if url == "https://pypi.org/pypi/idna/json":
+            return {"releases": {"1.0": [{}], "3.21": [{}]}}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(scan, "_json_url", json_url)
+    errors = scan.live_maintenance(
+        [{"ecosystem": "pypi", "name": "idna", "version": "1.0"}],
+        {"packages": {"pypi/idna": {"support_window": "latest_stable"}}},
+        tmp_path / "upstream.json",
+    )
+    assert errors == [
+        "idna 1.0: installed release is outside upstream latest-version support"
+    ]

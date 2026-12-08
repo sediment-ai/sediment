@@ -35,8 +35,8 @@ Follow [Preparation and verification](references/preparation.md). Read live
 files before following examples.
 
 - Synchronize the seven project declarations, six packages' exact pins, API
-  runtime version, lockfile, help golden, OpenAPI document, examples, changelog,
-  and first-party maintenance catalog.
+  runtime version, lockfile, help golden, OpenAPI document, examples, and
+  changelog.
 - Classify old-version matches. Preserve historical releases, third-party
   protocol versions, and fixtures that test arbitrary version input.
 - Review changed inputs before updating a security review digest. Never renew
