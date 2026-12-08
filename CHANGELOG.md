@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### API
+
+- Replace the fork-per-request subprocess worker supervisor
+  (`apps/api/sediment_api/workers.py` and the removed `worker.py` module) with
+  bounded in-process execution pools (`ThreadPoolExecutor` + `asyncio.Semaphore`)
+  in `workers.py` (ADR 0020). Read snapshots enforce `SET LOCAL statement_timeout`
+  matching the request budget so timed-out SQL queries cancel on PostgreSQL.
+  Git subprocesses run with the remaining mirror budget timeout and strip
+  `SEDIMENT_*`, `DATABASE_URL`, and `PGPASSWORD` from their environment.
+  Concurrency caps, deadlines, 64 MiB response ceilings, grant checks,
+  free-space preflight, closed diagnostic logging, and HTTP contracts remain
+  unchanged.
+
 ### Contributor checks
 
 - Add `scripts/check_ai_lint.py` (with `--report`) and

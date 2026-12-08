@@ -10,11 +10,11 @@ Amends [ADR 0016](0016-bundle-derivation-consistency.md). Preserves
 
 ## Context
 
-Complete evidence does not require simultaneously resident payloads. Eager Fact
+Complete evidence doesn't require simultaneously resident payloads. Eager Fact
 reads, snapshot content caches, complete bundle objects, semantic validation,
 and whole-file serialization make peak memory grow with historical payload
-volume. Row limits do not bound message bytes. Disposable worker processes share
-their container's memory budget.
+volume. Row limits don't bound message bytes. Concurrent API operations share
+the API container's memory and connection budgets.
 
 ## Decision
 
@@ -84,9 +84,47 @@ population, partial Session, or successful smaller dataset. Existing controlled
 HTTP failure handling remains the report interface.
 
 The working set includes bounded shared context, the active dependency group,
-and bounded buffers. This does not claim constant memory for arbitrary records
+and bounded buffers. This doesn't claim constant memory for arbitrary records
 or arbitrary organization populations. Limits and supported workloads require
 public-consumer measurements, including simultaneous workers where supported.
+
+### Bounded in-process API execution
+
+Decision: run expensive API read, report, evidence, context, and Mirror
+operations in bounded in-process thread pools rather than spawning a fresh
+Python interpreter per request.
+
+`WorkerSupervisor` owns two separate `ThreadPoolExecutor` pools guarded by
+`asyncio.Semaphore` concurrency caps: two query/report/evidence slots with no
+waiting queue and two Mirror slots with a 16-job queue. Saturated admission
+returns HTTP 503 immediately. A separate bounded SQLAlchemy engine serves these
+pools so heavy reads and refreshes don't starve ingest connections.
+
+Each operation runs under an explicit wall-clock deadline (30 seconds for read
+operations, 120 seconds including queue wait for Mirror operations). Inside
+every `FactStore.read_snapshot()` call, PostgreSQL enforces `SET LOCAL
+statement_timeout` matching the operation budget, so slow SQL statements cancel
+cleanly on the server without leaking database work. Serialized query and
+report responses stop at 64 MiB (`MAX_RESULT_BYTES`), in addition to the
+narrower 1 MiB evidence and `selection.max_bytes` context ceilings and
+established row limits.
+
+Mirror operations keep `git` as a bounded child subprocess with per-repository
+locks, a 1 GiB free-disk-space preflight (`MIRROR_FREE_BYTES`), remaining-budget
+`subprocess.run(..., timeout=...)` and HTTP low-speed bounds, and an
+environment stripped of `SEDIMENT_*`, `DATABASE_URL`, and `PGPASSWORD`
+variables so Git never inherits database credentials or API secrets. Closed
+diagnostic logging omits raw Git stderr and database driver errors from API
+logs.
+
+Tradeoffs versus per-request OS fork: in-process execution removes Python
+interpreter startup latency, pipe framing, IPC re-parsing, and manual process
+group reaping, while keeping memory, row, byte, concurrency, and PostgreSQL
+statement budgets enforced inside the API process. Unlike OS fork, an
+uninterruptible pure-Python CPU loop inside a worker thread can't be reclaimed
+by `SIGKILL` alone without recycling the API process; the contract relies on
+bounded input sizes, PostgreSQL `statement_timeout`, and bounded Git subprocess
+timeouts to keep in-process work bounded.
 
 ## Consequences
 

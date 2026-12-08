@@ -340,28 +340,16 @@ def test_preloaded_identity_population_is_authoritative_for_public_builders(
 def test_report_http_ambiguity_ignores_unrelated_identity_count(
     client, monkeypatch, tmp_path, path
 ):
-    import sys
-    from sediment_api import workers
     from sediment_api.config import settings
+    from sediment_api.services import operational_reports
+    from sediment_export import accepted_work_lifecycle
 
     boundary = datetime.now(UTC)
     store = client.app.state.fact_store
     _, outside, _ = _population(store, boundary, org_id="testorg")
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from sediment_api import worker\n"
-            "from sediment_api.services import operational_reports\n"
-            "from sediment_export import accepted_work_lifecycle\n"
-            "operational_reports._SUPPORTING_FACT_LIMIT = 2\n"
-            "accepted_work_lifecycle._SUPPORTING_FACT_LIMIT = 2\n"
-            "raise SystemExit(worker.main())",
-        ),
-    )
+    monkeypatch.setattr(operational_reports, "_SUPPORTING_FACT_LIMIT", 2)
+    monkeypatch.setattr(accepted_work_lifecycle, "_SUPPORTING_FACT_LIMIT", 2)
     scope = OperationalReportScope.trailing_days(30, as_of=boundary)
     params = {
         key: getattr(scope, key).isoformat()
@@ -571,9 +559,8 @@ def test_scoped_report_witnesses_match_complete_identity_oracle(
 def test_report_http_refuses_complete_operation_above_identifier_budget(
     client, monkeypatch, tmp_path, path
 ):
-    import sys
-    from sediment_api import workers
     from sediment_api.config import settings
+    from sediment_core import store as store_module
 
     boundary = datetime.now(UTC)
     store = client.app.state.fact_store
@@ -584,18 +571,7 @@ def test_report_http_refuses_complete_operation_above_identifier_budget(
         )
     )
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from sediment_api import worker\n"
-            "from sediment_core import store\n"
-            "store.COMPOSITE_FILTER_KEY_LIMIT = 1\n"
-            "raise SystemExit(worker.main())",
-        ),
-    )
+    monkeypatch.setattr(store_module, "COMPOSITE_FILTER_KEY_LIMIT", 1)
     scope = OperationalReportScope.trailing_days(30, as_of=boundary)
     response = client.get(
         f"/v1/reports/{path}",

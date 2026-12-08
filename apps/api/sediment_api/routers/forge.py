@@ -47,6 +47,7 @@ from sediment_derive import (
     build_repository_context,
 )
 from sediment_derive.notes import read_commit_note
+from sediment_derive.repository_identity import REPOSITORY_IDENTITY_SKIP_REASONS
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -66,11 +67,10 @@ def _refresh_mirror(
     fetch_clone_url: str | None = None,
 ) -> None:
     """Fetch the retained Push's repository mirror, then re-derive the repo's
-    attributions. The background supervisor runs it in a disposable process,
-    keeping ``git fetch`` off the event loop and the request-serving pool.
-    Clone-URL confinement is enforced only in production, so the
-    dev/test file:// bare-remote fixtures keep working; injected here rather
-    than read from settings inside the derive package.
+    attributions. The bounded mirror pool runs this off the event loop and
+    separate from the ingest pool. Clone-URL confinement is enforced only in
+    production, so the dev/test file:// bare-remote fixtures keep working;
+    injected here rather than read from settings inside the derive package.
 
     Swallows every failure with a severity-appropriate log: the Push fact is
     already stored and is the contract (ADR 0001), so a refresh problem must
@@ -79,8 +79,8 @@ def _refresh_mirror(
     valid context, a failed fetch still permits a pure Derivation over retained
     mirror state.
 
-    The process supervisor bounds this complete chain and terminates its Git
-    descendants at the deadline. A child owns its database engine.
+    The supervisor bounds this complete chain and cancels active Git
+    subprocesses at the deadline.
     """
     # Context reads finish before Git locks. The full population prevents a
     # selected Push from hiding another lifetime that claims its fetch location.
@@ -140,22 +140,26 @@ def _refresh_mirror(
             _store_session_commit_observations(push, observations, store)
     except MirrorPolicyError as exc:
         # A source/target identity or clone policy decline leaves refs intact.
-        logger.warning(
-            "mirror_refresh_skipped repo=%s reason=%s count=1", push.repo, exc
-        )
-    except MirrorError as exc:
+        reason = str(exc)
+        if reason in REPOSITORY_IDENTITY_SKIP_REASONS:
+            logger.warning(
+                "repository_identity_declined repo=%s reason=%s count=1",
+                push.repo,
+                reason,
+            )
+        else:
+            logger.warning("mirror_refresh_skipped repo=%s count=1", push.repo)
+    except MirrorError:
         # Transient git/network failure: the next push retries the fetch.
+        # Omit raw Git stderr from API logs; it can carry remote URLs or credentials.
         logger.warning(
-            "mirror_refresh_failed repo=%s ref=%s after_sha=%s error=%s",
+            "mirror_refresh_failed repo=%s ref=%s after_sha=%s",
             push.repo,
             push.ref,
             push.after_sha,
-            exc,
         )
     except Exception:
-        # A genuine bug in the mirror path — keep the traceback, but still
-        # never let it escape into (or after) the webhook response.
-        logger.exception(
+        logger.error(
             "mirror_refresh_error repo=%s ref=%s after_sha=%s",
             push.repo,
             push.ref,

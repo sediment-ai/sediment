@@ -16,7 +16,7 @@ from sediment_core import (
 )
 
 from sediment_api.config import settings
-from sediment_api.worker import WorkerRequest, _dispatch
+from sediment_api.routers import query
 
 from test_context_query import RETRIEVAL, TOKEN
 from test_evidence_query import AUTH, CALL, SESSION, T0, _call, _ref
@@ -207,21 +207,19 @@ def test_scoped_worker_independently_checks_grant_before_storage(
         def __getattr__(self, name):
             pytest.fail("unauthorized worker accessed storage")
 
+    from sediment_core import EvidenceReference
+
     if disabled:
         monkeypatch.setattr(settings, "retrieval_session_ids", None)
         monkeypatch.setattr(settings, "retrieval_token", None)
     with pytest.raises(HTTPException) as error:
-        _dispatch(
-            WorkerRequest(
-                "context-evidence-" + kind,
-                {
-                    "schema_version": 1,
-                    "session_id": "forbidden",
-                    "inference_call_id": CALL,
-                    "references": [_ref()],
-                },
-            ),
+        query._run_evidence(
             NoStorage(),
+            kind,
+            "forbidden",
+            inference_call_id=CALL,
+            references=[EvidenceReference(**_ref())],
+            scoped=True,
         )
     assert error.value.status_code == (404 if disabled else 403)
     assert "forbidden" not in error.value.detail
@@ -472,16 +470,21 @@ def test_scoped_fetch_encoded_response_limit_refuses_complete_packet(granted):
 def test_scoped_exact_public_worker_deadline_releases_capacity(
     granted, monkeypatch, kind
 ):
-    import sys
+    import threading
+    from fastapi.responses import JSONResponse
     from sediment_api import workers
 
+    release = threading.Event()
     monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (sys.executable, "-c", "import time; time.sleep(60)"),
+        workers.WorkerSupervisor,
+        "_execute",
+        lambda self, k, fn, budget: (release.wait(5), JSONResponse({}))[1],
     )
     monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
-    response = exact(granted, kind)
+    try:
+        response = exact(granted, kind)
+    finally:
+        release.set()
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
     assert not granted.app.state.workers._query_tasks

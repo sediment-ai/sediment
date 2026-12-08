@@ -25,11 +25,13 @@ from __future__ import annotations
 import fcntl
 import ipaddress
 import logging
+import math
 import os
 import shutil
 import socket
 import subprocess
 import threading
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -210,6 +212,41 @@ class OversizedFile:
 FileRead = ReadableFile | AbsentFile | BinaryFile | OversizedFile
 
 
+_GIT_DEADLINE = threading.local()
+_GIT_EXCLUDED_ENV_KEYS = frozenset({"DATABASE_URL", "PGPASSWORD"})
+
+
+def _git_env() -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("SEDIMENT_") and key not in _GIT_EXCLUDED_ENV_KEYS
+    }
+    env["GIT_ALLOW_PROTOCOL"] = _ALLOWED_GIT_PROTOCOLS
+    return env
+
+
+@contextmanager
+def git_timeout_budget(seconds: float) -> Iterator[None]:
+    """Bound Git subprocesses on the current thread to ``seconds``."""
+    previous = getattr(_GIT_DEADLINE, "value", None)
+    _GIT_DEADLINE.value = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _GIT_DEADLINE.value = previous
+
+
+def _effective_git_timeout(command: str) -> float:
+    deadline: float | None = getattr(_GIT_DEADLINE, "value", None)
+    if deadline is None:
+        return float(_GIT_TIMEOUT_SECONDS)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise MirrorError(f"git {command} timed out")
+    return min(float(_GIT_TIMEOUT_SECONDS), remaining)
+
+
 def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git and return the completed process — exit code NOT checked, for
     the callers whose answer *is* the exit code (``is_ancestor``).
@@ -221,10 +258,12 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     degrade to the jaccard fallback, while paths with no handler still
     surface the failure, just as a ``MirrorError``.
     """
+    timeout = _effective_git_timeout(args[0])
     try:
         return subprocess.run(
             ["git", *args],
             cwd=cwd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             # Git output is bytes; repos legally hold non-UTF-8 content (a
@@ -235,13 +274,11 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
             # degrade to U+FFFD (never a similarity token, never valid JSON)
             # and every fail-soft path keeps its contract.
             errors="replace",
-            timeout=_GIT_TIMEOUT_SECONDS,
-            env={**os.environ, "GIT_ALLOW_PROTOCOL": _ALLOWED_GIT_PROTOCOLS},
+            timeout=timeout,
+            env=_git_env(),
         )
     except subprocess.TimeoutExpired as exc:
-        raise MirrorError(
-            f"git {args[0]} timed out after {_GIT_TIMEOUT_SECONDS}s"
-        ) from exc
+        raise MirrorError(f"git {args[0]} timed out after {timeout:.1f}s") from exc
     except OSError as exc:
         raise MirrorError(f"git {args[0]} could not run: {exc}") from exc
 
@@ -798,10 +835,15 @@ class MirrorManager:
             # would let an allowed public host 302 the info/refs request to an
             # internal address (169.254.169.254, …) — SSRF past the host check.
             # Deny redirects so the confined host is the only host contacted.
+            fetch_timeout = max(1, math.ceil(_effective_git_timeout("fetch")))
             _git(
                 path,
                 "-c",
                 "http.followRedirects=false",
+                "-c",
+                "http.lowSpeedLimit=1",
+                "-c",
+                f"http.lowSpeedTime={fetch_timeout}",
                 "fetch",
                 "--prune",
                 "--quiet",

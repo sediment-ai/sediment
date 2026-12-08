@@ -2602,8 +2602,15 @@ class _FactReadMixin:
 class FactStore(_FactReadMixin):
     """The PostgreSQL fact store over a process-owned SQLAlchemy engine."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(
+        self, engine: Engine, *, statement_timeout_ms: int | None = None
+    ) -> None:
+        if statement_timeout_ms is not None and (
+            type(statement_timeout_ms) is not int or statement_timeout_ms <= 0
+        ):
+            raise ValueError("statement_timeout_ms must be a positive integer")
         self._engine = engine
+        self._statement_timeout_ms = statement_timeout_ms
 
     @contextmanager
     def _conn(self) -> Iterator[Connection]:
@@ -3305,7 +3312,16 @@ class FactStore(_FactReadMixin):
             return int(connection.execute(statement).scalar_one())
 
     @contextmanager
-    def read_snapshot(self) -> Iterator[_FactSnapshot]:
+    def read_snapshot(
+        self, *, statement_timeout_ms: int | None = None
+    ) -> Iterator[_FactSnapshot]:
+        timeout_ms = (
+            self._statement_timeout_ms
+            if statement_timeout_ms is None
+            else statement_timeout_ms
+        )
+        if timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms <= 0):
+            raise ValueError("statement_timeout_ms must be a positive integer")
         connection = self._engine.connect()
         transaction = None
         try:
@@ -3313,6 +3329,10 @@ class FactStore(_FactReadMixin):
             connection.exec_driver_sql(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
+            if timeout_ms is not None:
+                connection.exec_driver_sql(
+                    f"SET LOCAL statement_timeout = {timeout_ms}"
+                )
             # Establish the database view at context entry, before a caller can
             # allow a concurrent writer to commit.
             connection.execute(select(1)).scalar_one()

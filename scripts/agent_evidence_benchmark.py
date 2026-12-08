@@ -158,7 +158,7 @@ def clean_environment(database_url, sessions):
 def diagnostic(output):
     """Fresh-process companion timings, not substituted for public API latency."""
     started = time.perf_counter()
-    import sediment_api.worker  # noqa: F401
+    import sediment_api.workers  # noqa: F401
 
     imported = time.perf_counter()
     from sediment_api.routers.query import _query_response
