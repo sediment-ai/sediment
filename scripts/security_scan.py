@@ -621,36 +621,60 @@ _GITHUB_HOME_KEYS = frozenset({"homepage", "home"})
 _GITHUB_SKIP_OWNERS = frozenset({"sponsors", "orgs", "settings"})
 
 
+def _named_repo(owner: str, name: str, root: bool) -> tuple[str, bool] | None:
+    if name.lower().endswith(".git"):
+        name = name[: -len(".git")]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        return None
+    return f"{owner}/{name}", root
+
+
 def github_repository(value: object) -> tuple[str, bool] | None:
     """Return ``owner/name`` and whether ``value`` names the repository root."""
-    if not isinstance(value, str) or "github.com" not in value.lower():
+    if not isinstance(value, str):
         return None
     text = value.strip()
-    scp = re.fullmatch(
-        r"git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
+    if not text:
+        return None
+    shortcut = re.fullmatch(
+        r"github:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(/[^\s#]*)?(?:#\S*)?",
         text,
+        re.IGNORECASE,
+    )
+    if shortcut:
+        return _named_repo(
+            shortcut.group(1), shortcut.group(2), shortcut.group(3) is None
+        )
+    if "github.com" not in text.lower():
+        return None
+    # Colon-form SSH (`git@github.com:owner/name`) hides the owner from urlsplit,
+    # including when a scheme such as git+ssh:// is wrapped around it.
+    scp = re.search(
+        r"git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?=$|[/?#])",
+        text,
+        re.IGNORECASE,
     )
     if scp:
-        return f"{scp.group(1)}/{scp.group(2)}", True
+        return _named_repo(
+            scp.group(1), scp.group(2), not text[scp.end() :].startswith("/")
+        )
     if text.startswith("git+"):
         text = text[4:]
     if "://" not in text:
         text = "https://" + text
     parts = urlsplit(text)
-    host = (parts.hostname or "").lower()
+    try:
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
     if host not in {"github.com", "www.github.com"}:
         return None
     segments = [segment for segment in parts.path.split("/") if segment]
     if len(segments) < 2:
         return None
-    owner, name = segments[0], segments[1]
-    if name.endswith(".git"):
-        name = name[:-4]
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner):
-        return None
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
-        return None
-    return f"{owner}/{name}", len(segments) == 2
+    return _named_repo(segments[0], segments[1], len(segments) == 2)
 
 
 def registry_github_repository(package: dict) -> str | None:

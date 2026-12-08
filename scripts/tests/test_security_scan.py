@@ -402,6 +402,21 @@ def test_registry_metadata_names_the_github_project_without_a_catalog_source():
         True,
     )
     assert scan.github_repository("git@github.com:org/name.git") == ("org/name", True)
+    assert scan.github_repository("git+ssh://git@github.com:org/name.git") == (
+        "org/name",
+        True,
+    )
+    assert scan.github_repository("ssh://git@github.com:org/name.git") == (
+        "org/name",
+        True,
+    )
+    assert scan.github_repository("git+ssh://git@github.com/org/name.git") == (
+        "org/name",
+        True,
+    )
+    assert scan.github_repository("github:org/name") == ("org/name", True)
+    assert scan.github_repository("github:org/name.git#v1.2.3") == ("org/name", True)
+    assert scan.github_repository("github:org/name/tree/main") == ("org/name", False)
     assert scan.github_repository("https://github.com/org/name/issues") == (
         "org/name",
         False,
@@ -433,6 +448,15 @@ def test_registry_metadata_names_the_github_project_without_a_catalog_source():
     assert scan.registry_github_repository(
         {"repository": {"url": "git+https://github.com/npm/cli.git"}}
     ) == ("npm/cli")
+    assert (
+        scan.registry_github_repository(
+            {"repository": "git+ssh://git@github.com:old/abandoned.git"}
+        )
+        == "old/abandoned"
+    )
+    assert scan.registry_github_repository(
+        {"repository": "github:left-pad/left-pad"}
+    ) == ("left-pad/left-pad")
 
 
 def test_unlisted_release_passes_until_it_is_withdrawn_or_archived(
@@ -452,6 +476,14 @@ def test_unlisted_release_passes_until_it_is_withdrawn_or_archived(
             "info": {
                 "yanked": False,
                 "project_urls": {"Source": "https://github.com/old/abandoned"},
+            }
+        },
+        "https://pypi.org/pypi/ssh-abandoned/1.0.0/json": {
+            "info": {
+                "yanked": False,
+                "project_urls": {
+                    "Source": "git+ssh://git@github.com:old/abandoned.git"
+                },
             }
         },
         "https://pypi.org/pypi/local-only/1.0.0/json": {
@@ -500,6 +532,11 @@ def test_unlisted_release_passes_until_it_is_withdrawn_or_archived(
         {},
         out,
     ) == ["abandoned 1.0.0: upstream repository missing, archived, or disabled"]
+    assert scan.live_maintenance(
+        [{"ecosystem": "pypi", "name": "ssh-abandoned", "version": "1.0.0"}],
+        {},
+        out,
+    ) == ["ssh-abandoned 1.0.0: upstream repository missing, archived, or disabled"]
     assert (
         scan.live_maintenance(
             [{"ecosystem": "pypi", "name": "local-only", "version": "1.0.0"}],
