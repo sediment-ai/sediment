@@ -967,6 +967,71 @@ def test_slow_failing_full_batch_cannot_starve_fresh_entry(
         assert received[32][1] == b"32"
 
 
+def test_already_expired_row_is_not_sent(delivery, tmp_path, monkeypatch):
+    queue = tmp_path / "queue"
+    clock = [delivery.time.time()]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    real_expire = delivery._expire_overdue
+
+    def hide_completed_expire(conn, now, delivery_id=None):
+        if delivery_id is None:
+            return False
+        real_expire(conn, now, delivery_id)
+        return False
+
+    monkeypatch.setattr(delivery, "_expire_overdue", hide_completed_expire)
+    with server([(200, b"{}")]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        request = delivery.prepare_request("otlp", url, b"do-not-send")
+        assert delivery.enqueue(request, queue).status == "queued"
+        clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
+        assert delivery.replay(queue, env=env)["attempted"] == 0
+        assert received == []
+        assert delivery.status(queue)["receipts"] == {"expired": 1}
+
+
+def test_existing_buffer_gains_hex_id_check(delivery, tmp_path):
+    queue = tmp_path / "queue"
+    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve")
+    assert delivery.enqueue(request, queue).status == "queued"
+    database = queue / delivery.DB_FILENAME
+    with sqlite3.connect(database) as conn:
+        create_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+        ).fetchone()[0]
+        weakened = create_sql.replace(
+            delivery._UUID_GLOB, "????????-????-????-????-????????????"
+        )
+        conn.execute("ALTER TABLE deliveries RENAME TO deliveries_old")
+        conn.execute(weakened)
+        conn.execute("INSERT INTO deliveries SELECT * FROM deliveries_old")
+        conn.execute("DROP TABLE deliveries_old")
+    assert (
+        delivery.enqueue(
+            delivery.prepare_request("otlp", "http://127.0.0.1:9", b"more"), queue
+        ).status
+        == "queued"
+    )
+    with sqlite3.connect(database) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO deliveries (delivery_id, channel, destination, body, "
+                "sha256, captured_at, enqueued_at, status, reason) VALUES "
+                "(?, 'otlp', 'http://127.0.0.1:9/v1/logs', X'78', ?, ?, ?, "
+                "'pending', 'buffered')",
+                (
+                    "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+                    "00" * 32,
+                    request.captured_at,
+                    delivery.time.time(),
+                ),
+            )
+        assert conn.execute(
+            "SELECT body FROM deliveries WHERE delivery_id = ?",
+            (request.delivery_id,),
+        ).fetchone() == (b"preserve",)
+
+
 def test_expiration_is_rechecked_before_each_http_attempt(
     delivery, tmp_path, monkeypatch
 ):
@@ -1169,7 +1234,7 @@ def test_concurrent_publishers_preserve_every_complete_record(delivery, tmp_path
 
 def test_racing_publishers_all_open_a_fresh_enqueue_lock(delivery, tmp_path):
     # Publishers block on stdin, so each round releases all of them at once
-    # into a fresh directory to race on creating the same enqueue lock.
+    # into a fresh directory to race on creating the database.
     code = """
 import json, sys
 from sediment_cli import delivery as d
@@ -1206,13 +1271,8 @@ for line in sys.stdin:
                 process.stdin.write(line)
                 process.stdin.flush()
             results = [process.stdout.readline() for process in publishers]
-            assert set(results) <= {"queued buffered\n", "declined storage_busy\n"}, (
-                f"round {round_}"
-            )
-            assert "queued buffered\n" in results, f"round {round_}"
-            assert delivery.status(queue)["pending"] == results.count(
-                "queued buffered\n"
-            )
+            assert results == ["queued buffered\n"] * len(publishers), f"round {round_}"
+            assert delivery.status(queue)["pending"] == len(publishers)
     finally:
         for process in publishers:
             process.kill()
@@ -1416,6 +1476,45 @@ def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
         assert legacy.read_bytes() == b"legacy-spool-bytes"
 
 
+def test_inprocess_status_does_not_drop_worker_lock(delivery, tmp_path, monkeypatch):
+    queue = tmp_path / "queue"
+    original = delivery.send_once
+    seen: dict[str, object] = {}
+
+    def during_send(request, *, env):
+        seen["running"] = delivery.status(queue)["worker_running"]
+        seen["busy"] = delivery.replay(queue, env=env)["worker_busy"]
+        return original(request, env=env)
+
+    monkeypatch.setattr(delivery, "send_once", during_send)
+    with server([(200, b"{}")]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        request = delivery.prepare_request("otlp", url, b"held")
+        assert delivery.enqueue(request, queue).status == "queued"
+        assert delivery.replay(queue, env=env)["acknowledged"] == 1
+        assert received == [("/v1/logs", b"held", "Bearer t")]
+    assert seen == {"running": True, "busy": True}
+
+
+def test_corrupt_destination_is_scrubbed_as_invalid_record(delivery, tmp_path):
+    queue = tmp_path / "queue"
+    with server([(200, b"{}")]) as (url, received):
+        request = delivery.prepare_request("otlp", url, b"keep-shape")
+        assert delivery.enqueue(request, queue).status == "queued"
+        with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+            conn.execute(
+                "UPDATE deliveries SET destination = ? WHERE delivery_id = ?",
+                ("not a url", request.delivery_id),
+            )
+        result = delivery.replay(
+            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        )
+        assert result["attempted"] == 0
+        assert received == []
+        assert delivery.status(queue)["pending"] == 0
+        assert delivery.status(queue)["receipts"] == {"invalid_record": 1}
+
+
 def test_worker_lock_blocks_second_worker_across_long_batch(
     delivery, tmp_path, monkeypatch
 ):
@@ -1461,3 +1560,103 @@ def test_enqueue_early_return_still_checkpoints_expired_payloads(
     assert dup.reason == "identity_conflict"
     on_disk = b"".join(p.read_bytes() for p in queue.iterdir() if p.is_file())
     assert secret not in on_disk
+
+
+def test_non_hex_delivery_id_is_rejected(delivery, tmp_path):
+    import hashlib
+
+    queue = tmp_path / "queue"
+    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve")
+    assert delivery.enqueue(request, queue).status == "queued"
+    body = b"x"
+    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO deliveries (delivery_id, channel, destination, body, "
+                "sha256, captured_at, enqueued_at, status, reason) "
+                "VALUES (?, 'otlp', 'http://127.0.0.1:9/v1/logs', ?, ?, ?, ?, "
+                "'pending', 'buffered')",
+                (
+                    "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+                    body,
+                    hashlib.sha256(body).hexdigest(),
+                    request.captured_at,
+                    delivery.time.time(),
+                ),
+            )
+
+
+def test_unknown_buffer_version_is_declined(delivery, tmp_path):
+    queue = tmp_path / "queue"
+    kept = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"keep-me")
+    assert delivery.enqueue(kept, queue).status == "queued"
+    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        conn.execute("PRAGMA user_version = 99")
+    declined = delivery.enqueue(
+        delivery.prepare_request("otlp", "http://127.0.0.1:9", b"next"), queue
+    )
+    assert (declined.status, declined.reason) == ("declined", "invalid_record")
+    with pytest.raises(delivery.DeliveryError, match="invalid_record"):
+        delivery.status(queue)
+    with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (99,)
+        assert conn.execute("SELECT body FROM deliveries").fetchall() == [(b"keep-me",)]
+
+
+def test_checkpoint_retries_until_the_reader_releases(delivery, tmp_path, monkeypatch):
+    import time
+
+    queue = tmp_path / "queue"
+    clock = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    secret = b"reader-blocked-secret-must-leave-wal"
+    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", secret)
+    assert delivery.enqueue(request, queue).status == "queued"
+    reader = sqlite3.connect(str(queue / delivery.DB_FILENAME), isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM deliveries").fetchone()
+    clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
+    released = False
+    wait = time.sleep
+
+    def release_on_wait(seconds: float) -> None:
+        nonlocal released
+        if not released:
+            released = True
+            reader.execute("ROLLBACK")
+            reader.close()
+        wait(seconds)
+
+    monkeypatch.setattr(time, "sleep", release_on_wait)
+    dup = delivery.enqueue(request, queue)
+    assert (dup.status, dup.reason) == ("declined", "identity_conflict")
+    on_disk = b"".join(p.read_bytes() for p in queue.iterdir() if p.is_file())
+    assert secret not in on_disk
+    assert released
+
+
+def test_checkpoint_timeout_preserves_terminal_disposition(
+    delivery, tmp_path, monkeypatch
+):
+    queue = tmp_path / "queue"
+    clock = [delivery.time.time()]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    monkeypatch.setattr(delivery, "BUSY_TIMEOUT_MS", 40)
+    secret = b"checkpoint-timeout-secret-stays-until-retry"
+    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", secret)
+    assert delivery.enqueue(request, queue).status == "queued"
+    reader = sqlite3.connect(str(queue / delivery.DB_FILENAME), isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM deliveries").fetchone()
+    clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
+    dup = delivery.enqueue(request, queue)
+    assert (dup.status, dup.reason) == ("declined", "identity_conflict")
+    blocked = b"".join(p.read_bytes() for p in queue.iterdir() if p.is_file())
+    assert secret in blocked
+    reader.execute("ROLLBACK")
+    reader.close()
+    with delivery._open_db(queue, create=False) as (conn, _dir_fd):
+        assert conn is not None
+        delivery._checkpoint(conn)
+    scrubbed = b"".join(p.read_bytes() for p in queue.iterdir() if p.is_file())
+    assert secret not in scrubbed

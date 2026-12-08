@@ -51,6 +51,17 @@ HTTP_TIMEOUT_SECONDS = 5
 MAX_BACKOFF_SECONDS = 60
 MAX_RESPONSE_BYTES = 65536
 BUSY_TIMEOUT_MS = 2000
+_UUID_GLOB = (
+    "[0-9a-fA-F]" * 8
+    + "-"
+    + "[0-9a-fA-F]" * 4
+    + "-"
+    + "[0-9a-fA-F]" * 4
+    + "-"
+    + "[0-9a-fA-F]" * 4
+    + "-"
+    + "[0-9a-fA-F]" * 12
+)
 
 Channel = Literal["gateway", "otlp"]
 DispositionStatus = Literal[
@@ -61,10 +72,10 @@ _Summary = dict[str, int | bool | str]
 _Status = dict[str, int | float | bool | dict[str, int] | None]
 
 _SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS deliveries (
+    f"""CREATE TABLE IF NOT EXISTS deliveries (
         delivery_id TEXT PRIMARY KEY CHECK (
             length(delivery_id) = 36
-            AND delivery_id GLOB '????????-????-????-????-????????????'
+            AND delivery_id GLOB '{_UUID_GLOB}'
         ),
         channel TEXT CHECK (channel IS NULL OR channel IN ('gateway', 'otlp')),
         destination TEXT,
@@ -622,33 +633,79 @@ def _open_db(
             deadline = time.monotonic() + timeout
             while True:
                 try:
-                    mode = conn.execute("PRAGMA journal_mode").fetchone()
-                    if not mode or str(mode[0]).lower() != "wal":
-                        conn.execute("PRAGMA journal_mode=WAL")
-                    break
+                    mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()
                 except sqlite3.OperationalError as exc:
                     if _failure(exc) != "storage_busy" or time.monotonic() >= deadline:
                         raise
                     time.sleep(0.01)
+                    continue
+                if mode is not None and str(mode[0]).lower() == "wal":
+                    break
+                if time.monotonic() >= deadline:
+                    raise sqlite3.OperationalError("journal_mode")
+                time.sleep(0.01)
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute("PRAGMA secure_delete=ON")
             ver = conn.execute("PRAGMA user_version").fetchone()
-            if not ver or ver[0] != FORMAT_VERSION:
+            current = 0 if not ver else int(ver[0])
+            if current not in {0, FORMAT_VERSION}:
+                raise DeliveryError("invalid_record")
+            stored = ""
+            if current == FORMAT_VERSION:
+                row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+                ).fetchone()
+                stored = "" if row is None or row[0] is None else str(row[0])
+            if current != FORMAT_VERSION or _UUID_GLOB not in stored:
                 with _tx(conn):
-                    for sql in _SCHEMA:
-                        conn.execute(sql)
-                    conn.execute(f"PRAGMA user_version={FORMAT_VERSION}")
+                    _install_deliveries(conn)
+                    if current != FORMAT_VERSION:
+                        conn.execute(f"PRAGMA user_version = {int(FORMAT_VERSION)}")
             yield conn, dir_fd
     finally:
         os.close(dir_fd)
 
 
+def _install_deliveries(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS deliveries_next")
+    conn.execute(
+        _SCHEMA[0].replace(
+            "CREATE TABLE IF NOT EXISTS deliveries",
+            "CREATE TABLE deliveries_next",
+            1,
+        )
+    )
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+    ).fetchone():
+        conn.execute("INSERT INTO deliveries_next SELECT * FROM deliveries")
+        conn.execute("DROP TABLE deliveries")
+    conn.execute("ALTER TABLE deliveries_next RENAME TO deliveries")
+    conn.execute(_SCHEMA[1])
+
+
 def _checkpoint(conn: sqlite3.Connection) -> None:
+    # wal_checkpoint reports a blocked truncate in column 0 and does not raise.
+    # A non-zero busy_timeout consumes that wait inside one call, so poll with
+    # the handler disabled and retry until BUSY_TIMEOUT_MS.
+    conn.execute("PRAGMA busy_timeout=0")
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
     try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except sqlite3.OperationalError as exc:
-        if _failure(exc) != "storage_busy":
-            raise
+        while True:
+            try:
+                row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            except sqlite3.OperationalError as exc:
+                if _failure(exc) != "storage_busy":
+                    raise
+                row = None
+            if row is not None and int(row[0]) == 0:
+                return
+            if time.monotonic() >= deadline:
+                logger.warning("delivery_checkpoint reason=storage_busy")
+                return
+            time.sleep(0.01)
+    finally:
+        conn.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}")
 
 
 def _record_receipt(conn: sqlite3.Connection, disp: Disposition, now: float) -> None:
@@ -696,32 +753,50 @@ def _prune_receipts(conn: sqlite3.Connection, now: float) -> None:
     conn.execute(sql, (now, RECEIPT_RETENTION_SECONDS, MAX_RECEIPTS))
 
 
-def _maintenance(conn: sqlite3.Connection, now: float) -> bool:
-    expired = conn.execute(
+def _expire_overdue(
+    conn: sqlite3.Connection, now: float, delivery_id: str | None = None
+) -> bool:
+    rows = conn.execute(
         "UPDATE deliveries SET status='declined', reason='expired', fact_id=NULL, "
         "stored=NULL, completed_at=?, body=NULL, sha256=NULL "
-        "WHERE completed_at IS NULL AND ? - enqueued_at >= ? RETURNING delivery_id",
-        (now, now, REPLAY_WINDOW_SECONDS),
+        "WHERE completed_at IS NULL AND ? - enqueued_at >= ? "
+        "AND (? IS NULL OR delivery_id = ?) RETURNING delivery_id",
+        (now, now, REPLAY_WINDOW_SECONDS, delivery_id, delivery_id),
     ).fetchall()
-    for (did,) in expired:
+    for (did,) in rows:
         _report(Disposition(str(did), "declined", "expired"))
+    return bool(rows)
+
+
+def _maintenance(conn: sqlite3.Connection, now: float) -> bool:
+    expired = _expire_overdue(conn, now)
     _prune_receipts(conn, now)
-    return bool(expired)
+    return expired
+
+
+_worker_owner = False
 
 
 @contextmanager
 def _worker_lock(dir_fd: int) -> Iterator[None]:
+    global _worker_owner
     try:
         fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise DeliveryError("worker_busy") from None
+    _worker_owner = True
     try:
         yield
     finally:
+        _worker_owner = False
         fcntl.flock(dir_fd, fcntl.LOCK_UN)
 
 
 def _worker_running(dir_fd: int) -> bool:
+    # BSD flock is per process. Unlocking a second descriptor in this process
+    # would drop the worker lock status() is trying to observe.
+    if _worker_owner:
+        return True
     try:
         fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -735,20 +810,15 @@ def _enqueue_tx(
 ) -> Disposition:
     did = req.delivery_id
     existing = conn.execute(
-        "SELECT channel, destination, body, captured_at, completed_at "
+        "SELECT completed_at IS NULL AND channel IS ? AND destination IS ? "
+        "AND body IS ? AND captured_at IS ? "
         "FROM deliveries WHERE delivery_id = ?",
-        (did,),
+        (req.channel, req.destination, req.body, req.captured_at, did),
     ).fetchone()
     if existing is not None:
-        same = existing[4] is None and existing[:4] == (
-            req.channel,
-            req.destination,
-            req.body,
-            req.captured_at,
-        )
         return (
             Disposition(did, "queued", "already_buffered")
-            if same
+            if existing[0]
             else Disposition(did, "declined", "identity_conflict")
         )
     cnt, used = conn.execute(
@@ -780,16 +850,23 @@ def enqueue(request: DeliveryRequest, directory: str | Path) -> Disposition:
     try:
         request = _validated(request)
         did = request.delivery_id
-        with _open_db(directory, create=True) as (conn, _):
-            if conn is None:
-                raise DeliveryError("storage_unavailable")
-            with _tx(conn):
-                now = time.time()
-                deleted = _maintenance(conn, now)
-                result = _enqueue_tx(conn, request, now)
-            if deleted:
-                _checkpoint(conn)
-        return _report(result)
+        deadline = time.monotonic() + 3 * BUSY_TIMEOUT_MS / 1000
+        while True:
+            try:
+                with _open_db(directory, create=True) as (conn, _):
+                    if conn is None:
+                        raise DeliveryError("storage_unavailable")
+                    with _tx(conn):
+                        now = time.time()
+                        deleted = _maintenance(conn, now)
+                        result = _enqueue_tx(conn, request, now)
+                    if deleted:
+                        _checkpoint(conn)
+                return _report(result)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                if _failure(exc) != "storage_busy" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
     except (OSError, ValueError, sqlite3.Error) as exc:
         return _report(Disposition(did, "declined", _failure(exc)))
 
@@ -859,21 +936,25 @@ def _batch(
         ):
             break
         row = conn.execute(
-            "SELECT channel, destination, body, sha256, captured_at, enqueued_at, attempts "
+            "SELECT channel, destination, body, sha256, captured_at, attempts "
             "FROM deliveries WHERE delivery_id = ? AND completed_at IS NULL",
             (did,),
         ).fetchone()
         if row is None:
             continue
-        chan, dest, body, digest, cap_at, enq_at, attempts = row
-        now = time.time()
-        if now - float(enq_at) >= REPLAY_WINDOW_SECONDS:
-            with _tx(conn):
-                _record_receipt(
-                    conn, _report(Disposition(did, "declined", "expired")), now
-                )
-            deleted = True
-            continue
+        chan, dest, body, digest, cap_at, attempts = row
+        with _tx(conn):
+            if _expire_overdue(conn, time.time(), did):
+                deleted = True
+                continue
+            if (
+                conn.execute(
+                    "SELECT 1 FROM deliveries WHERE delivery_id = ? AND completed_at IS NULL",
+                    (did,),
+                ).fetchone()
+                is None
+            ):
+                continue
         if not isinstance(body, bytes) or hashlib.sha256(body).hexdigest() != digest:
             with _tx(conn):
                 _record_receipt(
@@ -882,7 +963,19 @@ def _batch(
             deleted = True
             continue
         chan_lit: Channel = "gateway" if chan == "gateway" else "otlp"
-        req = DeliveryRequest(chan_lit, str(dest), body, str(cap_at), did)
+        try:
+            req = _validated(
+                DeliveryRequest(chan_lit, str(dest), body, str(cap_at), did)
+            )
+        except DeliveryError:
+            with _tx(conn):
+                _record_receipt(
+                    conn,
+                    _report(Disposition(did, "declined", "invalid_record")),
+                    time.time(),
+                )
+            deleted = True
+            continue
         try:
             _configuration(req, env)
         except DeliveryError as exc:
@@ -1008,9 +1101,11 @@ def status(directory: str | Path) -> _Status:
                 out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
                 if st == "pending" and max_age is not None:
                     out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
-            out["active_bytes"] = int(out["pending_bytes"] or 0) + int(
-                out["blocked_bytes"] or 0
-            )
+            active = conn.execute(
+                "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM deliveries "
+                "WHERE completed_at IS NULL"
+            ).fetchone()
+            out["active_bytes"] = int(active[0])
             out["receipts"] = dict(
                 conn.execute(
                     "SELECT reason, COUNT(*) FROM deliveries "
