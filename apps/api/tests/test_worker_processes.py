@@ -35,26 +35,85 @@ async def _wait_event(event: threading.Event, timeout: float = 5.0) -> None:
         await asyncio.sleep(0.01)
 
 
-def test_deadline_returns_503_and_releases_slot(monkeypatch):
+async def _wait_until_unlocked(slots: asyncio.Semaphore) -> None:
+    for _ in range(200):
+        if not slots.locked():
+            return
+        await asyncio.sleep(0.01)
+    pytest.fail("worker thread kept its admission slot")
+
+
+def test_timed_out_thread_holds_slot_until_it_finishes(monkeypatch):
     from sediment_api import workers
 
+    monkeypatch.setattr(workers, "QUERY_SLOTS", 1)
+    monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.2)
+    started = threading.Event()
     release = threading.Event()
-    monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
+
+    def hold(store):
+        started.set()
+        release.wait(timeout=5)
+        return JSONResponse({})
 
     async def check():
         supervisor = workers.WorkerSupervisor()
         try:
-            response = await supervisor.run(
-                "commit", lambda store: (release.wait(5), JSONResponse({}))[1]
-            )
-            assert response.status_code == 503
-            assert response.body == b'{"detail":"work budget exceeded"}'
+            first = asyncio.create_task(supervisor.run("commit", hold))
+            await _wait_event(started)
+            result = await first
+            assert result.status_code == 503
+            assert result.body == b'{"detail":"work budget exceeded"}'
             assert not supervisor._query_tasks
+            assert supervisor._query_slots.locked()
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            refused = await supervisor.run("session", lambda store: JSONResponse({}))
+            assert refused.status_code == 503
+            assert refused.body == b'{"detail":"work capacity exceeded"}'
+            assert loop.time() - began < 0.05
             release.set()
+            await _wait_until_unlocked(supervisor._query_slots)
             monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 5.0)
             assert (
                 await supervisor.run("commit", lambda store: JSONResponse({}))
             ).status_code == 200
+        finally:
+            release.set()
+            await supervisor.close()
+
+    asyncio.run(check())
+
+
+def test_timed_out_mirror_thread_holds_slot_until_it_finishes(monkeypatch):
+    from sediment_api import workers
+    from sediment_api.routers import forge
+
+    monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
+    monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.2)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_refresh(push, store, **kwargs):
+        started.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(forge, "_refresh_mirror", slow_refresh)
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        try:
+            first = supervisor.submit_push(_push(0))
+            await _wait_event(started)
+            result = await first
+            assert result.status_code == 503
+            assert result.body == b'{"detail":"work budget exceeded"}'
+            assert supervisor._mirror_slots.locked()
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await supervisor._mirror_slots.acquire()
+            release.set()
+            await _wait_until_unlocked(supervisor._mirror_slots)
         finally:
             release.set()
             await supervisor.close()
@@ -288,18 +347,38 @@ def test_forge_mirror_logs_stay_closed_without_raw_stderr_or_secrets(
 def test_git_subprocess_never_inherits_database_or_sediment_credentials(monkeypatch):
     from sediment_derive.mirror import _git_env
 
-    monkeypatch.setenv("SEDIMENT_DATABASE_URL", "postgresql://u:supersecret@db/sed")
-    monkeypatch.setenv("SEDIMENT_OPERATOR_TOKEN", "operator-secret-token")
-    monkeypatch.setenv("DATABASE_URL", "postgresql://u:othersecret@db/sed")
-    monkeypatch.setenv("PGPASSWORD", "pg-secret-pass")
+    hidden = {
+        "SEDIMENT_DATABASE_URL": "sediment-database",
+        "SEDIMENT_OPERATOR_TOKEN": "operator-token",
+        "DATABASE_URL": "database-url",
+        "PGPASSWORD": "db-password",
+        "PGPASSFILE": "pg-pass-file",
+        "PGSERVICEFILE": "pg-service-file",
+    }
+    for key, value in hidden.items():
+        monkeypatch.setenv(key, value)
 
     env = _git_env()
-    for key in (
-        "SEDIMENT_DATABASE_URL",
-        "SEDIMENT_OPERATOR_TOKEN",
-        "DATABASE_URL",
-        "PGPASSWORD",
-    ):
+    for key in hidden:
         assert key not in env
     assert not any(key.startswith("SEDIMENT_") for key in env)
     assert "GIT_ALLOW_PROTOCOL" in env
+
+
+def test_mirror_statement_timeout_is_not_completed():
+    import psycopg
+    from sediment_api.routers import forge
+    from sqlalchemy.exc import OperationalError
+
+    class _Store:
+        def read_snapshot(self):
+            raise OperationalError(
+                "SELECT",
+                {},
+                psycopg.errors.QueryCanceled(
+                    "canceling statement due to statement timeout"
+                ),
+            )
+
+    with pytest.raises(OperationalError):
+        forge._refresh_mirror(_push(0), _Store())

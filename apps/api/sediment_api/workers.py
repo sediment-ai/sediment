@@ -5,15 +5,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 import logging
 from pathlib import Path
 import shutil
 import threading
+import time
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
+import psycopg
 from sediment_core import FactStore, Push
 from sediment_core.postgres_engine import create_postgres_engine
 from sediment_derive.mirror import git_timeout_budget
@@ -45,12 +47,8 @@ def _unavailable(reason: str) -> Response:
     return JSONResponse(status_code=503, content={"detail": reason})
 
 
-def _is_query_canceled(exc: OperationalError) -> bool:
-    orig = exc.orig
-    return (
-        getattr(orig, "sqlstate", None) == "57014"
-        or getattr(orig, "pgcode", None) == "57014"
-    )
+def _is_query_canceled(exc: BaseException) -> bool:
+    return isinstance(getattr(exc, "orig", None), psycopg.errors.QueryCanceled)
 
 
 class WorkerSupervisor:
@@ -83,11 +81,14 @@ class WorkerSupervisor:
                 self._engine_url = url
             return self._engine
 
-    def _execute(self, kind: str, fn: WorkFn, budget: float) -> Response:
-        timeout_ms = max(1, int(budget * 1000))
-        with git_timeout_budget(budget):
+    def _execute(self, kind: str, fn: WorkFn, deadline: float) -> Response:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("worker_budget_exceeded kind=%s", kind)
+            return _unavailable("work budget exceeded")
+        with git_timeout_budget(remaining):
             try:
-                store = FactStore(self._get_engine(), statement_timeout_ms=timeout_ms)
+                store = FactStore(self._get_engine(), statement_deadline=deadline)
                 response = fn(store)
             except HTTPException as exc:
                 return JSONResponse(
@@ -133,29 +134,46 @@ class WorkerSupervisor:
             )
         return response
 
-    async def _run_in_pool(
-        self, kind: str, fn: WorkFn, *, budget: float, executor: ThreadPoolExecutor
+    def _call_and_release(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        slots: asyncio.Semaphore,
+        kind: str,
+        fn: WorkFn,
+        deadline: float,
     ) -> Response:
+        try:
+            return self._execute(kind, fn, deadline)
+        finally:
+            try:
+                loop.call_soon_threadsafe(slots.release)
+            except RuntimeError:
+                pass
+
+    async def _occupy(
+        self,
+        slots: asyncio.Semaphore,
+        executor: ThreadPoolExecutor,
+        kind: str,
+        fn: WorkFn,
+        deadline: float,
+    ) -> Response:
+        """Run one job. The thread releases `slots` unless the job never starts."""
         loop = asyncio.get_running_loop()
         try:
-            async with asyncio.timeout(budget):
-                return await loop.run_in_executor(
-                    executor, self._execute, kind, fn, budget
-                )
-        except TimeoutError:
-            logger.warning("worker_budget_exceeded kind=%s", kind)
-            return _unavailable("work budget exceeded")
-
-    async def run(self, kind: str, fn: WorkFn) -> Response:
-        if self._closed or self._query_slots.locked():
-            return _unavailable("work capacity exceeded")
-        await self._query_slots.acquire()
-        task = asyncio.create_task(
-            self._run_in_pool(
-                kind, fn, budget=QUERY_BUDGET_SECONDS, executor=self._query_executor
+            completed: Future[Response] = executor.submit(
+                self._call_and_release, loop, slots, kind, fn, deadline
             )
-        )
-        self._query_tasks.add(task)
+        except RuntimeError:
+            slots.release()
+            raise
+        try:
+            return await asyncio.wrap_future(completed)
+        finally:
+            if completed.cancel() or completed.cancelled():
+                slots.release()
+
+    async def _finish_tracked(self, task: asyncio.Task[Response]) -> Response:
         try:
             return await task
         finally:
@@ -164,21 +182,58 @@ class WorkerSupervisor:
                 with suppress(BaseException):
                     await task
             self._query_tasks.discard(task)
-            self._query_slots.release()
 
-    async def _run_mirror(self, kind: str, fn: WorkFn) -> Response:
-        budget = MIRROR_BUDGET_SECONDS
-        deadline = asyncio.get_running_loop().time() + budget
+    async def run(self, kind: str, fn: WorkFn) -> Response:
+        if self._closed or self._query_slots.locked():
+            return _unavailable("work capacity exceeded")
+        await self._query_slots.acquire()
+        task: asyncio.Task[Response] | None = None
         try:
-            async with asyncio.timeout(budget):
-                async with self._mirror_slots:
-                    remaining = max(0.001, deadline - asyncio.get_running_loop().time())
-                    return await self._run_in_pool(
-                        kind, fn, budget=remaining, executor=self._mirror_executor
+            async with asyncio.timeout(QUERY_BUDGET_SECONDS) as clock:
+                deadline = clock.when()
+                if deadline is None:
+                    return _unavailable("work budget exceeded")
+                task = asyncio.create_task(
+                    self._occupy(
+                        self._query_slots,
+                        self._query_executor,
+                        kind,
+                        fn,
+                        deadline,
                     )
+                )
+                self._query_tasks.add(task)
+                return await self._finish_tracked(task)
         except TimeoutError:
             logger.warning("worker_budget_exceeded kind=%s", kind)
             return _unavailable("work budget exceeded")
+        finally:
+            if task is None:
+                self._query_slots.release()
+
+    async def _run_mirror(self, kind: str, fn: WorkFn) -> Response:
+        acquired = False
+        try:
+            async with asyncio.timeout(MIRROR_BUDGET_SECONDS) as clock:
+                await self._mirror_slots.acquire()
+                acquired = True
+                deadline = clock.when()
+                if deadline is None:
+                    return _unavailable("work budget exceeded")
+                acquired = False
+                return await self._occupy(
+                    self._mirror_slots,
+                    self._mirror_executor,
+                    kind,
+                    fn,
+                    deadline,
+                )
+        except TimeoutError:
+            logger.warning("worker_budget_exceeded kind=%s", kind)
+            return _unavailable("work budget exceeded")
+        finally:
+            if acquired:
+                self._mirror_slots.release()
 
     def submit_push(
         self,

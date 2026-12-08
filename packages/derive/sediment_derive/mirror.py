@@ -28,6 +28,7 @@ import logging
 import math
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -213,7 +214,9 @@ FileRead = ReadableFile | AbsentFile | BinaryFile | OversizedFile
 
 
 _GIT_DEADLINE = threading.local()
-_GIT_EXCLUDED_ENV_KEYS = frozenset({"DATABASE_URL", "PGPASSWORD"})
+_GIT_EXCLUDED_ENV_KEYS = frozenset(
+    {"DATABASE_URL", "PGPASSWORD", "PGPASSFILE", "PGSERVICEFILE"}
+)
 
 
 def _git_env() -> dict[str, str]:
@@ -247,6 +250,17 @@ def _effective_git_timeout(command: str) -> float:
     return min(float(_GIT_TIMEOUT_SECONDS), remaining)
 
 
+def _kill_git_group(process: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        process.kill()
+    try:
+        process.communicate()
+    except OSError:
+        process.wait()
+
+
 def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git and return the completed process — exit code NOT checked, for
     the callers whose answer *is* the exit code (``is_ancestor``).
@@ -260,12 +274,12 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     """
     timeout = _effective_git_timeout(args[0])
     try:
-        return subprocess.run(
+        process = subprocess.Popen(
             ["git", *args],
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             # Git output is bytes; repos legally hold non-UTF-8 content (a
             # latin-1 source file in a diff, an arbitrary note blob). The
             # default strict decode would raise UnicodeDecodeError — which no
@@ -273,14 +287,21 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
             # derivation on one legacy-encoded object. Replace: the bad bytes
             # degrade to U+FFFD (never a similarity token, never valid JSON)
             # and every fail-soft path keeps its contract.
+            text=True,
             errors="replace",
-            timeout=timeout,
+            start_new_session=True,
             env=_git_env(),
         )
-    except subprocess.TimeoutExpired as exc:
-        raise MirrorError(f"git {args[0]} timed out after {timeout:.1f}s") from exc
     except OSError as exc:
         raise MirrorError(f"git {args[0]} could not run: {exc}") from exc
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_git_group(process)
+        raise MirrorError(f"git {args[0]} timed out after {timeout:.1f}s") from None
+    return subprocess.CompletedProcess(
+        ["git", *args], process.returncode, stdout, stderr
+    )
 
 
 def _git(cwd: Path | None, *args: str) -> str:

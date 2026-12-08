@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 import pytest
 
-from test_worker_processes import _wait_event
+from test_worker_processes import _wait_event, _wait_until_unlocked
 
 EVIDENCE_KINDS = (
     "evidence-inventory",
@@ -130,6 +130,8 @@ def test_evidence_finish_releases_capacity_and_preserves_sibling(
             first = asyncio.create_task(supervisor.run(kind, first_job))
             pending.append(first)
             await _wait_event(started[0])
+            if finish == "deadline":
+                monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 5.0)
             sibling = asyncio.create_task(
                 supervisor.run("evidence-inventory", sibling_job)
             )
@@ -157,6 +159,7 @@ def test_evidence_finish_releases_capacity_and_preserves_sibling(
                     assert result.status_code == 500
                     assert json.loads(result.body) == {"detail": "work failed"}
             release[0].set()
+            await _wait_until_unlocked(supervisor._query_slots)
             assert not sibling.done()
             assert len(supervisor._query_tasks) == 1
             monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 5.0)

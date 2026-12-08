@@ -20,6 +20,7 @@ import logging
 from collections import Counter
 from datetime import UTC, datetime
 
+import psycopg
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from sediment_capture import (
     parse_pull_request_merge,
@@ -59,6 +60,11 @@ logger = logging.getLogger("sediment.api.forge")
 router = APIRouter(tags=["forge"])
 
 
+def _reraise_statement_timeout(exc: BaseException) -> None:
+    if isinstance(getattr(exc, "orig", None), psycopg.errors.QueryCanceled):
+        raise exc
+
+
 def _refresh_mirror(
     push: Push,
     store: FactStore,
@@ -79,8 +85,9 @@ def _refresh_mirror(
     valid context, a failed fetch still permits a pure Derivation over retained
     mirror state.
 
-    The supervisor bounds this complete chain and cancels active Git
-    subprocesses at the deadline.
+    The supervisor bounds this complete chain. Git runs in its own session,
+    and a budget timeout kills that process group. The mirror slot stays
+    occupied until the pool thread returns.
     """
     # Context reads finish before Git locks. The full population prevents a
     # selected Push from hiding another lifetime that claims its fetch location.
@@ -101,7 +108,8 @@ def _refresh_mirror(
                 push.org_id,
                 as_of=boundary,
             )
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        _reraise_statement_timeout(exc)
         logger.error(
             "repository_context_database_unavailable repo=%s count=1", push.repo
         )
@@ -158,7 +166,8 @@ def _refresh_mirror(
             push.ref,
             push.after_sha,
         )
-    except Exception:
+    except Exception as exc:
+        _reraise_statement_timeout(exc)
         logger.error(
             "mirror_refresh_error repo=%s ref=%s after_sha=%s",
             push.repo,
@@ -217,7 +226,8 @@ def _store_session_commit_observations_per_edge(
     for observation in observations:
         try:
             stored = store.store_session_commit_observation(observation)
-        except SQLAlchemyError:
+        except SQLAlchemyError as exc:
+            _reraise_statement_timeout(exc)
             logger.error(
                 "session_commit_observation_database_unavailable repo=%s",
                 push.repo,
@@ -245,7 +255,8 @@ def _store_session_commit_observations(
     duplicate_count = 0
     try:
         stored_flags = store.store_session_commit_observations(observations)
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        _reraise_statement_timeout(exc)
         # SQLAlchemy exception text can contain statements, parameters, and
         # driver diagnostics. Fall back per edge without putting any of that
         # secret-bearing context in the log (same posture as
@@ -313,7 +324,8 @@ def _derive_push_attributions(
             by_source[AttributionSource.GIT_NOTES],
             by_source[AttributionSource.JACCARD],
         )
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        _reraise_statement_timeout(exc)
         # SQLAlchemy exception text can contain statements, parameters, and
         # driver diagnostics. Keep the fact-first background path fail-soft
         # without putting any of that secret-bearing context in the log.

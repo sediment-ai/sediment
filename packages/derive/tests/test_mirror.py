@@ -983,6 +983,44 @@ def test_rename_is_noop_when_destination_already_exists(tmp_path: Path) -> None:
     assert dest.commit_exists(head_b) is True
 
 
+def test_git_timeout_kills_the_process_group(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import time
+
+    from sediment_derive.mirror import MirrorError, _run_git, git_timeout_budget
+
+    leader_path = tmp_path / "leader"
+    child_path = tmp_path / "child"
+    git = tmp_path / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'echo $$ > "$GIT_GROUP_LEADER"\n'
+        "sleep 30 &\n"
+        'echo $! > "$GIT_GROUP_CHILD"\n'
+        "wait\n"
+    )
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GIT_GROUP_LEADER", str(leader_path))
+    monkeypatch.setenv("GIT_GROUP_CHILD", str(child_path))
+
+    with git_timeout_budget(0.5):
+        with pytest.raises(MirrorError, match="timed out"):
+            _run_git(None, "fetch")
+
+    def gone(pid: int) -> bool:
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.02)
+        return False
+
+    assert gone(int(leader_path.read_text()))
+    assert gone(int(child_path.read_text()))
+
+
 def test_rename_same_name_is_noop(tmp_path: Path) -> None:
     # Guards against a same-file double-lock deadlock (sorted lock names
     # collapse to one entry when old_repo == new_repo).

@@ -101,30 +101,35 @@ returns HTTP 503 immediately. A separate bounded SQLAlchemy engine serves these
 pools so heavy reads and refreshes don't starve ingest connections.
 
 Each operation runs under an explicit wall-clock deadline (30 seconds for read
-operations, 120 seconds including queue wait for Mirror operations). Inside
-every `FactStore.read_snapshot()` call, PostgreSQL enforces `SET LOCAL
-statement_timeout` matching the operation budget, so slow SQL statements cancel
-cleanly on the server without leaking database work. Serialized query and
+operations, 120 seconds including queue wait for Mirror operations). The
+admission permit stays with the pool thread until that thread returns, so a
+timed-out caller receives HTTP 503 while its slot stays occupied. Inside
+every `FactStore.read_snapshot()` call, PostgreSQL sets transaction-local
+`statement_timeout` from the time remaining until that deadline
+(`set_config('statement_timeout', :ms, true)`), so a late statement cannot
+run for a fresh full budget. Serialized query and
 report responses stop at 64 MiB (`MAX_RESULT_BYTES`), in addition to the
 narrower 1 MiB evidence and `selection.max_bytes` context ceilings and
 established row limits.
 
 Mirror operations keep `git` as a bounded child subprocess with per-repository
-locks, a 1 GiB free-disk-space preflight (`MIRROR_FREE_BYTES`), remaining-budget
-`subprocess.run(..., timeout=...)` and HTTP low-speed bounds, and an
-environment stripped of `SEDIMENT_*`, `DATABASE_URL`, and `PGPASSWORD`
-variables so Git never inherits database credentials or API secrets. Closed
+locks, a 1 GiB free-disk-space preflight (`MIRROR_FREE_BYTES`), a remaining-budget
+timeout that kills the Git process group, HTTP low-speed bounds, and an
+environment stripped of `SEDIMENT_*`, `DATABASE_URL`, `PGPASSWORD`,
+`PGPASSFILE`, and `PGSERVICEFILE` so Git never inherits database credentials
+or API secrets. Closed
 diagnostic logging omits raw Git stderr and database driver errors from API
 logs.
 
 Tradeoffs versus per-request OS fork: in-process execution removes Python
-interpreter startup latency, pipe framing, IPC re-parsing, and manual process
-group reaping, while keeping memory, row, byte, concurrency, and PostgreSQL
-statement budgets enforced inside the API process. Unlike OS fork, an
-uninterruptible pure-Python CPU loop inside a worker thread can't be reclaimed
-by `SIGKILL` alone without recycling the API process; the contract relies on
-bounded input sizes, PostgreSQL `statement_timeout`, and bounded Git subprocess
-timeouts to keep in-process work bounded.
+interpreter startup latency, pipe framing, and IPC re-parsing, while keeping
+memory, row, byte, concurrency, and PostgreSQL statement budgets enforced
+inside the API process. Git timeouts still kill that child process group.
+Unlike OS fork, an uninterruptible pure-Python CPU loop inside a worker
+thread can't be reclaimed by `SIGKILL` alone without recycling the API
+process; the contract relies on bounded input sizes, PostgreSQL
+`statement_timeout`, and bounded Git subprocess timeouts to keep in-process
+work bounded.
 
 ## Consequences
 

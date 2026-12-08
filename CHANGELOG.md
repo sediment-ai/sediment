@@ -7,10 +7,13 @@
 - Replace the fork-per-request subprocess worker supervisor
   (`apps/api/sediment_api/workers.py` and the removed `worker.py` module) with
   bounded in-process execution pools (`ThreadPoolExecutor` + `asyncio.Semaphore`)
-  in `workers.py` (ADR 0020). Read snapshots enforce `SET LOCAL statement_timeout`
-  matching the request budget so timed-out SQL queries cancel on PostgreSQL.
-  Git subprocesses run with the remaining mirror budget timeout and strip
-  `SEDIMENT_*`, `DATABASE_URL`, and `PGPASSWORD` from their environment.
+  in `workers.py` (ADR 0020). Read snapshots set transaction-local
+  `statement_timeout` from the time remaining on the request deadline, so a
+  late statement cannot run for a fresh full budget. A timed-out caller
+  returns 503 while its pool thread still holds the admission slot. Git
+  subprocesses run in a new session; a timeout kills the process group. Their
+  environment strips `SEDIMENT_*`, `DATABASE_URL`, `PGPASSWORD`, `PGPASSFILE`,
+  and `PGSERVICEFILE`.
   Concurrency caps, deadlines, 64 MiB response ceilings, grant checks,
   free-space preflight, closed diagnostic logging, and HTTP contracts remain
   unchanged.
