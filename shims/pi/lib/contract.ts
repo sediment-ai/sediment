@@ -81,8 +81,9 @@ function isLoopbackHost(host: string): boolean {
     return parts.every((part) => part <= 255) && parts[0] === 127;
   }
   const mapped = name.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (!mapped) return false;
-  return Number.parseInt(mapped[1], 16) >> 8 === 127;
+  const high = mapped?.[1];
+  if (high === undefined) return false;
+  return Number.parseInt(high, 16) >> 8 === 127;
 }
 
 /**
