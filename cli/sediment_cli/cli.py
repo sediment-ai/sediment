@@ -32,7 +32,7 @@ import importlib
 import os
 import sys
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -397,7 +397,7 @@ DEMO_CALL_ID = "sediment-demo-call-1"
 # the verb twice would watch one count move and the other stay put. A
 # constant makes both facts collapse, and a synthetic fact claiming a
 # synthetic time is the honest version anyway. 2026-01-01T00:00:00Z.
-DEMO_EVENT_NANOS = 1767225600000000000
+DEMO_EVENT_TIME = "2026-01-01T00:00:00+00:00"
 
 
 def _demo_completion() -> dict[str, Any]:
@@ -434,12 +434,6 @@ def _demo_completion() -> dict[str, Any]:
 
 def _demo_decision() -> dict[str, object]:
     """Native POST /v1/events batch for one synthetic Developer decision."""
-    secs, nanos = divmod(DEMO_EVENT_NANOS, 1_000_000_000)
-    occurred_at = (
-        datetime.fromtimestamp(secs, tz=UTC)
-        .replace(microsecond=nanos // 1000)
-        .isoformat()
-    )
     return {
         "schema_version": 1,
         "events": [
@@ -454,7 +448,7 @@ def _demo_decision() -> dict[str, object]:
                 "interaction_mode": "agent",
                 "call_id": DEMO_CALL_ID,
                 "tool_name": "Edit",
-                "occurred_at": occurred_at,
+                "occurred_at": DEMO_EVENT_TIME,
             }
         ],
     }

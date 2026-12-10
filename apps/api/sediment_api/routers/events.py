@@ -16,11 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sediment_capture import (
     EventSkipReason,
     MAX_EVENTS_PER_BATCH,
@@ -44,15 +43,8 @@ class _RawEventBatchEnvelope(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal[1]
+    schema_version: int = Field(strict=True, ge=1, le=1)
     events: list[object] = Field(max_length=MAX_EVENTS_PER_BATCH)
-
-    @field_validator("schema_version", mode="before")
-    @classmethod
-    def _require_schema_version_one(cls, value: object) -> int:
-        if type(value) is not int or value != 1:
-            raise ValueError("schema_version must be the integer 1")
-        return value
 
 
 def attach_events_openapi_schema(spec: dict[str, object]) -> None:
@@ -145,10 +137,7 @@ async def ingest_events(
     store: FactStore = Depends(get_store),
 ) -> EventsIngestResponse:
     """Ingest a strict versioned batch of first-party Sediment Fact events."""
-    try:
-        raw_body = await request.body()
-    except HTTPException:
-        raise
+    raw_body = await request.body()
     try:
         payload = json.loads(raw_body)
     except (ValueError, RecursionError):
