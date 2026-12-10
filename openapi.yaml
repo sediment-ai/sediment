@@ -327,6 +327,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OTLPExportLogsResponse'
+        '409':
+          description: The batch contains a retired first-party sediment log record.
+            Nothing is stored.
+        '413':
+          description: Body over 25 MiB. The cap is enforced pre-auth, on every door
+            that reads a body.
         '422':
           description: Validation Error
           content:
@@ -344,6 +350,49 @@ paths:
                     type: string
         '403':
           description: Ingest or operator authority required.
+      security:
+      - bearerAuth: []
+      - operatorBearerAuth: []
+  /v1/events:
+    post:
+      tags:
+      - events
+      summary: Ingest Events
+      description: Ingest a strict versioned batch of first-party Sediment Fact events.
+      operationId: ingest_events_v1_events_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventsIngestResponse'
+        '413':
+          description: Body over 25 MiB. The cap is enforced pre-auth, on every door
+            that reads a body.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '403':
+          description: Ingest or operator authority required.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NativeEventBatch'
       security:
       - bearerAuth: []
       - operatorBearerAuth: []
@@ -2410,6 +2459,48 @@ components:
       - session_id
       title: ContextSelectedRequest
       description: Select one authorized Session without changing the retrieval contract.
+    EventSkipReason:
+      type: string
+      enum:
+      - client_org_id
+      - malformed_event
+      - malformed_discriminator
+      - unsupported_kind
+      - oversized_text
+      - invalid_event
+      - repository_identity_conflict
+      title: EventSkipReason
+      description: Closed skip reasons for per-item fail-soft declines on POST /v1/events.
+    EventsIngestResponse:
+      properties:
+        stored:
+          type: integer
+          minimum: 0.0
+          title: Stored
+          description: New Facts stored from this batch
+        duplicates:
+          type: integer
+          minimum: 0.0
+          title: Duplicates
+          description: Valid events that collapsed on a database UNIQUE index (ADR
+            0003)
+        skipped:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            $ref: '#/components/schemas/EventSkipReason'
+          type: object
+          title: Skipped
+          description: Per-item skip counts keyed by the closed EventSkipReason vocabulary;
+            empty when every event validated
+      additionalProperties: false
+      type: object
+      required:
+      - stored
+      - duplicates
+      - skipped
+      title: EventsIngestResponse
+      description: Batch receipt for POST /v1/events.
     EvidenceCallMetadata:
       properties:
         inference_call_id:
@@ -3505,6 +3596,347 @@ components:
         ``x``, one recovery lineage bucket per pipeline), and a required
 
         non-empty ``run_id``. ``run_url`` is optional location metadata.'
+    DeveloperDecisionEvent:
+      additionalProperties: false
+      description: One Developer decision emitted by a first-party capture client.
+      properties:
+        session_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Session Id
+          type: string
+        user_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: User Id
+        agent_harness:
+          $ref: '#/components/schemas/AgentHarness'
+        occurred_at:
+          format: date-time
+          title: Occurred At
+          type: string
+        kind:
+          const: developer_decision
+          title: Kind
+          type: string
+        file_path:
+          default: ''
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: File Path
+          type: string
+        accepted:
+          title: Accepted
+          type: boolean
+        explicit:
+          title: Explicit
+          type: boolean
+        interaction_mode:
+          $ref: '#/components/schemas/InteractionMode'
+          default: agent
+        call_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Call Id
+        tool_name:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Tool Name
+        commit_sha:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Commit Sha
+      required:
+      - session_id
+      - agent_harness
+      - occurred_at
+      - kind
+      - accepted
+      - explicit
+      title: DeveloperDecisionEvent
+      type: object
+    EditObservationEvent:
+      additionalProperties: false
+      description: One applied edit text pair captured at Session end (ADR 0007).
+      properties:
+        session_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Session Id
+          type: string
+        user_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: User Id
+        agent_harness:
+          $ref: '#/components/schemas/AgentHarness'
+        occurred_at:
+          format: date-time
+          title: Occurred At
+          type: string
+        kind:
+          const: edit_observation
+          title: Kind
+          type: string
+        file_path:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: File Path
+          type: string
+        call_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Call Id
+          type: string
+        tool_name:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Tool Name
+        applied_text:
+          title: Applied Text
+          type: string
+        observed_file_text:
+          title: Observed File Text
+          type: string
+        edit_part_index:
+          anyOf:
+          - maximum: 9223372036854775807
+            minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          title: Edit Part Index
+        external_lines_added:
+          anyOf:
+          - maximum: 9223372036854775807
+            minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          title: External Lines Added
+        external_lines_removed:
+          anyOf:
+          - maximum: 9223372036854775807
+            minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          title: External Lines Removed
+      required:
+      - session_id
+      - agent_harness
+      - occurred_at
+      - kind
+      - file_path
+      - call_id
+      - applied_text
+      - observed_file_text
+      title: EditObservationEvent
+      type: object
+    RejectedEditEvent:
+      additionalProperties: false
+      description: One developer-refused edit proposal captured at Session end (ADR
+        0007).
+      properties:
+        session_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Session Id
+          type: string
+        user_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: User Id
+        agent_harness:
+          $ref: '#/components/schemas/AgentHarness'
+        occurred_at:
+          format: date-time
+          title: Occurred At
+          type: string
+        kind:
+          const: rejected_edit
+          title: Kind
+          type: string
+        file_path:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: File Path
+          type: string
+        call_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Call Id
+          type: string
+        tool_name:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Tool Name
+        proposed:
+          title: Proposed
+          type: string
+      required:
+      - session_id
+      - agent_harness
+      - occurred_at
+      - kind
+      - file_path
+      - call_id
+      - proposed
+      title: RejectedEditEvent
+      type: object
+    RetryLinkageEvent:
+      additionalProperties: false
+      description: One rejected edit call and the accepted retry that followed it.
+      properties:
+        session_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Session Id
+          type: string
+        user_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: User Id
+        agent_harness:
+          $ref: '#/components/schemas/AgentHarness'
+        occurred_at:
+          format: date-time
+          title: Occurred At
+          type: string
+        kind:
+          const: retry_linkage
+          title: Kind
+          type: string
+        file_path:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: File Path
+          type: string
+        tool_name:
+          enum:
+          - Edit
+          - Write
+          title: Tool Name
+          type: string
+        rejected_call_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Rejected Call Id
+          type: string
+        accepted_call_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Accepted Call Id
+          type: string
+      required:
+      - session_id
+      - agent_harness
+      - occurred_at
+      - kind
+      - file_path
+      - tool_name
+      - rejected_call_id
+      - accepted_call_id
+      title: RetryLinkageEvent
+      type: object
+    SessionCommitObservationEvent:
+      additionalProperties: false
+      description: One observed Session-to-commit edge.
+      properties:
+        session_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Session Id
+          type: string
+        kind:
+          const: session_commit_observation
+          title: Kind
+          type: string
+        repo:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Repo
+          type: string
+        commit_sha:
+          title: Commit Sha
+          type: string
+        source_push_id:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: Source Push Id
+          type: string
+        repository_provider:
+          anyOf:
+          - $ref: '#/components/schemas/ForgeProvider'
+          - type: 'null'
+          default: null
+        repository_host:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Repository Host
+        repository_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Repository Id
+      required:
+      - session_id
+      - kind
+      - repo
+      - commit_sha
+      - source_push_id
+      title: SessionCommitObservationEvent
+      type: object
+    NativeEventBatch:
+      additionalProperties: false
+      description: Versioned native event batch envelope for POST /v1/events.
+      properties:
+        schema_version:
+          const: 1
+          description: Native event batch envelope version; must be integer 1
+          title: Schema Version
+          type: integer
+        events:
+          description: Bounded ordered list of first-party Fact events
+          items:
+            discriminator:
+              mapping:
+                developer_decision: '#/components/schemas/DeveloperDecisionEvent'
+                edit_observation: '#/components/schemas/EditObservationEvent'
+                rejected_edit: '#/components/schemas/RejectedEditEvent'
+                retry_linkage: '#/components/schemas/RetryLinkageEvent'
+                session_commit_observation: '#/components/schemas/SessionCommitObservationEvent'
+              propertyName: kind
+            oneOf:
+            - $ref: '#/components/schemas/DeveloperDecisionEvent'
+            - $ref: '#/components/schemas/EditObservationEvent'
+            - $ref: '#/components/schemas/RejectedEditEvent'
+            - $ref: '#/components/schemas/RetryLinkageEvent'
+            - $ref: '#/components/schemas/SessionCommitObservationEvent'
+          maxItems: 5000
+          title: Events
+          type: array
+      required:
+      - schema_version
+      - events
+      title: NativeEventBatch
+      type: object
   securitySchemes:
     bearerAuth:
       type: http

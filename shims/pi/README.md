@@ -7,7 +7,7 @@ Session. Capture follows the Sediment client capture contract
 | seam | behavior |
 |---|---|
 | Inference calls | `before_provider_headers` stamps the live Session identifier on requests for the configured provider and API. |
-| decisions | edit/write `tool_execution_end` (no error) → `sediment.tool_decision` record to `POST $SEDIMENT_OTLP_ENDPOINT/v1/logs`. Always `accept` / `explicit=false` — stock pi has no human approval gesture, and a gesture we cannot observe is absent, never guessed at. |
+| decisions | edit/write `tool_execution_end` (no error) → `developer_decision` event to `POST $SEDIMENT_OTLP_ENDPOINT/v1/events` (normalizing origin, `/v1/events`, or legacy `/v1/logs`). Always `accept` / `explicit=false` — stock pi has no human approval gesture, and a gesture we cannot observe is absent, never guessed at. |
 | attribution | edit/write `tool_execution_end` (error or not) → `sediment mark --tool pi` with `{session_id, cwd}` on stdin |
 | transcripts | When `SEDIMENT_PI_TRANSCRIPTS=1`, `session_shutdown` (except `reason: "reload"`, which tears down the extension runtime, not the Session) → `sediment transcript --agent pi` with `{session_id, transcript_path}` on stdin |
 

@@ -29,14 +29,15 @@ code caused it.
 ## Data flow
 
 ```text
-coding agent ── decisions, observations, and Retry linkages ──► OTLP /v1/logs ─┐
-LLM gateway ── successful inference calls ─────► /ingest/gateway│
-platform ──── Compute allocations ─────────────► /ingest/compute│
-forge ──────── Pushes, pull requests, CI outcomes ► webhooks ──┼─► immutable Facts
-                                                               │
-git hooks ──── Session markers and notes ─────► pushed notes ──► git mirror
-                                                               │
-                                  Facts + mirror + policy ─────┴─► Derivations
+coding agent ── first-party Facts ──────────────► POST /v1/events ─┐
+vendor OTLP ─── Claude Code, Codex, Copilot ──► POST /v1/logs ─────│
+LLM gateway ── successful inference calls ─────► /ingest/gateway ──│
+platform ──── Compute allocations ─────────────► /ingest/compute ──┤
+forge ──────── Pushes, pull requests, CI outcomes ► webhooks ─────┼─► immutable Facts
+                                                                   │
+git hooks ──── Session markers and notes ─────► pushed notes ──────┤
+                                                                   │
+                                  Facts + mirror + policy ─────────┴─► Derivations
 ```
 
 The API authenticates each ingest path with a bearer token or webhook HMAC.
@@ -134,8 +135,8 @@ several Facts depending on the agent harness.
 | GitHub Copilot (`copilot`) | `copilot_chat.edit.feedback`: `outcome=accepted\|rejected`; `copilot_chat.inline.done`: boolean `accepted`; `copilot_chat.edit.survival` for `edit_source=apply_patch`: `survival_rate_no_revert` | The feedback outcome or inline boolean maps directly. Survival is accepted when the rate is greater than zero. | Feedback and inline decisions are explicit. Survival decisions are implicit. | Each feedback or inline event produces one Fact. Each emitted survival observation, including each time-delay bucket, produces another Fact. | A feedback outcome other than `accepted` or `rejected`, including `saved`, produces no Fact. Neither does a non-Boolean inline `accepted` value or a nonnumeric `survival_rate_no_revert`. Inline survival is skipped to avoid double-counting `inline.done`. A missing or malformed file path, Session id, or event time also produces no Fact. |
 | Claude Code (`claude-code`) | `claude_code.tool_decision`: `decision=accept\|reject` | `accept` is true. `reject` is false. | `user_permanent`, `user_temporary`, `user_abort`, and `user_reject` are explicit. `config` and `hook` are implicit. An unknown source degrades to implicit and leaves a log trail. | One Fact per Edit, Write, MultiEdit, or NotebookEdit tool call. | A reject emits no tool result. A result can also cross a batch boundary, `OTEL_LOG_TOOL_DETAILS` can be disabled, or `tool_input` can be unparseable. These cases retain the decision with an empty file path. Unknown verdicts skip with a log trail. |
 | Codex (`codex`) | `codex.tool_decision` for native `apply_patch` or an `exec_command` that starts with an `apply_patch` heredoc: `approved\|approved_for_session\|denied\|abort` | `approved` and `approved_for_session` are true. `denied` and `abort` are false. | Only `source=user`, compared case-insensitively, is explicit. Other sources are implicit. | One Fact per distinct file path extracted from a V4A patch. A multi-file patch therefore expands one verdict into several Facts. Repeated markers for one path collapse within the verdict. | An interactive rejection can emit no decision. A pathless native patch, reject, missing result, or cross-batch result produces one pathless Fact. A shell-tool decision without its in-batch result produces no Fact because the decision alone doesn't prove an edit. Unknown verdicts skip with a log trail. Other shell commands don't produce decision Facts. |
-| Cursor (`cursor`) | A successful Agent `Write` `postToolUse` causes the adapter to emit `sediment.tool_decision` with `decision=accept`. | Always true for an emitted Cursor decision. | Always false. The event records an automatic tool result, not a human approval gesture. | One Fact per successful Agent `Write` tool call. | Failed Agent `Write` calls and Tab edits emit no decision. Tab supplies no per-call identifier. A missing `conversation_id` or `tool_use_id`, absent telemetry configuration, or delivery failure also produces no Developer decision Fact. |
-| pi (`pi`) | A successful `edit` or `write` `tool_execution_end` causes the shim to emit `sediment.tool_decision` with `decision=accept`. | Always true for an emitted pi decision. | Always implicit. | One Fact per successful `edit` or `write` execution. | Errored executions and non-edit tools emit no decision. Stock pi exposes no explicit human gesture. |
+| Cursor (`cursor`) | A successful Agent `Write` `postToolUse` causes the adapter to emit a `developer_decision` event to `POST /v1/events` with `accepted=true`. | Always true for an emitted Cursor decision. | Always false. The event records an automatic tool result, not a human approval gesture. | One Fact per successful Agent `Write` tool call. | Failed Agent `Write` calls and Tab edits emit no decision. Tab supplies no per-call identifier. A missing `conversation_id` or `tool_use_id`, absent telemetry configuration, or delivery failure also produces no Developer decision Fact. |
+| pi (`pi`) | A successful `edit` or `write` `tool_execution_end` causes the shim to emit a `developer_decision` event to `POST /v1/events` with `accepted=true`. | Always true for an emitted pi decision. | Always implicit. | One Fact per successful `edit` or `write` execution. | Errored executions and non-edit tools emit no decision. Stock pi exposes no explicit human gesture. |
 
 `accepted_decisions` counts visible decision Facts where `accepted=True`. It
 doesn't normalize their units across agents.
@@ -172,7 +173,10 @@ indexes handle Fact deduplication before Derivation.
 
 After an authenticated `POST /v1/logs` completes every storage call, the receiver
 logs an `otlp_logs_received` receipt with its deployment `org_id`. The HTTP
-success body remains `{}`. The receipt separates three units:
+success body remains `{}`. A batch whose log-record body is
+`sediment.tool_decision`, `sediment.edit_observation`, `sediment.rejected_edit`,
+or `sediment.retry_linkage` returns 409 before storage and emits no receipt.
+The receipt separates three units:
 
 - `record_counts` partitions every supplied `logRecords` list entry into
   `translated` (emits at least one Fact), `untranslated` (an object emits no
@@ -183,10 +187,16 @@ success body remains `{}`. The receipt separates three units:
   resource or scope entries that prevent record enumeration. Missing repeated
   fields mean empty lists. Invalid containers don't imply a record count.
 - `fact_counts` reports `candidates`, `stored`, and `duplicates` for
-  `developer_decisions`, `edit_observations`, `rejected_edits`, and
-  `retry_linkages`, including zeros. For each type, candidates equal stored plus
+  `developer_decisions`, including zeros. Candidates equal stored plus
   duplicates. A Codex decision can emit several Facts while counting as one
-  translated record. `retry_linkage_skips` retains the translator's skip reasons.
+  translated record.
+
+After an authenticated `POST /v1/events` completes every storage call, the
+receiver logs an `events_received` receipt with its deployment `org_id`,
+`stored`, `duplicates`, closed `skipped` counts, and per-type `fact_counts`
+across `developer_decisions`, `edit_observations`, `rejected_edits`,
+`retry_linkages`, and `session_commit_observations`. The HTTP 200 body returns
+`stored`, `duplicates`, and `skipped`.
 
 A storage failure emits no completed receipt. Earlier storage calls can have
 committed Facts before the failure. On replay, PostgreSQL uniqueness indexes
@@ -195,9 +205,10 @@ describe ingest operations; they don't count later quarantine or export exclusio
 
 ## Session identity
 
-Harness hooks know the Session identifier directly. Shims carry it in OTLP
-attributes. Gateway clients use request metadata or a protocol-specific
-field that the server resolves.
+Harness hooks know the Session identifier directly. First-party shims carry it
+in native event fields; vendor OTLP exporters carry it in OTLP attributes.
+Gateway clients use request metadata or a protocol-specific field that the
+server resolves.
 
 The server skips an inference call whose `session_id` can't be resolved. It
 never stores the call under a placeholder Session. Structured logs name the

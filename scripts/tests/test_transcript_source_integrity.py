@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from sediment_capture import parse_otlp_logs
+from sediment_capture import validate_native_events
 from sediment_cli import transcript
 from sediment_core import AgentHarness, DeveloperDecision, InteractionMode
 from sediment_derive import attach_edit_retention
@@ -92,15 +92,26 @@ def extract(tmp_path, monkeypatch):
 
     class Receiver(BaseHTTPRequestHandler):
         def do_POST(self):
-            assert self.path == "/v1/logs"
+            assert self.path == "/v1/events"
             assert self.headers["Authorization"] == "Bearer source-integrity-test"
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            received.append(
-                parse_otlp_logs(json.loads(body), org_id="source-integrity")
+            payload = json.loads(body)
+            assert payload["schema_version"] == 1
+            result = validate_native_events(
+                payload["events"], org_id="source-integrity"
             )
+            received.append(result)
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"{}")
+            self.wfile.write(
+                json.dumps(
+                    {
+                        "stored": len(result.edit_observations),
+                        "duplicates": 0,
+                        "skipped": dict(result.skips),
+                    }
+                ).encode()
+            )
 
         def log_message(self, *args):
             pass
@@ -153,8 +164,7 @@ def extract(tmp_path, monkeypatch):
 
 
 def _assert_retained(capture, call_id, content):
-    assert capture.records_received == capture.records_translated == 1
-    assert capture.records_untranslated == capture.records_malformed == 0
+    assert not capture.skips
     [observation] = capture.edit_observations
     assert observation.call_id == call_id
     assert observation.session_id == SESSION

@@ -82,7 +82,9 @@ The hooks call the CLI by its absolute path. If you move or reinstall the CLI,
 rerun `sediment install`.
 
 If another system manages the agents' environment, pass `--no-env`, and set
-`SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN` there yourself. With
+`SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN` there yourself. First-party
+hooks accept an API origin, `/v1/events`, or a legacy `/v1/logs` path in
+`SEDIMENT_OTLP_ENDPOINT` and normalize all three to `POST /v1/events`. With
 `--no-env`, Cursor's hooks also read Cursor's process environment instead of
 `env.sh`. The [CLI reference](../reference/cli.md#sediment-install) lists every
 flag.
@@ -268,6 +270,11 @@ rest.
 The buffer covers pi decisions, transcript extraction, and the LiteLLM gateway
 callback. It doesn't cover Cursor hooks, native Codex telemetry, or forge
 webhooks.
+
+If you upgrade the CLI, stop `sediment delivery replay --watch` first. The
+buffer format is version 2. The new CLI upgrades a version-1 buffer when it
+opens the file. A worker that is still running the previous CLI refuses a
+version-2 buffer.
 
 1. Run the replay worker under your process supervisor, as the same user and
    with the same environment as the sender. Skip this step for the LiteLLM

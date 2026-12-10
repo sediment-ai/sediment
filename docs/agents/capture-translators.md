@@ -16,9 +16,7 @@ frozen fixtures under `packages/capture/tests/fixtures/`.
 
 ## The translator contract
 
-The contract itself is normative in `otlp.py`'s module docstring. Adding an agent = one translator + one `otlp.py::_TRANSLATORS` entry + frozen fixtures + a fixture README row. Exception: shim capture
-(`docs/agents/capture-clients.md`) emits `sediment.tool_decision` — no
-translator, only an enum member.
+The contract itself is normative in `otlp.py`'s module docstring. Adding an external OTLP vendor = one translator + one `otlp.py::_TRANSLATORS` entry + frozen fixtures + a fixture README row. First-party capture clients (`docs/agents/capture-clients.md`) post native typed JSON directly to `POST /v1/events` (`apps/api/sediment_api/routers/events.py`) instead of OTLP envelopes.
 
 **Fail-soft is universal.** A malformed payload skips and logs, never raises — a
 raise becomes a 500 at the route and loses every sibling Fact in the batch.
@@ -116,33 +114,20 @@ terms.
   shell-tool decision needs its result because the decision doesn't prove an edit.
 - `raw` scrubs `user.email`, `user.account_id`, and `user.account_uuid` through the shared `otlp.py::_ACCOUNT_IDENTITY_ATTRS`. It retains patch/tool arguments. Native decision capture can therefore carry code without transcript opt-in; `log_user_prompt=false` doesn't remove it.
 
-### Harness clients (decisions — `sediment.tool_decision`)
-- The harness-neutral wire (`docs/agents/capture-clients.md`): one record
-  carries everything (the shim observes the edit; no decision/result join).
-  Discriminator: the record **body**. Session id: record + resource fallback.
-- `agent` is mandatory, mapped to `AgentHarness` at the trust boundary —
-  unregistered values skip with a trail (`otlp_record_unknown_agent`), never a
-  placeholder. `explicit` must be a real `boolValue`. `file_path` inline;
-  rejects may carry the `""` sentinel.
-- Clients filter to edit tools. The pi extension and Cursor adapter emit this wire.
-  Cursor sends successful Agent `Write` calls as implicit accepts; failures and Tab edits mark Attribution only. Native Write receipt replay uses a deterministic Fact id (the exact key is in `otlp.py`'s normative contract), enforced by the existing PostgreSQL primary key. Other shim identity behavior stays unchanged.
-  Cursor preserves hook receipt time, not an inferred execution time. Historical random-ID Facts stay immutable; the first later receipt can coexist once after upgrade. `raw`: `{"decision": attrs}`; fixture: `fixtures/otlp/sediment/tool_decision.json`.
-
-### Edit observations (`sediment.edit_observation` — `parse_otlp_edit_observations`)
-- ADR 0007 maps `applied_text` and `observed_file_text` directly. `agent` is
-  mandatory. Dedup and retention joins use `(call_id, file_path)`.
-- `external_lines_added`/`external_lines_removed`: optional `intValue`
-  counts; junk or negative values become absent without dropping the text pair.
-
-### Rejected edits (`sediment.rejected_edit` — `parse_otlp_rejected_edits`)
-- Self-filters by body; `agent` is mandatory with no fallback. The client
-  distinguishes refusals from tool failures. The server re-enforces the 256 KiB
-  cap; `proposed=""` is legal.
-
-### Retry linkages (`sediment.retry_linkage` — `parse_otlp_retry_linkages`)
-
-- Requires Session, agent, file, Edit/Write tool, distinct call ids, and time,
-  with no defaults. Each skip logs and counts one closed reason; malformed records don't drop valid siblings or carry transcript text.
+### First-party clients (`POST /v1/events` — `apps/api/sediment_api/routers/events.py`)
+- First-party hooks (`cli/sediment_cli/transcript.py`, `cli/sediment_cli/attribution.py`,
+  and `shims/pi/`) post strict version-1 native JSON batches (`schema_version: 1`,
+  bounded `events` discriminated by `kind`) directly to `POST /v1/events`.
+- Supported kinds: `developer_decision`, `edit_observation`, `rejected_edit`,
+  `retry_linkage`, and `session_commit_observation`.
+- Envelope errors return 422; individual malformed, oversized (> 256 KiB UTF-8
+  text), unknown-kind, or conflicting items fail soft and count under the closed
+  `EventSkipReason` vocabulary without dropping valid siblings.
+- Native Cursor's implicit successful `Write` decisions still receive the
+  deterministic `cursor-write-v1:` SHA-256 `decision_id` so PostgreSQL's primary
+  key preserves the first receipt across changing receipt times.
+- `packages/capture/sediment_capture/otlp.py` translates external vendor OTLP
+  emitters only (Copilot Chat, Claude Code native OTLP, Codex native OTLP).
 
 ### GitHub webhooks (`github.py`)
 - Workflow conclusions map without collapsing states: `success` → `passed`, `failure` →

@@ -37,7 +37,11 @@ from pathlib import Path
 from types import FrameType
 from typing import Literal, assert_never
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+# Version 1 is the pre-events buffer. Opening it rewrites the table and
+# advances user_version so a worker still on that format refuses the file
+# instead of replaying events-channel rows as OTLP.
+_OPENABLE_VERSIONS = frozenset({0, 1, FORMAT_VERSION})
 DB_FILENAME = "delivery.sqlite3"
 MAX_ACTIVE_BYTES = 256 * 1024 * 1024
 MAX_ACTIVE_ENTRIES = 2048
@@ -63,7 +67,7 @@ _UUID_GLOB = (
     + "[0-9a-fA-F]" * 12
 )
 
-Channel = Literal["gateway", "otlp"]
+Channel = Literal["gateway", "otlp", "events"]
 DispositionStatus = Literal[
     "queued", "pending", "blocked", "acknowledged", "skipped", "declined"
 ]
@@ -77,7 +81,7 @@ _SCHEMA = (
             length(delivery_id) = 36
             AND delivery_id GLOB '{_UUID_GLOB}'
         ),
-        channel TEXT CHECK (channel IS NULL OR channel IN ('gateway', 'otlp')),
+        channel TEXT CHECK (channel IS NULL OR channel IN ('gateway', 'otlp', 'events')),
         destination TEXT,
         body BLOB,
         sha256 TEXT,
@@ -102,7 +106,7 @@ _SCHEMA = (
                 OR (status = 'acknowledged' AND reason = 'gateway_duplicate'
                     AND stored = 0 AND length(fact_id) BETWEEN 1 AND 1024)
                 OR (fact_id IS NULL AND stored IS NULL AND (
-                    (status = 'acknowledged' AND reason = 'otlp_delivered')
+                    (status = 'acknowledged' AND reason IN ('otlp_delivered', 'events_delivered'))
                     OR (status = 'skipped' AND reason = 'no_session')
                     OR (status = 'declined'
                         AND reason IN ('buffer_full', 'expired', 'invalid_record'))
@@ -200,7 +204,7 @@ def _is_loopback(host: str) -> bool:
 def _destination(channel: object, value: object) -> str:
     if (
         not isinstance(channel, str)
-        or channel not in {"gateway", "otlp"}
+        or channel not in {"gateway", "otlp", "events"}
         or not isinstance(value, str)
         or len(value) > 2048
     ):
@@ -211,9 +215,19 @@ def _destination(channel: object, value: object) -> str:
     try:
         p = urllib.parse.urlsplit(value)
         host, port = p.hostname, p.port
-        path = "/ingest/gateway" if channel == "gateway" else "/v1/logs"
+        if channel == "gateway":
+            path = "/ingest/gateway"
+            allowed_paths = {"", "/", "/ingest/gateway"}
+        elif channel == "events":
+            path = "/v1/events"
+            allowed_paths = {"", "/", "/v1/events", "/v1/logs"}
+        else:
+            path = "/v1/logs"
+            allowed_paths = {"", "/", "/v1/logs", "/v1/events"}
         bad_http = (
-            channel == "otlp" and p.scheme == "http" and not _is_loopback(host or "")
+            channel in {"otlp", "events"}
+            and p.scheme == "http"
+            and not _is_loopback(host or "")
         )
         if (
             p.scheme not in {"http", "https"}
@@ -223,7 +237,7 @@ def _destination(channel: object, value: object) -> str:
             or any(ch in value for ch in "?#\\")
             or p.netloc.endswith(":")
             or port == 0
-            or p.path not in {"", "/", path}
+            or p.path not in allowed_paths
             or bad_http
         ):
             raise ValueError
@@ -253,6 +267,8 @@ def prepare_request(
         chan = "gateway"
     elif channel == "otlp":
         chan = "otlp"
+    elif channel == "events":
+        chan = "events"
     else:
         raise DeliveryError("invalid_request")
     ts = datetime.now(UTC).isoformat() if captured_at is None else captured_at
@@ -332,7 +348,7 @@ def _credential(channel: str, env: Mapping[str, str]) -> str:
         "SEDIMENT_API_BEARER_TOKEN" if channel == "gateway" else "SEDIMENT_INGEST_TOKEN"
     )
     tok = env.get(key, "")
-    if not tok and channel == "otlp":
+    if not tok and channel in {"otlp", "events"}:
         for field in env.get("OTEL_EXPORTER_OTLP_HEADERS", "").split(","):
             k, sep, v = field.partition("=")
             if sep and k.strip().lower() == "authorization":
@@ -367,6 +383,21 @@ def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
             if res == {}
             else invalid
         )
+    if req.channel == "events":
+        if (
+            set(res) == {"stored", "duplicates", "skipped"}
+            and type(res["stored"]) is int
+            and res["stored"] >= 0
+            and type(res["duplicates"]) is int
+            and res["duplicates"] >= 0
+            and isinstance(res["skipped"], dict)
+            and all(
+                isinstance(k, str) and type(v) is int and v >= 0
+                for k, v in res["skipped"].items()
+            )
+        ):
+            return Disposition(req.delivery_id, "acknowledged", "events_delivered")
+        return invalid
     if set(res) == {"fact_id", "stored"}:
         fid, stored = res["fact_id"], res["stored"]
         valid_fid = (
@@ -648,7 +679,7 @@ def _open_db(
             conn.execute("PRAGMA secure_delete=ON")
             ver = conn.execute("PRAGMA user_version").fetchone()
             current = 0 if not ver else int(ver[0])
-            if current not in {0, FORMAT_VERSION}:
+            if current not in _OPENABLE_VERSIONS:
                 raise DeliveryError("invalid_record")
             stored = ""
             if current == FORMAT_VERSION:
@@ -656,7 +687,11 @@ def _open_db(
                     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
                 ).fetchone()
                 stored = "" if row is None or row[0] is None else str(row[0])
-            if current != FORMAT_VERSION or _UUID_GLOB not in stored:
+            if (
+                current != FORMAT_VERSION
+                or _UUID_GLOB not in stored
+                or "'events'" not in stored
+            ):
                 with _tx(conn):
                     _install_deliveries(conn)
                     if current != FORMAT_VERSION:
@@ -962,7 +997,12 @@ def _batch(
                 )
             deleted = True
             continue
-        chan_lit: Channel = "gateway" if chan == "gateway" else "otlp"
+        if chan == "gateway":
+            chan_lit: Channel = "gateway"
+        elif chan == "events":
+            chan_lit = "events"
+        else:
+            chan_lit = "otlp"
         try:
             req = _validated(
                 DeliveryRequest(chan_lit, str(dest), body, str(cap_at), did)
@@ -1069,8 +1109,37 @@ def watch(
     return result
 
 
+def _status_snapshot(conn: sqlite3.Connection, dir_fd: int, out: _Status) -> _Status:
+    now = time.time()
+    agg = (
+        "SELECT status, COUNT(*), COALESCE(SUM(LENGTH(body)), 0), MAX(? - enqueued_at) "
+        "FROM deliveries WHERE completed_at IS NULL GROUP BY status"
+    )
+    for st, cnt, nbytes, max_age in conn.execute(agg, (now,)):
+        out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
+        if st == "pending" and max_age is not None:
+            out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
+    active = conn.execute(
+        "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM deliveries "
+        "WHERE completed_at IS NULL"
+    ).fetchone()
+    out["active_bytes"] = int(active[0])
+    out["receipts"] = dict(
+        conn.execute(
+            "SELECT reason, COUNT(*) FROM deliveries "
+            "WHERE completed_at IS NOT NULL GROUP BY reason ORDER BY reason"
+        )
+    )
+    out["worker_running"] = _worker_running(dir_fd)
+    return out
+
+
 def status(directory: str | Path) -> _Status:
-    """Inspect without creating directories, records, or worker enrollment."""
+    """Inspect without creating directories, records, or worker enrollment.
+
+    A version-1 buffer is upgraded in place so the reported format matches
+    the file an older worker will refuse.
+    """
     out: _Status = {
         "format_version": FORMAT_VERSION,
         "pending": 0,
@@ -1090,30 +1159,15 @@ def status(directory: str | Path) -> _Status:
                 or ver[0] == 0
             ):
                 return out
-            if ver[0] != FORMAT_VERSION:
+            current = int(ver[0])
+            if current not in _OPENABLE_VERSIONS:
                 raise DeliveryError("invalid_record")
-            now = time.time()
-            agg = (
-                "SELECT status, COUNT(*), COALESCE(SUM(LENGTH(body)), 0), MAX(? - enqueued_at) "
-                "FROM deliveries WHERE completed_at IS NULL GROUP BY status"
-            )
-            for st, cnt, nbytes, max_age in conn.execute(agg, (now,)):
-                out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
-                if st == "pending" and max_age is not None:
-                    out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
-            active = conn.execute(
-                "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM deliveries "
-                "WHERE completed_at IS NULL"
-            ).fetchone()
-            out["active_bytes"] = int(active[0])
-            out["receipts"] = dict(
-                conn.execute(
-                    "SELECT reason, COUNT(*) FROM deliveries "
-                    "WHERE completed_at IS NOT NULL GROUP BY reason ORDER BY reason"
-                )
-            )
-            out["worker_running"] = _worker_running(dir_fd)
-            return out
+            if current == FORMAT_VERSION:
+                return _status_snapshot(conn, dir_fd, out)
+        with _open_db(directory, create=False) as (conn, dir_fd):
+            if conn is None:
+                return out
+            return _status_snapshot(conn, dir_fd, out)
     except FileNotFoundError:
         return out
     except sqlite3.Error as exc:

@@ -845,38 +845,42 @@ def test_pipeline_receipts_require_exact_counts_independent_of_arrival_order():
 
     receipts = []
     for stored in (True, False):
-        for records, candidates in (
-            (
-                {"received": 5, "translated": 2, "untranslated": 2, "malformed": 1},
-                (3, 0, 0, 0),
-            ),
-            (
-                {"received": 3, "translated": 3, "untranslated": 0, "malformed": 0},
-                (0, 1, 1, 1),
-            ),
-        ):
-            receipts.append(
-                {
-                    "records": records,
-                    "facts": {
-                        name: {
-                            "candidates": count,
-                            "stored": count if stored else 0,
-                            "duplicates": 0 if stored else count,
-                        }
-                        for name, count in zip(
-                            (
-                                "developer_decisions",
-                                "edit_observations",
-                                "rejected_edits",
-                                "retry_linkages",
-                            ),
-                            candidates,
-                            strict=True,
-                        )
-                    },
-                }
-            )
+        receipts.append(
+            {
+                "records": {
+                    "received": 5,
+                    "translated": 2,
+                    "untranslated": 2,
+                    "malformed": 1,
+                },
+                "facts": {
+                    "developer_decisions": {
+                        "candidates": 3,
+                        "stored": 3 if stored else 0,
+                        "duplicates": 0 if stored else 3,
+                    }
+                },
+            }
+        )
+        receipts.append(
+            {
+                "events_received": 3,
+                "facts": {
+                    name: {
+                        "candidates": count,
+                        "stored": count if stored else 0,
+                        "duplicates": 0 if stored else count,
+                    }
+                    for name, count in (
+                        ("developer_decisions", 0),
+                        ("edit_observations", 1),
+                        ("rejected_edits", 1),
+                        ("retry_linkages", 1),
+                        ("session_commit_observations", 0),
+                    )
+                },
+            }
+        )
     validate = _load_rehearsal().validate_pipeline_receipts
     for order in permutations(receipts):
         assert validate(list(order))

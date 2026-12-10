@@ -1,37 +1,30 @@
 // SPDX-License-Identifier: MIT
 // The Sediment client capture contract (docs/agents/capture-clients.md) —
 // pure builders and env resolution. No I/O here; the wiring lives in
-// lib/register.ts. The shapes emitted here are pinned against the golden
-// server-side conformance fixture
-// (packages/capture/tests/fixtures/otlp/sediment/tool_decision.json).
+// lib/register.ts.
 
 import { dirname } from "node:path";
-
-export const DECISION_EVENT = "sediment.tool_decision";
 
 // The contract scopes decisions to edit tools; reads stay out.
 export const EDIT_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 
-export type AnyValue = { stringValue: string } | { boolValue: boolean };
-
-export interface OtlpAttribute {
-  key: string;
-  value: AnyValue;
+export interface DeveloperDecisionEvent {
+  kind: "developer_decision";
+  session_id: string;
+  user_id?: string;
+  agent_harness: string;
+  file_path: string;
+  accepted: boolean;
+  explicit: boolean;
+  interaction_mode: "agent" | "inline";
+  call_id: string;
+  tool_name: string;
+  occurred_at: string;
 }
 
-export interface OtlpRecord {
-  body: { stringValue: string };
-  timeUnixNano: string;
-  attributes: OtlpAttribute[];
-}
-
-export interface LogsPayload {
-  resourceLogs: [
-    {
-      resource: { attributes: OtlpAttribute[] };
-      scopeLogs: [{ logRecords: OtlpRecord[] }];
-    },
-  ];
+export interface EventsPayload {
+  schema_version: 1;
+  events: DeveloperDecisionEvent[];
 }
 
 export interface DecisionInput {
@@ -42,59 +35,62 @@ export interface DecisionInput {
   decision: "accept" | "reject";
   explicit: boolean;
   filePath: string;
-  timeUnixNano: string;
+  occurredAt: string;
+  userId?: string | null;
 }
 
-export function buildDecisionRecord(input: DecisionInput): OtlpRecord {
-  const strings: Record<string, string> = {
-    agent: input.agent,
-    "session.id": input.sessionId,
-    tool_use_id: input.callId,
-    tool_name: input.toolName,
-    decision: input.decision,
+export function buildDecisionEvent(
+  input: DecisionInput,
+): DeveloperDecisionEvent {
+  const event: DeveloperDecisionEvent = {
+    kind: "developer_decision",
+    session_id: input.sessionId,
+    agent_harness: input.agent,
     file_path: input.filePath,
+    accepted: input.decision === "accept",
+    explicit: input.explicit,
+    interaction_mode: "agent",
+    call_id: input.callId,
+    tool_name: input.toolName,
+    occurred_at: input.occurredAt,
   };
-  const attributes: OtlpAttribute[] = Object.entries(strings).map(
-    ([key, value]) => ({ key, value: { stringValue: value } }),
-  );
-  // explicit must stay a real bool on the wire — the server requires it.
-  attributes.push({ key: "explicit", value: { boolValue: input.explicit } });
-  return {
-    body: { stringValue: DECISION_EVENT },
-    timeUnixNano: input.timeUnixNano,
-    attributes,
-  };
+  if (input.userId) event.user_id = input.userId;
+  return event;
 }
 
-export function buildLogsPayload(
-  records: OtlpRecord[],
-  resourceAttrs: Record<string, string>,
-): LogsPayload {
-  return {
-    resourceLogs: [
-      {
-        resource: {
-          attributes: Object.entries(resourceAttrs).map(([key, value]) => ({
-            key,
-            value: { stringValue: value },
-          })),
-        },
-        scopeLogs: [{ logRecords: records }],
-      },
-    ],
-  };
+export function buildEventsPayload(
+  events: DeveloperDecisionEvent[],
+): EventsPayload {
+  return { schema_version: 1, events };
 }
 
 export interface Env {
   [key: string]: string | undefined;
 }
 
+function isLoopbackHost(host: string): boolean {
+  const name = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (name === "localhost" || name === "::1") return true;
+  const ipv4 = name.match(/^127(?:\.(\d{1,3})){3}$/);
+  if (ipv4) {
+    return name.split(".").every((part) => Number(part) <= 255);
+  }
+  const dotted = name.match(/^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const parts = dotted.slice(1).map(Number);
+    return parts.every((part) => part <= 255) && parts[0] === 127;
+  }
+  const mapped = name.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  const high = mapped?.[1];
+  if (high === undefined) return false;
+  return Number.parseInt(high, 16) >> 8 === 127;
+}
+
 /**
- * The ingest endpoint, or null when not opted in. Deliberately NO
- * OTEL_EXPORTER_OTLP_ENDPOINT fallback: /v1/logs is the standard OTLP path,
- * so any collector in the machine's generic telemetry config would silently
- * accept decision records bound for Sediment. Explicit opt-in only (same
- * posture as the Python clients).
+ * The native events ingest endpoint, or null when not opted in. Deliberately
+ * NO OTEL_EXPORTER_OTLP_ENDPOINT fallback: explicit opt-in only (same posture
+ * as the Python clients). Accepts an origin, /v1/events, or legacy /v1/logs
+ * URL and normalizes all three to <origin>/v1/events.
  */
 export function resolveEndpoint(env: Env): string | null {
   // WHATWG URL parsing tolerates surrounding whitespace, so trim before the
@@ -107,22 +103,19 @@ export function resolveEndpoint(env: Env): string | null {
   } catch {
     return null;
   }
-  const host = endpoint.hostname.toLowerCase();
-  const ipv4Loopback = /^127(?:\.\d{1,3}){3}$/.test(host);
-  const loopback =
-    host === "localhost" || host === "::1" || host === "[::1]" || ipv4Loopback;
+  const loopback = isLoopbackHost(endpoint.hostname);
   if (
     !["http:", "https:"].includes(endpoint.protocol) ||
     endpoint.username ||
     endpoint.password ||
     endpoint.search ||
     endpoint.hash ||
-    !["/", "/v1/logs"].includes(endpoint.pathname) ||
+    !["/", "/v1/events", "/v1/logs"].includes(endpoint.pathname) ||
     (endpoint.protocol === "http:" && !loopback)
   ) {
     return null;
   }
-  return base.endsWith("/v1/logs") ? base : `${base}/v1/logs`;
+  return `${endpoint.origin}/v1/events`;
 }
 
 /** Pairs of an OTLP-spec list: `Key=url-encoded-value,Key2=...`. */

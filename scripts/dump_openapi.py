@@ -38,6 +38,7 @@ BEARER = {
     "/ingest/ci",
     "/ingest/compute",
     "/v1/logs",
+    "/v1/events",
     "/query/commit/{sha}",
     "/query/evidence",
     "/query/evidence/manifest",
@@ -59,7 +60,7 @@ BEARER = {
     "/v1/reports/model-outcomes",
     "/v1/reports/accepted-work-lifecycle",
 }
-INGEST = {"/ingest/gateway", "/ingest/ci", "/ingest/compute", "/v1/logs"}
+INGEST = {"/ingest/gateway", "/ingest/ci", "/ingest/compute", "/v1/logs", "/v1/events"}
 RETRIEVAL = {
     "/query/context",
     "/query/context/discover",

@@ -4,7 +4,8 @@
 Runs synthetic scenarios against the real pipeline in-process: the
 generated simcorp-billing repo (``gen_repo.py``) plus scripted capture
 traffic through a FastAPI ``TestClient`` — gateway inference calls via
-``/ingest/gateway``, OTLP decisions and edit observations via ``/v1/logs``,
+``/ingest/gateway``, vendor OTLP decisions via ``/v1/logs``, native edit
+observations via ``/v1/events``,
 HMAC-signed pushes via ``/ingest/github/push`` — into PostgreSQL under
 ``SEDIMENT_ORG_ID=simcorp``. Facts enter ONLY through the ingest doors and
 are read back ONLY through ``FactStore`` reads and the ``sediment_derive``
@@ -743,6 +744,11 @@ class SimWorld:
         resp = self.client.post("/v1/logs", json=payload, headers=self._auth())
         assert resp.status_code == 200 and resp.json() == {}, resp.text
 
+    def fire_events(self, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = self.client.post("/v1/events", json=payload, headers=self._auth())
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
     def fire_push(
         self,
         before: str,
@@ -1120,25 +1126,29 @@ def _edit_observation_payload(
     observed_file_text: str,
     time_ns: int,
 ) -> dict[str, Any]:
-    """The transcript extractor's ``sediment.edit_observation`` record — the same
-    wire shape ``apps/api/tests/test_e2e_smoke.py`` verifies."""
-    record = {
-        "body": {"stringValue": "sediment.edit_observation"},
-        "timeUnixNano": str(time_ns),
-        "attributes": [
-            {"key": key, "value": {"stringValue": value}}
-            for key, value in {
-                "session.id": session_id,
-                "tool_use_id": tool_use_id,
-                "tool_name": "Write",
+    """Native POST /v1/events payload for one edit_observation Fact."""
+    secs, nanos = divmod(time_ns, 1_000_000_000)
+    occurred_at = (
+        datetime.fromtimestamp(secs, tz=UTC)
+        .replace(microsecond=nanos // 1000)
+        .isoformat()
+    )
+    return {
+        "schema_version": 1,
+        "events": [
+            {
+                "kind": "edit_observation",
+                "session_id": session_id,
+                "agent_harness": "claude-code",
                 "file_path": file_path,
+                "call_id": tool_use_id,
+                "tool_name": "Write",
                 "applied_text": applied_text,
                 "observed_file_text": observed_file_text,
-                "agent": "claude-code",
-            }.items()
+                "occurred_at": occurred_at,
+            }
         ],
     }
-    return {"resourceLogs": [{"scopeLogs": [{"logRecords": [record]}]}]}
 
 
 # ── Group 1 scenarios ──────────────────────────────────────────────────────
@@ -1429,7 +1439,7 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
 
 def scenario_edit_observation(world: SimWorld) -> None:
     """EditObservation ground truth: accept decisions plus
-    ``sediment.edit_observation`` pairs through ``/v1/logs``, then
+    ``edit_observation`` events through ``/v1/events``, then
     ``attach_edit_retention`` + ``four_gram_containment`` over the read-back
     facts. Pair 1 survives verbatim (rate 1.0); pair 2 is half-rewritten
     (pinned partial rate)."""
@@ -1451,7 +1461,7 @@ def scenario_edit_observation(world: SimWorld) -> None:
                 file_path=file_path,
             )
         )
-        world.fire_otlp(
+        world.fire_events(
             _edit_observation_payload(
                 session,
                 tool_use_id,

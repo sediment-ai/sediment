@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field
+from sediment_capture import EventSkipReason
 
 _CLOSED = ConfigDict(extra="forbid")
 
@@ -53,3 +54,33 @@ class OTLPExportLogsResponse:
     """The empty OTLP/HTTP JSON ExportLogsServiceResponse: full success."""
 
     __pydantic_config__ = _CLOSED
+
+
+@dataclass(frozen=True)
+class EventsIngestResponse:
+    """Batch receipt for POST /v1/events."""
+
+    __pydantic_config__ = _CLOSED
+
+    stored: Annotated[
+        int,
+        Field(ge=0, description="New Facts stored from this batch"),
+    ]
+    duplicates: Annotated[
+        int,
+        Field(
+            ge=0,
+            description=(
+                "Valid events that collapsed on a database UNIQUE index (ADR 0003)"
+            ),
+        ),
+    ]
+    skipped: Annotated[
+        dict[EventSkipReason, int],
+        Field(
+            description=(
+                "Per-item skip counts keyed by the closed EventSkipReason "
+                "vocabulary; empty when every event validated"
+            )
+        ),
+    ]

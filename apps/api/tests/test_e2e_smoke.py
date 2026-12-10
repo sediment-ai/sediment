@@ -177,7 +177,6 @@ def test_otlp_fixtures_to_decision_facts(client: TestClient) -> None:
         "claude-code",
         "copilot",
         "codex",
-        "pi",
     }
     assert all(d.org_id == settings.org_id for d in decisions)
     assert all(d.session_id for d in decisions)  # no placeholders (ADR 0002)
@@ -192,6 +191,32 @@ def test_otlp_fixtures_to_decision_facts(client: TestClient) -> None:
             == 200
         )
     assert len(_store().read_decisions(settings.org_id)) == expected
+
+
+def test_first_party_sediment_otlp_batch_is_rejected(client: TestClient) -> None:
+    vendor = {
+        "body": {"stringValue": "claude_code.tool_decision"},
+        "timeUnixNano": "1783542925478460000",
+        "attributes": [],
+    }
+    sediment = {
+        "body": {"stringValue": "sediment.tool_decision"},
+        "timeUnixNano": "1783542925478460000",
+        "attributes": [],
+    }
+    payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [vendor, sediment]}]}]}
+    before = len(_store().read_decisions(settings.org_id))
+    response = client.post("/v1/logs", json=payload, headers=_auth())
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "first-party OTLP records are not accepted on /v1/logs"
+    )
+    assert len(_store().read_decisions(settings.org_id)) == before
+
+    alone = {"resourceLogs": [{"scopeLogs": [{"logRecords": [sediment]}]}]}
+    again = client.post("/v1/logs", json=alone, headers=_auth())
+    assert again.status_code == 409
+    assert again.json() != {}
 
 
 def test_claude_code_account_identity_removed_before_storage(
@@ -273,110 +298,100 @@ def test_otlp_chunked_transfer_body(client: TestClient) -> None:
     assert len(_store().read_decisions(settings.org_id)) == expected
 
 
-def test_otlp_edit_observation_to_fact(client: TestClient) -> None:
-    # The transcript extractor's wire: one sediment.edit_observation record
-    # → one EditObservation fact through the same /v1/logs door; a refire of the
-    # same call collapses (first write wins).
-    record = {
-        "body": {"stringValue": "sediment.edit_observation"},
-        "timeUnixNano": "1782578510649000000",
-        "attributes": [
-            {"key": k, "value": {"stringValue": v}}
-            for k, v in {
-                "session.id": "sess-eo",
-                "tool_use_id": "toolu-eo",
+def test_native_edit_observation_to_fact(client: TestClient) -> None:
+    payload = {
+        "schema_version": 1,
+        "events": [
+            {
+                "kind": "edit_observation",
+                "session_id": "sess-eo",
+                "call_id": "toolu-eo",
                 "tool_name": "Edit",
                 "file_path": "/repo/app.py",
                 "applied_text": "x = 1",
                 "observed_file_text": "x = 2",
-                "agent": "claude-code",
-            }.items()
+                "agent_harness": "claude-code",
+                "occurred_at": "2026-06-27T17:21:50.649000+00:00",
+            }
         ],
     }
-    payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [record]}]}]}
-    assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
+    resp = client.post("/v1/events", json=payload, headers=_auth())
+    assert resp.status_code == 200
+    assert resp.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
     [observation] = _store().read_edit_observations(settings.org_id)
     assert (observation.session_id, observation.call_id) == ("sess-eo", "toolu-eo")
     assert (observation.applied_text, observation.observed_file_text) == (
         "x = 1",
         "x = 2",
     )
-    assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
+    replay = client.post("/v1/events", json=payload, headers=_auth())
+    assert replay.status_code == 200
+    assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
     assert len(_store().read_edit_observations(settings.org_id)) == 1
 
 
-def test_otlp_rejected_edit_to_fact(client: TestClient) -> None:
-    # The refused-edit wire: one sediment.rejected_edit record → one
-    # RejectedEdit fact through the same door, riding the same batch as an
-    # edit observation. A refire of the same call collapses (first write wins).
-    def _attrs(mapping):
-        return [{"key": k, "value": {"stringValue": v}} for k, v in mapping.items()]
-
-    observation_record = {
-        "body": {"stringValue": "sediment.edit_observation"},
-        "timeUnixNano": "1782578510649000000",
-        "attributes": _attrs(
+def test_native_rejected_edit_to_fact(client: TestClient) -> None:
+    payload = {
+        "schema_version": 1,
+        "events": [
             {
-                "session.id": "sess-mix",
-                "tool_use_id": "toolu-applied",
+                "kind": "edit_observation",
+                "session_id": "sess-mix",
+                "call_id": "toolu-applied",
                 "tool_name": "Edit",
                 "file_path": "/repo/app.py",
                 "applied_text": "x = 1",
                 "observed_file_text": "x = 1",
-                "agent": "claude-code",
-            }
-        ),
-    }
-    rejected_record = {
-        "body": {"stringValue": "sediment.rejected_edit"},
-        "timeUnixNano": "1782578510649000000",
-        "attributes": _attrs(
+                "agent_harness": "claude-code",
+                "occurred_at": "2026-06-27T17:21:50.649000+00:00",
+            },
             {
-                "session.id": "sess-mix",
-                "tool_use_id": "toolu-refused",
+                "kind": "rejected_edit",
+                "session_id": "sess-mix",
+                "call_id": "toolu-refused",
                 "tool_name": "Edit",
                 "file_path": "/repo/other.py",
                 "proposed": "def worse(): ...",
-                "agent": "claude-code",
-            }
-        ),
+                "agent_harness": "claude-code",
+                "occurred_at": "2026-06-27T17:21:50.649000+00:00",
+            },
+        ],
     }
-    payload = {
-        "resourceLogs": [
-            {"scopeLogs": [{"logRecords": [observation_record, rejected_record]}]}
-        ]
-    }
-    assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
+    resp = client.post("/v1/events", json=payload, headers=_auth())
+    assert resp.status_code == 200
+    assert resp.json() == {"stored": 2, "duplicates": 0, "skipped": {}}
     [rejected] = _store().read_rejected_edits(settings.org_id)
     assert (rejected.session_id, rejected.call_id) == ("sess-mix", "toolu-refused")
     assert rejected.proposed == "def worse(): ..."
-    # Both record types landed from the one batch, neither claiming the other.
     [observation] = _store().read_edit_observations(settings.org_id)
     assert observation.call_id == "toolu-applied"
 
-    assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
+    replay = client.post("/v1/events", json=payload, headers=_auth())
+    assert replay.status_code == 200
+    assert replay.json() == {"stored": 0, "duplicates": 2, "skipped": {}}
     assert len(_store().read_rejected_edits(settings.org_id)) == 1
 
 
-def test_otlp_retry_linkage_to_fact_and_redelivery(client: TestClient) -> None:
-    record = {
-        "body": {"stringValue": "sediment.retry_linkage"},
-        "timeUnixNano": "1782578510649000000",
-        "attributes": [
-            {"key": key, "value": {"stringValue": value}}
-            for key, value in {
-                "session.id": "sess-retry",
-                "agent": "claude-code",
+def test_native_retry_linkage_to_fact_and_redelivery(client: TestClient) -> None:
+    payload = {
+        "schema_version": 1,
+        "events": [
+            {
+                "kind": "retry_linkage",
+                "session_id": "sess-retry",
+                "agent_harness": "claude-code",
                 "file_path": "/repo/app.py",
                 "tool_name": "Edit",
                 "rejected_call_id": "toolu-rejected",
                 "accepted_call_id": "toolu-accepted",
-            }.items()
+                "occurred_at": "2026-06-27T17:21:50.649000+00:00",
+            }
         ],
     }
-    payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [record]}]}]}
 
-    assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
+    resp = client.post("/v1/events", json=payload, headers=_auth())
+    assert resp.status_code == 200
+    assert resp.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
     [linkage] = _store().read_retry_linkages(settings.org_id)
     assert linkage.session_id == "sess-retry"
     assert linkage.rejected_call_id == "toolu-rejected"
@@ -384,7 +399,9 @@ def test_otlp_retry_linkage_to_fact_and_redelivery(client: TestClient) -> None:
     assert linkage.tool_name == "Edit"
     assert linkage.raw == {}
 
-    assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
+    replay = client.post("/v1/events", json=payload, headers=_auth())
+    assert replay.status_code == 200
+    assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
     assert len(_store().read_retry_linkages(settings.org_id)) == 1
 
 
@@ -743,6 +760,9 @@ def test_deeply_nested_body_never_500s_on_any_door(client: TestClient) -> None:
     resp = raw.post("/ingest/ci", content=nested, headers=headers)
     assert resp.status_code == 422
 
+    resp = raw.post("/v1/events", content=nested, headers=headers)
+    assert resp.status_code == 422
+
     # The hand-parsed doors catch their own body parse: 400, not 500.
     assert raw.post("/v1/logs", content=nested, headers=headers).status_code == 400
     for path, event in (
@@ -781,6 +801,7 @@ def test_every_door_bounds_body_size(client: TestClient, monkeypatch) -> None:
     )
     assert client.post("/ingest/ci", content=big, headers=headers).status_code == 413
     assert client.post("/v1/logs", content=big, headers=headers).status_code == 413
+    assert client.post("/v1/events", content=big, headers=headers).status_code == 413
     assert _store().read_inference_calls(settings.org_id) == []
 
 

@@ -1,42 +1,61 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Sediment capture: translators that turn provider payloads into facts."""
 
+from .events import (
+    DeveloperDecisionEvent,
+    EditObservationEvent,
+    EventSkipReason,
+    MAX_EVENTS_PER_BATCH,
+    MAX_TEXT_BYTES,
+    NativeEvent,
+    NativeEventBatch,
+    NativeEventsResult,
+    RejectedEditEvent,
+    RetryLinkageEvent,
+    SessionCommitObservationEvent,
+    validate_native_events,
+)
 from .gateway import ADAPTERS, LiteLLMAdapter
 from .github import (
     PullRequestRevisionSkipReason,
     RepositoryCaptureSkipReason,
-    parse_repository_rename,
     parse_pull_request_merge,
     parse_pull_request_revision,
     parse_push,
+    parse_repository_rename,
     parse_workflow_run,
     sign_payload,
     verify_signature,
 )
 from .otlp import (
     OTLPCaptureResult,
-    parse_otlp_logs,
+    has_first_party_sediment_records,
     parse_otlp_decisions,
-    parse_otlp_edit_observations,
-    parse_otlp_rejected_edits,
-    parse_otlp_retry_linkages,
-    RetryLinkageSkipReason,
+    parse_otlp_logs,
 )
 from .session_identity import SessionIdentity, resolve_identity
 
 __all__ = [
     "ADAPTERS",
+    "MAX_EVENTS_PER_BATCH",
+    "MAX_TEXT_BYTES",
+    "DeveloperDecisionEvent",
+    "EditObservationEvent",
+    "EventSkipReason",
     "LiteLLMAdapter",
+    "NativeEvent",
+    "NativeEventBatch",
+    "NativeEventsResult",
     "OTLPCaptureResult",
     "PullRequestRevisionSkipReason",
+    "RejectedEditEvent",
     "RepositoryCaptureSkipReason",
-    "RetryLinkageSkipReason",
+    "RetryLinkageEvent",
+    "SessionCommitObservationEvent",
     "SessionIdentity",
+    "has_first_party_sediment_records",
     "parse_otlp_decisions",
-    "parse_otlp_edit_observations",
     "parse_otlp_logs",
-    "parse_otlp_rejected_edits",
-    "parse_otlp_retry_linkages",
     "parse_pull_request_merge",
     "parse_pull_request_revision",
     "parse_push",
@@ -44,5 +63,6 @@ __all__ = [
     "parse_workflow_run",
     "resolve_identity",
     "sign_payload",
+    "validate_native_events",
     "verify_signature",
 ]

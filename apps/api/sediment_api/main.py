@@ -34,7 +34,17 @@ from sqlalchemy.exc import (
 from . import __version__
 from .config import settings
 from .deps import BodySizeLimitMiddleware
-from .routers import ci_vendor, compute, forge, gateway, otlp, query, reports, v1
+from .routers import (
+    ci_vendor,
+    compute,
+    events,
+    forge,
+    gateway,
+    otlp,
+    query,
+    reports,
+    v1,
+)
 from .workers import WorkerSupervisor
 
 logging.basicConfig(
@@ -232,10 +242,26 @@ app.include_router(ci_vendor.router, prefix="/ingest")
 app.include_router(compute.router, prefix="/ingest")
 # OTLP receiver: path fixed by the exporter (<endpoint>/v1/logs), no prefix.
 app.include_router(otlp.router)
+# Native first-party event ingest (/v1/events).
+app.include_router(events.router)
 app.include_router(query.router, prefix="/query")
 # Read-only v1 surfaces: remote CLI probes and bounded operational reports.
 app.include_router(v1.router, prefix="/v1")
 app.include_router(reports.router, prefix="/v1/reports")
+
+_default_openapi = app.openapi
+
+
+def _custom_openapi() -> dict[str, object]:
+    if app.openapi_schema is not None:
+        return app.openapi_schema
+    spec = _default_openapi()
+    events.attach_events_openapi_schema(spec)
+    app.openapi_schema = spec
+    return spec
+
+
+app.openapi = _custom_openapi
 
 
 @app.get("/health")

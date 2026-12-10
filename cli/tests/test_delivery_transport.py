@@ -64,7 +64,7 @@ def test_enqueue_publishes_private_exact_bytes_without_network(delivery, tmp_pat
     request = delivery.prepare_request("otlp", "http://127.0.0.1:9", body)
     receipt = delivery.enqueue(request, queue)
     assert receipt.as_dict() == {
-        "format_version": 1,
+        "format_version": 2,
         "delivery_id": request.delivery_id,
         "status": "queued",
         "reason": "buffered",
@@ -1660,3 +1660,187 @@ def test_checkpoint_timeout_preserves_terminal_disposition(
         delivery._checkpoint(conn)
     scrubbed = b"".join(p.read_bytes() for p in queue.iterdir() if p.is_file())
     assert secret not in scrubbed
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("https://ingest.example.com", "https://ingest.example.com/v1/events"),
+        (
+            "https://ingest.example.com/v1/events",
+            "https://ingest.example.com/v1/events",
+        ),
+        ("https://ingest.example.com/v1/logs", "https://ingest.example.com/v1/events"),
+        ("http://127.0.0.1:8000/v1/logs/", "http://127.0.0.1:8000/v1/events"),
+        ("http://[::1]:8000", "http://[::1]:8000/v1/events"),
+    ],
+)
+def test_events_channel_normalizes_origin_and_legacy_logs_path(
+    delivery, configured: str, expected: str
+) -> None:
+    assert (
+        delivery.configured_destination(
+            "events", {"SEDIMENT_OTLP_ENDPOINT": configured}
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_status", "expected_reason"),
+    [
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{}}',
+            "acknowledged",
+            "events_delivered",
+        ),
+        (
+            b'{"stored":0,"duplicates":2,"skipped":{"invalid_event":1}}',
+            "acknowledged",
+            "events_delivered",
+        ),
+        (b"{}", "pending", "invalid_acknowledgment"),
+        (
+            b'{"stored":true,"duplicates":0,"skipped":{}}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            b'{"stored":-1,"duplicates":0,"skipped":{}}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{"a":true}}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{},"extra":1}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+    ],
+)
+def test_events_channel_acknowledgment_validation(
+    delivery, body: bytes, expected_status: str, expected_reason: str
+) -> None:
+    with server([(200, body)]) as (url, _received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        req = delivery.prepare_request(
+            "events", url, b'{"schema_version":1,"events":[]}'
+        )
+        disp = delivery.send_once(req, env=env)
+        assert (disp.status, disp.reason) == (expected_status, expected_reason)
+
+
+def test_events_channel_sqlite_enqueue_and_replay(delivery, tmp_path) -> None:
+    queue = tmp_path / "queue"
+    payload = b'{"schema_version":1,"events":[]}'
+
+    with server([(200, b'{"stored":0,"duplicates":0,"skipped":{}}')]) as (
+        url,
+        received,
+    ):
+        env = {
+            "SEDIMENT_OTLP_ENDPOINT": f"{url}/v1/logs",
+            "SEDIMENT_INGEST_TOKEN": "token",
+        }
+        req = delivery.prepare_request("events", f"{url}/v1/logs", payload)
+        assert req.destination == f"{url}/v1/events"
+        assert delivery.enqueue(req, queue).status == "queued"
+        summary = delivery.replay(queue, env=env)
+        assert summary["acknowledged"] == 1
+        assert received == [("/v1/events", payload, "Bearer token")]
+        assert delivery.status(queue)["receipts"] == {"events_delivered": 1}
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("https://ingest.example.com", "https://ingest.example.com/v1/logs"),
+        ("https://ingest.example.com/v1/logs", "https://ingest.example.com/v1/logs"),
+        ("https://ingest.example.com/v1/events", "https://ingest.example.com/v1/logs"),
+        ("http://127.0.0.1:8000/v1/events/", "http://127.0.0.1:8000/v1/logs"),
+    ],
+)
+def test_otlp_channel_normalizes_events_path_to_logs(
+    delivery, configured: str, expected: str
+) -> None:
+    assert (
+        delivery.configured_destination("otlp", {"SEDIMENT_OTLP_ENDPOINT": configured})
+        == expected
+    )
+
+
+def test_retired_first_party_otlp_batch_stays_blocked(delivery, tmp_path):
+    body = (
+        b'{"resourceLogs":[{"scopeLogs":[{"logRecords":'
+        b'[{"body":{"stringValue":"sediment.tool_decision"}}]}]}]}'
+    )
+    queue = tmp_path / "queue"
+    detail = b'{"detail":"first-party OTLP records are not accepted on /v1/logs"}'
+    with server([(409, detail)]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        request = delivery.prepare_request("otlp", url, body)
+        assert delivery.enqueue(request, queue).status == "queued"
+        summary = delivery.replay(queue, env=env)
+        assert summary["blocked"] == 1
+        assert summary["acknowledged"] == 0
+        assert delivery.replay(queue, env=env)["attempted"] == 0
+        assert len(received) == 1
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as conn:
+        assert conn.execute(
+            "SELECT status, reason, body FROM deliveries"
+        ).fetchone() == (
+            "blocked",
+            "client_rejected",
+            body,
+        )
+
+
+def test_version_1_buffer_upgrades_without_dropping_otlp_rows(delivery, tmp_path):
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    os.chmod(queue, 0o700)
+    db = queue / delivery.DB_FILENAME
+    ddl = (
+        delivery._SCHEMA[0]
+        .replace("CREATE TABLE IF NOT EXISTS deliveries", "CREATE TABLE deliveries")
+        .replace(
+            "channel IN ('gateway', 'otlp', 'events')",
+            "channel IN ('gateway', 'otlp')",
+        )
+        .replace(
+            "reason IN ('otlp_delivered', 'events_delivered')",
+            "reason = 'otlp_delivered'",
+        )
+    )
+    assert "'events'" not in ddl
+    body = b"queued-otlp-body"
+    did = "11111111-1111-4111-8111-111111111111"
+    with sqlite3.connect(db) as conn:
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute(ddl)
+        conn.execute(delivery._SCHEMA[1])
+        conn.execute(
+            "INSERT INTO deliveries (delivery_id, channel, destination, body, sha256, "
+            "captured_at, enqueued_at, status, attempts, next_attempt, reason) "
+            "VALUES (?, 'otlp', 'http://127.0.0.1:9/v1/logs', ?, ?, ?, ?, "
+            "'pending', 0, 0, 'buffered')",
+            (did, body, "ab" * 32, "2026-07-08T21:55:25+00:00", 1.0),
+        )
+    os.chmod(db, 0o600)
+    state = delivery.status(queue)
+    assert state["format_version"] == delivery.FORMAT_VERSION == 2
+    assert state["pending"] == 1
+    assert state["pending_bytes"] == len(body)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+        stored = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'deliveries'"
+        ).fetchone()
+        assert stored is not None and "'events'" in stored[0]
+        assert conn.execute(
+            "SELECT body FROM deliveries WHERE delivery_id = ?", (did,)
+        ).fetchone() == (body,)
