@@ -865,6 +865,24 @@ class OTLPCaptureResult:
     malformed_containers: int
 
 
+_FIRST_PARTY_RECORD_BODIES = frozenset(
+    {
+        "sediment.tool_decision",
+        "sediment.edit_observation",
+        "sediment.rejected_edit",
+        "sediment.retry_linkage",
+    }
+)
+
+
+def has_first_party_sediment_records(payload: dict[str, object]) -> bool:
+    """True when a log record body is a retired first-party sediment event."""
+    return any(
+        _body(record) in _FIRST_PARTY_RECORD_BODIES
+        for _, record in _iter_records(payload)
+    )
+
+
 def parse_otlp_logs(payload: dict[str, object], *, org_id: str) -> OTLPCaptureResult:
     """Walk the OTLP envelope once and dispatch external translators over the cached list."""
     counts: Counter[str] = Counter()

@@ -64,7 +64,7 @@ def test_enqueue_publishes_private_exact_bytes_without_network(delivery, tmp_pat
     request = delivery.prepare_request("otlp", "http://127.0.0.1:9", body)
     receipt = delivery.enqueue(request, queue)
     assert receipt.as_dict() == {
-        "format_version": 1,
+        "format_version": 2,
         "delivery_id": request.delivery_id,
         "status": "queued",
         "reason": "buffered",
@@ -1753,3 +1753,94 @@ def test_events_channel_sqlite_enqueue_and_replay(delivery, tmp_path) -> None:
         assert summary["acknowledged"] == 1
         assert received == [("/v1/events", payload, "Bearer token")]
         assert delivery.status(queue)["receipts"] == {"events_delivered": 1}
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("https://ingest.example.com", "https://ingest.example.com/v1/logs"),
+        ("https://ingest.example.com/v1/logs", "https://ingest.example.com/v1/logs"),
+        ("https://ingest.example.com/v1/events", "https://ingest.example.com/v1/logs"),
+        ("http://127.0.0.1:8000/v1/events/", "http://127.0.0.1:8000/v1/logs"),
+    ],
+)
+def test_otlp_channel_normalizes_events_path_to_logs(
+    delivery, configured: str, expected: str
+) -> None:
+    assert (
+        delivery.configured_destination("otlp", {"SEDIMENT_OTLP_ENDPOINT": configured})
+        == expected
+    )
+
+
+def test_retired_first_party_otlp_batch_stays_blocked(delivery, tmp_path):
+    body = (
+        b'{"resourceLogs":[{"scopeLogs":[{"logRecords":'
+        b'[{"body":{"stringValue":"sediment.tool_decision"}}]}]}]}'
+    )
+    queue = tmp_path / "queue"
+    detail = b'{"detail":"first-party OTLP records are not accepted on /v1/logs"}'
+    with server([(409, detail)]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        request = delivery.prepare_request("otlp", url, body)
+        assert delivery.enqueue(request, queue).status == "queued"
+        summary = delivery.replay(queue, env=env)
+        assert summary["blocked"] == 1
+        assert summary["acknowledged"] == 0
+        assert delivery.replay(queue, env=env)["attempted"] == 0
+        assert len(received) == 1
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as conn:
+        assert conn.execute(
+            "SELECT status, reason, body FROM deliveries"
+        ).fetchone() == (
+            "blocked",
+            "client_rejected",
+            body,
+        )
+
+
+def test_version_1_buffer_upgrades_without_dropping_otlp_rows(delivery, tmp_path):
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    os.chmod(queue, 0o700)
+    db = queue / delivery.DB_FILENAME
+    ddl = (
+        delivery._SCHEMA[0]
+        .replace("CREATE TABLE IF NOT EXISTS deliveries", "CREATE TABLE deliveries")
+        .replace(
+            "channel IN ('gateway', 'otlp', 'events')",
+            "channel IN ('gateway', 'otlp')",
+        )
+        .replace(
+            "reason IN ('otlp_delivered', 'events_delivered')",
+            "reason = 'otlp_delivered'",
+        )
+    )
+    assert "'events'" not in ddl
+    body = b"queued-otlp-body"
+    did = "11111111-1111-4111-8111-111111111111"
+    with sqlite3.connect(db) as conn:
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute(ddl)
+        conn.execute(delivery._SCHEMA[1])
+        conn.execute(
+            "INSERT INTO deliveries (delivery_id, channel, destination, body, sha256, "
+            "captured_at, enqueued_at, status, attempts, next_attempt, reason) "
+            "VALUES (?, 'otlp', 'http://127.0.0.1:9/v1/logs', ?, ?, ?, ?, "
+            "'pending', 0, 0, 'buffered')",
+            (did, body, "ab" * 32, "2026-07-08T21:55:25+00:00", 1.0),
+        )
+    os.chmod(db, 0o600)
+    state = delivery.status(queue)
+    assert state["format_version"] == delivery.FORMAT_VERSION == 2
+    assert state["pending"] == 1
+    assert state["pending_bytes"] == len(body)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+        stored = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'deliveries'"
+        ).fetchone()
+        assert stored is not None and "'events'" in stored[0]
+        assert conn.execute(
+            "SELECT body FROM deliveries WHERE delivery_id = ?", (did,)
+        ).fetchone() == (body,)

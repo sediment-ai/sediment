@@ -4,7 +4,8 @@
 Runs synthetic scenarios against the real pipeline in-process: the
 generated simcorp-billing repo (``gen_repo.py``) plus scripted capture
 traffic through a FastAPI ``TestClient`` — gateway inference calls via
-``/ingest/gateway``, OTLP decisions and edit observations via ``/v1/logs``,
+``/ingest/gateway``, vendor OTLP decisions via ``/v1/logs``, native edit
+observations via ``/v1/events``,
 HMAC-signed pushes via ``/ingest/github/push`` — into PostgreSQL under
 ``SEDIMENT_ORG_ID=simcorp``. Facts enter ONLY through the ingest doors and
 are read back ONLY through ``FactStore`` reads and the ``sediment_derive``
@@ -1438,7 +1439,7 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
 
 def scenario_edit_observation(world: SimWorld) -> None:
     """EditObservation ground truth: accept decisions plus
-    ``sediment.edit_observation`` pairs through ``/v1/logs``, then
+    ``edit_observation`` events through ``/v1/events``, then
     ``attach_edit_retention`` + ``four_gram_containment`` over the read-back
     facts. Pair 1 survives verbatim (rate 1.0); pair 2 is half-rewritten
     (pinned partial rate)."""

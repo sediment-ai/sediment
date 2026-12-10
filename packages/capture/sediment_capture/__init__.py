@@ -27,7 +27,12 @@ from .github import (
     sign_payload,
     verify_signature,
 )
-from .otlp import OTLPCaptureResult, parse_otlp_decisions, parse_otlp_logs
+from .otlp import (
+    OTLPCaptureResult,
+    has_first_party_sediment_records,
+    parse_otlp_decisions,
+    parse_otlp_logs,
+)
 from .session_identity import SessionIdentity, resolve_identity
 
 __all__ = [
@@ -48,6 +53,7 @@ __all__ = [
     "RetryLinkageEvent",
     "SessionCommitObservationEvent",
     "SessionIdentity",
+    "has_first_party_sediment_records",
     "parse_otlp_decisions",
     "parse_otlp_logs",
     "parse_pull_request_merge",

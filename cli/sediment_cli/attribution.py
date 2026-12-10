@@ -3130,7 +3130,7 @@ def _doctor_delivery(directory: str | None) -> Finding:
     try:
         helper = _capture_client("delivery")
         if (
-            getattr(helper, "FORMAT_VERSION", None) != 1
+            getattr(helper, "FORMAT_VERSION", None) != 2
             or not callable(getattr(helper, "status", None))
             or not callable(getattr(helper, "watch", None))
         ):
@@ -3151,7 +3151,7 @@ def _doctor_delivery(directory: str | None) -> Finding:
         )
     if (
         not isinstance(state, dict)
-        or state.get("format_version") != 1
+        or state.get("format_version") != 2
         or type(state.get("worker_running")) is not bool
     ):
         return (

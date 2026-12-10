@@ -31,7 +31,7 @@ from sediment_core import FactStore, RepositoryIdentityConflict
 from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
-from ..deps import CredentialIdentity, get_store, verify_ingest_token
+from ..deps import get_store, verify_ingest_token
 from ..ingest_envelopes import EventsIngestResponse
 
 logger = logging.getLogger("sediment.api.events")
@@ -76,6 +76,15 @@ def attach_events_openapi_schema(spec: dict[str, object]) -> None:
     }
     responses = post_op.get("responses")
     if isinstance(responses, dict):
+        responses.setdefault(
+            "413",
+            {
+                "description": (
+                    "Body over 25 MiB. The cap is enforced pre-auth, on every "
+                    "door that reads a body."
+                )
+            },
+        )
         responses.setdefault(
             "422",
             {
@@ -130,10 +139,20 @@ def _store_native_facts(
     return counts, commit_conflicts
 
 
-@router.post("/v1/events")
+@router.post(
+    "/v1/events",
+    responses={
+        413: {
+            "description": (
+                "Body over 25 MiB. The cap is enforced pre-auth, on every door "
+                "that reads a body."
+            )
+        }
+    },
+)
 async def ingest_events(
     request: Request,
-    _: CredentialIdentity = Depends(verify_ingest_token),
+    _: None = Depends(verify_ingest_token),
     store: FactStore = Depends(get_store),
 ) -> EventsIngestResponse:
     """Ingest a strict versioned batch of first-party Sediment Fact events."""

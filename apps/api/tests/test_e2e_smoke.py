@@ -193,6 +193,32 @@ def test_otlp_fixtures_to_decision_facts(client: TestClient) -> None:
     assert len(_store().read_decisions(settings.org_id)) == expected
 
 
+def test_first_party_sediment_otlp_batch_is_rejected(client: TestClient) -> None:
+    vendor = {
+        "body": {"stringValue": "claude_code.tool_decision"},
+        "timeUnixNano": "1783542925478460000",
+        "attributes": [],
+    }
+    sediment = {
+        "body": {"stringValue": "sediment.tool_decision"},
+        "timeUnixNano": "1783542925478460000",
+        "attributes": [],
+    }
+    payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [vendor, sediment]}]}]}
+    before = len(_store().read_decisions(settings.org_id))
+    response = client.post("/v1/logs", json=payload, headers=_auth())
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "first-party OTLP records are not accepted on /v1/logs"
+    )
+    assert len(_store().read_decisions(settings.org_id)) == before
+
+    alone = {"resourceLogs": [{"scopeLogs": [{"logRecords": [sediment]}]}]}
+    again = client.post("/v1/logs", json=alone, headers=_auth())
+    assert again.status_code == 409
+    assert again.json() != {}
+
+
 def test_claude_code_account_identity_removed_before_storage(
     client: TestClient,
 ) -> None:

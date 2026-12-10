@@ -164,7 +164,12 @@ CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
             "400": (
                 "The body is not JSON, or not a JSON object — 400 so the "
                 "exporter drops it instead of retrying."
-            )
+            ),
+            "409": (
+                "The batch contains a first-party `sediment.tool_decision`, "
+                "`sediment.edit_observation`, `sediment.rejected_edit`, or "
+                "`sediment.retry_linkage` record. Nothing is stored."
+            ),
         },
     ),
     "/v1/events": (

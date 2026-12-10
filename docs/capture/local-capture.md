@@ -271,6 +271,11 @@ The buffer covers pi decisions, transcript extraction, and the LiteLLM gateway
 callback. It doesn't cover Cursor hooks, native Codex telemetry, or forge
 webhooks.
 
+If you upgrade the CLI, stop `sediment delivery replay --watch` first. The
+buffer format is version 2. The new CLI upgrades a version-1 buffer when it
+opens the file. A worker that is still running the previous CLI refuses a
+version-2 buffer.
+
 1. Run the replay worker under your process supervisor, as the same user and
    with the same environment as the sender. Skip this step for the LiteLLM
    callback, which runs its own worker:

@@ -20,6 +20,7 @@ from typing import Annotated, Literal, assert_never
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     TypeAdapter,
@@ -92,8 +93,31 @@ def _stripped_file_path(value: str) -> str:
     return value
 
 
+def _absent_optional_id(value: object) -> object:
+    """A blank or non-string optional id is absent, not a failed Fact."""
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _absent_optional_count(value: object) -> object:
+    """Junk line counts are absent so a valid text pair still stores.
+
+    Absent means no window covered the call. A boolean, non-integer, negative,
+    or past-int64 count is the same claim as an omitted count. ``bool`` is an
+    ``int`` in Python, so it is excluded explicitly.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < 0 or value > 2**63 - 1:
+        return None
+    return value
+
+
 BoundedText = Annotated[str, AfterValidator(_bounded_text)]
 BoundedInt = Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)]
+OptionalUserId = Annotated[NonEmptyId | None, BeforeValidator(_absent_optional_id)]
+OptionalCount = Annotated[BoundedInt | None, BeforeValidator(_absent_optional_count)]
 RequiredFilePath = Annotated[ScalarIdentity, AfterValidator(_non_empty_file_path)]
 RetryFilePath = Annotated[ScalarIdentity, AfterValidator(_stripped_file_path)]
 
@@ -104,7 +128,7 @@ class _EventModel(BaseModel):
 
 
 class _AgentEventModel(_EventModel):
-    user_id: NonEmptyId | None = None
+    user_id: OptionalUserId = None
     agent_harness: AgentHarness
     occurred_at: UtcRepresentableDatetime
 
@@ -131,9 +155,9 @@ class EditObservationEvent(_AgentEventModel):
     tool_name: ScalarIdentity | None = None
     applied_text: BoundedText
     observed_file_text: BoundedText
-    edit_part_index: BoundedInt | None = None
-    external_lines_added: BoundedInt | None = None
-    external_lines_removed: BoundedInt | None = None
+    edit_part_index: OptionalCount = None
+    external_lines_added: OptionalCount = None
+    external_lines_removed: OptionalCount = None
 
 
 class RejectedEditEvent(_AgentEventModel):

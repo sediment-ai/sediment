@@ -68,6 +68,23 @@ export interface Env {
   [key: string]: string | undefined;
 }
 
+function isLoopbackHost(host: string): boolean {
+  const name = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (name === "localhost" || name === "::1") return true;
+  const ipv4 = name.match(/^127(?:\.(\d{1,3})){3}$/);
+  if (ipv4) {
+    return name.split(".").every((part) => Number(part) <= 255);
+  }
+  const dotted = name.match(/^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const parts = dotted.slice(1).map(Number);
+    return parts.every((part) => part <= 255) && parts[0] === 127;
+  }
+  const mapped = name.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (!mapped) return false;
+  return Number.parseInt(mapped[1], 16) >> 8 === 127;
+}
+
 /**
  * The native events ingest endpoint, or null when not opted in. Deliberately
  * NO OTEL_EXPORTER_OTLP_ENDPOINT fallback: explicit opt-in only (same posture
@@ -85,10 +102,7 @@ export function resolveEndpoint(env: Env): string | null {
   } catch {
     return null;
   }
-  const host = endpoint.hostname.toLowerCase();
-  const ipv4Loopback = /^127(?:\.\d{1,3}){3}$/.test(host);
-  const loopback =
-    host === "localhost" || host === "::1" || host === "[::1]" || ipv4Loopback;
+  const loopback = isLoopbackHost(endpoint.hostname);
   if (
     !["http:", "https:"].includes(endpoint.protocol) ||
     endpoint.username ||

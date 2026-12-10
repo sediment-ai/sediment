@@ -86,6 +86,14 @@ test("resolveEndpoint requires the explicit sediment endpoint and normalizes to 
     "http://[::1]:9000/v1/events",
   );
   assert.equal(
+    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://[::ffff:127.0.0.1]:9000/v1/logs" }),
+    "http://[::ffff:7f00:1]:9000/v1/events",
+  );
+  assert.equal(
+    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://[::ffff:8.8.8.8]:9000" }),
+    null,
+  );
+  assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example:9000/v1/events" }),
     "https://ingest.example:9000/v1/events",
   );

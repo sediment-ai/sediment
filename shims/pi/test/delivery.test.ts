@@ -197,10 +197,10 @@ for (const mutation of ["empty", "wrong-id", "wrong-version", "wrong-status", "w
     writeFileSync(join(scripts, "sediment_delivery.py"), `
 import json, sys
 request = json.load(sys.stdin)
-result = {"format_version": 1, "delivery_id": request["delivery_id"], "status": "queued", "reason": "buffered"}
+result = {"format_version": 2, "delivery_id": request["delivery_id"], "status": "queued", "reason": "buffered"}
 mutation = ${JSON.stringify(mutation)}
 if mutation == "wrong-id": result["delivery_id"] = "00000000-0000-4000-8000-000000000000"
-if mutation == "wrong-version": result["format_version"] = 2
+if mutation == "wrong-version": result["format_version"] = 1
 if mutation == "wrong-status": result["status"] = "acknowledged"
 if mutation == "wrong-reason": result["reason"] = "unknown"
 if mutation == "extra-field": result["private"] = ${JSON.stringify(privateText)}
@@ -224,7 +224,7 @@ test("matching already-buffered acknowledgment allows Attribution to continue", 
   writeFileSync(join(scripts, "sediment_delivery.py"), `
 import json, sys
 request = json.load(sys.stdin)
-print(json.dumps({"format_version": 1, "delivery_id": request["delivery_id"], "status": "queued", "reason": "already_buffered"}))
+print(json.dumps({"format_version": 2, "delivery_id": request["delivery_id"], "status": "queued", "reason": "already_buffered"}))
 `);
   const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
   assert.doesNotMatch(result.stderr, /channel=decision/);

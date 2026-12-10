@@ -27,7 +27,7 @@ all other tools. For each edit-tool call, send a native JSON batch to
 | `interaction_mode` | string | no | `"agent"` (default) or `"inline"` |
 | `tool_name` | string | no | the harness's tool name (audit provenance) |
 | `file_path` | string | no | the edited path; `""` (default) is the reject convention (a rejected edit was never observed on disk) |
-| `user_id` | string | no | forwarded from `OTEL_RESOURCE_ATTRIBUTES` (`user.id`) when present |
+| `user_id` | string | no | forwarded from `OTEL_RESOURCE_ATTRIBUTES` (`user.id`) when present. A blank or non-string value is absent |
 | `occurred_at` | string | yes | timezone-aware ISO-8601 source event time. Native Cursor has no execution timestamp; its adapter records hook receipt time instead |
 
 One event carries everything; the shim observes the edit directly.
@@ -73,11 +73,13 @@ for installation.
   file is gone). Each text side caps at 256 KiB before shipping. The server
   re-enforces the cap at the trust boundary and counts violations under
   `oversized_text`
-- `external_lines_added` / `external_lines_removed` are optional strict
+- `external_lines_added` / `external_lines_removed` are optional
   non-negative integer counts: lines changed by something other than the
   agent between this edit and the next observation of the file. Absent
   means no window covered the call — a different claim from `0`, which
-  means nothing else touched it. Counts only, never text.
+  means nothing else touched it. A boolean, non-integer, negative, or
+  past-int64 count is absent, and the server still stores the text pair.
+  Counts only, never text.
 
 The counts need a baseline the transcript can't supply, so a second
 hook produces them. [External edit windows](../explanation/how-capture-works.md#external-edit-windows)
@@ -179,7 +181,7 @@ for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 | variable | meaning |
 |---|---|
-| `SEDIMENT_OTLP_ENDPOINT` | explicit ingest origin, `/v1/events`, or legacy `/v1/logs` URL, generated from authenticated login. First-party hooks normalize all three forms to `/v1/events`. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, or `[::1]`. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
+| `SEDIMENT_OTLP_ENDPOINT` | explicit ingest origin, `/v1/events`, or legacy `/v1/logs` URL, generated from authenticated login. First-party hooks normalize all three forms to `/v1/events`. The vendor OTLP delivery channel accepts the same three forms and rewrites them to `/v1/logs`. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, `[::1]`, or an IPv4-mapped loopback address. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
 | `SEDIMENT_INGEST_TOKEN` | bearer token; falls back to an `Authorization: Bearer` entry in `OTEL_EXPORTER_OTLP_HEADERS`, only ever sent to the explicit `SEDIMENT_OTLP_ENDPOINT` |
 | `SEDIMENT_PI_TRANSCRIPTS` | only `1` permits pi transcript extraction. `install --transcripts` writes it; ordinary reinstall preserves a generated opt-in. `--no-env` requires manual setup. Decisions and Attribution remain independent. |
 | `SEDIMENT_DELIVERY_DIR` | explicit opt-in to private prepared-payload storage; doesn't enable capture. Unset or whitespace-only selects best-effort delivery. Storage faults permit one visible direct fallback; capacity/identity declines don't. Pi and workstation transcript clients require a supervised replay worker. |

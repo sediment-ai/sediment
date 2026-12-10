@@ -327,6 +327,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OTLPExportLogsResponse'
+        '409':
+          description: The batch contains a retired first-party sediment log record.
+            Nothing is stored.
+        '413':
+          description: Body over 25 MiB. The cap is enforced pre-auth, on every door
+            that reads a body.
         '422':
           description: Validation Error
           content:
@@ -361,6 +367,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EventsIngestResponse'
+        '413':
+          description: Body over 25 MiB. The cap is enforced pre-auth, on every door
+            that reads a body.
         '422':
           description: Validation Error
           content:

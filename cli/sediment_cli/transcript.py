@@ -4,10 +4,9 @@
 Runs as the harness's session-end hook (Claude Code and Codex SessionEnd; the
 pi shim invokes it with ``--agent pi`` on session_shutdown): reads the hook
 payload on stdin, parses the session transcript (JSONL at
-``transcript_path``), and ships bounded OTLP/JSON logs batches of
-``sediment.edit_observation`` records to the Sediment ingest endpoint
-(``POST <endpoint>/v1/logs``) — one record per *applied* edit tool call,
-carrying wire attributes that the server maps to an ``EditObservation``:
+``transcript_path``), and ships a native JSON batch to
+``POST <endpoint>/v1/events`` — one ``edit_observation`` event per *applied*
+edit tool call:
 
   - ``applied_text`` is the ``new_string``, Write ``content``, MultiEdit part
     ``new_string``, or NotebookEdit cell ``new_source`` that the tool applied.

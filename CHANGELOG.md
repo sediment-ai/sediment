@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Breaking
+
+- `POST /v1/logs` rejects a batch that contains a first-party
+  `sediment.tool_decision`, `sediment.edit_observation`,
+  `sediment.rejected_edit`, or `sediment.retry_linkage` record. The response
+  is HTTP 409 and the server stores nothing. Delivery leaves that batch
+  blocked instead of acknowledging `{}`. If the local delivery buffer still
+  holds first-party OTLP batches, drain it with `sediment delivery replay`
+  before you upgrade the server.
+- The delivery buffer format is version 2. Stop `sediment delivery replay
+  --watch` before you upgrade the CLI. The new CLI upgrades a version-1
+  buffer when it opens the file. A worker that is still running the previous
+  CLI refuses a version-2 buffer. Update a standalone `sediment_delivery.py`
+  copy in the same upgrade. The pi shim accepts delivery receipts at format
+  version 2.
+
 ### Ingest & capture
 
 - Add native `POST /v1/events` batch ingest accepting a strict version-1
@@ -15,9 +31,7 @@
   legacy `/v1/logs` values in `SEDIMENT_OTLP_ENDPOINT`.
 - Narrow `packages/capture/sediment_capture/otlp.py` and `POST /v1/logs` to
   external OpenTelemetry emitters (Claude Code, Codex, and Copilot Chat),
-  removing first-party `sediment.*` OTLP translation paths. Drain any pending
-  local delivery queue (`sediment delivery replay`) before upgrading the server
-  so queued first-party OTLP batches land prior to the cutover.
+  removing first-party `sediment.*` OTLP translation paths.
 
 ### Security
 

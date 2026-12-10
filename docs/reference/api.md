@@ -281,6 +281,7 @@ Status codes:
 | `400` | The body is not JSON, or not a JSON object — 400 so the exporter drops it instead of retrying. |
 | `401` | Missing or invalid credentials. |
 | `403` | The credential lacks the authority required by this route. |
+| `409` | The batch contains a first-party `sediment.tool_decision`, `sediment.edit_observation`, `sediment.rejected_edit`, or `sediment.retry_linkage` record. Nothing is stored. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `503` | PostgreSQL Fact store unavailable. |
 

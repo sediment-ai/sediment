@@ -37,7 +37,11 @@ from pathlib import Path
 from types import FrameType
 from typing import Literal, assert_never
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+# Version 1 is the pre-events buffer. Opening it rewrites the table and
+# advances user_version so a worker still on that format refuses the file
+# instead of replaying events-channel rows as OTLP.
+_OPENABLE_VERSIONS = frozenset({0, 1, FORMAT_VERSION})
 DB_FILENAME = "delivery.sqlite3"
 MAX_ACTIVE_BYTES = 256 * 1024 * 1024
 MAX_ACTIVE_ENTRIES = 2048
@@ -219,7 +223,7 @@ def _destination(channel: object, value: object) -> str:
             allowed_paths = {"", "/", "/v1/events", "/v1/logs"}
         else:
             path = "/v1/logs"
-            allowed_paths = {"", "/", "/v1/logs"}
+            allowed_paths = {"", "/", "/v1/logs", "/v1/events"}
         bad_http = (
             channel in {"otlp", "events"}
             and p.scheme == "http"
@@ -675,7 +679,7 @@ def _open_db(
             conn.execute("PRAGMA secure_delete=ON")
             ver = conn.execute("PRAGMA user_version").fetchone()
             current = 0 if not ver else int(ver[0])
-            if current not in {0, FORMAT_VERSION}:
+            if current not in _OPENABLE_VERSIONS:
                 raise DeliveryError("invalid_record")
             stored = ""
             if current == FORMAT_VERSION:
@@ -1105,8 +1109,37 @@ def watch(
     return result
 
 
+def _status_snapshot(conn: sqlite3.Connection, dir_fd: int, out: _Status) -> _Status:
+    now = time.time()
+    agg = (
+        "SELECT status, COUNT(*), COALESCE(SUM(LENGTH(body)), 0), MAX(? - enqueued_at) "
+        "FROM deliveries WHERE completed_at IS NULL GROUP BY status"
+    )
+    for st, cnt, nbytes, max_age in conn.execute(agg, (now,)):
+        out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
+        if st == "pending" and max_age is not None:
+            out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
+    active = conn.execute(
+        "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM deliveries "
+        "WHERE completed_at IS NULL"
+    ).fetchone()
+    out["active_bytes"] = int(active[0])
+    out["receipts"] = dict(
+        conn.execute(
+            "SELECT reason, COUNT(*) FROM deliveries "
+            "WHERE completed_at IS NOT NULL GROUP BY reason ORDER BY reason"
+        )
+    )
+    out["worker_running"] = _worker_running(dir_fd)
+    return out
+
+
 def status(directory: str | Path) -> _Status:
-    """Inspect without creating directories, records, or worker enrollment."""
+    """Inspect without creating directories, records, or worker enrollment.
+
+    A version-1 buffer is upgraded in place so the reported format matches
+    the file an older worker will refuse.
+    """
     out: _Status = {
         "format_version": FORMAT_VERSION,
         "pending": 0,
@@ -1126,30 +1159,15 @@ def status(directory: str | Path) -> _Status:
                 or ver[0] == 0
             ):
                 return out
-            if ver[0] != FORMAT_VERSION:
+            current = int(ver[0])
+            if current not in _OPENABLE_VERSIONS:
                 raise DeliveryError("invalid_record")
-            now = time.time()
-            agg = (
-                "SELECT status, COUNT(*), COALESCE(SUM(LENGTH(body)), 0), MAX(? - enqueued_at) "
-                "FROM deliveries WHERE completed_at IS NULL GROUP BY status"
-            )
-            for st, cnt, nbytes, max_age in conn.execute(agg, (now,)):
-                out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
-                if st == "pending" and max_age is not None:
-                    out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
-            active = conn.execute(
-                "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM deliveries "
-                "WHERE completed_at IS NULL"
-            ).fetchone()
-            out["active_bytes"] = int(active[0])
-            out["receipts"] = dict(
-                conn.execute(
-                    "SELECT reason, COUNT(*) FROM deliveries "
-                    "WHERE completed_at IS NOT NULL GROUP BY reason ORDER BY reason"
-                )
-            )
-            out["worker_running"] = _worker_running(dir_fd)
-            return out
+            if current == FORMAT_VERSION:
+                return _status_snapshot(conn, dir_fd, out)
+        with _open_db(directory, create=False) as (conn, dir_fd):
+            if conn is None:
+                return out
+            return _status_snapshot(conn, dir_fd, out)
     except FileNotFoundError:
         return out
     except sqlite3.Error as exc:

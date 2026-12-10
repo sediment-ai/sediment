@@ -173,7 +173,10 @@ indexes handle Fact deduplication before Derivation.
 
 After an authenticated `POST /v1/logs` completes every storage call, the receiver
 logs an `otlp_logs_received` receipt with its deployment `org_id`. The HTTP
-success body remains `{}`. The receipt separates three units:
+success body remains `{}`. A batch whose log-record body is
+`sediment.tool_decision`, `sediment.edit_observation`, `sediment.rejected_edit`,
+or `sediment.retry_linkage` returns 409 before storage and emits no receipt.
+The receipt separates three units:
 
 - `record_counts` partitions every supplied `logRecords` list entry into
   `translated` (emits at least one Fact), `untranslated` (an object emits no

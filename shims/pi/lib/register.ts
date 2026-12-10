@@ -75,7 +75,7 @@ function deliveryAcknowledgment(output: string | void, deliveryId: string): stri
   try {
     const result = JSON.parse(output ?? "");
     if (result === null || typeof result !== "object" || Array.isArray(result) ||
-      result.format_version !== 1 || result.delivery_id !== deliveryId) return undefined;
+      result.format_version !== 2 || result.delivery_id !== deliveryId) return undefined;
     const keys = Object.keys(result).sort().join(",");
     if (keys === "delivery_id,format_version,reason,status" &&
       result.status === "queued" &&
