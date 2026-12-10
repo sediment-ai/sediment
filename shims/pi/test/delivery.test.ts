@@ -67,13 +67,18 @@ async function runExtension(
   });
 }
 
-async function receiver(t: TestContext, response = "{}", status = 200, hold = false) {
+const EVENTS_ACK = JSON.stringify({
+  schema_version: 1, stored: 1, duplicates: 0,
+  skipped: { invalid_event: 0, client_org_id: 0, oversized_text: 0 },
+});
+
+async function receiver(t: TestContext, response = EVENTS_ACK, status = 200, hold = false) {
   const bodies: Buffer[] = [];
   const server = createServer(async (request, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     bodies.push(Buffer.concat(chunks));
-    assert.equal(request.url, "/v1/logs");
+    assert.equal(request.url, "/v1/events");
     if (hold) return;
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(response);
@@ -109,10 +114,10 @@ for (const installed of [false, true]) {
     assert.deepEqual(readdirSync(directory), []);
     const firstBody = bodies[0];
     assert.ok(firstBody);
-    const [record] = JSON.parse(firstBody.toString()).resourceLogs[0].scopeLogs[0].logRecords;
-    assert.equal(record.timeUnixNano, "1789171200123000000");
-    assert.deepEqual(record.attributes.find((attr: any) => attr.key === "tool_use_id").value, { stringValue: "call-original" });
-    assert.deepEqual(record.attributes.find((attr: any) => attr.key === "session.id").value, { stringValue: "session-original" });
+    const [event] = JSON.parse(firstBody.toString()).events;
+    assert.equal(event.occurred_at, new Date(observedMs).toISOString());
+    assert.equal(event.call_id, "call-original");
+    assert.equal(event.session_id, "session-original");
     if (installed) {
       const marker = JSON.parse(readFileSync(join(root, ".git", "sediment-sessions"), "utf8"));
       assert.equal(marker.session_id, "session-original");
@@ -150,9 +155,9 @@ for (const installed of [false, true]) {
     const body = Buffer.from(header.body_b64, "base64");
     assert.match(header.delivery_id, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
     assert.equal(Date.parse(header.captured_at), observedMs);
-    const [record] = JSON.parse(body.toString()).resourceLogs[0].scopeLogs[0].logRecords;
-    assert.equal(record.timeUnixNano, "1789171200123000000");
-    assert.deepEqual(record.attributes.find((attr: any) => attr.key === "tool_use_id").value, { stringValue: "call-original" });
+    const [event] = JSON.parse(body.toString()).events;
+    assert.equal(event.occurred_at, new Date(observedMs).toISOString());
+    assert.equal(event.call_id, "call-original");
     assert.doesNotMatch(body.toString(), new RegExp(privateText));
     const restarted = await runExtension(root, env, { startup: true, tool: false });
     assert.equal(restarted.stdout.trim(), "completed");

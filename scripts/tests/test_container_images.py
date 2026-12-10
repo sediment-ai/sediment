@@ -468,7 +468,7 @@ class Receiver(BaseHTTPRequestHandler):
         received.append((self.path,self.headers.get('Authorization'),json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b'{}')
+        self.wfile.write(b'{"schema_version":1,"stored":1,"duplicates":0,"skipped":{"invalid_event":0,"client_org_id":0,"oversized_text":0}}')
     def log_message(self,*args): pass
 server=HTTPServer(('127.0.0.1',18000),Receiver)
 thread=threading.Thread(target=server.serve_forever,daemon=True)
@@ -485,13 +485,12 @@ try:
         assert command.returncode==0,command.stderr
         assert len(received)==1,(received,command.stderr)
         path,authorization,payload=received[0]
-        assert path=='/v1/logs'
+        assert path=='/v1/events'
         assert authorization=='Bearer capture-image-only'
-        record=payload['resourceLogs'][0]['scopeLogs'][0]['logRecords'][0]
-        attributes={attribute['key']:attribute['value']['stringValue'] for attribute in record['attributes']}
-        assert attributes['session.id']=='sess-image'
-        assert attributes['tool_use_id']=='toolu-image'
-        assert attributes['applied_text']=='retained = True\n'
+        event=payload['events'][0]
+        assert event['session_id']=='sess-image'
+        assert event['call_id']=='toolu-image'
+        assert event['applied_text']=='retained = True\n'
 finally:
     server.shutdown()
     server.server_close()

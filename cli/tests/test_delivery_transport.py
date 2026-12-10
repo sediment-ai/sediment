@@ -199,6 +199,35 @@ def test_blocked_auth_needs_deliberate_replay(delivery, tmp_path):
         assert len(received) == 2
 
 
+def test_native_events_receipt_acknowledges_and_origin_replay_matches(
+    delivery, tmp_path
+):
+    receipt = (
+        b'{"schema_version":1,"stored":1,"duplicates":0,'
+        b'"skipped":{"invalid_event":0,"client_org_id":0,"oversized_text":0}}'
+    )
+    with server([(200, receipt), (200, receipt)]) as (url, received):
+        destination = delivery.configured_destination(
+            "otlp",
+            {"SEDIMENT_OTLP_ENDPOINT": url + "/v1/logs"},
+            native_events=True,
+        )
+        assert destination == url + "/v1/events"
+        request = delivery.prepare_request("otlp", destination, b"{}")
+        result = delivery.send_once(
+            request,
+            env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"},
+        )
+        assert (result.status, result.reason) == ("acknowledged", "otlp_delivered")
+        queue = tmp_path / "queue"
+        delivery.enqueue(request, queue)
+        replay = delivery.replay(
+            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        )
+        assert replay["acknowledged"] == 1
+        assert [item[0] for item in received] == ["/v1/events", "/v1/events"]
+
+
 def test_missing_or_changed_configuration_never_sends(delivery, tmp_path):
     queue = tmp_path / "queue"
     with server([(200, b"{}")]) as (url, received):

@@ -8,14 +8,15 @@ the facts the demo claims it does.
 
 Every assertion below therefore runs the demo's own payloads through the
 *real* ingest machinery — the route's request model, capture's adapter,
-and capture's OTLP translator — never a restatement of their shapes.
+and the native event partition — never a restatement of their shapes.
 """
 
 from __future__ import annotations
 
 import pytest
 from sediment_api.routers.gateway import GatewayIngestRequest
-from sediment_capture import ADAPTERS, parse_otlp_decisions
+from sediment_api.native_events import partition_native_events
+from sediment_capture import ADAPTERS
 from sediment_core import AgentHarness
 
 from sediment_cli import cli
@@ -51,7 +52,9 @@ def test_inference_call_payload_satisfies_the_gateway_route_and_adapter() -> Non
 
 
 def test_decision_payload_translates_to_exactly_one_decision() -> None:
-    decisions = parse_otlp_decisions(cli._demo_decision(), org_id="testorg")
+    decisions = partition_native_events(
+        cli._demo_decision()["events"], org_id="testorg"
+    ).decisions
 
     assert len(decisions) == 1
     decision = decisions[0]
@@ -74,7 +77,9 @@ def test_the_two_facts_share_a_join_key() -> None:
         user_id=body.user_id,
         org_id="testorg",
     )
-    decision = parse_otlp_decisions(cli._demo_decision(), org_id="testorg")[0]
+    decision = partition_native_events(
+        cli._demo_decision()["events"], org_id="testorg"
+    ).decisions[0]
 
     assert inference_call.model_call_id == decision.call_id
     assert inference_call.session_id == decision.session_id
@@ -156,29 +161,31 @@ def test_demo_does_not_mistake_an_unrelated_decision_for_its_own(
     remote, client, capsys, monkeypatch
 ) -> None:
     """A populated deployment must not mask a dropped demo decision."""
-    from sediment_capture import otlp
+    from sediment_api.ingest_envelopes import NativeEventSkipCounts, NativeEventsReceipt
+    from sediment_api.routers import events
 
     unrelated = cli._demo_decision()
-    attributes = unrelated["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0][
-        "attributes"
-    ]
-    for attribute in attributes:
-        if attribute["key"] == "session.id":
-            attribute["value"]["stringValue"] = "unrelated-session"
-        elif attribute["key"] == "tool_use_id":
-            attribute["value"]["stringValue"] = "unrelated-call"
+    event = unrelated["events"][0]
+    event["session_id"] = "unrelated-session"
+    event["call_id"] = "unrelated-call"
     response = client.post(
-        "/v1/logs",
+        "/v1/events",
         json=unrelated,
         headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
     )
     assert response.status_code == 200
 
-    monkeypatch.setattr(
-        otlp,
-        "parse_otlp_decisions",
-        lambda payload, *, org_id, _translated_records=None: [],
-    )
+    def _drop(envelope, store, *, org_id):
+        return NativeEventsReceipt(
+            schema_version=1,
+            stored=0,
+            duplicates=0,
+            skipped=NativeEventSkipCounts(
+                invalid_event=0, client_org_id=0, oversized_text=0
+            ),
+        )
+
+    monkeypatch.setattr(events, "accept_native_events", _drop)
 
     assert cli.main(["demo", "--force"]) == 1
     captured = capsys.readouterr()

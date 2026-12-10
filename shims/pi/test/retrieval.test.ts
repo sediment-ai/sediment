@@ -77,7 +77,7 @@ test("tool accepts only the fixed API base URL and native argument schema", () =
   credentialsInUrl.username = "fixture-user";
   credentialsInUrl.password = "fixture-password";
   try {
-    for (const endpoint of [credentialsInUrl.href, "https://host/?token=secret", "https://host/#secret", "https://host/v1/logs", "https://host/query/context", "file:///tmp/secret", "http://localhost.example.com", "https://host/base"]) {
+    for (const endpoint of [credentialsInUrl.href, "https://host/?token=secret", "https://host/#secret", "https://host/v1/logs", "https://host/v1/events", "https://host/query/context", "file:///tmp/secret", "http://localhost.example.com", "https://host/base"]) {
       assert.equal(enabled(endpoint), undefined);
     }
   } finally { console.error = original; }

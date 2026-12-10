@@ -24,6 +24,7 @@ SPEC = yaml.safe_load((REPO_ROOT / "openapi.yaml").read_text(encoding="utf-8"))
 RECEIPT = "#/components/schemas/IngestReceipt"
 SKIPPED = "#/components/schemas/IngestSkipped"
 OTLP = "#/components/schemas/OTLPExportLogsResponse"
+EVENTS = "#/components/schemas/NativeEventsReceipt"
 
 
 def _ok_schema(path: str) -> dict[str, Any]:
@@ -48,6 +49,7 @@ def _assert_matches_spec(path: str, response: httpx.Response) -> None:
         ("/ingest/ci", [RECEIPT]),
         ("/ingest/compute", [RECEIPT]),
         ("/v1/logs", [OTLP]),
+        ("/v1/events", [EVENTS]),
     ],
 )
 def test_each_ingest_route_names_its_envelopes(path: str, refs: list[str]) -> None:
@@ -58,9 +60,14 @@ def test_each_ingest_route_names_its_envelopes(path: str, refs: list[str]) -> No
 
 def test_envelope_schemas_are_closed() -> None:
     schemas = SPEC["components"]["schemas"]
-    receipt, skipped, otlp = (
+    receipt, skipped, otlp, events = (
         schemas[name]
-        for name in ("IngestReceipt", "IngestSkipped", "OTLPExportLogsResponse")
+        for name in (
+            "IngestReceipt",
+            "IngestSkipped",
+            "OTLPExportLogsResponse",
+            "NativeEventsReceipt",
+        )
     )
     assert receipt["required"] == ["fact_id", "stored"]
     assert receipt["properties"]["fact_id"]["type"] == "string"
@@ -68,7 +75,15 @@ def test_envelope_schemas_are_closed() -> None:
     assert skipped["required"] == ["skipped", "reason"]
     assert skipped["properties"]["skipped"]["const"] is True
     assert otlp["properties"] == {}
-    for schema in (receipt, skipped, otlp):
+    assert events["required"] == ["schema_version", "stored", "duplicates", "skipped"]
+    assert events["properties"]["schema_version"]["const"] == 1
+    skip_schema = schemas["NativeEventSkipCounts"]
+    assert skip_schema["required"] == [
+        "invalid_event",
+        "client_org_id",
+        "oversized_text",
+    ]
+    for schema in (receipt, skipped, otlp, events, skip_schema):
         assert schema["additionalProperties"] is False
 
 

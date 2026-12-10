@@ -10,37 +10,37 @@ purpose-built Facts. It never sends prompts, conversations, file reads, tool
 results, environment variables, or raw transcripts. If the client can't know a
 value, it omits the value so the server can log and count the skip.
 
-## 1. Decisions — `sediment.tool_decision`
+## 1. Decisions — `developer_decision`
 
 An edit tool writes a file. Its name differs by harness. The shim must exclude
-all other tools. For each edit-tool call, send an OTLP/JSON logs batch to
-`<endpoint>/v1/logs` with one log record:
+all other tools. For each edit-tool call, POST one event to `<origin>/v1/events`:
 
-- `body`: `{"stringValue": "sediment.tool_decision"}`
-- `timeUnixNano`: required source event time. Native Cursor has no execution
-  timestamp; its adapter records hook receipt time instead.
-- record attributes:
+```json
+{"schema_version": 1, "events": [{"kind": "developer_decision"}]}
+```
 
-| key | type | required | meaning |
-|---|---|---|---|
-| `agent` | string | yes | the harness's registered `AgentHarness` enum value (for example, `pi`). The server skips unregistered values with a log trail |
-| `session.id` | string | yes | the harness Session id (record or resource scope) |
-| `tool_use_id` | string | yes | the per-call id; joins the decision to inference calls and Edit observations |
-| `decision` | string | yes | `accept` or `reject` |
-| `explicit` | bool | yes | a real `boolValue`: `true` = a human explicitly approved or rejected the edit; `false` = the decision was automatic or inferred. A harness with no approval gesture always emits `false` |
-| `tool_name` | string | no | the harness's tool name (audit provenance) |
-| `file_path` | string | no | the edited path; `""` is the reject convention (a rejected edit was never observed on disk) |
+The event fields are the `DeveloperDecision` Fact fields plus `kind`. Do not
+send `org_id` or `captured_at`. The deployment organization and receiver time
+belong to the server.
 
-- resource attributes: `user.id` when `OTEL_RESOURCE_ATTRIBUTES`
-  carries it.
+| field | required | meaning |
+|---|---|---|
+| `agent_harness` | yes | the harness's registered `AgentHarness` value (for example, `pi`) |
+| `session_id` | yes | the harness Session id |
+| `call_id` | yes | the per-call id; joins the decision to inference calls and Edit observations |
+| `accepted` | yes | `true` accepts the edit; `false` rejects it |
+| `explicit` | yes | `true` when a human approved or rejected the edit; `false` when the result was automatic. A harness with no approval gesture sends `false` |
+| `interaction_mode` | yes | `agent` or `inline`. The client sends the mode it observed |
+| `occurred_at` | yes | source event time as an ISO-8601 timestamp. Native Cursor records hook receipt time |
+| `file_path` | yes | the edited path; `""` is legal when the hook omits a path |
+| `tool_name` | no | wire-only. `Write` selects `native_events.py::cursor_write_decision_id`. Put the harness tool name in `raw` |
+| `user_id` | no | present when `OTEL_RESOURCE_ATTRIBUTES` carries `user.id` |
 
-One record carries everything; the shim observes the edit directly.
+One event carries everything; the shim observes the edit directly.
 Shim decisions remain covered by the natural-key index.
-Native Cursor's implicit successful `Write` records use a deterministic Fact id;
-the PostgreSQL primary key also preserves the first receipt across changing receipt times.
-Other tools and verdicts retain existing behavior. Historical random-ID Facts remain;
-a first later receipt can coexist once after upgrade. The exact tuple and encoding
-are normative in `packages/capture/sediment_capture/otlp.py`.
+Native Cursor's implicit successful `Write` uses `native_events.py::cursor_write_decision_id`.
+The digest includes the deployment `org_id` and `file_path` (`""` when the hook omits it) and excludes `occurred_at`.
+Historical random-ID Facts remain. A first later receipt can coexist once after upgrade.
 
 ## 2. Attribution — `sediment mark`
 
@@ -59,24 +59,25 @@ All marker writers use short generation transactions; local notes writers share 
 [Concurrent marker capture](../explanation/attribution.md#concurrent-marker-capture) defines locks, cleanup, and interruption limits.
 `_CAPTURE_FAILURE_REASONS` in `cli/sediment_cli/attribution.py` owns closed content-free diagnostics; doctor treats their historical log entries as informational. `notes-push-failed` carries the remote and Git's error line; `_strip_userinfo` removes URL userinfo from both, and from every printed remote. Notes sync only with `origin` (`_is_notes_remote`); `push-notes` to another remote logs `notes-push-skipped`, and `repair-notes` refuses it.
 
-## 3. Edit observations — `sediment.edit_observation` (opt-in)
+## 3. Edit observations — `edit_observation` (opt-in)
 
 At Session end, send the applied text and later observed file text per edit as
-`sediment.edit_observation` log records. Extraction runs client-side (ADR
-0007). The edit retention score stays a re-derivable server-side policy.
+`edit_observation` events in the same `POST /v1/events` envelope. Extraction
+runs client-side (ADR 0007). The edit retention score stays a re-derivable
+server-side policy.
 See [Edit retention and external deltas](../explanation/how-capture-works.md#edit-retention-and-external-deltas)
 for the pipeline and ceilings, and [Opt in to transcript capture](../capture/local-capture.md#opt-in-to-transcript-capture)
 for installation.
 
-- `body`: `{"stringValue": "sediment.edit_observation"}`
-- record attributes: `session.id`, `tool_use_id`, `file_path`,
-  `tool_name`, `applied_text`, `observed_file_text`, and mandatory `agent`
-  (the same semantics as decisions)
+- `kind`: `edit_observation`
+- fields: `session_id`, `call_id`, `file_path`, `applied_text`,
+  `observed_file_text`, `occurred_at`, and mandatory `agent_harness`
+- `raw.tool_name` carries the harness tool name
 - `observed_file_text` is the file's content at Session end (`""` when the
   file is gone). Each text side caps at 256 KiB before shipping. The server
   re-enforces the cap at the trust boundary
 - `external_lines_added` / `external_lines_removed` are optional
-  `intValue` counts: lines changed by something other than the
+  integers: lines changed by something other than the
   agent between this edit and the next observation of the file. Absent
   means no window covered the call — a different claim from `0`, which
   means nothing else touched it. Counts only, never text. A record whose
@@ -101,16 +102,16 @@ Codex declines `execution_directory_invalid`, `execution_directory_unknown`, `ob
 A missing Session-end event loses its Edit observations; Attribution can still link commits.
 Repeated events collapse first-write-wins on `(org, agent_harness, session, call_id)`.
 
-### Refused edits — `sediment.rejected_edit`
+### Refused edits — `rejected_edit`
 
-The Session-end POST carries one record per Edit/Write call the developer refused.
+The Session-end POST carries one event per Edit/Write call the developer refused.
 A tool failure emits no refusal: it carries no developer preference signal.
 
-- `body`: `{"stringValue": "sediment.rejected_edit"}`
-- record attributes: `session.id`, `tool_use_id`, `file_path`, `tool_name`,
-  `agent` (mandatory — no `claude-code` default, this record postdates the
-  contract), and `proposed` — the denied `new_string`/Write content, capped
+- `kind`: `rejected_edit`
+- fields: `session_id`, `call_id`, `file_path`, `agent_harness` (mandatory),
+  `occurred_at`, and `proposed` — the denied `new_string`/Write content, capped
   at 256 KiB and re-capped server-side
+- `raw.tool_name` carries the harness tool name
 - no `observed_file_text`: a refused edit never reached the file, so there is
   no file state to observe, and the shim sends none
 
@@ -122,11 +123,11 @@ no refused-edit records.
 carries `file_path=""` and no content). Dedup is first-write-wins on
 `(org, agent_harness, session, call_id)`. Edit observations add `file_path`.
 
-### Correction retries — `sediment.retry_linkage`
+### Correction retries — `retry_linkage`
 
-At Session end, emit this body after a human refusal, developer correction, and a
+At Session end, emit this event after a human refusal, developer correction, and a
 successful retry of the same tool on the same file. Every transcript entry must carry the same explicit, nonempty `sessionId`.
-The record contains Session, agent, tool, exact path, both call IDs, and later event time, but no text or label.
+The event contains Session, agent, tool, exact path, both call IDs, and later event time, but no text or label.
 Failures, implicit or agent-only rewrites, regenerations, and calls that cross files or Sessions emit nothing.
 PostgreSQL deduplicates the structural tuple.
 
@@ -183,7 +184,7 @@ for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 | variable | meaning |
 |---|---|
-| `SEDIMENT_OTLP_ENDPOINT` | explicit ingest origin or `/v1/logs` URL, generated from authenticated login. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, or `[::1]`. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
+| `SEDIMENT_OTLP_ENDPOINT` | explicit ingest origin, `/v1/logs`, or `/v1/events`, generated from authenticated login. First-party hooks normalize all three to `<origin>/v1/events`. Vendor exporters keep `/v1/logs`. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, or `[::1]`. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
 | `SEDIMENT_INGEST_TOKEN` | bearer token; falls back to an `Authorization: Bearer` entry in `OTEL_EXPORTER_OTLP_HEADERS`, only ever sent to the explicit `SEDIMENT_OTLP_ENDPOINT` |
 | `SEDIMENT_PI_TRANSCRIPTS` | only `1` permits pi transcript extraction. `install --transcripts` writes it; ordinary reinstall preserves a generated opt-in. `--no-env` requires manual setup. Decisions and Attribution remain independent. |
 | `SEDIMENT_DELIVERY_DIR` | explicit opt-in to private prepared-payload storage; doesn't enable capture. Unset or whitespace-only selects best-effort delivery. Storage faults permit one visible direct fallback; capacity/identity declines don't. Pi and workstation transcript clients require a supervised replay worker. |
@@ -202,8 +203,7 @@ of fabricating its fields. Cursor implements sections 1 and 2 only.
 Until registration lands, the server skips the agent's records and logs each
 skip instead of storing records under a placeholder. Tests before registration
 expect skips, not errors. A Python extractor needs a parser in `_PARSERS` in
-`cli/sediment_cli/transcript.py`. The decision payload must match
-`packages/capture/tests/fixtures/otlp/sediment/tool_decision.json`.
+`cli/sediment_cli/transcript.py`. The decision event matches `DeveloperDecisionEvent`.
 
 ## Out of contract
 

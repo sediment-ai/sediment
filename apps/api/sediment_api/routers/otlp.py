@@ -15,7 +15,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sediment_capture import parse_otlp_logs
-from sediment_core import FactStore
+from sediment_core import DeveloperDecision, FactStore
 from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
@@ -45,14 +45,7 @@ async def ingest_otlp_logs(
         raise HTTPException(status_code=400, detail="OTLP body must be a JSON object")
 
     capture = parse_otlp_logs(payload, org_id=settings.org_id)
-    stored_counts = await run_in_threadpool(
-        _store_translated_facts,
-        store,
-        capture.decisions,
-        capture.edit_observations,
-        capture.rejected_edits,
-        capture.retry_linkages,
-    )
+    stored = await run_in_threadpool(_store_decisions, store, capture.decisions)
     record_counts = {
         "received": capture.records_received,
         "translated": capture.records_translated,
@@ -60,66 +53,32 @@ async def ingest_otlp_logs(
         "malformed": capture.records_malformed,
     }
     fact_counts = {
-        name: {
-            "candidates": len(facts),
+        "developer_decisions": {
+            "candidates": len(capture.decisions),
             "stored": stored,
-            "duplicates": len(facts) - stored,
+            "duplicates": len(capture.decisions) - stored,
         }
-        for (name, facts), stored in zip(
-            (
-                ("developer_decisions", capture.decisions),
-                ("edit_observations", capture.edit_observations),
-                ("rejected_edits", capture.rejected_edits),
-                ("retry_linkages", capture.retry_linkages),
-            ),
-            stored_counts,
-            strict=True,
-        )
     }
-    retry_linkage_skips = {
-        reason.value: count for reason, count in capture.retry_linkage_skips.items()
-    }
-    # A later storage failure can leave a committed prefix. Only completed
-    # requests get a receipt; database dedup accounts for that prefix on replay.
+    # A later storage failure leaves no completed receipt. Database dedup
+    # accounts for a committed prefix on replay.
     logger.info(
         "otlp_logs_received org_id=%s record_counts=%s malformed_containers=%d"
-        " fact_counts=%s retry_linkage_skips=%s",
+        " fact_counts=%s",
         settings.org_id,
         json.dumps(record_counts, sort_keys=True),
         capture.malformed_containers,
         json.dumps(fact_counts, sort_keys=True),
-        json.dumps(retry_linkage_skips, sort_keys=True),
         extra={
             "org_id": settings.org_id,
             "record_counts": record_counts,
             "malformed_containers": capture.malformed_containers,
             "fact_counts": fact_counts,
-            "retry_linkage_skips": retry_linkage_skips,
         },
     )
     # Empty ExportLogsServiceResponse = full success (OTLP/HTTP JSON).
     return OTLPExportLogsResponse()
 
 
-def _store_translated_facts(
-    store: FactStore,
-    decisions: list,
-    observations: list,
-    rejected: list,
-    retry_linkages: list,
-) -> tuple[int, int, int, int]:
-    """Store one translated OTLP request outside the event loop.
-
-    Decisions stay one batched transaction. Edit observations, RejectedEdits,
-    and RetryLinkages each commit separately so a later storage failure can
-    leave a committed prefix that replay deduplicates.
-    """
-    stored = sum(store.store_decisions(decisions))
-    observations_stored = sum(
-        store.store_edit_observation(observation) for observation in observations
-    )
-    rejected_stored = sum(store.store_rejected_edit(edit) for edit in rejected)
-    retry_linkages_stored = sum(
-        store.store_retry_linkage(linkage) for linkage in retry_linkages
-    )
-    return stored, observations_stored, rejected_stored, retry_linkages_stored
+def _store_decisions(store: FactStore, decisions: list[DeveloperDecision]) -> int:
+    """Store one translated OTLP request outside the event loop."""
+    return sum(store.store_decisions(decisions))

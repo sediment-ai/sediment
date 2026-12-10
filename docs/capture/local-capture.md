@@ -82,7 +82,9 @@ The hooks call the CLI by its absolute path. If you move or reinstall the CLI,
 rerun `sediment install`.
 
 If another system manages the agents' environment, pass `--no-env`, and set
-`SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN` there yourself. With
+`SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN` there yourself. An origin,
+`/v1/logs`, or `/v1/events` value resolves to `<origin>/v1/events` for
+first-party hooks. Vendor OpenTelemetry exporters keep `/v1/logs`. With
 `--no-env`, Cursor's hooks also read Cursor's process environment instead of
 `env.sh`. The [CLI reference](../reference/cli.md#sediment-install) lists every
 flag.

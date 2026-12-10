@@ -53,3 +53,32 @@ class OTLPExportLogsResponse:
     """The empty OTLP/HTTP JSON ExportLogsServiceResponse: full success."""
 
     __pydantic_config__ = _CLOSED
+
+
+@dataclass(frozen=True)
+class NativeEventSkipCounts:
+    """Closed per-item skip reasons for one native event batch."""
+
+    __pydantic_config__ = _CLOSED
+
+    invalid_event: Annotated[int, Field(ge=0)]
+    client_org_id: Annotated[int, Field(ge=0)]
+    oversized_text: Annotated[int, Field(ge=0)]
+
+
+@dataclass(frozen=True)
+class NativeEventsReceipt:
+    """Batch counts for ``POST /v1/events``. One bad item does not fail the rest."""
+
+    __pydantic_config__ = _CLOSED
+
+    schema_version: Literal[1]
+    stored: Annotated[int, Field(ge=0, description="Facts inserted by this request")]
+    duplicates: Annotated[
+        int,
+        Field(
+            ge=0,
+            description="Redeliveries collapsed by a UNIQUE index (ADR 0003)",
+        ),
+    ]
+    skipped: NativeEventSkipCounts

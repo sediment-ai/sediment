@@ -197,7 +197,7 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def _destination(channel: object, value: object) -> str:
+def _destination(channel: object, value: object, *, native_events: bool = False) -> str:
     if (
         not isinstance(channel, str)
         or channel not in {"gateway", "otlp"}
@@ -211,7 +211,15 @@ def _destination(channel: object, value: object) -> str:
     try:
         p = urllib.parse.urlsplit(value)
         host, port = p.hostname, p.port
-        path = "/ingest/gateway" if channel == "gateway" else "/v1/logs"
+        if channel == "gateway":
+            path = "/ingest/gateway"
+            allowed = {"", "/", path}
+        elif native_events or p.path == "/v1/events":
+            path = "/v1/events"
+            allowed = {"", "/", "/v1/logs", "/v1/events"}
+        else:
+            path = "/v1/logs"
+            allowed = {"", "/", "/v1/logs", "/v1/events"}
         bad_http = (
             channel == "otlp" and p.scheme == "http" and not _is_loopback(host or "")
         )
@@ -223,7 +231,7 @@ def _destination(channel: object, value: object) -> str:
             or any(ch in value for ch in "?#\\")
             or p.netloc.endswith(":")
             or port == 0
-            or p.path not in {"", "/", path}
+            or p.path not in allowed
             or bad_http
         ):
             raise ValueError
@@ -300,14 +308,16 @@ def _json(data: bytes | str) -> object:
         raise ValueError from None
 
 
-def configured_destination(channel: str, env: Mapping[str, str] | None = None) -> str:
+def configured_destination(
+    channel: str, env: Mapping[str, str] | None = None, *, native_events: bool = False
+) -> str:
     env = os.environ if env is None else env
     key = "SEDIMENT_INGEST_URL" if channel == "gateway" else "SEDIMENT_OTLP_ENDPOINT"
     val = env.get(key)
     if not val:
         raise DeliveryError("configuration_missing")
     try:
-        dest = _destination(channel, val)
+        dest = _destination(channel, val, native_events=native_events)
         p = urllib.parse.urlsplit(dest)
         host = p.hostname or ""
         if channel == "gateway" and p.scheme == "http" and not _is_loopback(host):
@@ -347,10 +357,43 @@ def _credential(channel: str, env: Mapping[str, str]) -> str:
     return tok
 
 
+def _same_capture_origin(expected: str, destination: str) -> bool:
+    left, right = urllib.parse.urlsplit(expected), urllib.parse.urlsplit(destination)
+    return (left.scheme, left.hostname, left.port) == (
+        right.scheme,
+        right.hostname,
+        right.port,
+    ) and right.path in {"/v1/logs", "/v1/events"}
+
+
 def _configuration(req: DeliveryRequest, env: Mapping[str, str]) -> str:
-    if configured_destination(req.channel, env) != req.destination:
+    expected = configured_destination(req.channel, env)
+    if expected != req.destination and not (
+        req.channel == "otlp" and _same_capture_origin(expected, req.destination)
+    ):
         raise DeliveryError("destination_changed")
     return _credential(req.channel, env)
+
+
+_EVENT_SKIP_KEYS = frozenset({"invalid_event", "client_org_id", "oversized_text"})
+
+
+def _nonnegative_int(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _events_receipt(body: dict[str, object]) -> bool:
+    skipped = body.get("skipped")
+    return (
+        set(body) == {"schema_version", "stored", "duplicates", "skipped"}
+        and type(body.get("schema_version")) is int
+        and body.get("schema_version") == 1
+        and _nonnegative_int(body.get("stored"))
+        and _nonnegative_int(body.get("duplicates"))
+        and isinstance(skipped, dict)
+        and set(skipped) == _EVENT_SKIP_KEYS
+        and all(_nonnegative_int(skipped[key]) for key in _EVENT_SKIP_KEYS)
+    )
 
 
 def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
@@ -362,9 +405,11 @@ def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
     if not isinstance(res, dict):
         return invalid
     if req.channel == "otlp":
+        path = urllib.parse.urlsplit(req.destination).path
+        accepted = _events_receipt(res) if path == "/v1/events" else res == {}
         return (
             Disposition(req.delivery_id, "acknowledged", "otlp_delivered")
-            if res == {}
+            if accepted
             else invalid
         )
     if set(res) == {"fact_id", "stored"}:

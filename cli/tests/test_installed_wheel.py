@@ -39,7 +39,10 @@ class _TranscriptCapture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(
+            b'{"schema_version":1,"stored":1,"duplicates":0,'
+            b'"skipped":{"invalid_event":0,"client_org_id":0,"oversized_text":0}}'
+        )
 
     def log_message(self, *args: object) -> None:
         pass
@@ -334,16 +337,12 @@ def test_installed_wheel_configures_transcript_hooks(
     assert result.returncode == 0, result.stderr
     assert oversized.returncode == 0, oversized.stderr
     [(path, payload)] = _TranscriptCapture.requests
-    assert path == "/v1/logs"
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {
-        attribute["key"]: attribute["value"]["stringValue"]
-        for attribute in record["attributes"]
-    }
-    assert attrs["session.id"] == "sess-wheel"
-    assert attrs["tool_use_id"] == "toolu-wheel"
-    assert attrs["applied_text"] == "retained = True\n"
-    assert attrs["observed_file_text"] == "retained = True\n"
+    assert path == "/v1/events"
+    [event] = payload["events"]
+    assert event["session_id"] == "sess-wheel"
+    assert event["call_id"] == "toolu-wheel"
+    assert event["applied_text"] == "retained = True\n"
+    assert event["observed_file_text"] == "retained = True\n"
 
     malformed = subprocess.run(
         [str(sediment), "transcript", "--agent", "claude-code"],
@@ -422,20 +421,14 @@ def test_installed_wheel_dispatches_cursor_hook(
 
     assert result.returncode == 0, result.stderr
     [(path, posted)] = _TranscriptCapture.requests
-    assert path == "/v1/logs"
-    [record] = posted["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {
-        attribute["key"]: next(iter(attribute["value"].values()))
-        for attribute in record["attributes"]
-    }
-    assert attrs == {
-        "agent": "cursor",
-        "session.id": "cursor-wheel-session",
-        "tool_use_id": "cursor-wheel-call",
-        "tool_name": "Write",
-        "decision": "accept",
-        "explicit": False,
-    }
+    assert path == "/v1/events"
+    [event] = posted["events"]
+    assert event["agent_harness"] == "cursor"
+    assert event["session_id"] == "cursor-wheel-session"
+    assert event["call_id"] == "cursor-wheel-call"
+    assert event["raw"] == {"tool_name": "Write"}
+    assert event["accepted"] is True
+    assert event["explicit"] is False
     marker = repo / ".git" / "sediment-sessions"
     [entry] = [json.loads(line) for line in marker.read_text().splitlines()]
     assert (entry["tool"], entry["session_id"]) == (

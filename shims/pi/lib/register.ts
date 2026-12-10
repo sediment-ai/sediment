@@ -10,8 +10,8 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  buildDecisionRecord,
-  buildLogsPayload,
+  buildDecisionEvent,
+  buildEventsPayload,
   decisionFromToolEnd,
   filePathFromArgs,
   markCwd,
@@ -181,7 +181,7 @@ export function register(pi: PiLike, deps: Deps): void {
         // notes/jaccard backstop, the very path that covers an ingest outage.
         try {
           const observedMs = deps.now();
-          const record = buildDecisionRecord({
+          const record = buildDecisionEvent({
             agent: "pi",
             sessionId: ctx.sessionManager.getSessionId(),
             callId: event.toolCallId,
@@ -189,14 +189,9 @@ export function register(pi: PiLike, deps: Deps): void {
             decision: outcome.decision,
             explicit: outcome.explicit,
             filePath,
-            // BigInt: Date.now()*1e6 overflows double integer precision.
-            timeUnixNano: (BigInt(observedMs) * 1_000_000n).toString(),
+            occurredAt: new Date(observedMs).toISOString(),
           });
-          const userId = resourceUserId(deps.env);
-          const payload = buildLogsPayload(
-            [record],
-            userId ? { "user.id": userId } : {},
-          );
+          const payload = buildEventsPayload([record], resourceUserId(deps.env));
           if (buffered) {
             if (!deps.scripts?.delivery) {
               reportFailure("decision", undefined, "helper_missing");

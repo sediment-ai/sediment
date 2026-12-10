@@ -347,6 +347,45 @@ paths:
       security:
       - bearerAuth: []
       - operatorBearerAuth: []
+  /v1/events:
+    post:
+      tags:
+      - events
+      summary: Ingest Native Events
+      operationId: ingest_native_events_v1_events_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NativeEventsEnvelope'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NativeEventsReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '403':
+          description: Ingest or operator authority required.
+      security:
+      - bearerAuth: []
+      - operatorBearerAuth: []
   /query/evidence:
     get:
       tags:
@@ -2799,6 +2838,74 @@ components:
       - agent
       - inline
       title: InteractionMode
+    JsonValue: {}
+    NativeEventSkipCounts:
+      properties:
+        invalid_event:
+          type: integer
+          minimum: 0.0
+          title: Invalid Event
+        client_org_id:
+          type: integer
+          minimum: 0.0
+          title: Client Org Id
+        oversized_text:
+          type: integer
+          minimum: 0.0
+          title: Oversized Text
+      additionalProperties: false
+      type: object
+      required:
+      - invalid_event
+      - client_org_id
+      - oversized_text
+      title: NativeEventSkipCounts
+      description: Closed per-item skip reasons for one native event batch.
+    NativeEventsEnvelope:
+      properties:
+        schema_version:
+          type: integer
+          title: Schema Version
+        events:
+          items:
+            $ref: '#/components/schemas/JsonValue'
+          type: array
+          maxItems: 262144
+          title: Events
+      additionalProperties: false
+      type: object
+      required:
+      - schema_version
+      - events
+      title: NativeEventsEnvelope
+    NativeEventsReceipt:
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+          title: Schema Version
+        stored:
+          type: integer
+          minimum: 0.0
+          title: Stored
+          description: Facts inserted by this request
+        duplicates:
+          type: integer
+          minimum: 0.0
+          title: Duplicates
+          description: Redeliveries collapsed by a UNIQUE index (ADR 0003)
+        skipped:
+          $ref: '#/components/schemas/NativeEventSkipCounts'
+      additionalProperties: false
+      type: object
+      required:
+      - schema_version
+      - stored
+      - duplicates
+      - skipped
+      title: NativeEventsReceipt
+      description: Batch counts for ``POST /v1/events``. One bad item does not fail
+        the rest.
     OTLPExportLogsResponse:
       properties: {}
       additionalProperties: false

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### API
+
+- Add `POST /v1/events` for first-party Fact batches. The envelope is
+  `schema_version: 1` and a bounded `events` list. Each item is a
+  `developer_decision`, `edit_observation`, `rejected_edit`, `retry_linkage`,
+  or `session_commit_observation`. Ingest and operator tokens are accepted.
+  Retrieval tokens receive 403. Stored Facts use `SEDIMENT_ORG_ID`. A client
+  `org_id` is skipped. One bad item returns closed skip counts and does not
+  drop its siblings.
+- Cursor hooks, `sediment transcript`, `sediment demo`, and the pi shim post
+  that envelope. An origin, `/v1/logs`, or `/v1/events` in
+  `SEDIMENT_OTLP_ENDPOINT` resolves to `<origin>/v1/events` for those clients.
+- `POST /v1/logs` stores Developer decisions from Claude Code, Codex, and
+  Copilot. `sediment.*` log records are untranslated.
+
 ### Security
 
 - A resolved Python or npm version passes the security gate without an entry

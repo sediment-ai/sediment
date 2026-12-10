@@ -25,6 +25,7 @@ BEARER_INGEST = (
     "/ingest/ci",
     "/ingest/compute",
     "/v1/logs",
+    "/v1/events",
 )
 WEBHOOK_INGEST = (
     "/ingest/github/push",

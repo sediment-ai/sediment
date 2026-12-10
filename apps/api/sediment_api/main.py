@@ -34,7 +34,17 @@ from sqlalchemy.exc import (
 from . import __version__
 from .config import settings
 from .deps import BodySizeLimitMiddleware
-from .routers import ci_vendor, compute, forge, gateway, otlp, query, reports, v1
+from .routers import (
+    ci_vendor,
+    compute,
+    events,
+    forge,
+    gateway,
+    otlp,
+    query,
+    reports,
+    v1,
+)
 from .workers import WorkerSupervisor
 
 logging.basicConfig(
@@ -232,6 +242,8 @@ app.include_router(ci_vendor.router, prefix="/ingest")
 app.include_router(compute.router, prefix="/ingest")
 # OTLP receiver: path fixed by the exporter (<endpoint>/v1/logs), no prefix.
 app.include_router(otlp.router)
+# First-party hooks post typed Facts here. Vendor exporters stay on /v1/logs.
+app.include_router(events.router)
 app.include_router(query.router, prefix="/query")
 # Read-only v1 surfaces: remote CLI probes and bounded operational reports.
 app.include_router(v1.router, prefix="/v1")

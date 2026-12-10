@@ -4,10 +4,8 @@
 Runs as the harness's session-end hook (Claude Code and Codex SessionEnd; the
 pi shim invokes it with ``--agent pi`` on session_shutdown): reads the hook
 payload on stdin, parses the session transcript (JSONL at
-``transcript_path``), and ships bounded OTLP/JSON logs batches of
-``sediment.edit_observation`` records to the Sediment ingest endpoint
-(``POST <endpoint>/v1/logs``) — one record per *applied* edit tool call,
-carrying wire attributes that the server maps to an ``EditObservation``:
+``transcript_path``), and ships bounded native JSON batches to ``POST <origin>/v1/events`` —
+one ``edit_observation`` event per *applied* edit tool call:
 
   - ``applied_text`` is the ``new_string``, Write ``content``, MultiEdit part
     ``new_string``, or NotebookEdit cell ``new_source`` that the tool applied.
@@ -53,11 +51,10 @@ server attributes the pair without per-agent event names.
 Environment:
 
   SEDIMENT_OTLP_ENDPOINT   ingest base URL — required; deliberately NO
-                           OTEL_EXPORTER_OTLP_ENDPOINT fallback. Any standard
-                           collector accepts POST /v1/logs, so inheriting the
-                           machine's generic telemetry config would silently
-                           ship edit text pairs to whatever third-party
-                           collector it happens to export to.
+                           OTEL_EXPORTER_OTLP_ENDPOINT fallback. An origin,
+                           ``/v1/logs``, or ``/v1/events`` all resolve to
+                           ``<origin>/v1/events``. Inheriting a generic
+                           collector would ship edit text outside Sediment.
   SEDIMENT_INGEST_TOKEN    bearer token (falls back to an Authorization header
                            in OTEL_EXPORTER_OTLP_HEADERS — safe, because it is
                            only ever sent to the explicit endpoint above)
@@ -80,15 +77,15 @@ import stat
 import sys
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
-EVENT_NAME = "sediment.edit_observation"
-# The refused-edit record. Claude Code only: the pi session format
+EVENT_NAME = "edit_observation"
+# The refused-edit event. Claude Code only: the pi session format
 # reports isError without distinguishing a refusal from a tool failure, so
 # the pi parser emits none rather than guessing.
-REJECTED_EVENT_NAME = "sediment.rejected_edit"
-RETRY_LINKAGE_EVENT_NAME = "sediment.retry_linkage"
+REJECTED_EVENT_NAME = "rejected_edit"
+RETRY_LINKAGE_EVENT_NAME = "retry_linkage"
 # Single-field edit tools: the named input key holds the full AI-authored text.
 _EDIT_TOOLS = {"Edit": "new_string", "Write": "content"}
 # Snapshot + SessionEnd file tools. NotebookEdit pairs at cell granularity and
@@ -1760,6 +1757,19 @@ def _resource_user_id() -> str | None:
     return None
 
 
+def _event_time(time_unix_nano: int) -> str:
+    seconds, nanos = divmod(int(time_unix_nano), 1_000_000_000)
+    moment = datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=nanos // 1000)
+    return moment.isoformat()
+
+
+def _native_event(kind: str, body: dict[str, object], user_id: str | None) -> dict:
+    event = {"kind": kind, **body}
+    if user_id:
+        event["user_id"] = user_id
+    return event
+
+
 def build_payload(
     session_id: str,
     pairs: list[dict],
@@ -1768,95 +1778,72 @@ def build_payload(
     rejected: list[dict] | None = None,
     linkages: list[dict] | None = None,
 ) -> dict:
-    """The OTLP/JSON resource and ordered records for the session.
+    """The native ``POST /v1/events`` envelope for one session.
 
-    Applied edits ship as ``sediment.edit_observation``; refused ones ship as
-    ``sediment.rejected_edit`` records. Publication packs these independent
-    records into bounded requests; the server self-filters each record by body.
+    Applied edits ship as ``edit_observation``; refused ones ship as
+    ``rejected_edit``. Publication packs these independent events into
+    bounded requests.
     """
-
-    def attrs(mapping: dict[str, str | int]) -> list[dict]:
-        return [
+    user_id = _resource_user_id()
+    events = [
+        _native_event(
+            EVENT_NAME,
             {
-                "key": k,
-                # OTLP/JSON encodes int64 as a string; the counts are the only
-                # non-string attribute this client emits.
-                "value": {"intValue": str(v)}
-                if isinstance(v, int)
-                else {"stringValue": v},
-            }
-            for k, v in mapping.items()
-        ]
-
-    records = [
-        {
-            "body": {"stringValue": EVENT_NAME},
-            "timeUnixNano": str(p["time_unix_nano"]),
-            "attributes": attrs(
-                {
-                    "session.id": session_id,
-                    "tool_use_id": p["tool_use_id"],
-                    "tool_name": p["tool_name"],
-                    "file_path": p["file_path"],
-                    "applied_text": p["applied_text"],
-                    "observed_file_text": p["observed_file_text"],
-                    "agent": agent,
-                    # Omitted, never zeroed, when no window covered the call.
-                    **{
-                        k: p[k]
-                        for k in (
-                            "edit_part_index",
-                            "external_lines_added",
-                            "external_lines_removed",
-                        )
-                        if k in p
-                    },
-                }
-            ),
-        }
-        for p in pairs
+                "session_id": session_id,
+                "agent_harness": agent,
+                "call_id": pair["tool_use_id"],
+                "file_path": pair["file_path"],
+                "applied_text": pair["applied_text"],
+                "observed_file_text": pair["observed_file_text"],
+                "occurred_at": _event_time(pair["time_unix_nano"]),
+                "raw": {"tool_name": pair["tool_name"]},
+                **{
+                    key: pair[key]
+                    for key in (
+                        "edit_part_index",
+                        "external_lines_added",
+                        "external_lines_removed",
+                    )
+                    if key in pair
+                },
+            },
+            user_id,
+        )
+        for pair in pairs
     ]
-    records += [
-        {
-            "body": {"stringValue": REJECTED_EVENT_NAME},
-            "timeUnixNano": str(r["time_unix_nano"]),
-            "attributes": attrs(
-                {
-                    "session.id": session_id,
-                    "tool_use_id": r["tool_use_id"],
-                    "tool_name": r["tool_name"],
-                    "file_path": r["file_path"],
-                    # A refused edit never reached the file, so there is no
-                    # observed file state to ship.
-                    "proposed": r["proposed"],
-                    "agent": agent,
-                }
-            ),
-        }
-        for r in rejected or []
+    events += [
+        _native_event(
+            REJECTED_EVENT_NAME,
+            {
+                "session_id": session_id,
+                "agent_harness": agent,
+                "call_id": item["tool_use_id"],
+                "file_path": item["file_path"],
+                "proposed": item["proposed"],
+                "occurred_at": _event_time(item["time_unix_nano"]),
+                "raw": {"tool_name": item["tool_name"]},
+            },
+            user_id,
+        )
+        for item in rejected or []
     ]
-    records += [
-        {
-            "body": {"stringValue": RETRY_LINKAGE_EVENT_NAME},
-            "timeUnixNano": str(linkage["time_unix_nano"]),
-            "attributes": attrs(
-                {
-                    "session.id": session_id,
-                    "rejected_call_id": linkage["rejected_call_id"],
-                    "accepted_call_id": linkage["accepted_call_id"],
-                    "tool_name": linkage["tool_name"],
-                    "file_path": linkage["file_path"],
-                    "agent": agent,
-                }
-            ),
-        }
+    events += [
+        _native_event(
+            RETRY_LINKAGE_EVENT_NAME,
+            {
+                "session_id": session_id,
+                "agent_harness": agent,
+                "file_path": linkage["file_path"],
+                "tool_name": linkage["tool_name"],
+                "rejected_call_id": linkage["rejected_call_id"],
+                "accepted_call_id": linkage["accepted_call_id"],
+                "occurred_at": _event_time(linkage["time_unix_nano"]),
+            },
+            user_id,
+        )
         for linkage in linkages or []
     ]
-    user_id = _resource_user_id()
-    resource = {"attributes": attrs({"user.id": user_id})} if user_id else {}
-    return {
-        "resourceLogs": [{"resource": resource, "scopeLogs": [{"logRecords": records}]}]
-    }
+    return {"schema_version": 1, "events": events}
 
 
 def _validated_endpoint(configured: str | None) -> str | None:
@@ -1864,7 +1851,7 @@ def _validated_endpoint(configured: str | None) -> str | None:
     if not configured:
         return None
     return _delivery_client().configured_destination(
-        "otlp", {"SEDIMENT_OTLP_ENDPOINT": configured}
+        "otlp", {"SEDIMENT_OTLP_ENDPOINT": configured}, native_events=True
     )
 
 
@@ -1926,13 +1913,8 @@ def _prepare_requests(url: str, payload: dict):
     Preserve the same JSON encoding as _post, including envelope and separators.
     """
     delivery = _delivery_client()
-    resource = payload["resourceLogs"][0]
-    prefix = (
-        b'{"resourceLogs": [{"resource": '
-        + json.dumps(resource["resource"], allow_nan=False).encode("utf-8")
-        + b', "scopeLogs": [{"logRecords": ['
-    )
-    suffix = b"]}]}]}"
+    prefix = b'{"schema_version": 1, "events": ['
+    suffix = b"]}"
     envelope_bytes = len(prefix) + len(suffix)
     prepared = []
     chunk = []
@@ -1949,7 +1931,7 @@ def _prepare_requests(url: str, payload: dict):
             )
         )
 
-    for record in resource["scopeLogs"][0]["logRecords"]:
+    for record in payload["events"]:
         encoded = json.dumps(record, allow_nan=False).encode("utf-8")
         if envelope_bytes + len(encoded) > delivery.MAX_ENTRY_BYTES:
             oversized += 1
@@ -1968,10 +1950,7 @@ def _prepare_requests(url: str, payload: dict):
 def _publish(url: str, payload: dict) -> bool:
     """Attempt each prepared request once and report publication by unit."""
     delivery = _delivery_client()
-    candidates = Counter(
-        record["body"]["stringValue"]
-        for record in payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    )
+    candidates = Counter(event["kind"] for event in payload["events"])
     prepared, oversized = _prepare_requests(url, payload)
     summary = {
         "candidate_records": {

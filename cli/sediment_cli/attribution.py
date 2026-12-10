@@ -610,45 +610,25 @@ def _transcript_client():
     return _capture_client("transcript")
 
 
-def _cursor_attribute(key: str, value: str | bool) -> dict:
-    encoded = (
-        {"boolValue": value} if isinstance(value, bool) else {"stringValue": value}
-    )
-    return {"key": key, "value": encoded}
-
-
 def _cursor_decision_payload(
     session_id: str, call_id: str, occurred_at_ns: int, user_id: str | None
 ) -> dict:
-    attributes = [
-        _cursor_attribute("agent", "cursor"),
-        _cursor_attribute("session.id", session_id),
-        _cursor_attribute("tool_use_id", call_id),
-        _cursor_attribute("tool_name", "Write"),
-        _cursor_attribute("decision", "accept"),
-        _cursor_attribute("explicit", False),
-    ]
-    resource = (
-        {"attributes": [_cursor_attribute("user.id", user_id)]} if user_id else {}
-    )
-    return {
-        "resourceLogs": [
-            {
-                "resource": resource,
-                "scopeLogs": [
-                    {
-                        "logRecords": [
-                            {
-                                "body": {"stringValue": "sediment.tool_decision"},
-                                "timeUnixNano": str(occurred_at_ns),
-                                "attributes": attributes,
-                            }
-                        ]
-                    }
-                ],
-            }
-        ]
+    event = {
+        "kind": "developer_decision",
+        "agent_harness": "cursor",
+        "session_id": session_id,
+        "call_id": call_id,
+        "file_path": "",
+        "accepted": True,
+        "explicit": False,
+        "interaction_mode": "agent",
+        "tool_name": "Write",
+        "occurred_at": _transcript_client()._event_time(occurred_at_ns),
+        "raw": {"tool_name": "Write"},
     }
+    if user_id:
+        event["user_id"] = user_id
+    return {"schema_version": 1, "events": [event]}
 
 
 _CURSOR_CAPTURE_ENV = (
@@ -3208,7 +3188,7 @@ def _doctor_delivery(directory: str | None) -> Finding:
 
 _CAPTURE_ENDPOINT_FORMS = (
     "use HTTPS for remote hosts or HTTP for literal loopback; "
-    "use the origin or /v1/logs path without credentials, query, or fragment"
+    "use the origin, /v1/logs, or /v1/events path without credentials, query, or fragment"
 )
 
 

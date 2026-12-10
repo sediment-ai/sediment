@@ -2,8 +2,8 @@
 // sediment-pi — the pi-harness shim for Sediment capture.
 //
 // Closes pi's capture gaps client-side, per docs/agents/capture-clients.md:
-//   decisions    — edit-tool executions emit sediment.tool_decision records
-//                  to $SEDIMENT_OTLP_ENDPOINT/v1/logs, through the Python
+//   decisions    — edit-tool executions emit developer_decision events
+//                  to $SEDIMENT_OTLP_ENDPOINT/v1/events, through the Python
 //                  delivery helper when buffering is enrolled (accepted,
 //                  explicit=false: stock pi has no human approval gesture)
 //   attribution  — edit-tool executions invoke sediment_attribution.py

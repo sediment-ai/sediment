@@ -43,7 +43,8 @@ Every route, in ingest → read order:
 | [`POST /ingest/github/pull-request`](#post-ingestgithubpull-request) | HMAC signature | Revision and merge-boundary facts from a GitHub `pull_request` webhook. |
 | [`POST /ingest/ci`](#post-ingestci) | ingest or operator | CI outcome facts from any non-GitHub pipeline. |
 | [`POST /ingest/compute`](#post-ingestcompute) | ingest or operator | Compute allocation Facts from the platform that runs a coding agent. |
-| [`POST /v1/logs`](#post-v1logs) | ingest or operator | OTLP log records: developer decisions, edit observations, rejected edits, and retry linkages. |
+| [`POST /v1/logs`](#post-v1logs) | ingest or operator | OTLP log records from external emitters (Claude Code, Codex, Copilot). The route stores Developer decisions only. |
+| [`POST /v1/events`](#post-v1events) | ingest or operator | Native Fact batches from first-party hooks. |
 | [`GET /query/evidence`](#get-queryevidence) | operator | Complete bounded metadata inventory for one Session. |
 | [`GET /query/evidence/manifest`](#get-queryevidencemanifest) | operator | Message and part references for one captured Inference call. |
 | [`POST /query/evidence/read`](#post-queryevidenceread) | operator | Read-only fetch of complete canonical parts by exact occurrence reference. |
@@ -281,6 +282,30 @@ Status codes:
 | `401` | Missing or invalid credentials. |
 | `403` | The credential lacks the authority required by this route. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
+| `503` | PostgreSQL Fact store unavailable. |
+
+## POST /v1/events
+
+**Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
+
+**Response:** Accepts `schema_version: 1` and `events`, a list of at most 262144 items. Each item is one of `developer_decision`, `edit_observation`, `rejected_edit`, `retry_linkage`, or `session_commit_observation`. Unknown envelope fields are rejected. A client `org_id` is skipped. Stored Facts use the deployment organization. Returns `stored`, `duplicates`, and closed `skipped` counts (`invalid_event`, `client_org_id`, `oversized_text`). One bad item does not drop its siblings. A structurally invalid envelope is 422.
+
+Request body — `NativeEventsEnvelope` (`application/json`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `schema_version` | integer | yes | — |
+| `events` | array of any | yes | maximum items `262144` |
+
+Status codes:
+
+| Status | Meaning |
+|---|---|
+| `200` | Success with the documented response. |
+| `401` | Missing or invalid credentials. |
+| `403` | The credential lacks the authority required by this route. |
+| `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
+| `422` | A required header, path parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
 | `503` | PostgreSQL Fact store unavailable. |
 
 ## GET /query/evidence

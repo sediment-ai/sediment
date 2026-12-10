@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Tests for the pure contract builders (shims/pi/lib/contract.ts). The
-// expected shapes mirror the golden server-side conformance fixture
-// (packages/capture/tests/fixtures/otlp/sediment/tool_decision.json) — the
-// two ends of the contract must never drift apart.
+// expected shapes are the native POST /v1/events developer_decision events.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  buildDecisionRecord,
-  buildLogsPayload,
+  buildDecisionEvent,
+  buildEventsPayload,
   decisionFromToolEnd,
   filePathFromArgs,
   resolveEndpoint,
@@ -17,8 +15,8 @@ import {
   resourceUserId,
 } from "../lib/contract.ts";
 
-test("buildDecisionRecord emits the contract shape with typed values", () => {
-  const record = buildDecisionRecord({
+test("buildDecisionEvent emits the native decision", () => {
+  const event = buildDecisionEvent({
     agent: "pi",
     sessionId: "sess-1",
     callId: "call-1",
@@ -26,24 +24,25 @@ test("buildDecisionRecord emits the contract shape with typed values", () => {
     decision: "accept",
     explicit: false,
     filePath: "/repo/app/main.py",
-    timeUnixNano: "1782578510649000000",
+    occurredAt: "2026-06-27T16:41:50.649Z",
   });
-  assert.deepEqual(record.body, { stringValue: "sediment.tool_decision" });
-  assert.equal(record.timeUnixNano, "1782578510649000000");
-  const attrs = new Map(record.attributes.map((a) => [a.key, a.value]));
-  assert.deepEqual(attrs.get("agent"), { stringValue: "pi" });
-  assert.deepEqual(attrs.get("session.id"), { stringValue: "sess-1" });
-  assert.deepEqual(attrs.get("tool_use_id"), { stringValue: "call-1" });
-  assert.deepEqual(attrs.get("tool_name"), { stringValue: "write" });
-  assert.deepEqual(attrs.get("decision"), { stringValue: "accept" });
-  // explicit must stay a boolValue — the server requires a real bool.
-  assert.deepEqual(attrs.get("explicit"), { boolValue: false });
-  assert.deepEqual(attrs.get("file_path"), { stringValue: "/repo/app/main.py" });
+  assert.deepEqual(event, {
+    kind: "developer_decision",
+    agent_harness: "pi",
+    session_id: "sess-1",
+    call_id: "call-1",
+    file_path: "/repo/app/main.py",
+    accepted: true,
+    explicit: false,
+    interaction_mode: "agent",
+    occurred_at: "2026-06-27T16:41:50.649Z",
+    raw: { tool_name: "write" },
+  });
 });
 
-test("buildLogsPayload wraps records with resource identity when present", () => {
-  const records = [
-    buildDecisionRecord({
+test("buildEventsPayload stamps user id when present", () => {
+  const events = [
+    buildDecisionEvent({
       agent: "pi",
       sessionId: "sess-1",
       callId: "call-1",
@@ -51,18 +50,15 @@ test("buildLogsPayload wraps records with resource identity when present", () =>
       decision: "reject",
       explicit: true,
       filePath: "",
-      timeUnixNano: "1782578510649000000",
+      occurredAt: "2026-06-27T16:41:50.649Z",
     }),
   ];
-  const payload = buildLogsPayload(records, { "user.id": "developer-1" });
-  const [resourceLogs] = payload.resourceLogs;
-  assert.deepEqual(resourceLogs.resource, {
-    attributes: [{ key: "user.id", value: { stringValue: "developer-1" } }],
-  });
-  assert.equal(resourceLogs.scopeLogs[0].logRecords, records);
-  // No identity → empty resource, not a placeholder.
-  const anonymous = buildLogsPayload(records, {});
-  assert.deepEqual(anonymous.resourceLogs[0].resource, { attributes: [] });
+  const payload = buildEventsPayload(events, "developer-1");
+  assert.equal(payload.schema_version, 1);
+  assert.equal(payload.events[0]?.user_id, "developer-1");
+  assert.equal(payload.events[0]?.accepted, false);
+  const anonymous = buildEventsPayload(events, null);
+  assert.equal(anonymous.events[0]?.user_id, undefined);
 });
 
 test("resolveEndpoint requires the explicit sediment endpoint", () => {
@@ -75,19 +71,23 @@ test("resolveEndpoint requires the explicit sediment endpoint", () => {
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example:9000" }),
-    "https://ingest.example:9000/v1/logs",
+    "https://ingest.example:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://localhost:9000/" }),
-    "http://localhost:9000/v1/logs",
+    "http://localhost:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://127.42.0.1:9000" }),
-    "http://127.42.0.1:9000/v1/logs",
+    "http://127.42.0.1:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://[::1]:9000/v1/logs" }),
-    "http://[::1]:9000/v1/logs",
+    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://[::1]:9000/v1/events" }),
+    "http://[::1]:9000/v1/events",
+  );
+  assert.equal(
+    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example:9000/v1/logs" }),
+    "https://ingest.example:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://ingest:9000" }),
@@ -105,47 +105,47 @@ test("resolveEndpoint trims surrounding whitespace before slash-strip", () => {
   // configured.strip().rstrip("/")).
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " https://localhost:9000 " }),
-    "https://localhost:9000/v1/logs",
+    "https://localhost:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "\thttps://localhost:9000\t" }),
-    "https://localhost:9000/v1/logs",
+    "https://localhost:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "\nhttps://localhost:9000\n" }),
-    "https://localhost:9000/v1/logs",
+    "https://localhost:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " https://ingest.example:9000" }),
-    "https://ingest.example:9000/v1/logs",
+    "https://ingest.example:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example:9000 " }),
-    "https://ingest.example:9000/v1/logs",
+    "https://ingest.example:9000/v1/events",
   );
   // A trailing slash with surrounding space: trim first, then strip slashes,
   // so the trailing space never survives into endsWith()/fetch().
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://localhost:9000/ " }),
-    "http://localhost:9000/v1/logs",
+    "http://localhost:9000/v1/events",
   );
   assert.equal(
     resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://127.42.0.1:9000/\t" }),
-    "http://127.42.0.1:9000/v1/logs",
+    "http://127.42.0.1:9000/v1/events",
   );
 });
 
 test("resolveEndpoint trims whitespace around an already-suffixed endpoint", () => {
-  // The doubled-path bug: an untrimmed "https://h/v1/logs " made
-  // endsWith("/v1/logs") false and appended /v1/logs again. After trim the
+  // The doubled-path bug: an untrimmed "https://h/v1/events " made
+  // endsWith("/v1/events") false and appended /v1/events again. After trim the
   // suffix is recognized and the value is returned unchanged.
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://localhost:9000/v1/logs " }),
-    "https://localhost:9000/v1/logs",
+    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://localhost:9000/v1/events " }),
+    "https://localhost:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://[::1]:9000/v1/logs " }),
-    "http://[::1]:9000/v1/logs",
+    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://[::1]:9000/v1/events " }),
+    "http://[::1]:9000/v1/events",
   );
 });
 

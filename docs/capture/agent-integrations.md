@@ -15,6 +15,8 @@ guide. Every guide assumes the machine setup in
 | [pi](agents/pi.md) | Implicit accepts | Yes | Optional, through a gateway | Optional |
 | [Copilot Chat](#github-copilot-chat) | Accept, reject, and retention | No | No integration | No |
 
+First-party hooks post native JSON to `POST /v1/events`. Claude Code, Codex, and Copilot Chat keep their OpenTelemetry exporters on `POST /v1/logs`.
+
 A Developer decision can record a human choice or an automatic result, and
 Sediment keeps that distinction in `explicit`. Each agent reports decisions in
 a different unit, so decision counts aren't comparable across agents.

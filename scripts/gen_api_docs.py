@@ -155,8 +155,8 @@ CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
         },
     ),
     "/v1/logs": (
-        "OTLP log records: developer decisions, edit observations, rejected "
-        "edits, and retry linkages.",
+        "OTLP log records from external emitters (Claude Code, Codex, Copilot). "
+        "The route stores Developer decisions only.",
         "Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, "
         "which means full success. Per-record dedup is invisible to the "
         "exporter: a redelivered record is counted in the server log, never "
@@ -167,6 +167,18 @@ CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
                 "exporter drops it instead of retrying."
             )
         },
+    ),
+    "/v1/events": (
+        "Native Fact batches from first-party hooks.",
+        "Accepts `schema_version: 1` and `events`, a list of at most 262144 "
+        "items. Each item is one of `developer_decision`, `edit_observation`, "
+        "`rejected_edit`, `retry_linkage`, or `session_commit_observation`. "
+        "Unknown envelope fields are rejected. A client `org_id` is skipped. "
+        "Stored Facts use the deployment organization. "
+        "Returns `stored`, `duplicates`, and closed `skipped` counts "
+        "(`invalid_event`, `client_org_id`, `oversized_text`). One bad item "
+        "does not drop its siblings. A structurally invalid envelope is 422.",
+        {},
     ),
     "/query/context": (
         "Agent-requested evidence from the configured previous Session.",

@@ -1,38 +1,12 @@
 // SPDX-License-Identifier: MIT
 // The Sediment client capture contract (docs/agents/capture-clients.md) —
 // pure builders and env resolution. No I/O here; the wiring lives in
-// lib/register.ts. The shapes emitted here are pinned against the golden
-// server-side conformance fixture
-// (packages/capture/tests/fixtures/otlp/sediment/tool_decision.json).
+// lib/register.ts. Decisions are native POST /v1/events JSON.
 
 import { dirname } from "node:path";
 
-export const DECISION_EVENT = "sediment.tool_decision";
-
 // The contract scopes decisions to edit tools; reads stay out.
 export const EDIT_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
-
-export type AnyValue = { stringValue: string } | { boolValue: boolean };
-
-export interface OtlpAttribute {
-  key: string;
-  value: AnyValue;
-}
-
-export interface OtlpRecord {
-  body: { stringValue: string };
-  timeUnixNano: string;
-  attributes: OtlpAttribute[];
-}
-
-export interface LogsPayload {
-  resourceLogs: [
-    {
-      resource: { attributes: OtlpAttribute[] };
-      scopeLogs: [{ logRecords: OtlpRecord[] }];
-    },
-  ];
-}
 
 export interface DecisionInput {
   agent: string;
@@ -42,46 +16,52 @@ export interface DecisionInput {
   decision: "accept" | "reject";
   explicit: boolean;
   filePath: string;
-  timeUnixNano: string;
+  occurredAt: string;
 }
 
-export function buildDecisionRecord(input: DecisionInput): OtlpRecord {
-  const strings: Record<string, string> = {
-    agent: input.agent,
-    "session.id": input.sessionId,
-    tool_use_id: input.callId,
-    tool_name: input.toolName,
-    decision: input.decision,
+export interface DecisionEvent {
+  kind: "developer_decision";
+  agent_harness: string;
+  session_id: string;
+  call_id: string;
+  file_path: string;
+  accepted: boolean;
+  explicit: boolean;
+  interaction_mode: "agent";
+  occurred_at: string;
+  raw: { tool_name: string };
+  user_id?: string;
+}
+
+export interface EventsPayload {
+  schema_version: 1;
+  events: DecisionEvent[];
+}
+
+export function buildDecisionEvent(input: DecisionInput): DecisionEvent {
+  return {
+    kind: "developer_decision",
+    agent_harness: input.agent,
+    session_id: input.sessionId,
+    call_id: input.callId,
     file_path: input.filePath,
-  };
-  const attributes: OtlpAttribute[] = Object.entries(strings).map(
-    ([key, value]) => ({ key, value: { stringValue: value } }),
-  );
-  // explicit must stay a real bool on the wire — the server requires it.
-  attributes.push({ key: "explicit", value: { boolValue: input.explicit } });
-  return {
-    body: { stringValue: DECISION_EVENT },
-    timeUnixNano: input.timeUnixNano,
-    attributes,
+    accepted: input.decision === "accept",
+    explicit: input.explicit,
+    interaction_mode: "agent",
+    occurred_at: input.occurredAt,
+    raw: { tool_name: input.toolName },
   };
 }
 
-export function buildLogsPayload(
-  records: OtlpRecord[],
-  resourceAttrs: Record<string, string>,
-): LogsPayload {
+export function buildEventsPayload(
+  events: DecisionEvent[],
+  userId: string | null,
+): EventsPayload {
   return {
-    resourceLogs: [
-      {
-        resource: {
-          attributes: Object.entries(resourceAttrs).map(([key, value]) => ({
-            key,
-            value: { stringValue: value },
-          })),
-        },
-        scopeLogs: [{ logRecords: records }],
-      },
-    ],
+    schema_version: 1,
+    events: userId
+      ? events.map((event) => ({ ...event, user_id: userId }))
+      : events,
   };
 }
 
@@ -91,10 +71,10 @@ export interface Env {
 
 /**
  * The ingest endpoint, or null when not opted in. Deliberately NO
- * OTEL_EXPORTER_OTLP_ENDPOINT fallback: /v1/logs is the standard OTLP path,
- * so any collector in the machine's generic telemetry config would silently
- * accept decision records bound for Sediment. Explicit opt-in only (same
- * posture as the Python clients).
+ * OTEL_EXPORTER_OTLP_ENDPOINT fallback: a generic collector must never
+ * receive decision events. An origin, /v1/logs, or /v1/events all resolve
+ * to <origin>/v1/events. Explicit opt-in only (same posture as the Python
+ * clients).
  */
 export function resolveEndpoint(env: Env): string | null {
   // WHATWG URL parsing tolerates surrounding whitespace, so trim before the
@@ -117,12 +97,12 @@ export function resolveEndpoint(env: Env): string | null {
     endpoint.password ||
     endpoint.search ||
     endpoint.hash ||
-    !["/", "/v1/logs"].includes(endpoint.pathname) ||
+    !["/", "/v1/logs", "/v1/events"].includes(endpoint.pathname) ||
     (endpoint.protocol === "http:" && !loopback)
   ) {
     return null;
   }
-  return base.endsWith("/v1/logs") ? base : `${base}/v1/logs`;
+  return `${endpoint.protocol}//${endpoint.host}/v1/events`;
 }
 
 /** Pairs of an OTLP-spec list: `Key=url-encoded-value,Key2=...`. */

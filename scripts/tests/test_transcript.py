@@ -64,11 +64,12 @@ def test_authenticated_transport_requires_https_except_literal_loopback(
     monkeypatch,
 ) -> None:
     cases = {
-        "https://ingest.example.com": "https://ingest.example.com/v1/logs",
-        "http://localhost:8000": "http://localhost:8000/v1/logs",
-        "http://127.42.0.1:8000": "http://127.42.0.1:8000/v1/logs",
-        "http://[::1]:8000": "http://[::1]:8000/v1/logs",
-        " \thttp://localhost:8000/v1/logs/ \n": "http://localhost:8000/v1/logs",
+        "https://ingest.example.com": "https://ingest.example.com/v1/events",
+        "http://localhost:8000": "http://localhost:8000/v1/events",
+        "http://127.42.0.1:8000": "http://127.42.0.1:8000/v1/events",
+        "http://[::1]:8000": "http://[::1]:8000/v1/events",
+        " \thttp://localhost:8000/v1/logs/ \n": "http://localhost:8000/v1/events",
+        "http://localhost:8000/v1/events": "http://localhost:8000/v1/events",
         "http://ingest.example.com": None,
         "http://192.168.1.10:8000": None,
         "http://localhost:8000/v1/logs?token=private": None,
@@ -209,7 +210,7 @@ def test_applied_edit_pairs_use_canonical_content_names(tmp_path: Path) -> None:
 
 
 def test_applied_edit_wire_event_uses_canonical_name() -> None:
-    assert mod.EVENT_NAME == "sediment.edit_observation"
+    assert mod.EVENT_NAME == "edit_observation"
 
 
 def test_payload_emits_canonical_content_names() -> None:
@@ -222,12 +223,11 @@ def test_payload_emits_canonical_content_names() -> None:
         "observed_file_text": "canonical observed",
     }
     payload = mod.build_payload("sess-1", [pair], agent="claude-code")
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {attribute["key"] for attribute in record["attributes"]}
-    assert "applied_text" in attrs
-    assert "observed_file_text" in attrs
-    assert "original" not in attrs
-    assert "final" not in attrs
+    [event] = payload["events"]
+    assert "applied_text" in event
+    assert "observed_file_text" in event
+    assert "original" not in event
+    assert "final" not in event
 
 
 def test_pair_and_payload_builders_require_agent() -> None:
@@ -327,7 +327,7 @@ def test_non_edit_tools_and_junk_ignored(tmp_path: Path) -> None:
 def test_payload_cross_pins_with_server_translator(tmp_path: Path) -> None:
     # The client's own payload must translate into an EditObservation fact — the
     # wire contract test between scripts/ and packages/capture.
-    from sediment_capture import parse_otlp_edit_observations
+    from sediment_api.native_events import partition_native_events
 
     target = tmp_path / "app.py"
     target.write_text("final text", encoding="utf-8")
@@ -340,7 +340,9 @@ def test_payload_cross_pins_with_server_translator(tmp_path: Path) -> None:
         mod.build_pairs(entries, agent="claude-code"),
         agent="claude-code",
     )
-    [outcome] = parse_otlp_edit_observations(payload, org_id="acme")
+    [outcome] = partition_native_events(
+        payload["events"], org_id="acme"
+    ).edit_observations
     assert outcome.session_id == "sess-42"
     assert outcome.call_id == "toolu-1"
     assert outcome.file_path == str(target)
@@ -599,7 +601,7 @@ def test_codex_multi_file_shell_emits_one_pair_per_authored_file(
 def test_codex_multi_file_reingestion_is_idempotent_and_joins_retention(
     tmp_path: Path, postgres_store
 ) -> None:
-    from sediment_capture import parse_otlp_edit_observations
+    from sediment_api.native_events import partition_native_events
     from sediment_core import DeveloperDecision, InteractionMode
     from sediment_derive import attach_edit_retention
     from sediment_derive.survival_scoring import four_gram_containment
@@ -624,7 +626,7 @@ def test_codex_multi_file_reingestion_is_idempotent_and_joins_retention(
     ]
     pairs = mod.build_pairs(entries, "sess-codex", agent="codex")
     payload = mod.build_payload("sess-codex", pairs, agent="codex")
-    facts = parse_otlp_edit_observations(payload, org_id="acme")
+    facts = partition_native_events(payload["events"], org_id="acme").edit_observations
     assert {fact.file_path for fact in facts} == {"calc.py", "util.py"}
     assert all(fact.call_id == "call-multi" for fact in facts)
 
@@ -699,16 +701,19 @@ def test_payload_privacy_contract(tmp_path: Path) -> None:
         mod.build_pairs(entries, agent="claude-code"),
         agent="claude-code",
     )
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    assert {a["key"] for a in record["attributes"]} == {
-        "session.id",
-        "tool_use_id",
-        "tool_name",
+    [event] = payload["events"]
+    assert set(event) == {
+        "kind",
+        "session_id",
+        "agent_harness",
+        "call_id",
         "file_path",
         "applied_text",
         "observed_file_text",
-        "agent",  # harness identity — an enum value, never content
+        "occurred_at",
+        "raw",
     }
+    assert event["raw"] == {"tool_name": "Edit"}
     assert "secret prompt" not in json.dumps(payload)
 
 
@@ -723,7 +728,10 @@ class _Capture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(
+            b'{"schema_version":1,"stored":1,"duplicates":0,'
+            b'"skipped":{"invalid_event":0,"client_org_id":0,"oversized_text":0}}'
+        )
 
     def log_message(self, *args):  # keep pytest output clean
         pass
@@ -785,7 +793,7 @@ def test_checkout_shim_runs_session_end_and_snapshot(
     )
     assert session_end.returncode == 0, session_end.stderr
     [(path, _, _)] = _Capture.requests
-    assert path == "/v1/logs"
+    assert path == "/v1/events"
 
     snapshot = subprocess.run(
         [
@@ -836,17 +844,13 @@ def test_end_to_end_session_end_hook(tmp_path: Path, capture_server) -> None:
     )
     assert result.returncode == 0, result.stderr
     [(path, headers, payload)] = _Capture.requests
-    assert path == "/v1/logs"
+    assert path == "/v1/events"
     assert headers.get("Authorization") == "Bearer tok-123"
     assert headers.get("User-Agent") == "sediment-delivery/1"
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {a["key"]: a["value"]["stringValue"] for a in record["attributes"]}
-    assert attrs["session.id"] == "sess-e2e"
-    assert attrs["observed_file_text"] == "survived"
-    resource = payload["resourceLogs"][0]["resource"]
-    assert {"key": "user.id", "value": {"stringValue": "developer-1"}} in (
-        resource["attributes"]
-    )
+    [event] = payload["events"]
+    assert event["session_id"] == "sess-e2e"
+    assert event["observed_file_text"] == "survived"
+    assert event["user_id"] == "developer-1"
 
 
 def test_bearer_token_from_otlp_headers_env(tmp_path: Path, capture_server) -> None:
@@ -1057,20 +1061,14 @@ def test_payload_carries_agent_attribute(tmp_path: Path) -> None:
         _tool_result("toolu-1"),
     ]
     pairs = mod.build_pairs(entries, agent="claude-code")
-    [record] = mod.build_payload("sess-1", pairs, agent="pi")["resourceLogs"][0][
-        "scopeLogs"
-    ][0]["logRecords"]
-    attrs = {a["key"]: a["value"] for a in record["attributes"]}
-    assert attrs["agent"] == {"stringValue": "pi"}
-    [record] = mod.build_payload("sess-1", pairs, agent="claude-code")["resourceLogs"][
-        0
-    ]["scopeLogs"][0]["logRecords"]
-    attrs = {a["key"]: a["value"] for a in record["attributes"]}
-    assert attrs["agent"] == {"stringValue": "claude-code"}
+    [event] = mod.build_payload("sess-1", pairs, agent="pi")["events"]
+    assert event["agent_harness"] == "pi"
+    [event] = mod.build_payload("sess-1", pairs, agent="claude-code")["events"]
+    assert event["agent_harness"] == "claude-code"
 
 
 def test_pi_payload_cross_pins_with_server_translator(tmp_path: Path) -> None:
-    from sediment_capture import parse_otlp_edit_observations
+    from sediment_api.native_events import partition_native_events
 
     target = tmp_path / "app.py"
     target.write_text("final text", encoding="utf-8")
@@ -1082,7 +1080,9 @@ def test_pi_payload_cross_pins_with_server_translator(tmp_path: Path) -> None:
     payload = mod.build_payload(
         "sess-pi", mod.build_pairs(entries, "sess-pi", agent="pi"), agent="pi"
     )
-    [outcome] = parse_otlp_edit_observations(payload, org_id="acme")
+    [outcome] = partition_native_events(
+        payload["events"], org_id="acme"
+    ).edit_observations
     assert outcome.agent_harness is AgentHarness.PI
     assert outcome.session_id == "sess-pi"
     assert (outcome.applied_text, outcome.observed_file_text) == (
@@ -1150,12 +1150,11 @@ def test_end_to_end_pi_session(tmp_path: Path, capture_server) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     [(_, _, payload)] = _Capture.requests
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {a["key"]: a["value"]["stringValue"] for a in record["attributes"]}
-    assert attrs["agent"] == "pi"
-    assert attrs["session.id"] == "sess-pi-e2e"
-    assert attrs["applied_text"] == "as written"
-    assert attrs["observed_file_text"] == "survived"
+    [event] = payload["events"]
+    assert event["agent_harness"] == "pi"
+    assert event["session_id"] == "sess-pi-e2e"
+    assert event["applied_text"] == "as written"
+    assert event["observed_file_text"] == "survived"
 
 
 # External-delta snapshots. The PreToolUse hook is the only baseline that
@@ -1344,7 +1343,7 @@ def test_session_end_clears_the_cache(tmp_path: Path, delta_cache) -> None:
 def test_counts_cross_pin_with_server_translator(tmp_path: Path) -> None:
     # The counts are the only non-string attribute the client emits; pin the
     # OTLP int encoding against the server translator, not just the shape.
-    from sediment_capture import parse_otlp_edit_observations
+    from sediment_api.native_events import partition_native_events
 
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
@@ -1358,7 +1357,9 @@ def test_counts_cross_pin_with_server_translator(tmp_path: Path) -> None:
         mod.build_pairs(entries, "sess-1", agent="claude-code"),
         agent="claude-code",
     )
-    [outcome] = parse_otlp_edit_observations(payload, org_id="acme")
+    [outcome] = partition_native_events(
+        payload["events"], org_id="acme"
+    ).edit_observations
     assert outcome.external_lines_added == 1
     assert outcome.external_lines_removed == 0
 
@@ -1639,11 +1640,10 @@ def test_emit_posts_without_resolvable_home(
     monkeypatch.setattr("sys.stdin", io.StringIO(payload))
     assert mod.main(["--agent", "claude-code"]) == 0
     [(path, _, body)] = _Capture.requests
-    assert path == "/v1/logs"
-    [record] = body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {a["key"]: a["value"]["stringValue"] for a in record["attributes"]}
-    assert attrs["session.id"] == "sess-1"
-    assert attrs["observed_file_text"] == "final"
+    assert path == "/v1/events"
+    [event] = body["events"]
+    assert event["session_id"] == "sess-1"
+    assert event["observed_file_text"] == "final"
 
 
 # Rejected edits. The reject markers are copied from real transcripts: entry-level
@@ -1806,26 +1806,27 @@ def test_payload_carries_both_record_types(tmp_path: Path) -> None:
         agent="claude-code",
         rejected=mod.extract_rejected_edits(entries),
     )
-    records = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    bodies = [r["body"]["stringValue"] for r in records]
-    assert bodies == ["sediment.edit_observation", "sediment.rejected_edit"]
-    attrs = {a["key"]: a["value"]["stringValue"] for a in records[1]["attributes"]}
-    # A refused edit never reached the file, so no observed state ships.
-    assert "observed_file_text" not in attrs
-    assert attrs["proposed"] == "refused"
-    assert set(attrs) == {
-        "session.id",
-        "tool_use_id",
-        "tool_name",
+    events = payload["events"]
+    assert [event["kind"] for event in events] == ["edit_observation", "rejected_edit"]
+    refused = events[1]
+    assert "observed_file_text" not in refused
+    assert refused["proposed"] == "refused"
+    assert set(refused) == {
+        "kind",
+        "session_id",
+        "agent_harness",
+        "call_id",
         "file_path",
         "proposed",
-        "agent",
+        "occurred_at",
+        "raw",
     }
+    assert refused["raw"] == {"tool_name": "Edit"}
 
 
 def test_rejected_payload_cross_pins_with_server_translator() -> None:
     # The two ends of the refusal contract, pinned against each other.
-    from sediment_capture import parse_otlp_edit_observations, parse_otlp_rejected_edits
+    from sediment_api.native_events import partition_native_events
 
     entries = [
         _assistant_edit("toolu-no", "/repo/app.py", "def worse(): ..."),
@@ -1837,14 +1838,14 @@ def test_rejected_payload_cross_pins_with_server_translator() -> None:
         agent="claude-code",
         rejected=mod.extract_rejected_edits(entries),
     )
-    [rejected] = parse_otlp_rejected_edits(payload, org_id="acme")
+    classified = partition_native_events(payload["events"], org_id="acme")
+    [rejected] = classified.rejected_edits
     assert rejected.session_id == "sess-42"
     assert rejected.call_id == "toolu-no"
     assert rejected.proposed == "def worse(): ..."
     assert rejected.file_path == "/repo/app.py"
     assert rejected.raw == {"tool_name": "Edit"}
-    # A refusal is not an edit observation — no fabricated pair rides along.
-    assert parse_otlp_edit_observations(payload, org_id="acme") == []
+    assert classified.edit_observations == []
 
 
 def test_permission_deny_then_retry_fixture_emits_linkage_identifiers_only() -> None:
@@ -1865,16 +1866,17 @@ def test_permission_deny_then_retry_fixture_emits_linkage_identifiers_only() -> 
         agent="claude-code",
         linkages=[linkage],
     )
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {attribute["key"] for attribute in record["attributes"]}
-    assert record["body"]["stringValue"] == "sediment.retry_linkage"
-    assert attrs == {
-        "session.id",
+    [event] = payload["events"]
+    assert event["kind"] == "retry_linkage"
+    assert set(event) == {
+        "kind",
+        "session_id",
+        "agent_harness",
+        "file_path",
+        "tool_name",
         "rejected_call_id",
         "accepted_call_id",
-        "tool_name",
-        "file_path",
-        "agent",
+        "occurred_at",
     }
     assert "Use the bounded comparison instead." not in json.dumps(payload)
     assert "return rejected" not in json.dumps(payload)
@@ -1976,16 +1978,13 @@ def test_end_to_end_hook_ships_refusals_too(tmp_path: Path, capture_server) -> N
     )
     assert result.returncode == 0, result.stderr
     [(_, _, payload)] = _Capture.requests
-    records = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    bodies = [r["body"]["stringValue"] for r in records]
-    assert "sediment.edit_observation" in bodies
-    assert "sediment.rejected_edit" in bodies, "refusals lost on the real path"
-    refused = next(
-        r for r in records if r["body"]["stringValue"] == "sediment.rejected_edit"
-    )
-    attrs = {a["key"]: a["value"]["stringValue"] for a in refused["attributes"]}
-    assert attrs["proposed"] == "def refused(): ..."
-    assert attrs["tool_use_id"] == "toolu-no"
+    events = payload["events"]
+    kinds = [event["kind"] for event in events]
+    assert "edit_observation" in kinds
+    assert "rejected_edit" in kinds, "refusals lost on the real path"
+    refused = next(event for event in events if event["kind"] == "rejected_edit")
+    assert refused["proposed"] == "def refused(): ..."
+    assert refused["call_id"] == "toolu-no"
 
 
 def test_refusal_only_session_still_posts(tmp_path: Path, capture_server) -> None:
@@ -2013,8 +2012,8 @@ def test_refusal_only_session_still_posts(tmp_path: Path, capture_server) -> Non
     assert result.returncode == 0, result.stderr
     assert _Capture.requests, "a refusal-only session must still ship"
     [(_, _, payload)] = _Capture.requests
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    assert record["body"]["stringValue"] == "sediment.rejected_edit"
+    [event] = payload["events"]
+    assert event["kind"] == "rejected_edit"
 
 
 _CODEX_COMMAND = (
@@ -2055,7 +2054,7 @@ def _codex_shell_entries(
 
 
 def test_codex_native_variants_preserve_authored_increment_and_retention(tmp_path):
-    from sediment_capture import parse_otlp_edit_observations
+    from sediment_api.native_events import partition_native_events
     from sediment_derive.survival_scoring import four_gram_containment
 
     source = (TRANSCRIPT_FIXTURES / "codex_native_file_changes.jsonl").read_text()
@@ -2068,9 +2067,9 @@ def test_codex_native_variants_preserve_authored_increment_and_retention(tmp_pat
     assert len(pairs) == 2
     assert pairs[0]["applied_text"] == "old(counter, delta, result);\n"
     assert pairs[1]["applied_text"] == _CODEX_APPLIED
-    facts = parse_otlp_edit_observations(
-        mod.build_payload("sess-codex", pairs, agent="codex"), org_id="acme"
-    )
+    facts = partition_native_events(
+        mod.build_payload("sess-codex", pairs, agent="codex")["events"], org_id="acme"
+    ).edit_observations
     assert len(facts) == 2
     updated = next(fact for fact in facts if fact.call_id == "native-update")
     assert (
@@ -2318,7 +2317,7 @@ def test_codex_deleted_increment_has_zero_retention(tmp_path):
 def test_codex_shell_first_update_hunk_preserves_text_and_retention(
     tmp_path, context, move, end_of_file
 ):
-    from sediment_capture import parse_otlp_edit_observations
+    from sediment_api.native_events import partition_native_events
     from sediment_derive.survival_scoring import four_gram_containment
 
     target = tmp_path / ("moved.js" if move else "counter.js")
@@ -2343,9 +2342,9 @@ def test_codex_shell_first_update_hunk_preserves_text_and_retention(
     assert pair["file_path"] == "counter.js"
     assert pair["applied_text"] == _CODEX_APPLIED
     assert pair["observed_file_text"] == target.read_text()
-    [fact] = parse_otlp_edit_observations(
-        mod.build_payload("sess-codex", [pair], agent="codex"), org_id="acme"
-    )
+    [fact] = partition_native_events(
+        mod.build_payload("sess-codex", [pair], agent="codex")["events"], org_id="acme"
+    ).edit_observations
     assert four_gram_containment(fact.applied_text, fact.observed_file_text) == 1.0
 
 
@@ -2411,20 +2410,15 @@ def _large_transcript(tmp_path, count=32):
         )
         expected.append(
             {
-                "body": {"stringValue": "sediment.edit_observation"},
-                "timeUnixNano": "1784854800000000000",
-                "attributes": [
-                    {"key": key, "value": {"stringValue": value}}
-                    for key, value in {
-                        "session.id": "sess-1",
-                        "tool_use_id": call_id,
-                        "tool_name": "Edit",
-                        "file_path": str(target),
-                        "applied_text": "X",
-                        "observed_file_text": observed,
-                        "agent": "claude-code",
-                    }.items()
-                ],
+                "kind": "edit_observation",
+                "session_id": "sess-1",
+                "agent_harness": "claude-code",
+                "call_id": call_id,
+                "file_path": str(target),
+                "applied_text": "X",
+                "observed_file_text": observed,
+                "occurred_at": "2026-07-24T01:00:00+00:00",
+                "raw": {"tool_name": "Edit"},
             }
         )
     return target, _write_transcript(tmp_path, entries), expected
@@ -2449,39 +2443,18 @@ def test_32_observation_hook_posts_complete_bounded_requests(tmp_path, capture_s
     assert len(_Capture.bodies) > 1, result.stderr
     assert all(len(body) <= MAX_ENTRY_BYTES for body in _Capture.bodies)
     decoded = [json.loads(body) for body in _Capture.bodies]
-    assert [
-        record
-        for payload in decoded
-        for record in payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    ] == expected
-    assert all(
-        payload["resourceLogs"][0]["resource"]
-        == {
-            "attributes": [
-                {"key": "user.id", "value": {"stringValue": "original-user"}}
-            ]
-        }
-        for payload in decoded
-    )
+    assert [event for payload in decoded for event in payload["events"]] == [
+        {**event, "user_id": "original-user"} for event in expected
+    ]
 
 
 @pytest.mark.parametrize("headroom", [0, -1])
 def test_transcript_packing_uses_exact_encoded_boundary(monkeypatch, headroom):
     delivery = mod._delivery_client()
-    records = [
-        {"body": {"stringValue": "sediment.edit_observation"}, "text": text}
-        for text in ['é雪 😀 "\\\n', "next"]
+    events = [
+        {"kind": "edit_observation", "text": text} for text in ['é雪 😀 "\\\n', "next"]
     ]
-    payload = {
-        "resourceLogs": [
-            {
-                "resource": {
-                    "attributes": [{"key": "user.id", "value": {"stringValue": "雪"}}]
-                },
-                "scopeLogs": [{"logRecords": records}],
-            }
-        ]
-    }
+    payload = {"schema_version": 1, "events": events}
     encoded = json.dumps(payload, allow_nan=False).encode()
     monkeypatch.setattr(delivery, "MAX_ENTRY_BYTES", len(encoded) + headroom)
     prepared, oversized = mod._prepare_requests("http://127.0.0.1:9", payload)
@@ -2489,12 +2462,8 @@ def test_transcript_packing_uses_exact_encoded_boundary(monkeypatch, headroom):
     assert len(prepared) == (1 if headroom == 0 else 2)
     assert all(len(request.body) <= delivery.MAX_ENTRY_BYTES for request, _ in prepared)
     assert [
-        record
-        for request, _ in prepared
-        for record in json.loads(request.body)["resourceLogs"][0]["scopeLogs"][0][
-            "logRecords"
-        ]
-    ] == records
+        event for request, _ in prepared for event in json.loads(request.body)["events"]
+    ] == events
     if headroom == 0:
         assert prepared[0][0].body == encoded
 
@@ -2537,28 +2506,17 @@ def test_transcript_packing_preserves_mixed_records_and_encodes_each_once(monkey
         rejected=rejected,
         linkages=linkages,
     )
-    records = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+    events = payload["events"]
     largest_single = max(
-        len(
-            json.dumps(
-                {
-                    "resourceLogs": [
-                        {
-                            "resource": payload["resourceLogs"][0]["resource"],
-                            "scopeLogs": [{"logRecords": [record]}],
-                        }
-                    ]
-                }
-            ).encode()
-        )
-        for record in records
+        len(json.dumps({"schema_version": 1, "events": [event]}).encode())
+        for event in events
     )
     original_dumps = json.dumps
-    encoded_records = []
+    encoded_events = []
 
     def count_encoding(value, *args, **kwargs):
-        if any(value is record for record in records):
-            encoded_records.append(value)
+        if any(value is event for event in events):
+            encoded_events.append(value)
         return original_dumps(value, *args, **kwargs)
 
     monkeypatch.setattr(mod.json, "dumps", count_encoding)
@@ -2566,14 +2524,10 @@ def test_transcript_packing_preserves_mixed_records_and_encodes_each_once(monkey
     prepared, oversized = mod._prepare_requests("http://127.0.0.1:9", payload)
     assert oversized == 0
     assert len(prepared) == 3
-    assert encoded_records == records
+    assert encoded_events == events
     assert [
-        record
-        for request, _ in prepared
-        for record in json.loads(request.body)["resourceLogs"][0]["scopeLogs"][0][
-            "logRecords"
-        ]
-    ] == records
+        event for request, _ in prepared for event in json.loads(request.body)["events"]
+    ] == events
     assert [count for _, count in prepared] == [1, 1, 1]
 
 
@@ -2616,7 +2570,22 @@ def _small_emission(tmp_path, monkeypatch, count=4):
             )
         ),
     )
-    monkeypatch.setattr(mod._delivery_client(), "MAX_ENTRY_BYTES", 900)
+    pairs = mod.build_pairs(
+        list(mod._iter_jsonl(transcript)),
+        "sess-1",
+        agent="claude-code",
+        source_path=transcript,
+    )
+    payload = mod.build_payload("sess-1", pairs, agent="claude-code")
+    one_event = max(
+        len(
+            json.dumps(
+                {"schema_version": 1, "events": [event]}, allow_nan=False
+            ).encode()
+        )
+        for event in payload["events"]
+    )
+    monkeypatch.setattr(mod._delivery_client(), "MAX_ENTRY_BYTES", one_event)
     return target, transcript
 
 
@@ -2710,7 +2679,7 @@ def test_full_buffer_declines_chunks_without_losing_accepted_prefix(
 def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
     tmp_path, delta_cache, postgres_store
 ):
-    from sediment_capture import parse_otlp_logs
+    from sediment_api.native_events import partition_native_events
     from sediment_cli import delivery
 
     received = []
@@ -2718,14 +2687,16 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
 
     class Receiver(BaseHTTPRequestHandler):
         def do_POST(self):
-            assert self.path == "/v1/logs"
+            assert self.path == "/v1/events"
             assert self.headers["Authorization"] == "Bearer synthetic-token"
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            capture = parse_otlp_logs(json.loads(body), org_id="acme")
+            classified = partition_native_events(
+                json.loads(body)["events"], org_id="acme"
+            )
             stored_counts.append(
                 sum(
                     postgres_store.store_edit_observation(fact)
-                    for fact in capture.edit_observations
+                    for fact in classified.edit_observations
                 )
             )
             first_delivery = body not in received
@@ -2738,7 +2709,10 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
                 return
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"{}")
+            self.wfile.write(
+                b'{"schema_version":1,"stored":1,"duplicates":0,'
+                b'"skipped":{"invalid_event":0,"client_org_id":0,"oversized_text":0}}'
+            )
 
         def log_message(self, *args):
             pass
@@ -2780,11 +2754,7 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
         assert received == []
         assert not list(delta_cache.rglob("*.json"))
         assert [
-            record
-            for body in originals
-            for record in json.loads(body)["resourceLogs"][0]["scopeLogs"][0][
-                "logRecords"
-            ]
+            event for body in originals for event in json.loads(body)["events"]
         ] == expected
         target.write_text("changed after enqueue")
         transcript.unlink()
@@ -2872,12 +2842,11 @@ def test_buffered_transcript_replays_original_observation(
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["acknowledged"] == 1
     [(_, _, payload)] = _Capture.requests
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    values = {a["key"]: a["value"].get("stringValue") for a in record["attributes"]}
-    assert values["observed_file_text"] == "captured\n"
-    assert values["tool_use_id"] == "toolu-1"
-    assert values["session.id"] == "sess-1"
-    assert record["timeUnixNano"] == "1784854800000000000"
+    [event] = payload["events"]
+    assert event["observed_file_text"] == "captured\n"
+    assert event["call_id"] == "toolu-1"
+    assert event["session_id"] == "sess-1"
+    assert event["occurred_at"] == "2026-07-24T01:00:00+00:00"
 
 
 @pytest.mark.parametrize("authenticated", [False, True])
@@ -2908,14 +2877,11 @@ def test_storage_fault_clears_snapshots_only_after_direct_acknowledgment(
     assert bool(list(delta_cache.rglob("*.json"))) is not authenticated
     assert len(_Capture.requests) == int(authenticated)
     if authenticated:
-        record = _Capture.requests[0][2]["resourceLogs"][0]["scopeLogs"][0][
-            "logRecords"
-        ][0]
-        values = {a["key"]: a["value"].get("stringValue") for a in record["attributes"]}
-        assert values["observed_file_text"] == "captured\n"
-        assert values["session.id"] == "sess-1"
-        assert values["tool_use_id"] == "toolu-1"
-        assert record["timeUnixNano"] == "1784854800000000000"
+        event = _Capture.requests[0][2]["events"][0]
+        assert event["observed_file_text"] == "captured\n"
+        assert event["session_id"] == "sess-1"
+        assert event["call_id"] == "toolu-1"
+        assert event["occurred_at"] == "2026-07-24T01:00:00+00:00"
     assert list(directory.iterdir()) == []
 
 
@@ -3456,9 +3422,8 @@ def test_multiedit_payload_ships_edit_part_index(tmp_path: Path) -> None:
     ]
     pairs = mod.build_pairs(entries, agent="claude-code")
     payload = mod.build_payload("sess-wire", pairs, agent="claude-code")
-    records = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    assert len(records) == 2
-    for index, record in enumerate(records):
-        attrs = {a["key"]: a["value"] for a in record["attributes"]}
-        assert attrs["tool_use_id"]["stringValue"] == "toolu-wire"
-        assert attrs["edit_part_index"]["intValue"] == str(index)
+    events = payload["events"]
+    assert len(events) == 2
+    for index, event in enumerate(events):
+        assert event["call_id"] == "toolu-wire"
+        assert event["edit_part_index"] == index
