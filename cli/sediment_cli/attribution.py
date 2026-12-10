@@ -3286,7 +3286,7 @@ def _install_codex_profile(name: str) -> Path:
         raise ValueError(_CAPTURE_LOGIN)
     url, token = cfg
     try:
-        endpoint = _transcript_client()._validated_endpoint(url)
+        endpoint = _transcript_client()._validated_endpoint(url, channel="otlp")
     except ValueError:
         raise ValueError(
             f"capture endpoint rejected; {_CAPTURE_ENDPOINT_FORMS}"

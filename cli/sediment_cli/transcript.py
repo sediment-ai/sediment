@@ -1853,12 +1853,14 @@ def build_payload(
     return {"schema_version": 1, "events": events}
 
 
-def _validated_endpoint(configured: str | None) -> str | None:
+def _validated_endpoint(
+    configured: str | None, *, channel: str = "events"
+) -> str | None:
     """Validate an explicit capture endpoint without including its value in errors."""
     if not configured:
         return None
     return _delivery_client().configured_destination(
-        "events", {"SEDIMENT_OTLP_ENDPOINT": configured}
+        channel, {"SEDIMENT_OTLP_ENDPOINT": configured}
     )
 
 

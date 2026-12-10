@@ -129,6 +129,9 @@ def test_install_uses_only_proven_ingest_in_shell_fish_and_codex(tmp_path, monke
         assert INGEST in content
         assert OPERATOR not in content
         assert path.stat().st_mode & 0o777 == 0o600
+    codex_content = codex.read_text()
+    assert 'endpoint = "https://sediment.example/v1/logs"' in codex_content
+    assert "/v1/events" not in codex_content
 
 
 @pytest.mark.parametrize("authority", ["ingest", "operator", "retrieval", None])

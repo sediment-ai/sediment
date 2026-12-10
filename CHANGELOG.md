@@ -15,7 +15,9 @@
   legacy `/v1/logs` values in `SEDIMENT_OTLP_ENDPOINT`.
 - Narrow `packages/capture/sediment_capture/otlp.py` and `POST /v1/logs` to
   external OpenTelemetry emitters (Claude Code, Codex, and Copilot Chat),
-  removing first-party `sediment.*` OTLP translation paths.
+  removing first-party `sediment.*` OTLP translation paths. Drain any pending
+  local delivery queue (`sediment delivery replay`) before upgrading the server
+  so queued first-party OTLP batches land prior to the cutover.
 
 ### Security
 
