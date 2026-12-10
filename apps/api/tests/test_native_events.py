@@ -161,6 +161,38 @@ def test_fail_soft_skips_keep_valid_siblings(client) -> None:
     assert decision.org_id == settings.org_id
 
 
+def test_unpaired_surrogates_stay_in_the_batch(client) -> None:
+    surrogate = "\ud800"
+    oversized = surrogate * ((256 * 1024) // 3 + 1)
+    body = json.dumps(
+        _envelope(
+            _decision(call_id="kept"),
+            _observation(
+                call_id="kept-text",
+                applied_text=surrogate,
+                observed_file_text=surrogate,
+            ),
+            _rejected(call_id="kept-proposed", proposed=surrogate),
+            _observation(call_id="huge-surrogate", applied_text=oversized),
+        ),
+        ensure_ascii=True,
+    ).encode("ascii")
+    response = client.post(
+        "/v1/events",
+        content=body,
+        headers={**_auth(), "content-type": "application/json"},
+    )
+    assert response.status_code == 200
+    assert response.json() == _receipt(3, oversized_text=1)
+    store = app.state.fact_store
+    [observation] = store.read_edit_observations(settings.org_id)
+    [rejected] = store.read_rejected_edits(settings.org_id)
+    assert observation.applied_text == surrogate
+    assert observation.observed_file_text == surrogate
+    assert rejected.proposed == surrogate
+    assert store.read_decisions(settings.org_id)[0].call_id == "kept"
+
+
 def test_client_org_is_skipped_and_deployment_org_is_stamped(
     client, monkeypatch
 ) -> None:

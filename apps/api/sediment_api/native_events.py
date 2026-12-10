@@ -161,14 +161,20 @@ def _prepare_event(raw: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return data
 
 
+def _utf8_size(value: str) -> int:
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return len(value.encode("utf-8", "surrogatepass"))
+
+
 def _text_oversized(raw: dict[str, JsonValue]) -> bool:
     kind = raw.get("kind")
     names = _TEXT_FIELDS.get(kind) if isinstance(kind, str) else None
     if names is None:
         return False
     return any(
-        isinstance(raw.get(name), str)
-        and len(raw[name].encode("utf-8")) > _MAX_TEXT_BYTES
+        isinstance(raw.get(name), str) and _utf8_size(raw[name]) > _MAX_TEXT_BYTES
         for name in names
     )
 
