@@ -34,7 +34,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Literal
 from enum import StrEnum
@@ -272,11 +272,18 @@ def _effective_git_timeout(command: str) -> float:
     return min(float(_GIT_TIMEOUT_SECONDS), remaining)
 
 
-def _kill_git_group(process: subprocess.Popen[str]) -> None:
+def _signal_git_group(process: subprocess.Popen[str], sig: signal.Signals) -> None:
+    """Deliver ``sig`` to the Git session; never wait or drain pipes."""
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        os.killpg(process.pid, sig)
     except (ProcessLookupError, PermissionError):
-        process.kill()
+        with suppress(ProcessLookupError, PermissionError):
+            process.send_signal(sig)
+
+
+def _kill_git_group(process: subprocess.Popen[str]) -> None:
+    """Owning-thread kill: signal the group, then reap pipes on this Popen."""
+    _signal_git_group(process, signal.SIGKILL)
     try:
         process.communicate()
     except OSError:
@@ -284,11 +291,18 @@ def _kill_git_group(process: subprocess.Popen[str]) -> None:
 
 
 def cancel_active_git_processes() -> None:
-    """SIGKILL every Git process group still registered in this process."""
+    """Signal every registered Git process group without reaping.
+
+    Another thread may already be blocked in ``Popen.communicate``; a second
+    ``communicate``/``wait`` here is not thread-safe and can stall shutdown.
+    The owning worker reaps after the signals unblock it.
+    """
     with _ACTIVE_GIT_LOCK:
         processes = tuple(_ACTIVE_GIT)
     for process in processes:
-        _kill_git_group(process)
+        _signal_git_group(process, signal.SIGTERM)
+    for process in processes:
+        _signal_git_group(process, signal.SIGKILL)
 
 
 def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:

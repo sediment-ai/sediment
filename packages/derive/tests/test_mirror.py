@@ -1021,6 +1021,47 @@ def test_git_timeout_kills_the_process_group(tmp_path: Path, monkeypatch) -> Non
     assert gone(int(child_path.read_text()))
 
 
+def test_cancel_active_git_processes_signals_without_reaping(monkeypatch) -> None:
+    import signal
+    import subprocess
+    from typing import cast
+
+    import sediment_derive.mirror as mirror_mod
+
+    delivered: list[int] = []
+
+    class _OwnedPopen:
+        pid = 424242
+
+        def communicate(self, *args, **kwargs):
+            raise AssertionError("cancel must not call communicate")
+
+        def wait(self, *args, **kwargs):
+            raise AssertionError("cancel must not call wait")
+
+        def send_signal(self, sig: signal.Signals) -> None:
+            delivered.append(int(sig))
+
+        def kill(self) -> None:
+            raise AssertionError("cancel must not call kill")
+
+    def fake_killpg(pid: int, sig: int) -> None:
+        assert pid == _OwnedPopen.pid
+        delivered.append(sig)
+
+    monkeypatch.setattr(mirror_mod.os, "killpg", fake_killpg)
+    owned = cast(subprocess.Popen[str], _OwnedPopen())
+    with mirror_mod._ACTIVE_GIT_LOCK:
+        mirror_mod._ACTIVE_GIT.add(owned)
+    try:
+        mirror_mod.cancel_active_git_processes()
+    finally:
+        with mirror_mod._ACTIVE_GIT_LOCK:
+            mirror_mod._ACTIVE_GIT.discard(owned)
+
+    assert delivered == [signal.SIGTERM, signal.SIGKILL]
+
+
 def test_rename_same_name_is_noop(tmp_path: Path) -> None:
     # Guards against a same-file double-lock deadlock (sorted lock names
     # collapse to one entry when old_repo == new_repo).
