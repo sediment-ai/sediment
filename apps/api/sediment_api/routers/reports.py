@@ -3,15 +3,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import AwareDatetime, BaseModel
+from sediment_core import FactStore, OperationalReportLimitExceeded
+from sediment_derive import MirrorManager
 from sediment_export import OperationalReportScope
 
+from ..config import settings
 from ..deps import verify_operator_token
+from ..services import operational_reports
 
 router = APIRouter(tags=["reports"])
 
@@ -47,6 +52,27 @@ def _report_response(envelope: ReportEnvelope) -> Response:
     return Response(content=content, media_type="application/json")
 
 
+async def _run_report(
+    request: Request,
+    kind: str,
+    scope: OperationalReportScope,
+    build: Callable[[FactStore, MirrorManager], dict[str, object]],
+) -> Response:
+    bounds = ReportScopeResponse(**asdict(scope))
+
+    def work(store: FactStore) -> Response:
+        mirrors = MirrorManager(settings.mirror_path or "./mirrors")
+        try:
+            result = build(store, mirrors)
+        except OperationalReportLimitExceeded:
+            raise HTTPException(
+                status_code=409, detail="report evidence exceeds the fixed limit"
+            ) from None
+        return _report_response(ReportEnvelope(scope=bounds, report=result))
+
+    return await request.app.state.workers.run(kind, work)
+
+
 @router.get(
     "/model-outcomes",
     response_model=ReportEnvelope,
@@ -66,8 +92,13 @@ async def model_outcomes_report(
     """Return a bounded model-outcome report."""
 
     scope = _build_scope(cohort_start, cohort_end, as_of)
-    return await request.app.state.workers.run(
-        "model-report", ReportScopeResponse(**asdict(scope)).model_dump(mode="json")
+    return await _run_report(
+        request,
+        "model-report",
+        scope,
+        lambda store, mirrors: operational_reports.model_report_payload(
+            store, mirrors, settings.org_id, scope
+        ),
     )
 
 
@@ -111,6 +142,15 @@ async def accepted_work_lifecycle_report(
     """Return a bounded accepted-work lifecycle report."""
 
     scope = _build_scope(cohort_start, cohort_end, as_of)
-    return await request.app.state.workers.run(
-        "lifecycle-report", ReportScopeResponse(**asdict(scope)).model_dump(mode="json")
+    return await _run_report(
+        request,
+        "lifecycle-report",
+        scope,
+        lambda store, mirrors: asdict(
+            operational_reports.generate_lifecycle_report(
+                store,
+                mirrors,
+                operational_reports.LifecycleReportRequest(settings.org_id, scope),
+            ).report
+        ),
     )

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import sys
 
 import pytest
 from sediment_core import (
@@ -41,21 +40,10 @@ def _params() -> dict[str, str]:
     }
 
 
-def _worker_service(monkeypatch, service_name: str, source: str, extra: str = ""):
-    """Run fault injection in a real child, at the service's actual process seam."""
-    from sediment_api import workers
+def _patch_report_service(monkeypatch, service_name: str, replacement) -> None:
+    from sediment_api.services import operational_reports
 
-    code = (
-        "from sediment_api import worker\n"
-        "from sediment_api.routers import reports\n"
-        "from sediment_api.services import operational_reports\n"
-        + source
-        + "\n"
-        + f"operational_reports.{service_name} = replacement\n"
-        + extra
-        + "\nraise SystemExit(worker.main())\n"
-    )
-    monkeypatch.setattr(workers, "_WORKER_COMMAND", (sys.executable, "-c", code))
+    monkeypatch.setattr(operational_reports, service_name, replacement)
 
 
 def test_empty_lifecycle_report_returns_versioned_scoped_envelope(
@@ -255,13 +243,12 @@ def test_report_routes_require_bearer_auth(client, path) -> None:
 def test_report_overflow_returns_client_safe_conflict(
     client, monkeypatch, path, service_name
 ) -> None:
-    _worker_service(
-        monkeypatch,
-        service_name,
-        "from sediment_core import OperationalReportLimitExceeded\n"
-        "def replacement(*args, **kwargs):\n"
-        "    raise OperationalReportLimitExceeded('composite filter exceeds 30000 keys')",
-    )
+    from sediment_core import OperationalReportLimitExceeded
+
+    def overflow(*args, **kwargs):
+        raise OperationalReportLimitExceeded("composite filter exceeds 30000 keys")
+
+    _patch_report_service(monkeypatch, service_name, overflow)
 
     response = client.get(
         path,
@@ -274,11 +261,10 @@ def test_report_overflow_returns_client_safe_conflict(
 
 
 def test_report_does_not_disguise_programming_value_error(client, monkeypatch) -> None:
-    _worker_service(
-        monkeypatch,
-        "model_report_payload",
-        "def replacement(*args, **kwargs):\n    raise ValueError('programming defect')",
-    )
+    def boom(*args, **kwargs):
+        raise ValueError("programming defect")
+
+    _patch_report_service(monkeypatch, "model_report_payload", boom)
     response = client.get(
         "/v1/reports/model-outcomes",
         params=_params(),
@@ -291,12 +277,11 @@ def test_report_does_not_disguise_programming_value_error(client, monkeypatch) -
 def test_report_awaits_child_work_to_completion(client, monkeypatch) -> None:
     import time
 
-    _worker_service(
-        monkeypatch,
-        "model_report_payload",
-        "import time\ndef replacement(*args, **kwargs):\n"
-        "    time.sleep(0.05)\n    return {'rows': []}",
-    )
+    def slow(*args, **kwargs):
+        time.sleep(0.05)
+        return {"rows": []}
+
+    _patch_report_service(monkeypatch, "model_report_payload", slow)
 
     started = time.perf_counter()
     response = client.get(
@@ -390,13 +375,18 @@ def test_reports_exclude_quarantined_facts_and_stamp_revision(
 def test_report_database_unavailability_uses_the_sanitized_shared_503(
     client, monkeypatch, error_type
 ) -> None:
-    _worker_service(
-        monkeypatch,
-        "model_report_payload",
-        f"from sqlalchemy.exc import {error_type}\n"
-        "def replacement(*args, **kwargs):\n"
-        f"    raise {error_type}('private-statement', {{'token': 'private-token'}}, RuntimeError('private-driver-detail'))",
-    )
+    from sqlalchemy import exc as sa_exc
+
+    error_cls = getattr(sa_exc, error_type)
+
+    def fail(*args, **kwargs):
+        raise error_cls(
+            "private-statement",
+            {"token": "private-token"},
+            RuntimeError("private-driver-detail"),
+        )
+
+    _patch_report_service(monkeypatch, "model_report_payload", fail)
 
     response = client.get(
         "/v1/reports/model-outcomes",
@@ -418,12 +408,12 @@ def test_report_rejects_a_serialized_response_over_64_mib(client, monkeypatch) -
     from sediment_api.routers import reports
 
     assert reports._MAX_REPORT_RESPONSE_BYTES == 64 * 1024 * 1024
-    _worker_service(
+    _patch_report_service(
         monkeypatch,
         "model_report_payload",
-        "def replacement(*args):\n    return {'rows': [{'model': 'x' * 256}]}",
-        "reports._MAX_REPORT_RESPONSE_BYTES = 128",
+        lambda *args: {"rows": [{"model": "x" * 256}]},
     )
+    monkeypatch.setattr(reports, "_MAX_REPORT_RESPONSE_BYTES", 128)
 
     response = client.get(
         "/v1/reports/model-outcomes",

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -25,6 +27,7 @@ from sqlalchemy import (
     null,
     or_,
     select,
+    text,
     tuple_,
     true,
     union_all,
@@ -2602,8 +2605,34 @@ class _FactReadMixin:
 class FactStore(_FactReadMixin):
     """The PostgreSQL fact store over a process-owned SQLAlchemy engine."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        statement_timeout_ms: int | None = None,
+        statement_deadline: float | None = None,
+    ) -> None:
+        if statement_timeout_ms is not None and (
+            type(statement_timeout_ms) is not int or statement_timeout_ms <= 0
+        ):
+            raise ValueError("statement_timeout_ms must be a positive integer")
         self._engine = engine
+        self._statement_timeout_ms = statement_timeout_ms
+        self._statement_deadline = statement_deadline
+
+    def _resolved_statement_timeout_ms(self, override: int | None) -> int | None:
+        if override is not None:
+            timeout_ms = override
+        elif self._statement_deadline is not None:
+            remaining_ms = math.ceil(
+                (self._statement_deadline - time.monotonic()) * 1000
+            )
+            timeout_ms = max(1, remaining_ms)
+        else:
+            timeout_ms = self._statement_timeout_ms
+        if timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms <= 0):
+            raise ValueError("statement_timeout_ms must be a positive integer")
+        return timeout_ms
 
     @contextmanager
     def _conn(self) -> Iterator[Connection]:
@@ -3305,7 +3334,10 @@ class FactStore(_FactReadMixin):
             return int(connection.execute(statement).scalar_one())
 
     @contextmanager
-    def read_snapshot(self) -> Iterator[_FactSnapshot]:
+    def read_snapshot(
+        self, *, statement_timeout_ms: int | None = None
+    ) -> Iterator[_FactSnapshot]:
+        timeout_ms = self._resolved_statement_timeout_ms(statement_timeout_ms)
         connection = self._engine.connect()
         transaction = None
         try:
@@ -3313,6 +3345,11 @@ class FactStore(_FactReadMixin):
             connection.exec_driver_sql(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
+            if timeout_ms is not None:
+                connection.execute(
+                    text("SELECT set_config('statement_timeout', :ms, true)"),
+                    {"ms": str(timeout_ms)},
+                ).scalar_one()
             # Establish the database view at context entry, before a caller can
             # allow a concurrent writer to commit.
             connection.execute(select(1)).scalar_one()

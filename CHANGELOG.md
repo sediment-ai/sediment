@@ -42,6 +42,22 @@
   date. Python, Node, PostgreSQL, libpq, and OpenSSL fail 14 days after
   upstream tags a newer patch. Vulnerability dispositions are unchanged.
 
+### API
+
+- Replace the fork-per-request subprocess worker supervisor
+  (`apps/api/sediment_api/workers.py` and the removed `worker.py` module) with
+  bounded in-process execution pools (`ThreadPoolExecutor` + `asyncio.Semaphore`)
+  in `workers.py` (ADR 0020). Read snapshots set transaction-local
+  `statement_timeout` from the time remaining on the request deadline, so a
+  late statement cannot run for a fresh full budget. A timed-out caller
+  returns 503 while its pool thread still holds the admission slot. Git
+  subprocesses run in a new session; a timeout kills the process group. Their
+  environment strips `SEDIMENT_*`, `DATABASE_URL`, `PGPASSWORD`, `PGPASSFILE`,
+  and `PGSERVICEFILE`.
+  Concurrency caps, deadlines, 64 MiB response ceilings, grant checks,
+  free-space preflight, closed diagnostic logging, and HTTP contracts remain
+  unchanged.
+
 ### Contributor checks
 
 - Add `scripts/check_ai_lint.py` (with `--report`) and

@@ -359,21 +359,6 @@ def test_query_requires_complete_identity_population_before_selection(
 
     _observation()
     monkeypatch.setattr(repository_context, "REPOSITORY_IDENTITY_LIMIT", 1)
-    if path.startswith(("/query/commit/", "/query/session/")):
-        import sys
-        from sediment_api import workers
-
-        monkeypatch.setattr(
-            workers,
-            "_WORKER_COMMAND",
-            (
-                sys.executable,
-                "-c",
-                "from sediment_derive import repository_context; "
-                "repository_context.REPOSITORY_IDENTITY_LIMIT = 1; "
-                "from sediment_api.worker import main; raise SystemExit(main())",
-            ),
-        )
     response = _get(client, path, **params)
     assert response.status_code == 409
     assert response.json() == {"detail": {"reason": "repository_evidence_limit"}}

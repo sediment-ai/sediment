@@ -7,7 +7,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from sediment_api.config import settings
-from sediment_api.workers import _child_environment
+from sediment_api.routers import query
 
 from test_retrieval_authority import TOKEN, configured
 
@@ -148,7 +148,15 @@ def test_plural_never_gives_legacy_route_a_default(
 
 
 @pytest.mark.parametrize("mode", ["plural", "single", "disabled"])
-def test_child_grant_uses_validated_parent_not_inherited_environment(monkeypatch, mode):
+def test_worker_grant_uses_validated_settings_not_ambient_environment(
+    monkeypatch, mode
+):
+    from fastapi import HTTPException
+
+    class NoStorage:
+        def read_snapshot(self):
+            pytest.fail("unauthorized worker opened storage")
+
     monkeypatch.setenv("SEDIMENT_RETRIEVAL_SESSION_IDS", '["ambient-untrusted"]')
     monkeypatch.setenv("SEDIMENT_RETRIEVAL_SESSION_ID", "ambient-untrusted")
     monkeypatch.setenv("SEDIMENT_RETRIEVAL_TOKEN", "ambient-untrusted")
@@ -163,22 +171,21 @@ def test_child_grant_uses_validated_parent_not_inherited_environment(monkeypatch
         "retrieval_session_ids",
         ["second", "first"] if mode == "plural" else None,
     )
-    env = _child_environment()
-    assert "ambient-untrusted" not in repr(
-        {k: v for k, v in env.items() if k.startswith("SEDIMENT_RETRIEVAL_")}
+    selection = query.ContextSelectedRequest(
+        schema_version=1, session_id="ambient-untrusted", query="goal"
     )
-    if mode == "plural":
-        assert json.loads(env["SEDIMENT_RETRIEVAL_SESSION_IDS"]) == ["second", "first"]
-        assert "SEDIMENT_RETRIEVAL_SESSION_ID" not in env
-    else:
-        assert "SEDIMENT_RETRIEVAL_SESSION_IDS" not in env
+    with pytest.raises(HTTPException) as failure:
+        query._run_context_retrieve(
+            NoStorage(), selection, session_id=selection.session_id, scoped=True
+        )
+    assert failure.value.status_code == (404 if mode == "disabled" else 403)
+    assert "ambient-untrusted" not in str(failure.value.detail)
 
 
-def test_child_keeps_valid_utf8_grant_inside_setting_bound(monkeypatch):
+def test_plural_grant_keeps_valid_utf8_ids_inside_setting_bound():
     ids = ["é" * 8000]
     config = plural(retrieval_session_ids=ids)
-    monkeypatch.setattr(settings, "retrieval_token", config.retrieval_token)
-    monkeypatch.setattr(settings, "retrieval_session_id", None)
-    monkeypatch.setattr(settings, "retrieval_session_ids", config.retrieval_session_ids)
-    serialized = _child_environment()["SEDIMENT_RETRIEVAL_SESSION_IDS"]
+    serialized = json.dumps(
+        config.retrieval_session_ids, ensure_ascii=False, separators=(",", ":")
+    )
     assert plural(retrieval_session_ids=serialized).context_session_ids == tuple(ids)
