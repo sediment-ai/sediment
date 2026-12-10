@@ -1758,8 +1758,7 @@ def _resource_user_id() -> str | None:
 
 
 def _event_time(time_unix_nano: int) -> str:
-    seconds, nanos = divmod(int(time_unix_nano), 1_000_000_000)
-    moment = datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=nanos // 1000)
+    moment = datetime.fromtimestamp(int(time_unix_nano) / 1_000_000_000, tz=UTC)
     return moment.isoformat()
 
 

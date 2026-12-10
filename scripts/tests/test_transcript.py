@@ -2541,6 +2541,14 @@ def _emission_summary(capsys):
     return json.loads(summary), "\n".join(lines)
 
 
+def test_event_time_preserves_the_otlp_instant():
+    from datetime import UTC, datetime
+
+    nanos = 1784858400499998976
+    moment = datetime.fromtimestamp(nanos / 1_000_000_000, tz=UTC)
+    assert mod._event_time(nanos) == moment.isoformat()
+
+
 def _small_emission(tmp_path, monkeypatch, count=4):
     target = tmp_path / "source.py"
     target.write_text("before\n")
