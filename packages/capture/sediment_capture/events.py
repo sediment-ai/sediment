@@ -64,6 +64,7 @@ _KNOWN_KINDS = frozenset(
 class EventSkipReason(StrEnum):
     """Closed skip reasons for per-item fail-soft declines on POST /v1/events."""
 
+    CLIENT_ORG_ID = "client_org_id"
     MALFORMED_EVENT = "malformed_event"
     MALFORMED_DISCRIMINATOR = "malformed_discriminator"
     UNSUPPORTED_KIND = "unsupported_kind"
@@ -294,6 +295,16 @@ def validate_native_events(
         if not isinstance(item, dict):
             _record_skip(
                 skips, EventSkipReason.MALFORMED_EVENT, org_id=org_id, position=position
+            )
+            continue
+        if "org_id" in item:
+            raw_kind = item.get("kind")
+            _record_skip(
+                skips,
+                EventSkipReason.CLIENT_ORG_ID,
+                org_id=org_id,
+                position=position,
+                kind=raw_kind if isinstance(raw_kind, str) else None,
             )
             continue
         kind = item.get("kind")

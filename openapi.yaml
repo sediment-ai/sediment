@@ -2453,6 +2453,7 @@ components:
     EventSkipReason:
       type: string
       enum:
+      - client_org_id
       - malformed_event
       - malformed_discriminator
       - unsupported_kind

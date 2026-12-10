@@ -105,6 +105,7 @@ def login(home, url="https://capture.example.invalid", token="secret-enrollment"
         ("", "info"),
         ("https://capture.example.invalid", "ok"),
         ("https://capture.example.invalid/v1/logs", "ok"),
+        ("https://capture.example.invalid/v1/events", "ok"),
         ("http://127.0.0.1:8000", "ok"),
         ("http://localhost:8000", "ok"),
         ("http://[::1]:8000", "ok"),

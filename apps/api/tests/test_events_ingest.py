@@ -254,7 +254,8 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
         _observation_event(call_id="too-big", applied_text=oversized),  # oversized_text
         _rejected_event(call_id="too-big-rej", proposed=oversized),  # oversized_text
         _decision_event(agent_harness="unregistered"),  # invalid_event
-        _decision_event(org_id="foreign-org"),  # invalid_event (extra="forbid")
+        _decision_event(org_id="foreign-org"),  # client_org_id (foreign)
+        _decision_event(org_id=settings.org_id),  # client_org_id (matching)
         _decision_event(accepted="yes"),  # invalid_event (strict bool)
         _retry_event(rejected_call_id="same", accepted_call_id="same"),  # invalid_event
         _commit_observation_event(
@@ -273,7 +274,8 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
         "stored": 1,
         "duplicates": 0,
         "skipped": {
-            EventSkipReason.INVALID_EVENT.value: 4,
+            EventSkipReason.CLIENT_ORG_ID.value: 2,
+            EventSkipReason.INVALID_EVENT.value: 3,
             EventSkipReason.MALFORMED_DISCRIMINATOR.value: 2,
             EventSkipReason.MALFORMED_EVENT.value: 1,
             EventSkipReason.OVERSIZED_TEXT.value: 2,
