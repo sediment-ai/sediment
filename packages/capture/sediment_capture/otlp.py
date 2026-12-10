@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """
-Translate OTLP/JSON *log* exports from coding agents into ``DeveloperDecision``
-facts. Committed sanitized fixtures cover Claude Code 2.1.200, Copilot Chat,
-and Codex CLI 0.142.5 wire payloads.
+Translate external vendor OTLP/JSON *log* exports from coding agents into
+``DeveloperDecision`` facts. Committed sanitized fixtures cover Claude Code
+2.1.200, Copilot Chat, and Codex CLI 0.142.5 wire payloads. First-party
+Sediment clients post native typed JSON to ``POST /v1/events`` instead of
+wrapping Facts inside OTLP envelopes.
 
 Pure payload→fact translation — no I/O, no storage, no attribution at ingest
 (ADR 0001). ``org_id`` arrives as a parameter: the payload's own org
@@ -12,8 +14,9 @@ the ingest credential is the routes' job.
 The generic plumbing here (``_as_list``, ``_scalar``, ``_attrs``,
 ``_iter_records``, ``_occurred_at``, ``_body``) is source-agnostic. Per-agent
 knowledge lives in *translator* functions listed in ``_TRANSLATORS``;
-``parse_otlp_decisions`` concatenates them. ``parse_otlp_logs`` calls all four
-Fact parsers and returns their Facts with record and container counts.
+``parse_otlp_decisions`` concatenates them. ``parse_otlp_logs`` walks the
+envelope once and returns translated decisions with record and container
+counts.
 
 A translator is a pure function ``(payload, *, org_id) -> list[DeveloperDecision]``:
 
@@ -43,22 +46,10 @@ Two fields are mandatory:
     Placeholder session ids are banned (ADR 0002): a record without one is a
     capture bug to surface, so it is skipped with a warning, not stored as
     "unknown".
-
-Native Cursor supplies no execution timestamp. Its adapter stamps hook receipt
-time in ``timeUnixNano``; capture preserves that time without inventing an earlier
-execution time. For implicit successful ``Write`` records with a validated call
-id, ``decision_id`` is ``cursor-write-v1:`` followed by the SHA-256 hex digest of
-compact ASCII JSON encoding ``(org_id, agent_harness, session_id, call_id,
-file_path, accepted, explicit, interaction_mode, "Write")`` after Fact validation.
-The existing PostgreSQL primary key preserves the first receipt, independent of
-later receipt times or user metadata. Other shim records keep their existing
-identity behavior. Historical random-ID Facts stay immutable: a later receipt
-can coexist once across the upgrade boundary; subsequent receipts collapse.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -66,16 +57,12 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
 
 from pydantic import ValidationError
 
 from sediment_core import (
     AgentHarness,
     DeveloperDecision,
-    EditObservation,
-    RejectedEdit,
-    RetryLinkage,
     InteractionMode,
     normalize_commit_sha,
 )
@@ -162,24 +149,6 @@ def _id_or_none(value: object) -> str | None:
     return value.strip() or None
 
 
-def _count_or_none(value: object) -> int | None:
-    """A nullable non-negative line count.
-
-    Absent is the common case and means "no window covered this call" — not
-    zero. Junk from an untrusted sender (a string, a float, a negative, or a
-    value past int64) degrades to absent too rather than raising at the
-    schema and sinking a record whose text pair is perfectly good. The upper
-    bound mirrors the model's for exactly that reason: without it the oversized
-    value reaches ``EditObservation`` and drops the whole record.
-    ``bool`` is an ``int`` in Python, so it is excluded explicitly.
-    """
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    if value < 0 or value > 2**63 - 1:
-        return None
-    return value
-
-
 def _str_or_none(value: object) -> str | None:
     """Non-empty str or None. OTLP attr values are untrusted: an intValue
     where a string belongs must degrade (fallback / None / skip-with-trail),
@@ -241,33 +210,6 @@ def _body(record: dict[str, object]) -> str:
     namespaces its event name there rather than in an attribute."""
     value = _scalar(record.get("body"))
     return value if isinstance(value, str) else ""
-
-
-def _sediment_identity(
-    resource: dict[str, object],
-    record: dict[str, object],
-    attrs: dict[str, object],
-    org_id: str,
-) -> tuple[datetime | None, str | None, str | None, str | None]:
-    """The identity every sediment-wire record must carry:
-    ``(occurred_at, session_id, call_id, file_path)``. Each is gated by
-    ``_required``, so a missing one comes back None with a trail and the
-    caller skips the record — never a placeholder (ADR 0002)."""
-    return (
-        _required(_occurred_at(record.get("timeUnixNano")), "time", "sediment", org_id),
-        _required(
-            _str_or_none(attrs.get(_SESSION)) or _str_or_none(resource.get(_SESSION)),
-            "session",
-            "sediment",
-            org_id,
-        ),
-        _required(
-            _str_or_none(attrs.get("tool_use_id")), "call_id", "sediment", org_id
-        ),
-        _required(
-            _str_or_none(attrs.get("file_path")), "file_path", "sediment", org_id
-        ),
-    )
 
 
 def _outcome(
@@ -884,164 +826,23 @@ def _codex_decisions(
     return out
 
 
-# The harness-neutral decision wire (docs/agents/capture-clients.md): shims
-# emit Sediment's own event shape instead of impersonating a vendor-native
-# vocabulary, so this one translator serves every shim. Agent identity rides
-# the mandatory ``agent`` attribute, never the event name.
-_SD_DECISION = "sediment.tool_decision"
-
-
-def _agent_harness(
-    value: object, *, org_id: str, call_id: str | None
-) -> AgentHarness | None:
-    """Map the ``agent`` attribute to a registered ``AgentHarness``.
-
-    Missing or unregistered values skip the record at the trust boundary:
-    schema is the source of truth, so an unregistered agent is a capture bug
-    to surface — never a fact persisted under a placeholder agent harness.
-    """
-    agent = _required(_str_or_none(value), "agent", "sediment", org_id)
-    if agent is None:
-        return None
-    try:
-        return AgentHarness(agent)
-    except ValueError:
-        logger.warning(
-            "otlp_record_unknown_agent",
-            extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
-        )
-        return None
-
-
-def _sediment_decisions(
-    payload: dict[str, object],
-    *,
-    org_id: str,
-    _translated_records: set[int] | None = None,
-) -> list[DeveloperDecision]:
-    """Translate shim-emitted ``sediment.tool_decision`` records.
-
-    One record carries everything — no decision/result join, because the
-    shim observes the edit directly. ``decision`` is ``accept``/``reject``;
-    ``explicit`` must be a real bool (the shim knows the harness's
-    permission semantics; a shim for a harness with no human approval
-    gesture always emits ``false``). Emitting edit-tool executions only is
-    the shim's contract obligation; the translator does not re-filter tool
-    names. A reject may carry ``file_path=""`` (the shared reject
-    convention — the shim never saw an applied edit).
-    """
-    out: list[DeveloperDecision] = []
-    for position, (resource, record) in enumerate(_iter_records(payload)):
-        if _body(record) != _SD_DECISION:
-            continue
-        attrs = _attrs(record.get("attributes"))
-        call_id = _str_or_none(attrs.get("tool_use_id"))
-        agent_harness = _agent_harness(
-            attrs.get("agent"), org_id=org_id, call_id=call_id
-        )
-        occurred = _required(
-            _occurred_at(record.get("timeUnixNano")), "time", "sediment", org_id
-        )
-        session_id = _required(
-            _str_or_none(attrs.get(_SESSION)) or _str_or_none(resource.get(_SESSION)),
-            "session",
-            "sediment",
-            org_id,
-        )
-        call_id = _required(call_id, "call_id", "sediment", org_id)
-        decision = attrs.get("decision")
-        if decision not in ("accept", "reject"):
-            logger.warning(
-                "otlp_record_missing_decision",
-                extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
-            )
-            continue
-        explicit = attrs.get("explicit")
-        if not isinstance(explicit, bool):  # untrusted: require a real bool
-            logger.warning(
-                "otlp_record_missing_explicit",
-                extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
-            )
-            continue
-        if (
-            agent_harness is None
-            or occurred is None
-            or session_id is None
-            or call_id is None
-        ):
-            continue
-        file_path = _str_or_none(attrs.get("file_path")) or ""
-        try:
-            fact = DeveloperDecision(
-                org_id=org_id,
-                session_id=session_id,
-                user_id=_id_or_none(resource.get(_USER))
-                or _id_or_none(attrs.get(_USER)),
-                agent_harness=agent_harness,
-                file_path=file_path,
-                accepted=decision == "accept",
-                explicit=explicit,
-                interaction_mode=InteractionMode.AGENT,
-                call_id=_id_or_none(call_id),
-                occurred_at=occurred,
-                raw={"decision": attrs},
-            )
-            if (
-                fact.agent_harness is AgentHarness.CURSOR
-                and attrs.get("tool_name") == "Write"
-                and fact.accepted
-                and not fact.explicit
-                and fact.call_id is not None
-            ):
-                # Native Write IDs identify executions, while timeUnixNano is
-                # hook receipt time. PostgreSQL's primary key collapses repeats;
-                # the first receipt stays immutable. Hash only validated keys.
-                identity = (
-                    fact.org_id,
-                    fact.agent_harness.value,
-                    fact.session_id,
-                    fact.call_id,
-                    fact.file_path,
-                    fact.accepted,
-                    fact.explicit,
-                    fact.interaction_mode.value,
-                    "Write",
-                )
-                encoded = json.dumps(identity, separators=(",", ":")).encode("ascii")
-                fact = fact.model_copy(
-                    update={
-                        "decision_id": "cursor-write-v1:"
-                        + hashlib.sha256(encoded).hexdigest()
-                    }
-                )
-            out.append(fact)
-            if _translated_records is not None:
-                _translated_records.add(position)
-        except Exception:
-            logger.warning(
-                "otlp_record_invalid",
-                extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
-            )
-    return out
-
-
 _TRANSLATORS = [
     _copilot_decisions,
     _claude_code_decisions,
     _codex_decisions,
-    _sediment_decisions,
 ]
 
 
 def parse_otlp_decisions(
-    payload: dict[str, object],
+    payload: dict[str, object] | Sequence[tuple[dict[str, object], dict[str, object]]],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
 ) -> list[DeveloperDecision]:
     """Map an OTLP/JSON ExportLogsServiceRequest into DeveloperDecision facts.
 
-    Concatenates every translator's output; each self-filters by event name.
+    Concatenates every external vendor translator's output; each self-filters
+    by event name.
     """
     return [
         d
@@ -1052,296 +853,11 @@ def parse_otlp_decisions(
     ]
 
 
-# Sediment's own transcript-extractor wire (ADR 0007): the SessionEnd
-# client (cli/sediment_cli/transcript.py) emits one record per applied edit,
-# named in the record BODY like Claude Code's events. The mandatory ``agent``
-# attribute selects the harness parser that produced the observation.
-_EDIT_OBSERVATION = "sediment.edit_observation"
-# Mirror of the client's per-side cap (cli/sediment_cli/transcript.py
-# MAX_TEXT_BYTES). The client already refuses to ship oversized pairs, so a
-# bigger one arriving here is a buggy or hostile sender — this is the first
-# fact type embedding client-supplied text blobs, and the cap must hold at
-# the trust boundary, not only in the well-behaved client.
-_MAX_TEXT_BYTES = 256 * 1024
-
-
-def _parse_sediment_text_facts(
-    payload: dict[str, object],
-    *,
-    body_name: str,
-    text_keys: tuple[str, ...],
-    missing_event: str,
-    oversized_event: str,
-    org_id: str,
-    build_fact: object,
-    translated_records: set[int] | None,
-) -> list[object]:
-    out: list[object] = []
-    for position, (resource, record) in enumerate(_iter_records(payload)):
-        if _body(record) != body_name:
-            continue
-        attrs = _attrs(record.get("attributes"))
-        occurred, session_id, call_id, file_path = _sediment_identity(
-            resource, record, attrs, org_id
-        )
-        texts = [attrs.get(key) for key in text_keys]
-        if any(not isinstance(text, str) for text in texts):
-            logger.warning(missing_event, extra={"org_id": org_id, "call_id": call_id})
-            continue
-        agent_harness = _agent_harness(
-            attrs.get("agent"), org_id=org_id, call_id=call_id
-        )
-        if agent_harness is None:
-            continue
-        if any(
-            len(text.encode("utf-8", "replace")) > _MAX_TEXT_BYTES for text in texts
-        ):
-            logger.warning(
-                oversized_event, extra={"org_id": org_id, "call_id": call_id}
-            )
-            continue
-        if None in (occurred, session_id, call_id, file_path):
-            continue
-        base = {
-            "org_id": org_id,
-            "session_id": session_id,
-            "user_id": _id_or_none(resource.get(_USER))
-            or _id_or_none(attrs.get(_USER)),
-            "agent_harness": agent_harness,
-            "file_path": file_path,
-            "call_id": call_id,
-            "occurred_at": occurred,
-            # Text lives in dedicated columns; raw keeps only light provenance.
-            "raw": {"tool_name": attrs.get("tool_name")},
-        }
-        try:
-            out.append(build_fact(base, attrs, texts))
-            if translated_records is not None:
-                translated_records.add(position)
-        except Exception:
-            logger.warning(
-                "otlp_record_invalid",
-                extra={"org_id": org_id, "source": "sediment", "call_id": call_id},
-            )
-    return out
-
-
-def parse_otlp_edit_observations(
-    payload: dict[str, object],
-    *,
-    org_id: str,
-    _translated_records: set[int] | None = None,
-) -> list[EditObservation]:
-    """Map ``sediment.edit_observation`` records into EditObservation facts.
-
-    Same posture as the decision translators: pure, best-effort per record,
-    mandatory identity gated by ``_required`` (session, tool_use_id,
-    file_path, event time) — a record missing any of them is skipped with a
-    trail, never stored with placeholders. ``applied_text`` and
-    ``observed_file_text`` must both be strings ("" is legal on either side:
-    an empty Write, a deleted file).
-
-    The external-delta counts are optional and independently degradable: a
-    record whose counts are junk still stores its text pair, with the counts
-    absent.
-    """
-    return _parse_sediment_text_facts(
-        payload,
-        body_name=_EDIT_OBSERVATION,
-        text_keys=("applied_text", "observed_file_text"),
-        missing_event="otlp_record_missing_pair",
-        oversized_event="otlp_record_oversized_pair",
-        org_id=org_id,
-        translated_records=_translated_records,
-        build_fact=lambda base, attrs, texts: EditObservation(
-            **base,
-            applied_text=texts[0],
-            observed_file_text=texts[1],
-            edit_part_index=_count_or_none(attrs.get("edit_part_index")),
-            external_lines_added=_count_or_none(attrs.get("external_lines_added")),
-            external_lines_removed=_count_or_none(attrs.get("external_lines_removed")),
-        ),
-    )
-
-
-# The refused-edit wire (ADR 0007): the same SessionEnd client emits
-# these alongside edit-observation records in one batch, so this translator
-# self-filters by body exactly like the pair translator above.
-_REJECTED_EDIT = "sediment.rejected_edit"
-
-
-def parse_otlp_rejected_edits(
-    payload: dict[str, object],
-    *,
-    org_id: str,
-    _translated_records: set[int] | None = None,
-) -> list[RejectedEdit]:
-    """Map ``sediment.rejected_edit`` log records into RejectedEdit facts.
-
-    Same posture as ``parse_otlp_edit_observations``: pure, best-effort per
-    record, mandatory identity gated by ``_required`` (session, tool_use_id,
-    file_path, event time), and the client's per-side cap re-enforced here
-    because a bigger payload arriving means a buggy or hostile sender.
-
-    ``proposed`` must be a string; ``""`` is legal (an empty Write the
-    developer refused is still a refusal). Whether the call was a refusal
-    rather than a tool failure is decided client-side, where the transcript's
-    reject marker lives — the server trusts the event name, the same way it
-    trusts ``sediment.tool_decision``'s ``decision`` attribute.
-    """
-    return _parse_sediment_text_facts(
-        payload,
-        body_name=_REJECTED_EDIT,
-        text_keys=("proposed",),
-        missing_event="otlp_record_missing_proposed",
-        oversized_event="otlp_record_oversized_proposed",
-        org_id=org_id,
-        translated_records=_translated_records,
-        build_fact=lambda base, _attrs, texts: RejectedEdit(**base, proposed=texts[0]),
-    )
-
-
-_RETRY_LINKAGE = "sediment.retry_linkage"
-_EDIT_TOOLS_FOR_RETRY = frozenset({"Edit", "Write"})
-
-
-class RetryLinkageSkipReason(StrEnum):
-    """Closed reasons that a retry-linkage record doesn't become a fact."""
-
-    MALFORMED_ATTRIBUTES = "malformed_attributes"
-    MISSING_SESSION = "missing_session"
-    MISSING_AGENT_HARNESS = "missing_agent_harness"
-    INVALID_AGENT_HARNESS = "invalid_agent_harness"
-    MISSING_FILE_PATH = "missing_file_path"
-    MISSING_TOOL_NAME = "missing_tool_name"
-    INVALID_TOOL_NAME = "invalid_tool_name"
-    MISSING_REJECTED_CALL_ID = "missing_rejected_call_id"
-    MISSING_ACCEPTED_CALL_ID = "missing_accepted_call_id"
-    MISSING_EVENT_TIME = "missing_event_time"
-    INVALID_FACT = "invalid_fact"
-
-
-def _skip_retry_linkage(
-    reason: RetryLinkageSkipReason,
-    counts: Counter[RetryLinkageSkipReason],
-    *,
-    org_id: str,
-    call_id: str | None = None,
-) -> None:
-    counts[reason] += 1
-    logger.warning(
-        "otlp_retry_linkage_skipped",
-        extra={"org_id": org_id, "reason": reason.value, "call_id": call_id},
-    )
-
-
-def parse_otlp_retry_linkages(
-    payload: dict[str, object],
-    *,
-    org_id: str,
-    skip_counts: Counter[RetryLinkageSkipReason] | None = None,
-    _translated_records: set[int] | None = None,
-) -> list[RetryLinkage]:
-    """Map ``sediment.retry_linkage`` records into immutable facts.
-
-    Each matched record validates independently. Missing identity and event
-    time never receive defaults. The caller can pass a Counter to publish the
-    closed skip vocabulary without changing the successful-fact return shape.
-    """
-    counts: Counter[RetryLinkageSkipReason] = (
-        skip_counts if skip_counts is not None else Counter()
-    )
-    out: list[RetryLinkage] = []
-    for position, (resource, record) in enumerate(_iter_records(payload)):
-        if _body(record) != _RETRY_LINKAGE:
-            continue
-        if not isinstance(record.get("attributes"), list):
-            _skip_retry_linkage(
-                RetryLinkageSkipReason.MALFORMED_ATTRIBUTES,
-                counts,
-                org_id=org_id,
-            )
-            continue
-        attrs = _attrs(record["attributes"])
-        rejected_call_id = _id_or_none(attrs.get("rejected_call_id"))
-        accepted_call_id = _id_or_none(attrs.get("accepted_call_id"))
-        session_id = _id_or_none(attrs.get(_SESSION)) or _id_or_none(
-            resource.get(_SESSION)
-        )
-        file_path = _str_or_none(attrs.get("file_path"))
-        tool_name = _str_or_none(attrs.get("tool_name"))
-        occurred_at = _occurred_at(record.get("timeUnixNano"))
-        agent_value = _str_or_none(attrs.get("agent"))
-
-        required = (
-            (session_id, RetryLinkageSkipReason.MISSING_SESSION),
-            (agent_value, RetryLinkageSkipReason.MISSING_AGENT_HARNESS),
-            (file_path, RetryLinkageSkipReason.MISSING_FILE_PATH),
-            (tool_name, RetryLinkageSkipReason.MISSING_TOOL_NAME),
-            (rejected_call_id, RetryLinkageSkipReason.MISSING_REJECTED_CALL_ID),
-            (accepted_call_id, RetryLinkageSkipReason.MISSING_ACCEPTED_CALL_ID),
-            (occurred_at, RetryLinkageSkipReason.MISSING_EVENT_TIME),
-        )
-        missing = next((reason for value, reason in required if value is None), None)
-        if missing is not None:
-            _skip_retry_linkage(
-                missing, counts, org_id=org_id, call_id=rejected_call_id
-            )
-            continue
-        try:
-            agent_harness = AgentHarness(agent_value)
-        except ValueError:
-            _skip_retry_linkage(
-                RetryLinkageSkipReason.INVALID_AGENT_HARNESS,
-                counts,
-                org_id=org_id,
-                call_id=rejected_call_id,
-            )
-            continue
-        if tool_name not in _EDIT_TOOLS_FOR_RETRY:
-            _skip_retry_linkage(
-                RetryLinkageSkipReason.INVALID_TOOL_NAME,
-                counts,
-                org_id=org_id,
-                call_id=rejected_call_id,
-            )
-            continue
-        try:
-            out.append(
-                RetryLinkage(
-                    org_id=org_id,
-                    session_id=session_id,
-                    user_id=_id_or_none(resource.get(_USER))
-                    or _id_or_none(attrs.get(_USER)),
-                    agent_harness=agent_harness,
-                    file_path=file_path,
-                    tool_name=tool_name,
-                    rejected_call_id=rejected_call_id,
-                    accepted_call_id=accepted_call_id,
-                    occurred_at=occurred_at,
-                )
-            )
-            if _translated_records is not None:
-                _translated_records.add(position)
-        except Exception:
-            _skip_retry_linkage(
-                RetryLinkageSkipReason.INVALID_FACT,
-                counts,
-                org_id=org_id,
-                call_id=rejected_call_id,
-            )
-    return out
-
-
 @dataclass(frozen=True)
 class OTLPCaptureResult:
-    """Parsed Facts and independent record/container counts for one OTLP batch."""
+    """Parsed external-vendor Facts and record/container counts for one OTLP batch."""
 
     decisions: list[DeveloperDecision]
-    edit_observations: list[EditObservation]
-    rejected_edits: list[RejectedEdit]
-    retry_linkages: list[RetryLinkage]
-    retry_linkage_skips: Counter[RetryLinkageSkipReason]
     records_received: int
     records_translated: int
     records_untranslated: int
@@ -1350,7 +866,7 @@ class OTLPCaptureResult:
 
 
 def parse_otlp_logs(payload: dict[str, object], *, org_id: str) -> OTLPCaptureResult:
-    """Walk the OTLP envelope once and dispatch every translator over the cached list."""
+    """Walk the OTLP envelope once and dispatch external translators over the cached list."""
     counts: Counter[str] = Counter()
     records = list(_iter_records(payload, counts=counts))
     objects = len(records)
@@ -1358,25 +874,8 @@ def parse_otlp_logs(payload: dict[str, object], *, org_id: str) -> OTLPCaptureRe
     decisions = parse_otlp_decisions(
         records, org_id=org_id, _translated_records=translated
     )
-    observations = parse_otlp_edit_observations(
-        records, org_id=org_id, _translated_records=translated
-    )
-    rejected = parse_otlp_rejected_edits(
-        records, org_id=org_id, _translated_records=translated
-    )
-    retry_skips: Counter[RetryLinkageSkipReason] = Counter()
-    retries = parse_otlp_retry_linkages(
-        records,
-        org_id=org_id,
-        skip_counts=retry_skips,
-        _translated_records=translated,
-    )
     return OTLPCaptureResult(
         decisions=decisions,
-        edit_observations=observations,
-        rejected_edits=rejected,
-        retry_linkages=retries,
-        retry_linkage_skips=retry_skips,
         records_received=objects + counts["records_malformed"],
         records_translated=len(translated),
         records_untranslated=objects - len(translated),

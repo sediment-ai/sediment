@@ -103,45 +103,42 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
 def test_cursor_redelivery_preserves_first_fact_and_accounts_for_duplicate(
     client, caplog
 ):
-    from copy import deepcopy
-
-    caplog.set_level("INFO", logger="sediment.api.otlp")
-    record = _record("cursor-write", tool_name="Write")
-    record["body"] = {"stringValue": "sediment.tool_decision"}
-    record["attributes"] += [
-        {"key": "agent", "value": {"stringValue": "cursor"}},
-        {"key": "explicit", "value": {"boolValue": False}},
-        {"key": "file_path", "value": {"stringValue": "a.py"}},
-    ]
-    store = app.state.fact_store
-    response = client.post("/v1/logs", json=_payload(record), headers=AUTH)
-    assert response.status_code == 200
-    [first] = store.read_decisions(settings.org_id)
-    [receipt] = [
-        r for r in caplog.records if r.message.startswith("otlp_logs_received")
-    ]
-    assert receipt.record_counts == {
-        "received": 1,
-        "translated": 1,
-        "untranslated": 0,
-        "malformed": 0,
+    caplog.set_level("INFO", logger="sediment.api.events")
+    event = {
+        "kind": "developer_decision",
+        "session_id": "session-cursor-write",
+        "agent_harness": "cursor",
+        "file_path": "a.py",
+        "accepted": True,
+        "explicit": False,
+        "interaction_mode": "agent",
+        "call_id": "cursor-write",
+        "tool_name": "Write",
+        "occurred_at": "2026-07-08T21:55:25.478460+00:00",
     }
+    store = app.state.fact_store
+    response = client.post(
+        "/v1/events", json={"schema_version": 1, "events": [event]}, headers=AUTH
+    )
+    assert response.status_code == 200
+    assert response.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    [first] = store.read_decisions(settings.org_id)
+    [receipt] = [r for r in caplog.records if r.message.startswith("events_received")]
     assert receipt.fact_counts["developer_decisions"] == {
         "candidates": 1,
         "stored": 1,
         "duplicates": 0,
     }
 
-    replay = deepcopy(record)
-    replay["timeUnixNano"] = "1783542926478460000"
+    replay = {**event, "occurred_at": "2026-07-08T21:55:26.478460+00:00"}
     caplog.clear()
-    response = client.post("/v1/logs", json=_payload(replay), headers=AUTH)
+    response = client.post(
+        "/v1/events", json={"schema_version": 1, "events": [replay]}, headers=AUTH
+    )
     assert response.status_code == 200
+    assert response.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
     assert store.read_decisions(settings.org_id) == [first]
-    [duplicate] = [
-        r for r in caplog.records if r.message.startswith("otlp_logs_received")
-    ]
-    assert duplicate.record_counts == receipt.record_counts
+    [duplicate] = [r for r in caplog.records if r.message.startswith("events_received")]
     assert duplicate.fact_counts["developer_decisions"] == {
         "candidates": 1,
         "stored": 0,
@@ -160,13 +157,6 @@ def _accounting_payload():
             ],
         }
 
-    identity = {
-        "session.id": "accounting-session",
-        "agent": "claude-code",
-        "tool_use_id": "edit",
-        "file_path": "a.py",
-        "tool_name": "Edit",
-    }
     codex = {
         "conversation.id": "codex-session",
         "call_id": "patch",
@@ -186,19 +176,6 @@ def _accounting_payload():
             **codex,
             **{"event.name": "codex.tool_result"},
             arguments="*** Begin Patch\n*** Add File: a.py\n+one\n*** Add File: b.py\n+two\n*** End Patch",
-        ),
-        record(
-            "sediment.edit_observation",
-            **identity,
-            applied_text="one",
-            observed_file_text="one",
-        ),
-        record("sediment.rejected_edit", **identity, proposed="two"),
-        record(
-            "sediment.retry_linkage",
-            **identity,
-            rejected_call_id="rejected",
-            accepted_call_id="edit",
         ),
         record("unsupported"),
         _record("declined", tool_name=[]),
@@ -223,8 +200,8 @@ def test_otlp_completed_receipt_partitions_records_and_all_fact_types(
     ]
     assert getattr(receipt, "org_id", None) == settings.org_id
     assert receipt.record_counts == {
-        "received": 9 + extra_decisions,
-        "translated": 5 + extra_decisions,
+        "received": 6 + extra_decisions,
+        "translated": 2 + extra_decisions,
         "untranslated": 3,
         "malformed": 1,
     }
@@ -235,21 +212,10 @@ def test_otlp_completed_receipt_partitions_records_and_all_fact_types(
             "stored": 3 + extra_decisions,
             "duplicates": 0,
         },
-        "edit_observations": {"candidates": 1, "stored": 1, "duplicates": 0},
-        "rejected_edits": {"candidates": 1, "stored": 1, "duplicates": 0},
-        "retry_linkages": {"candidates": 1, "stored": 1, "duplicates": 0},
     }
     store = app.state.fact_store
     assert len(store.read_decisions(settings.org_id)) == 3 + extra_decisions
-    assert len(store.read_edit_observations(settings.org_id)) == 1
-    assert len(store.read_rejected_edits(settings.org_id)) == 1
-    assert len(store.read_retry_linkages(settings.org_id)) == 1
-    before = (
-        store.read_decisions(settings.org_id),
-        store.read_edit_observations(settings.org_id),
-        store.read_rejected_edits(settings.org_id),
-        store.read_retry_linkages(settings.org_id),
-    )
+    before = store.read_decisions(settings.org_id)
     # Operational fields must also survive the default message-only formatter.
     assert f"org_id={settings.org_id}" in receipt.message
     assert (
@@ -270,19 +236,13 @@ def test_otlp_completed_receipt_partitions_records_and_all_fact_types(
     ]
     assert duplicate.record_counts == receipt.record_counts
     assert duplicate.fact_counts == {
-        name: {
-            "candidates": counts["candidates"],
+        "developer_decisions": {
+            "candidates": 3 + extra_decisions,
             "stored": 0,
-            "duplicates": counts["candidates"],
+            "duplicates": 3 + extra_decisions,
         }
-        for name, counts in receipt.fact_counts.items()
     }
-    assert (
-        store.read_decisions(settings.org_id),
-        store.read_edit_observations(settings.org_id),
-        store.read_rejected_edits(settings.org_id),
-        store.read_retry_linkages(settings.org_id),
-    ) == before
+    assert store.read_decisions(settings.org_id) == before
 
 
 @pytest.mark.parametrize(
@@ -315,71 +275,63 @@ def test_otlp_empty_receipt_keeps_record_and_container_units(
     assert receipt.record_counts == records
     assert receipt.malformed_containers == containers
     assert receipt.fact_counts == {
-        name: {"candidates": 0, "stored": 0, "duplicates": 0}
-        for name in (
-            "developer_decisions",
-            "edit_observations",
-            "rejected_edits",
-            "retry_linkages",
-        )
+        "developer_decisions": {"candidates": 0, "stored": 0, "duplicates": 0}
     }
 
 
-def test_otlp_partial_storage_failure_has_no_completed_receipt_and_replay_converges(
+def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_converges(
     client, postgres_engine, caplog
 ):
-    from copy import deepcopy
-
-    caplog.set_level("INFO", logger="sediment.api.otlp")
-    # Decisions commit in a batch; each observation commits separately. Force
-    # the second observation to fail after both preceding transactions commit.
-    good = _accounting_payload()["resourceLogs"][0]["scopeLogs"][0]["logRecords"][3]
-    bad = deepcopy(good)
-    for attribute in bad["attributes"]:
-        if attribute["key"] == "tool_use_id":
-            attribute["value"]["stringValue"] = "blocked-observation"
-    payload = _payload(_record("first"), good, bad)
+    caplog.set_level("INFO", logger="sediment.api.events")
+    decision_event = {
+        "kind": "developer_decision",
+        "session_id": "accounting-session",
+        "agent_harness": "claude-code",
+        "file_path": "a.py",
+        "accepted": True,
+        "explicit": True,
+        "call_id": "first",
+        "occurred_at": "2026-07-08T21:55:25.478460+00:00",
+    }
+    good_obs = {
+        "kind": "edit_observation",
+        "session_id": "accounting-session",
+        "agent_harness": "claude-code",
+        "file_path": "a.py",
+        "call_id": "edit",
+        "tool_name": "Edit",
+        "applied_text": "one",
+        "observed_file_text": "one",
+        "occurred_at": "2026-07-08T21:55:25.478460+00:00",
+    }
+    bad_obs = {**good_obs, "call_id": "blocked-observation"}
+    payload = {"schema_version": 1, "events": [decision_event, good_obs, bad_obs]}
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER TABLE edit_observations ADD CONSTRAINT reject_later_observation "
             "CHECK (call_id <> 'blocked-observation')"
         )
-    response = client.post("/v1/logs", json=payload, headers=AUTH)
+    response = client.post("/v1/events", json=payload, headers=AUTH)
     assert response.status_code == 500
     assert response.json()["detail"]["code"] == "database_operation_failed"
-    assert not any(r.message.startswith("otlp_logs_received") for r in caplog.records)
+    assert not any(r.message.startswith("events_received") for r in caplog.records)
     store = app.state.fact_store
     [decision] = store.read_decisions(settings.org_id)
-    [observation] = store.read_edit_observations(settings.org_id)
     assert decision.call_id == "first"
-    assert observation.call_id == "edit"
+    assert store.read_edit_observations(settings.org_id) == []
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER TABLE edit_observations DROP CONSTRAINT reject_later_observation"
         )
     caplog.clear()
-    replay = client.post("/v1/logs", json=payload, headers=AUTH)
+    replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
-    assert replay.json() == {}
-    [receipt] = [
-        r for r in caplog.records if r.message.startswith("otlp_logs_received")
-    ]
-    assert receipt.record_counts == {
-        "received": 3,
-        "translated": 3,
-        "untranslated": 0,
-        "malformed": 0,
-    }
-    assert receipt.fact_counts == {
-        "developer_decisions": {"candidates": 1, "stored": 0, "duplicates": 1},
-        "edit_observations": {"candidates": 2, "stored": 1, "duplicates": 1},
-        "rejected_edits": {"candidates": 0, "stored": 0, "duplicates": 0},
-        "retry_linkages": {"candidates": 0, "stored": 0, "duplicates": 0},
-    }
+    assert replay.json() == {"stored": 2, "duplicates": 1, "skipped": {}}
     assert store.read_decisions(settings.org_id) == [decision]
-    observations = store.read_edit_observations(settings.org_id)
-    assert len(observations) == 2
-    assert observation in observations
+    assert {o.call_id for o in store.read_edit_observations(settings.org_id)} == {
+        "edit",
+        "blocked-observation",
+    }
 
 
 @pytest.mark.parametrize("invalid", [None, 42, True, [], {}, "unsupported"])

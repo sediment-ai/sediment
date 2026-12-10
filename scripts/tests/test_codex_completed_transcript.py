@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from sediment_capture import parse_otlp_edit_observations
+from sediment_capture import validate_native_events
 from sediment_cli.transcript import build_pairs, build_payload
 
 
@@ -27,9 +27,10 @@ def test_codex_completed_recorded_add_preserves_call_identity_and_text(tmp_path)
     target.write_text("def subtract(a, b):\n    return a - b  # reviewed\n")
 
     [pair] = build_pairs(entries, "sess-codex", agent="codex")
-    [fact] = parse_otlp_edit_observations(
-        build_payload("sess-codex", [pair], agent="codex"), org_id="acme"
-    )
+    payload = build_payload("sess-codex", [pair], agent="codex")
+    validated = validate_native_events(payload["events"], org_id="acme")
+    assert not validated.skips
+    [fact] = validated.edit_observations
 
     assert fact.call_id == "exec-41bf137a-c5d5-4b57-b892-b392267d654b"
     assert fact.session_id == "sess-codex"

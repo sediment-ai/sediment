@@ -1179,40 +1179,24 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         call_ids.append(response.json()["fact_id"])
     first_call = app.state.fact_store.read_inference_calls(settings.org_id)[0]
     decision_payload = {
-        "resourceLogs": [
+        "schema_version": 1,
+        "events": [
             {
-                "scopeLogs": [
-                    {
-                        "logRecords": [
-                            {
-                                "body": {"stringValue": "sediment.tool_decision"},
-                                "timeUnixNano": str(
-                                    int(
-                                        first_call.observed_at.timestamp()
-                                        * 1_000_000_000
-                                    )
-                                ),
-                                "attributes": [
-                                    {"key": key, "value": {"stringValue": value}}
-                                    for key, value in {
-                                        "agent": "pi",
-                                        "session.id": session_id,
-                                        "tool_use_id": "corpus-call-0",
-                                        "tool_name": "write",
-                                        "decision": "accept",
-                                        "file_path": "a.py",
-                                    }.items()
-                                ]
-                                + [{"key": "explicit", "value": {"boolValue": True}}],
-                            }
-                        ]
-                    }
-                ]
+                "kind": "developer_decision",
+                "agent_harness": "pi",
+                "session_id": session_id,
+                "call_id": "corpus-call-0",
+                "tool_name": "write",
+                "accepted": True,
+                "explicit": True,
+                "file_path": "a.py",
+                "occurred_at": first_call.observed_at.isoformat(),
             }
-        ]
+        ],
     }
     assert (
-        client.post("/v1/logs", json=decision_payload, headers=auth).status_code == 200
+        client.post("/v1/events", json=decision_payload, headers=auth).status_code
+        == 200
     )
     [decision] = app.state.fact_store.read_decisions(settings.org_id)
     assert decision.call_id == "corpus-call-0"

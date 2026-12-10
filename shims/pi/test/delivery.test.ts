@@ -67,13 +67,15 @@ async function runExtension(
   });
 }
 
-async function receiver(t: TestContext, response = "{}", status = 200, hold = false) {
+const EVENTS_OK = '{"stored":1,"duplicates":0,"skipped":{}}';
+
+async function receiver(t: TestContext, response = EVENTS_OK, status = 200, hold = false) {
   const bodies: Buffer[] = [];
   const server = createServer(async (request, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     bodies.push(Buffer.concat(chunks));
-    assert.equal(request.url, "/v1/logs");
+    assert.equal(request.url, "/v1/events");
     if (hold) return;
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(response);
@@ -109,10 +111,13 @@ for (const installed of [false, true]) {
     assert.deepEqual(readdirSync(directory), []);
     const firstBody = bodies[0];
     assert.ok(firstBody);
-    const [record] = JSON.parse(firstBody.toString()).resourceLogs[0].scopeLogs[0].logRecords;
-    assert.equal(record.timeUnixNano, "1789171200123000000");
-    assert.deepEqual(record.attributes.find((attr: any) => attr.key === "tool_use_id").value, { stringValue: "call-original" });
-    assert.deepEqual(record.attributes.find((attr: any) => attr.key === "session.id").value, { stringValue: "session-original" });
+    const parsed = JSON.parse(firstBody.toString());
+    assert.equal(parsed.schema_version, 1);
+    const [event] = parsed.events;
+    assert.equal(event.kind, "developer_decision");
+    assert.equal(event.occurred_at, new Date(observedMs).toISOString());
+    assert.equal(event.call_id, "call-original");
+    assert.equal(event.session_id, "session-original");
     if (installed) {
       const marker = JSON.parse(readFileSync(join(root, ".git", "sediment-sessions"), "utf8"));
       assert.equal(marker.session_id, "session-original");
@@ -150,9 +155,10 @@ for (const installed of [false, true]) {
     const body = Buffer.from(header.body_b64, "base64");
     assert.match(header.delivery_id, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
     assert.equal(Date.parse(header.captured_at), observedMs);
-    const [record] = JSON.parse(body.toString()).resourceLogs[0].scopeLogs[0].logRecords;
-    assert.equal(record.timeUnixNano, "1789171200123000000");
-    assert.deepEqual(record.attributes.find((attr: any) => attr.key === "tool_use_id").value, { stringValue: "call-original" });
+    const [event] = JSON.parse(body.toString()).events;
+    assert.equal(event.kind, "developer_decision");
+    assert.equal(event.occurred_at, new Date(observedMs).toISOString());
+    assert.equal(event.call_id, "call-original");
     assert.doesNotMatch(body.toString(), new RegExp(privateText));
     const restarted = await runExtension(root, env, { startup: true, tool: false });
     assert.equal(restarted.stdout.trim(), "completed");
@@ -167,7 +173,7 @@ for (const installed of [false, true]) {
       dbPath, header.delivery_id,
     ], { encoding: "utf8" }));
     assert.equal(receipt.status, "acknowledged");
-    assert.equal(receipt.reason, "otlp_delivered");
+    assert.equal(receipt.reason, "events_delivered");
     assert.equal(receipt.body_cleared, true);
   });
 }
@@ -198,7 +204,7 @@ if mutation == "wrong-version": result["format_version"] = 2
 if mutation == "wrong-status": result["status"] = "acknowledged"
 if mutation == "wrong-reason": result["reason"] = "unknown"
 if mutation == "extra-field": result["private"] = ${JSON.stringify(privateText)}
-if mutation == "unknown-fallback": result.update(status="acknowledged", reason="otlp_delivered", fallback_reason=${JSON.stringify(privateText)})
+if mutation == "unknown-fallback": result.update(status="acknowledged", reason="events_delivered", fallback_reason=${JSON.stringify(privateText)})
 if mutation == "false-durable": result["fallback_reason"] = "unsafe_storage"
 if mutation == "nonzero": sys.exit(1)
 if mutation == "oversized": print(${JSON.stringify(privateText)} * 10000)
@@ -277,12 +283,12 @@ for (const endpoint of ["", "http://remote.invalid"]) {
   });
 }
 
-for (const [status, body] of [[200, "{}"], [200, "[]"], [200, ""], [200, '{"partialSuccess":{}}'], [201, "{}"], [200, " ".repeat(20_000) + "{}"]] as const) {
-  test(`direct OTLP acknowledgment status=${status} body=${body.slice(0, 20)}`, async (t) => {
+for (const [status, body] of [[200, EVENTS_OK], [200, "{}"], [200, "[]"], [200, ""], [200, '{"partialSuccess":{}}'], [201, EVENTS_OK], [200, " ".repeat(20_000) + EVENTS_OK]] as const) {
+  test(`direct events acknowledgment status=${status} body=${body.slice(0, 20)}`, async (t) => {
     const { root, directory } = fixture(t);
     const { endpoint } = await receiver(t, body, status);
     const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: "   " }, { startup: true });
-    if (status === 200 && body === "{}") assert.doesNotMatch(result.stderr, /channel=decision/);
+    if (status === 200 && body === EVENTS_OK) assert.doesNotMatch(result.stderr, /channel=decision/);
     else assert.match(result.stderr, /channel=decision reason=post_failed/);
     assert.equal(existsSync(directory), false);
     assert.equal(readFileSync(join(root, "marked"), "utf8"), "yes");

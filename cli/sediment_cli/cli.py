@@ -32,7 +32,7 @@ import importlib
 import os
 import sys
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -432,61 +432,31 @@ def _demo_completion() -> dict[str, Any]:
     }
 
 
-def _demo_decision() -> dict[str, Any]:
-    """The OTLP/JSON logs batch a harness shim POSTs on an edit-tool call,
-    shaped like packages/capture/tests/fixtures/otlp/sediment/tool_decision.json."""
+def _demo_decision() -> dict[str, object]:
+    """Native POST /v1/events batch for one synthetic Developer decision."""
+    secs, nanos = divmod(DEMO_EVENT_NANOS, 1_000_000_000)
+    occurred_at = (
+        datetime.fromtimestamp(secs, tz=UTC)
+        .replace(microsecond=nanos // 1000)
+        .isoformat()
+    )
     return {
-        "resourceLogs": [
+        "schema_version": 1,
+        "events": [
             {
-                "resource": {
-                    "attributes": [
-                        {
-                            "key": "user.id",
-                            "value": {"stringValue": DEMO_SESSION_ID},
-                        }
-                    ]
-                },
-                "scopeLogs": [
-                    {
-                        "logRecords": [
-                            {
-                                "body": {"stringValue": "sediment.tool_decision"},
-                                "timeUnixNano": str(DEMO_EVENT_NANOS),
-                                "attributes": [
-                                    {
-                                        "key": "agent",
-                                        "value": {"stringValue": "claude-code"},
-                                    },
-                                    {
-                                        "key": "session.id",
-                                        "value": {"stringValue": DEMO_SESSION_ID},
-                                    },
-                                    {
-                                        "key": "tool_use_id",
-                                        "value": {"stringValue": DEMO_CALL_ID},
-                                    },
-                                    {
-                                        "key": "decision",
-                                        "value": {"stringValue": "accept"},
-                                    },
-                                    {"key": "explicit", "value": {"boolValue": True}},
-                                    {
-                                        "key": "tool_name",
-                                        "value": {"stringValue": "Edit"},
-                                    },
-                                    {
-                                        "key": "file_path",
-                                        "value": {
-                                            "stringValue": "/sediment-demo/greet.py"
-                                        },
-                                    },
-                                ],
-                            }
-                        ]
-                    }
-                ],
+                "kind": "developer_decision",
+                "session_id": DEMO_SESSION_ID,
+                "user_id": DEMO_SESSION_ID,
+                "agent_harness": "claude-code",
+                "file_path": "/sediment-demo/greet.py",
+                "accepted": True,
+                "explicit": True,
+                "interaction_mode": "agent",
+                "call_id": DEMO_CALL_ID,
+                "tool_name": "Edit",
+                "occurred_at": occurred_at,
             }
-        ]
+        ],
     }
 
 
@@ -530,7 +500,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
     # says what was *posted*; the counts below are the only authority on
     # what landed, and the check after them is what makes the difference
     # actionable instead of a table the reader has to audit.
-    post_json("/v1/logs", _demo_decision())
+    post_json("/v1/events", _demo_decision())
     print(f"  posted 1 inference call and 1 decision as session {DEMO_SESSION_ID}")
     print()
 

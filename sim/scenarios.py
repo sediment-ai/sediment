@@ -743,6 +743,11 @@ class SimWorld:
         resp = self.client.post("/v1/logs", json=payload, headers=self._auth())
         assert resp.status_code == 200 and resp.json() == {}, resp.text
 
+    def fire_events(self, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = self.client.post("/v1/events", json=payload, headers=self._auth())
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
     def fire_push(
         self,
         before: str,
@@ -1120,25 +1125,29 @@ def _edit_observation_payload(
     observed_file_text: str,
     time_ns: int,
 ) -> dict[str, Any]:
-    """The transcript extractor's ``sediment.edit_observation`` record — the same
-    wire shape ``apps/api/tests/test_e2e_smoke.py`` verifies."""
-    record = {
-        "body": {"stringValue": "sediment.edit_observation"},
-        "timeUnixNano": str(time_ns),
-        "attributes": [
-            {"key": key, "value": {"stringValue": value}}
-            for key, value in {
-                "session.id": session_id,
-                "tool_use_id": tool_use_id,
-                "tool_name": "Write",
+    """Native POST /v1/events payload for one edit_observation Fact."""
+    secs, nanos = divmod(time_ns, 1_000_000_000)
+    occurred_at = (
+        datetime.fromtimestamp(secs, tz=UTC)
+        .replace(microsecond=nanos // 1000)
+        .isoformat()
+    )
+    return {
+        "schema_version": 1,
+        "events": [
+            {
+                "kind": "edit_observation",
+                "session_id": session_id,
+                "agent_harness": "claude-code",
                 "file_path": file_path,
+                "call_id": tool_use_id,
+                "tool_name": "Write",
                 "applied_text": applied_text,
                 "observed_file_text": observed_file_text,
-                "agent": "claude-code",
-            }.items()
+                "occurred_at": occurred_at,
+            }
         ],
     }
-    return {"resourceLogs": [{"scopeLogs": [{"logRecords": [record]}]}]}
 
 
 # ── Group 1 scenarios ──────────────────────────────────────────────────────
@@ -1451,7 +1460,7 @@ def scenario_edit_observation(world: SimWorld) -> None:
                 file_path=file_path,
             )
         )
-        world.fire_otlp(
+        world.fire_events(
             _edit_observation_payload(
                 session,
                 tool_use_id,

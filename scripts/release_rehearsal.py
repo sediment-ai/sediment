@@ -232,39 +232,42 @@ def validate_pipeline_receipts(receipts: list[dict]) -> bool:
     """Require each corpus receipt exactly once, independent of retry order."""
     expected = []
     for stored in (True, False):
-        for records, candidates in (
-            (
-                {"received": 5, "translated": 2, "untranslated": 2, "malformed": 1},
-                {
-                    "developer_decisions": 3,
-                    "edit_observations": 0,
-                    "rejected_edits": 0,
-                    "retry_linkages": 0,
+        expected.append(
+            {
+                "records": {
+                    "received": 5,
+                    "translated": 2,
+                    "untranslated": 2,
+                    "malformed": 1,
                 },
-            ),
-            (
-                {"received": 3, "translated": 3, "untranslated": 0, "malformed": 0},
-                {
-                    "developer_decisions": 0,
-                    "edit_observations": 1,
-                    "rejected_edits": 1,
-                    "retry_linkages": 1,
+                "facts": {
+                    "developer_decisions": {
+                        "candidates": 3,
+                        "stored": 3 if stored else 0,
+                        "duplicates": 0 if stored else 3,
+                    }
                 },
-            ),
-        ):
-            expected.append(
-                {
-                    "records": records,
-                    "facts": {
-                        name: {
-                            "candidates": count,
-                            "stored": count if stored else 0,
-                            "duplicates": 0 if stored else count,
-                        }
-                        for name, count in candidates.items()
-                    },
-                }
-            )
+            }
+        )
+        expected.append(
+            {
+                "events_received": 3,
+                "facts": {
+                    name: {
+                        "candidates": count,
+                        "stored": count if stored else 0,
+                        "duplicates": 0 if stored else count,
+                    }
+                    for name, count in (
+                        ("developer_decisions", 0),
+                        ("edit_observations", 1),
+                        ("rejected_edits", 1),
+                        ("retry_linkages", 1),
+                        ("session_commit_observations", 0),
+                    )
+                },
+            }
+        )
     return sorted(json.dumps(item, sort_keys=True) for item in receipts) == sorted(
         json.dumps(item, sort_keys=True) for item in expected
     )
@@ -1268,7 +1271,7 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                     "gateway replay changed its retained Fact receipt",
                 )
             post("/v1/logs", decision_payload)
-            post("/v1/logs", transcript_request.body)
+            post("/v1/events", transcript_request.body)
             for method, expected in (
                 ("read_inference_calls", calls),
                 ("read_decisions", decisions),
@@ -1844,23 +1847,29 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
 
             # Default logging is message-only. Validate actual server receipts,
             # not the HTTP {} or a second local call to the translator.
-            receipt_lines = [
+            log_lines = log_path.read_text().splitlines()
+            otlp_lines = [
                 line.split("otlp_logs_received ", 1)[1]
-                for line in log_path.read_text().splitlines()
+                for line in log_lines
                 if "otlp_logs_received " in line
             ]
-            require(len(receipt_lines) == 4, "completed OTLP receipt stage absent")
+            event_lines = [
+                line.split("events_received ", 1)[1]
+                for line in log_lines
+                if "events_received " in line
+            ]
+            require(
+                len(otlp_lines) == 2 and len(event_lines) == 2,
+                "completed OTLP/events receipt stage absent",
+            )
             receipts = []
-            for line in receipt_lines:
+            for line in otlp_lines:
                 match = re.fullmatch(
-                    r"org_id=(\S+) record_counts=(.+) malformed_containers=(\d+) fact_counts=(.+) retry_linkage_skips=(.+)",
+                    r"org_id=(\S+) record_counts=(.+) malformed_containers=(\d+) fact_counts=(.+)",
                     line,
                 )
                 require(
-                    match is not None
-                    and match[1] == org
-                    and match[3] == "0"
-                    and json.loads(match[5]) == {},
+                    match is not None and match[1] == org and match[3] == "0",
                     "OTLP receipt unit/organization absent",
                 )
                 records, facts = json.loads(match[2]), json.loads(match[4])
@@ -1873,6 +1882,26 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                     ),
                     "record partition mismatch",
                 )
+                require(
+                    all(
+                        value["candidates"] == value["stored"] + value["duplicates"]
+                        for value in facts.values()
+                    ),
+                    "Fact receipt conservation mismatch",
+                )
+            for line in event_lines:
+                match = re.fullmatch(
+                    r"org_id=(\S+) events_received=(\d+) stored=(\d+) duplicates=(\d+) skipped=(.+) fact_counts=(.+)",
+                    line,
+                )
+                require(
+                    match is not None
+                    and match[1] == org
+                    and json.loads(match[5]) == {},
+                    "events receipt unit/organization absent",
+                )
+                facts = json.loads(match[6])
+                receipts.append({"events_received": int(match[2]), "facts": facts})
                 require(
                     all(
                         value["candidates"] == value["stored"] + value["duplicates"]
@@ -2021,7 +2050,7 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 "large transcript changed the earlier observation population",
             )
             for request in batch_requests:
-                post("/v1/logs", request.body)
+                post("/v1/events", request.body)
             require(
                 store.read_edit_observations(org) == retained_observations,
                 "large transcript duplicate replay changed retained Fact identities",
@@ -2075,6 +2104,7 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                     "sediment install --codex-profile",
                     "POST /ingest/gateway",
                     "POST /v1/logs",
+                    "POST /v1/events",
                     "sediment transcript --agent claude-code",
                     "SedimentCallback.async_log_success_event",
                     "sediment delivery enqueue",

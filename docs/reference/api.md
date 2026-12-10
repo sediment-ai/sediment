@@ -43,7 +43,8 @@ Every route, in ingest → read order:
 | [`POST /ingest/github/pull-request`](#post-ingestgithubpull-request) | HMAC signature | Revision and merge-boundary facts from a GitHub `pull_request` webhook. |
 | [`POST /ingest/ci`](#post-ingestci) | ingest or operator | CI outcome facts from any non-GitHub pipeline. |
 | [`POST /ingest/compute`](#post-ingestcompute) | ingest or operator | Compute allocation Facts from the platform that runs a coding agent. |
-| [`POST /v1/logs`](#post-v1logs) | ingest or operator | OTLP log records: developer decisions, edit observations, rejected edits, and retry linkages. |
+| [`POST /v1/logs`](#post-v1logs) | ingest or operator | External vendor OTLP log records (Claude Code, Codex, and Copilot Developer decisions). |
+| [`POST /v1/events`](#post-v1events) | ingest or operator | Native typed batch ingest for first-party Sediment clients. |
 | [`GET /query/evidence`](#get-queryevidence) | operator | Complete bounded metadata inventory for one Session. |
 | [`GET /query/evidence/manifest`](#get-queryevidencemanifest) | operator | Message and part references for one captured Inference call. |
 | [`POST /query/evidence/read`](#post-queryevidenceread) | operator | Read-only fetch of complete canonical parts by exact occurrence reference. |
@@ -281,6 +282,32 @@ Status codes:
 | `401` | Missing or invalid credentials. |
 | `403` | The credential lacks the authority required by this route. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
+| `503` | PostgreSQL Fact store unavailable. |
+
+## POST /v1/events
+
+Ingest a strict versioned batch of first-party Sediment Fact events.
+
+**Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
+
+**Response:** `{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`. Accepts `schema_version: 1` and a bounded `events` list discriminated by `kind` (`developer_decision`, `edit_observation`, `rejected_edit`, `retry_linkage`, or `session_commit_observation`). Malformed envelopes return 422; individual invalid or conflicting items fail soft and count under the closed `EventSkipReason` vocabulary without dropping valid siblings. Tenancy binds to `SEDIMENT_ORG_ID`, never to the request.
+
+Request body — `NativeEventBatch` (`application/json`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `schema_version` | integer | yes | Native event batch envelope version; must be integer 1; value `1` |
+| `events` | array of [`DeveloperDecisionEvent`](#developerdecisionevent) or [`EditObservationEvent`](#editobservationevent) or [`RejectedEditEvent`](#rejectededitevent) or [`RetryLinkageEvent`](#retrylinkageevent) or [`SessionCommitObservationEvent`](#sessioncommitobservationevent) | yes | Bounded ordered list of first-party Fact events; maximum items `5000` |
+
+Status codes:
+
+| Status | Meaning |
+|---|---|
+| `200` | Success with the documented response. |
+| `401` | Missing or invalid credentials. |
+| `403` | The credential lacks the authority required by this route. |
+| `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
+| `422` | A required header, path parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
 | `503` | PostgreSQL Fact store unavailable. |
 
 ## GET /query/evidence
@@ -872,6 +899,45 @@ Fields:
 | `repository_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `commit_sha` | string | yes | — |
 
+### DeveloperDecisionEvent
+
+Fields:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
+| `occurred_at` | string | yes | format `date-time` |
+| `kind` | string | yes | value `developer_decision` |
+| `file_path` | string | no | default `""`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `accepted` | boolean | yes | — |
+| `explicit` | boolean | yes | — |
+| `interaction_mode` | string | no | one of `agent`, `inline`; default `"agent"` |
+| `call_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `commit_sha` | string or null | no | default `null` |
+
+### EditObservationEvent
+
+Fields:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
+| `occurred_at` | string | yes | format `date-time` |
+| `kind` | string | yes | value `edit_observation` |
+| `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `applied_text` | string | yes | — |
+| `observed_file_text` | string | yes | — |
+| `edit_part_index` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
+| `external_lines_added` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
+| `external_lines_removed` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
+
 ### EvidenceReference
 
 Fields:
@@ -891,3 +957,50 @@ Fields:
 |---|---|---|---|
 | `id` | string | yes | format `uuid` |
 | `observed_at` | string | yes | format `date-time` |
+
+### RejectedEditEvent
+
+Fields:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
+| `occurred_at` | string | yes | format `date-time` |
+| `kind` | string | yes | value `rejected_edit` |
+| `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `proposed` | string | yes | — |
+
+### RetryLinkageEvent
+
+Fields:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
+| `occurred_at` | string | yes | format `date-time` |
+| `kind` | string | yes | value `retry_linkage` |
+| `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `tool_name` | string | yes | one of `Edit`, `Write` |
+| `rejected_call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `accepted_call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+
+### SessionCommitObservationEvent
+
+Fields:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `kind` | string | yes | value `session_commit_observation` |
+| `repo` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `commit_sha` | string | yes | — |
+| `source_push_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `repository_provider` | string or null | no | default `null`; one of `github` |
+| `repository_host` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `repository_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |

@@ -24,6 +24,7 @@ SPEC = yaml.safe_load((REPO_ROOT / "openapi.yaml").read_text(encoding="utf-8"))
 RECEIPT = "#/components/schemas/IngestReceipt"
 SKIPPED = "#/components/schemas/IngestSkipped"
 OTLP = "#/components/schemas/OTLPExportLogsResponse"
+EVENTS = "#/components/schemas/EventsIngestResponse"
 
 
 def _ok_schema(path: str) -> dict[str, Any]:
@@ -48,6 +49,7 @@ def _assert_matches_spec(path: str, response: httpx.Response) -> None:
         ("/ingest/ci", [RECEIPT]),
         ("/ingest/compute", [RECEIPT]),
         ("/v1/logs", [OTLP]),
+        ("/v1/events", [EVENTS]),
     ],
 )
 def test_each_ingest_route_names_its_envelopes(path: str, refs: list[str]) -> None:
@@ -58,9 +60,14 @@ def test_each_ingest_route_names_its_envelopes(path: str, refs: list[str]) -> No
 
 def test_envelope_schemas_are_closed() -> None:
     schemas = SPEC["components"]["schemas"]
-    receipt, skipped, otlp = (
+    receipt, skipped, otlp, events = (
         schemas[name]
-        for name in ("IngestReceipt", "IngestSkipped", "OTLPExportLogsResponse")
+        for name in (
+            "IngestReceipt",
+            "IngestSkipped",
+            "OTLPExportLogsResponse",
+            "EventsIngestResponse",
+        )
     )
     assert receipt["required"] == ["fact_id", "stored"]
     assert receipt["properties"]["fact_id"]["type"] == "string"
@@ -68,7 +75,11 @@ def test_envelope_schemas_are_closed() -> None:
     assert skipped["required"] == ["skipped", "reason"]
     assert skipped["properties"]["skipped"]["const"] is True
     assert otlp["properties"] == {}
-    for schema in (receipt, skipped, otlp):
+    assert events["required"] == ["stored", "duplicates", "skipped"]
+    assert events["properties"]["stored"]["type"] == "integer"
+    assert events["properties"]["duplicates"]["type"] == "integer"
+    assert events["properties"]["skipped"]["type"] == "object"
+    for schema in (receipt, skipped, otlp, events):
         assert schema["additionalProperties"] is False
 
 
@@ -137,3 +148,34 @@ def test_otlp_success_stays_empty(client: TestClient) -> None:
         response = client.post("/v1/logs", json=payload, headers=_bearer())
         _assert_matches_spec("/v1/logs", response)
         assert response.content == b"{}"
+
+
+def test_events_stored_duplicate_and_skipped_bodies(client: TestClient) -> None:
+    valid_event = {
+        "kind": "developer_decision",
+        "session_id": "sess-ev-env",
+        "agent_harness": "pi",
+        "file_path": "/repo/a.py",
+        "accepted": True,
+        "explicit": False,
+        "call_id": "call-ev-env",
+        "occurred_at": "2026-07-08T21:55:25+00:00",
+    }
+    first = client.post(
+        "/v1/events",
+        json={"schema_version": 1, "events": [valid_event]},
+        headers=_bearer(),
+    )
+    again = client.post(
+        "/v1/events",
+        json={"schema_version": 1, "events": [valid_event, {"kind": "unknown"}]},
+        headers=_bearer(),
+    )
+    for response in (first, again):
+        _assert_matches_spec("/v1/events", response)
+    assert first.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    assert again.json() == {
+        "stored": 0,
+        "duplicates": 1,
+        "skipped": {"unsupported_kind": 1},
+    }

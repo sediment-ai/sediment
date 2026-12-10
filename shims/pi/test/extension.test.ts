@@ -160,18 +160,22 @@ test("applied edit tool posts a decision and fires the stamper", async () => {
   assert.ok(run);
   assert.equal(post.kind, "post");
   const [url, payload, token] = post.args as [string, any, string | null];
-  assert.equal(url, "https://ingest.example.com/v1/logs");
+  assert.equal(url, "https://ingest.example.com/v1/events");
   assert.equal(token, null);
-  const [record] = payload.resourceLogs[0].scopeLogs[0].logRecords;
-  assert.deepEqual(record.body, { stringValue: "sediment.tool_decision" });
-  assert.equal(record.timeUnixNano, "1782578510649000000");
-  const attrs = new Map(record.attributes.map((a: any) => [a.key, a.value]));
-  assert.deepEqual(attrs.get("agent"), { stringValue: "pi" });
-  assert.deepEqual(attrs.get("session.id"), { stringValue: "sess-1" });
-  assert.deepEqual(attrs.get("tool_use_id"), { stringValue: "call-1" });
-  assert.deepEqual(attrs.get("decision"), { stringValue: "accept" });
-  assert.deepEqual(attrs.get("explicit"), { boolValue: false });
-  assert.deepEqual(attrs.get("file_path"), { stringValue: "/repo/a.py" });
+  assert.equal(payload.schema_version, 1);
+  const [record] = payload.events;
+  assert.deepEqual(record, {
+    kind: "developer_decision",
+    session_id: "sess-1",
+    agent_harness: "pi",
+    file_path: "/repo/a.py",
+    accepted: true,
+    explicit: false,
+    interaction_mode: "agent",
+    call_id: "call-1",
+    tool_name: "write",
+    occurred_at: new Date(1782578510649).toISOString(),
+  });
 
   // mark fires with the session marker on stdin (PostToolUse parity).
   assert.equal(run.kind, "run");
@@ -326,10 +330,9 @@ for (const optIn of [undefined, "0", "false", "1"]) {
       assert.equal(post.kind, "post");
       assert.equal(marker.args[0], "/s/sediment_attribution.py");
       const payload = post.args[1] as any;
-      const [record] = payload.resourceLogs[0].scopeLogs[0].logRecords;
-      const attrs = new Map(record.attributes.map((a: any) => [a.key, a.value]));
-      assert.deepEqual(attrs.get("decision"), { stringValue: "accept" });
-      assert.deepEqual(attrs.get("explicit"), { boolValue: false });
+      const [record] = payload.events;
+      assert.equal(record.accepted, true);
+      assert.equal(record.explicit, false);
       assert.doesNotMatch(JSON.stringify(payload), /private edit text/);
       assert.equal(transcriptReads, optIn === "1" ? 1 : 0);
       assert.deepEqual(

@@ -155,8 +155,7 @@ CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
         },
     ),
     "/v1/logs": (
-        "OTLP log records: developer decisions, edit observations, rejected "
-        "edits, and retry linkages.",
+        "External vendor OTLP log records (Claude Code, Codex, and Copilot Developer decisions).",
         "Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, "
         "which means full success. Per-record dedup is invisible to the "
         "exporter: a redelivered record is counted in the server log, never "
@@ -167,6 +166,17 @@ CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
                 "exporter drops it instead of retrying."
             )
         },
+    ),
+    "/v1/events": (
+        "Native typed batch ingest for first-party Sediment clients.",
+        '`{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`. '
+        "Accepts `schema_version: 1` and a bounded `events` list discriminated by "
+        "`kind` (`developer_decision`, `edit_observation`, `rejected_edit`, "
+        "`retry_linkage`, or `session_commit_observation`). Malformed envelopes "
+        "return 422; individual invalid or conflicting items fail soft and count "
+        "under the closed `EventSkipReason` vocabulary without dropping valid "
+        "siblings. Tenancy binds to `SEDIMENT_ORG_ID`, never to the request.",
+        {},
     ),
     "/query/context": (
         "Agent-requested evidence from the configured previous Session.",
@@ -550,6 +560,8 @@ def _type_of(prop: dict[str, Any], spec: dict[str, Any]) -> str:
         return _type_of(target, spec)
     if "anyOf" in prop:
         return " or ".join(_type_of(option, spec) for option in prop["anyOf"])
+    if "oneOf" in prop:
+        return " or ".join(_type_of(option, spec) for option in prop["oneOf"])
     if prop.get("type") == "array":
         return f"array of {_type_of(prop.get('items', {}), spec)}"
     return prop.get("type", "any")
@@ -578,7 +590,7 @@ def _describe(prop: dict[str, Any], spec: dict[str, Any]) -> str:
         "maxItems": "maximum items",
         "pattern": "pattern",
     }
-    for node in [target, *target.get("anyOf", [])]:
+    for node in [target, *target.get("anyOf", []), *target.get("oneOf", [])]:
         node = _resolve(node, spec)
         for key, label in constraints.items():
             if key in node:

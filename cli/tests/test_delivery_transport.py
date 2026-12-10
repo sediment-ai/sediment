@@ -1660,3 +1660,96 @@ def test_checkpoint_timeout_preserves_terminal_disposition(
         delivery._checkpoint(conn)
     scrubbed = b"".join(p.read_bytes() for p in queue.iterdir() if p.is_file())
     assert secret not in scrubbed
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("https://ingest.example.com", "https://ingest.example.com/v1/events"),
+        (
+            "https://ingest.example.com/v1/events",
+            "https://ingest.example.com/v1/events",
+        ),
+        ("https://ingest.example.com/v1/logs", "https://ingest.example.com/v1/events"),
+        ("http://127.0.0.1:8000/v1/logs/", "http://127.0.0.1:8000/v1/events"),
+        ("http://[::1]:8000", "http://[::1]:8000/v1/events"),
+    ],
+)
+def test_events_channel_normalizes_origin_and_legacy_logs_path(
+    delivery, configured: str, expected: str
+) -> None:
+    assert (
+        delivery.configured_destination(
+            "events", {"SEDIMENT_OTLP_ENDPOINT": configured}
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_status", "expected_reason"),
+    [
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{}}',
+            "acknowledged",
+            "events_delivered",
+        ),
+        (
+            b'{"stored":0,"duplicates":2,"skipped":{"invalid_event":1}}',
+            "acknowledged",
+            "events_delivered",
+        ),
+        (b"{}", "pending", "invalid_acknowledgment"),
+        (
+            b'{"stored":true,"duplicates":0,"skipped":{}}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            b'{"stored":-1,"duplicates":0,"skipped":{}}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{"a":true}}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{},"extra":1}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+    ],
+)
+def test_events_channel_acknowledgment_validation(
+    delivery, body: bytes, expected_status: str, expected_reason: str
+) -> None:
+    with server([(200, body)]) as (url, _received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        req = delivery.prepare_request(
+            "events", url, b'{"schema_version":1,"events":[]}'
+        )
+        disp = delivery.send_once(req, env=env)
+        assert (disp.status, disp.reason) == (expected_status, expected_reason)
+
+
+def test_events_channel_sqlite_enqueue_and_replay(delivery, tmp_path) -> None:
+    queue = tmp_path / "queue"
+    payload = b'{"schema_version":1,"events":[]}'
+
+    with server([(200, b'{"stored":0,"duplicates":0,"skipped":{}}')]) as (
+        url,
+        received,
+    ):
+        env = {
+            "SEDIMENT_OTLP_ENDPOINT": f"{url}/v1/logs",
+            "SEDIMENT_INGEST_TOKEN": "token",
+        }
+        req = delivery.prepare_request("events", f"{url}/v1/logs", payload)
+        assert req.destination == f"{url}/v1/events"
+        assert delivery.enqueue(req, queue).status == "queued"
+        summary = delivery.replay(queue, env=env)
+        assert summary["acknowledged"] == 1
+        assert received == [("/v1/events", payload, "Bearer token")]
+        assert delivery.status(queue)["receipts"] == {"events_delivered": 1}

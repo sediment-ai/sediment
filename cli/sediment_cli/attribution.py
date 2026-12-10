@@ -610,45 +610,24 @@ def _transcript_client():
     return _capture_client("transcript")
 
 
-def _cursor_attribute(key: str, value: str | bool) -> dict:
-    encoded = (
-        {"boolValue": value} if isinstance(value, bool) else {"stringValue": value}
-    )
-    return {"key": key, "value": encoded}
-
-
 def _cursor_decision_payload(
-    session_id: str, call_id: str, occurred_at_ns: int, user_id: str | None
-) -> dict:
-    attributes = [
-        _cursor_attribute("agent", "cursor"),
-        _cursor_attribute("session.id", session_id),
-        _cursor_attribute("tool_use_id", call_id),
-        _cursor_attribute("tool_name", "Write"),
-        _cursor_attribute("decision", "accept"),
-        _cursor_attribute("explicit", False),
-    ]
-    resource = (
-        {"attributes": [_cursor_attribute("user.id", user_id)]} if user_id else {}
-    )
-    return {
-        "resourceLogs": [
-            {
-                "resource": resource,
-                "scopeLogs": [
-                    {
-                        "logRecords": [
-                            {
-                                "body": {"stringValue": "sediment.tool_decision"},
-                                "timeUnixNano": str(occurred_at_ns),
-                                "attributes": attributes,
-                            }
-                        ]
-                    }
-                ],
-            }
-        ]
+    session_id: str, call_id: str, occurred_at: str, user_id: str | None
+) -> dict[str, object]:
+    event: dict[str, object] = {
+        "kind": "developer_decision",
+        "session_id": session_id,
+        "agent_harness": "cursor",
+        "file_path": "",
+        "accepted": True,
+        "explicit": False,
+        "interaction_mode": "agent",
+        "call_id": call_id,
+        "tool_name": "Write",
+        "occurred_at": occurred_at,
     }
+    if user_id:
+        event["user_id"] = user_id
+    return {"schema_version": 1, "events": [event]}
 
 
 _CURSOR_CAPTURE_ENV = (
@@ -677,7 +656,7 @@ def _read_cursor_env(path: Path) -> dict[str, str]:
 
 def cmd_cursor_hook(env_file: str | None = None) -> int:
     """Translate one native Cursor hook payload without blocking Cursor."""
-    occurred_at_ns = time.time_ns()
+    occurred_at = datetime.now(UTC).isoformat()
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except (OSError, ValueError):
@@ -740,7 +719,7 @@ def cmd_cursor_hook(env_file: str | None = None) -> int:
         decision = _cursor_decision_payload(
             session_id,
             call_id,
-            occurred_at_ns,
+            occurred_at,
             telemetry._resource_user_id(),
         )
         telemetry._post(endpoint, decision)
@@ -3208,7 +3187,7 @@ def _doctor_delivery(directory: str | None) -> Finding:
 
 _CAPTURE_ENDPOINT_FORMS = (
     "use HTTPS for remote hosts or HTTP for literal loopback; "
-    "use the origin or /v1/logs path without credentials, query, or fragment"
+    "use the origin, /v1/events, or /v1/logs path without credentials, query, or fragment"
 )
 
 

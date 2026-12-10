@@ -112,7 +112,7 @@ class _CursorDecisionCapture(BaseHTTPRequestHandler):
         self.send_response(self.response_status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(b'{"stored":1,"duplicates":0,"skipped":{}}')
 
     def log_message(self, *args: object) -> None:
         pass
@@ -449,20 +449,22 @@ def test_cursor_successful_write_marks_and_emits_implicit_accept(
         "cursor-session-1",
     )
     [(path, authorization, body)] = _CursorDecisionCapture.requests
-    assert path == "/v1/logs"
+    assert path == "/v1/events"
     assert authorization == "Bearer cursor-token"
-    resource = body["resourceLogs"][0]["resource"]
-    assert _otlp_string_attributes(resource) == {"user.id": "cursor-user"}
-    [record] = body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    assert record["body"] == {"stringValue": "sediment.tool_decision"}
-    assert int(record["timeUnixNano"]) > 0
-    assert _otlp_string_attributes(record) == {
-        "agent": "cursor",
-        "session.id": "cursor-session-1",
-        "tool_use_id": "cursor-call-1",
+    assert body["schema_version"] == 1
+    [event] = body["events"]
+    assert event["occurred_at"]
+    assert {k: v for k, v in event.items() if k != "occurred_at"} == {
+        "kind": "developer_decision",
+        "agent_harness": "cursor",
+        "session_id": "cursor-session-1",
+        "user_id": "cursor-user",
+        "call_id": "cursor-call-1",
         "tool_name": "Write",
-        "decision": "accept",
+        "file_path": "",
+        "accepted": True,
         "explicit": False,
+        "interaction_mode": "agent",
     }
     serialized = json.dumps(body)
     for private_value in (
@@ -1860,12 +1862,10 @@ def test_cursor_installed_hook_loads_managed_environment(
     assert result.returncode == 0, result.stderr
     assert len(_CursorDecisionCapture.requests) == 1, result.stderr
     path, authorization, payload = _CursorDecisionCapture.requests[0]
-    assert path == "/v1/logs"
+    assert path == "/v1/events"
     assert authorization == "Bearer cursor-token"
     assert marker_file(repo).exists()
-    assert _otlp_string_attributes(payload["resourceLogs"][0]["resource"]) == {
-        "user.id": "developer"
-    }
+    assert payload["events"][0]["user_id"] == "developer"
     assert mod._doctor_cursor_hooks()[0] == mod.DOCTOR_OK
     assert mod._doctor_capture_endpoint(required=True, cursor=True)[0] == mod.DOCTOR_OK
 

@@ -39,7 +39,7 @@ class _TranscriptCapture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(b'{"stored":1,"duplicates":0,"skipped":{}}')
 
     def log_message(self, *args: object) -> None:
         pass
@@ -334,16 +334,14 @@ def test_installed_wheel_configures_transcript_hooks(
     assert result.returncode == 0, result.stderr
     assert oversized.returncode == 0, oversized.stderr
     [(path, payload)] = _TranscriptCapture.requests
-    assert path == "/v1/logs"
-    [record] = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {
-        attribute["key"]: attribute["value"]["stringValue"]
-        for attribute in record["attributes"]
-    }
-    assert attrs["session.id"] == "sess-wheel"
-    assert attrs["tool_use_id"] == "toolu-wheel"
-    assert attrs["applied_text"] == "retained = True\n"
-    assert attrs["observed_file_text"] == "retained = True\n"
+    assert path == "/v1/events"
+    assert payload["schema_version"] == 1
+    [event] = payload["events"]
+    assert event["kind"] == "edit_observation"
+    assert event["session_id"] == "sess-wheel"
+    assert event["call_id"] == "toolu-wheel"
+    assert event["applied_text"] == "retained = True\n"
+    assert event["observed_file_text"] == "retained = True\n"
 
     malformed = subprocess.run(
         [str(sediment), "transcript", "--agent", "claude-code"],
@@ -405,7 +403,12 @@ def test_installed_wheel_dispatches_cursor_hook(
                 **{
                     key: value
                     for key, value in os.environ.items()
-                    if key not in {"PYTHONPATH", "SEDIMENT_DATABASE_URL"}
+                    if key
+                    not in {
+                        "PYTHONPATH",
+                        "SEDIMENT_DATABASE_URL",
+                        "OTEL_RESOURCE_ATTRIBUTES",
+                    }
                 },
                 "HOME": str(tmp_path / "home"),
                 "SEDIMENT_OTLP_ENDPOINT": (f"http://127.0.0.1:{server.server_port}"),
@@ -422,19 +425,19 @@ def test_installed_wheel_dispatches_cursor_hook(
 
     assert result.returncode == 0, result.stderr
     [(path, posted)] = _TranscriptCapture.requests
-    assert path == "/v1/logs"
-    [record] = posted["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-    attrs = {
-        attribute["key"]: next(iter(attribute["value"].values()))
-        for attribute in record["attributes"]
-    }
-    assert attrs == {
-        "agent": "cursor",
-        "session.id": "cursor-wheel-session",
-        "tool_use_id": "cursor-wheel-call",
+    assert path == "/v1/events"
+    assert posted["schema_version"] == 1
+    [event] = posted["events"]
+    assert {k: v for k, v in event.items() if k != "occurred_at"} == {
+        "kind": "developer_decision",
+        "agent_harness": "cursor",
+        "session_id": "cursor-wheel-session",
+        "call_id": "cursor-wheel-call",
         "tool_name": "Write",
-        "decision": "accept",
+        "file_path": "",
+        "accepted": True,
         "explicit": False,
+        "interaction_mode": "agent",
     }
     marker = repo / ".git" / "sediment-sessions"
     [entry] = [json.loads(line) for line in marker.read_text().splitlines()]

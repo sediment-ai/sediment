@@ -2,8 +2,8 @@
 // sediment-pi — the pi-harness shim for Sediment capture.
 //
 // Closes pi's capture gaps client-side, per docs/agents/capture-clients.md:
-//   decisions    — edit-tool executions emit sediment.tool_decision records
-//                  to $SEDIMENT_OTLP_ENDPOINT/v1/logs, through the Python
+//   decisions    — edit-tool executions emit developer_decision events
+//                  to $SEDIMENT_OTLP_ENDPOINT/v1/events, through the Python
 //                  delivery helper when buffering is enrolled (accepted,
 //                  explicit=false: stock pi has no human approval gesture)
 //   attribution  — edit-tool executions invoke sediment_attribution.py
@@ -66,10 +66,18 @@ async function post(
     const acknowledgment = JSON.parse(
       new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
     );
-    // OTLP acknowledgment describes delivery, never the number of Facts.
+    const isNonNegInt = (v: unknown): v is number =>
+      typeof v === "number" && Number.isInteger(v) && v >= 0;
+    const validSkipped = (v: unknown): boolean =>
+      Boolean(v) && typeof v === "object" && !Array.isArray(v) &&
+      Object.values(v as Record<string, unknown>).every(isNonNegInt);
     if (
       !acknowledgment || Array.isArray(acknowledgment) ||
-      typeof acknowledgment !== "object" || Object.keys(acknowledgment).length !== 0
+      typeof acknowledgment !== "object" ||
+      Object.keys(acknowledgment).sort().join(",") !== "duplicates,skipped,stored" ||
+      !isNonNegInt(acknowledgment.stored) ||
+      !isNonNegInt(acknowledgment.duplicates) ||
+      !validSkipped(acknowledgment.skipped)
     ) {
       throw new Error("invalid_acknowledgment");
     }

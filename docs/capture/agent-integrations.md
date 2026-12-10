@@ -51,6 +51,12 @@ compatible gateway can capture their inference calls when the client carries a
 Session identifier. Developer decisions, commit notes, and Edit observations
 need an agent integration.
 
-To build one, start with [What a harness client sends](../agents/capture-clients.md)
-and the [pi extension](../../shims/pi/README.md). The agent also needs an entry
-in Sediment's `AgentHarness` enum. The server skips unregistered agents.
+First-party Sediment hooks and shims submit typed JSON batches to
+[`POST /v1/events`](../reference/api.md#post-v1events). External OpenTelemetry
+Protocol (OTLP) emitters such as Claude Code, Codex, and Copilot Chat send
+vendor telemetry to [`POST /v1/logs`](../reference/api.md#post-v1logs).
+
+To build a client integration, start with
+[What a harness client sends](../agents/capture-clients.md) and the
+[pi extension](../../shims/pi/README.md). The agent also needs an entry in
+Sediment's `AgentHarness` enum. The server skips unregistered agents.

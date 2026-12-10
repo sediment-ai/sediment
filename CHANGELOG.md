@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Ingest & capture
+
+- Add native `POST /v1/events` batch ingest accepting a strict version-1
+  discriminated union (`developer_decision`, `edit_observation`,
+  `rejected_edit`, `retry_linkage`, and `session_commit_observation`),
+  enforcing `SEDIMENT_ORG_ID` tenancy, ingest/operator bearer auth, 25 MiB
+  body limits, and per-item fail-soft skips under `EventSkipReason` (#426).
+- Migrate first-party CLI hooks (`transcript`, `cursor-hook`, `demo`, and the
+  SQLite WAL `delivery` channel) and `shims/pi/` from OTLP `resourceLogs`
+  wrapping to native `POST /v1/events`, normalizing origin, `/v1/events`, and
+  legacy `/v1/logs` values in `SEDIMENT_OTLP_ENDPOINT`.
+- Narrow `packages/capture/sediment_capture/otlp.py` and `POST /v1/logs` to
+  external OpenTelemetry emitters (Claude Code, Codex, and Copilot Chat),
+  removing first-party `sediment.*` OTLP translation paths.
+
 ### Security
 
 - A resolved Python or npm version passes the security gate without an entry

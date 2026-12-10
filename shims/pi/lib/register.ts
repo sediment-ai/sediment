@@ -10,8 +10,8 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  buildDecisionRecord,
-  buildLogsPayload,
+  buildDecisionEvent,
+  buildEventsPayload,
   decisionFromToolEnd,
   filePathFromArgs,
   markCwd,
@@ -81,7 +81,7 @@ function deliveryAcknowledgment(output: string | void, deliveryId: string): stri
       result.status === "queued" &&
       (result.reason === "buffered" || result.reason === "already_buffered")) return null;
     if (keys === "delivery_id,fallback_reason,format_version,reason,status" &&
-      result.status === "acknowledged" && result.reason === "otlp_delivered" &&
+      result.status === "acknowledged" && result.reason === "events_delivered" &&
       ["unsafe_storage", "storage_unavailable", "storage_busy"].includes(result.fallback_reason)) {
       return result.fallback_reason;
     }
@@ -181,7 +181,8 @@ export function register(pi: PiLike, deps: Deps): void {
         // notes/jaccard backstop, the very path that covers an ingest outage.
         try {
           const observedMs = deps.now();
-          const record = buildDecisionRecord({
+          const occurredAt = new Date(observedMs).toISOString();
+          const eventRecord = buildDecisionEvent({
             agent: "pi",
             sessionId: ctx.sessionManager.getSessionId(),
             callId: event.toolCallId,
@@ -189,14 +190,10 @@ export function register(pi: PiLike, deps: Deps): void {
             decision: outcome.decision,
             explicit: outcome.explicit,
             filePath,
-            // BigInt: Date.now()*1e6 overflows double integer precision.
-            timeUnixNano: (BigInt(observedMs) * 1_000_000n).toString(),
+            occurredAt,
+            userId: resourceUserId(deps.env),
           });
-          const userId = resourceUserId(deps.env);
-          const payload = buildLogsPayload(
-            [record],
-            userId ? { "user.id": userId } : {},
-          );
+          const payload = buildEventsPayload([eventRecord]);
           if (buffered) {
             if (!deps.scripts?.delivery) {
               reportFailure("decision", undefined, "helper_missing");
@@ -204,10 +201,10 @@ export function register(pi: PiLike, deps: Deps): void {
               const deliveryId = randomUUID();
               const output = await deps.runScript(
                 deps.scripts.delivery, ["enqueue", "--fallback-direct"], {
-                  channel: "otlp",
+                  channel: "events",
                   destination: url,
                   body_base64: Buffer.from(JSON.stringify(payload)).toString("base64"),
-                  captured_at: new Date(observedMs).toISOString(),
+                  captured_at: occurredAt,
                   delivery_id: deliveryId,
                 }, true,
               );

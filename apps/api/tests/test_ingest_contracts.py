@@ -25,6 +25,7 @@ BEARER_INGEST = (
     "/ingest/ci",
     "/ingest/compute",
     "/v1/logs",
+    "/v1/events",
 )
 WEBHOOK_INGEST = (
     "/ingest/github/push",
@@ -80,6 +81,15 @@ def test_otlp_malformed_body_is_400_not_500(client: TestClient) -> None:
     # (routers/otlp.py; docs/reference/api.md POST /v1/logs).
     response = client.post("/v1/logs", json=["not", "otlp"], headers=_bearer())
     assert response.status_code == 400
+
+
+def test_events_malformed_envelope_is_422_not_500(client: TestClient) -> None:
+    response = client.post(
+        "/v1/events",
+        json={"schema_version": 1, "events": "not-a-list"},
+        headers=_bearer(),
+    )
+    assert response.status_code == 422
 
 
 def test_github_push_wrong_event_skips_with_200(client: TestClient) -> None:
