@@ -119,7 +119,8 @@ environment stripped of `SEDIMENT_*`, `DATABASE_URL`, `PGPASSWORD`,
 `PGPASSFILE`, and `PGSERVICEFILE` so Git never inherits database credentials
 or API secrets. Closed
 diagnostic logging omits raw Git stderr and database driver errors from API
-logs.
+logs. API shutdown cancels live statements and Git process groups, then joins
+pool threads for a bounded grace period before disposing the work engine.
 
 Tradeoffs versus per-request OS fork: in-process execution removes Python
 interpreter startup latency, pipe framing, and IPC re-parsing, while keeping

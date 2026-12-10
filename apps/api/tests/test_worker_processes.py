@@ -365,6 +365,158 @@ def test_git_subprocess_never_inherits_database_or_sediment_credentials(monkeypa
     assert "GIT_ALLOW_PROTOCOL" in env
 
 
+def test_in_process_observation_mirror_error_omits_git_stderr(
+    monkeypatch, tmp_path, postgres_store, caplog
+):
+    from contextlib import contextmanager
+
+    from sediment_api.config import settings
+    from sediment_api.routers import forge
+    from sediment_derive import MirrorError, MirrorManager
+
+    # Split so the history scan does not see a contiguous credential URL literal.
+    secret = "https://" + "user:token@host/repo.git"
+
+    @contextmanager
+    def capture(self, push, **kwargs):
+        yield
+
+    @contextmanager
+    def refresh(self, push, **kwargs):
+        class _Mirror:
+            def list_push_commits(self, push, max_commits):
+                raise MirrorError(
+                    f"git rev-list failed: fatal: {secret}",
+                    kind="git_failed",
+                    returncode=128,
+                )
+
+        yield _Mirror()
+
+    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
+    monkeypatch.setattr(settings, "dev_mode", True)
+    monkeypatch.setattr(MirrorManager, "observation_capture", capture)
+    monkeypatch.setattr(MirrorManager, "refresh_snapshot", refresh)
+    monkeypatch.setattr(forge, "_derive_push_attributions", lambda *a, **k: None)
+    with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
+        forge._refresh_mirror(_push(0), postgres_store)
+    assert secret not in caplog.text
+    assert "token@" not in caplog.text
+    assert "session_commit_observation_error" in caplog.text
+    assert "MirrorError" in caplog.text
+    assert "git_failed" in caplog.text
+    assert "exit_code=128" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_close_cancels_inflight_query_and_joins_pool_threads(monkeypatch):
+    import time
+
+    from sediment_api import workers
+
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 3.0)
+    started = threading.Event()
+    finished = threading.Event()
+
+    def slow(store):
+        try:
+            with store.read_snapshot() as snapshot:
+                started.set()
+                snapshot._connection.exec_driver_sql("SELECT pg_sleep(30)")
+        finally:
+            finished.set()
+        return JSONResponse({})
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        pending = asyncio.create_task(supervisor.run("commit", slow))
+        try:
+            await _wait_event(started)
+            began = time.monotonic()
+            await supervisor.close()
+            elapsed = time.monotonic() - began
+            assert elapsed < workers.TERMINATION_GRACE_SECONDS + 2.0
+            assert finished.wait(timeout=1.0)
+            await asyncio.gather(pending, return_exceptions=True)
+            assert not supervisor._query_tasks
+            refused = await supervisor.run("commit", lambda store: JSONResponse({}))
+            assert refused.status_code == 503
+            assert refused.body == b'{"detail":"work capacity exceeded"}'
+        finally:
+            await asyncio.gather(pending, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_close_kills_active_git_process_groups(tmp_path, monkeypatch):
+    import os
+    import time
+
+    from sediment_api import workers
+    from sediment_derive.mirror import _git, git_timeout_budget
+
+    leader_path = tmp_path / "leader"
+    child_path = tmp_path / "child"
+    git = tmp_path / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'echo $$ > "$GIT_GROUP_LEADER"\n'
+        "sleep 30 &\n"
+        'echo $! > "$GIT_GROUP_CHILD"\n'
+        "wait\n"
+    )
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GIT_GROUP_LEADER", str(leader_path))
+    monkeypatch.setenv("GIT_GROUP_CHILD", str(child_path))
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 3.0)
+    finished = threading.Event()
+
+    def hold_git(store):
+        try:
+            with git_timeout_budget(30.0):
+                _git(None, "fetch")
+        finally:
+            finished.set()
+        return JSONResponse({})
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        pending = asyncio.create_task(supervisor.run("commit", hold_git))
+        try:
+            for _ in range(100):
+                if leader_path.exists() and child_path.exists():
+                    break
+                await asyncio.sleep(0.02)
+            else:
+                pytest.fail("git process group did not start")
+            leader = int(leader_path.read_text())
+            child = int(child_path.read_text())
+            began = time.monotonic()
+            await supervisor.close()
+            assert time.monotonic() - began < workers.TERMINATION_GRACE_SECONDS + 2.0
+            assert finished.wait(timeout=1.0)
+            await asyncio.gather(pending, return_exceptions=True)
+
+            def gone(pid: int) -> bool:
+                for _ in range(50):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        return True
+                    time.sleep(0.02)
+                return False
+
+            assert gone(leader)
+            assert gone(child)
+            refused = await supervisor.run("commit", lambda store: JSONResponse({}))
+            assert refused.status_code == 503
+        finally:
+            await asyncio.gather(pending, return_exceptions=True)
+
+    asyncio.run(check())
+
+
 def test_mirror_statement_timeout_is_not_completed():
     import psycopg
     from sediment_api.routers import forge

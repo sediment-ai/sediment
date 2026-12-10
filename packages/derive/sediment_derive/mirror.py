@@ -172,12 +172,32 @@ class MirrorPolicy:
 class MirrorError(RuntimeError):
     """A git subprocess failed, timed out, or the process could not start."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        kind: str = "git_failed",
+        returncode: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.returncode = returncode
+
 
 class MirrorPolicyError(MirrorError):
     """The webhook-supplied clone_url was refused by the confinement policy.
     A subclass so callers can tell a *deterministic* rejection from a
     *transient* git failure: retrying a rejected URL never succeeds, so the
     webhook should skip cleanly rather than 500 and be redelivered forever."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        kind: str = "policy",
+        returncode: int | None = None,
+    ) -> None:
+        super().__init__(message, kind=kind, returncode=returncode)
 
 
 class FileReadStatus(StrEnum):
@@ -217,6 +237,8 @@ _GIT_DEADLINE = threading.local()
 _GIT_EXCLUDED_ENV_KEYS = frozenset(
     {"DATABASE_URL", "PGPASSWORD", "PGPASSFILE", "PGSERVICEFILE"}
 )
+_ACTIVE_GIT_LOCK = threading.Lock()
+_ACTIVE_GIT: set[subprocess.Popen[str]] = set()
 
 
 def _git_env() -> dict[str, str]:
@@ -246,7 +268,7 @@ def _effective_git_timeout(command: str) -> float:
         return float(_GIT_TIMEOUT_SECONDS)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise MirrorError(f"git {command} timed out")
+        raise MirrorError(f"git {command} timed out", kind="git_timeout")
     return min(float(_GIT_TIMEOUT_SECONDS), remaining)
 
 
@@ -259,6 +281,14 @@ def _kill_git_group(process: subprocess.Popen[str]) -> None:
         process.communicate()
     except OSError:
         process.wait()
+
+
+def cancel_active_git_processes() -> None:
+    """SIGKILL every Git process group still registered in this process."""
+    with _ACTIVE_GIT_LOCK:
+        processes = tuple(_ACTIVE_GIT)
+    for process in processes:
+        _kill_git_group(process)
 
 
 def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
@@ -293,21 +323,36 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
             env=_git_env(),
         )
     except OSError as exc:
-        raise MirrorError(f"git {args[0]} could not run: {exc}") from exc
+        raise MirrorError(
+            f"git {args[0]} could not run: {exc}", kind="git_spawn_failed"
+        ) from exc
+    with _ACTIVE_GIT_LOCK:
+        _ACTIVE_GIT.add(process)
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_git_group(process)
-        raise MirrorError(f"git {args[0]} timed out after {timeout:.1f}s") from None
-    return subprocess.CompletedProcess(
-        ["git", *args], process.returncode, stdout, stderr
-    )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_git_group(process)
+            raise MirrorError(
+                f"git {args[0]} timed out after {timeout:.1f}s",
+                kind="git_timeout",
+            ) from None
+        return subprocess.CompletedProcess(
+            ["git", *args], process.returncode, stdout, stderr
+        )
+    finally:
+        with _ACTIVE_GIT_LOCK:
+            _ACTIVE_GIT.discard(process)
 
 
 def _git(cwd: Path | None, *args: str) -> str:
     result = _run_git(cwd, *args)
     if result.returncode != 0:
-        raise MirrorError(f"git {args[0]} failed: {result.stderr.strip()}")
+        raise MirrorError(
+            f"git {args[0]} failed: {result.stderr.strip()}",
+            kind="git_failed",
+            returncode=result.returncode,
+        )
     return result.stdout
 
 
@@ -363,7 +408,10 @@ class RepoMirror:
         try:
             size = int(size_text)
         except ValueError as exc:  # pragma: no cover - git contract guard
-            raise MirrorError("git cat-file returned a non-integer size") from exc
+            raise MirrorError(
+                "git cat-file returned a non-integer size",
+                kind="git_output_invalid",
+            ) from exc
         if size > max_bytes:
             return OversizedFile()
         text = _git(self.path, "cat-file", "blob", "--end-of-options", object_id)
@@ -568,7 +616,9 @@ class RepoMirror:
         if result.returncode == 1:
             return False
         raise MirrorError(
-            f"git merge-base --is-ancestor failed: {result.stderr.strip()}"
+            f"git merge-base --is-ancestor failed: {result.stderr.strip()}",
+            kind="git_failed",
+            returncode=result.returncode,
         )
 
     def diff_range(self, base_sha: str, head_sha: str) -> str:

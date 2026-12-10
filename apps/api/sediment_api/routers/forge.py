@@ -65,6 +65,36 @@ def _reraise_statement_timeout(exc: BaseException) -> None:
         raise exc
 
 
+def _log_closed_error(event: str, repo: str, exc: BaseException) -> None:
+    """Log a fail-soft forge error without exception text or traceback.
+
+    MirrorError messages embed raw Git stderr (remote URLs and credentials).
+    The old subprocess worker dropped that channel; in-process logging must
+    keep the same closed summary: exception type, repo, kind, and exit code.
+    """
+    kind = getattr(exc, "kind", None)
+    if not isinstance(kind, str) or not kind:
+        kind = type(exc).__name__
+    returncode = getattr(exc, "returncode", None)
+    if isinstance(returncode, int):
+        logger.error(
+            "%s repo=%s reason=%s kind=%s exit_code=%s",
+            event,
+            repo,
+            type(exc).__name__,
+            kind,
+            returncode,
+        )
+        return
+    logger.error(
+        "%s repo=%s reason=%s kind=%s",
+        event,
+        repo,
+        type(exc).__name__,
+        kind,
+    )
+
+
 def _refresh_mirror(
     push: Push,
     store: FactStore,
@@ -140,9 +170,9 @@ def _refresh_mirror(
                         push.push_id,
                         max_commits=AttributionPolicy().max_commits_per_push,
                     )
-                except Exception:
-                    logger.exception(
-                        "session_commit_observation_error repo=%s", push.repo
+                except Exception as exc:
+                    _log_closed_error(
+                        "session_commit_observation_error", push.repo, exc
                     )
                     observations = []
             _store_session_commit_observations(push, observations, store)
@@ -233,12 +263,8 @@ def _store_session_commit_observations_per_edge(
                 push.repo,
             )
             return stored_count, duplicate_count
-        except Exception:
-            logger.exception(
-                "session_commit_observation_error repo=%s commit_sha=%s",
-                push.repo,
-                observation.commit_sha,
-            )
+        except Exception as exc:
+            _log_closed_error("session_commit_observation_error", push.repo, exc)
             continue
         stored_count += int(stored)
         duplicate_count += int(not stored)
@@ -269,14 +295,11 @@ def _store_session_commit_observations(
         stored_count, duplicate_count = _store_session_commit_observations_per_edge(
             push, observations, store
         )
-    except Exception:
+    except Exception as exc:
         # Batch insert is one transaction. A contradictory edge rolls the
         # whole delivery back; fall back per edge so a committed prefix
         # still survives (same fail-soft as the pre-batch loop).
-        logger.exception(
-            "session_commit_observation_batch_error repo=%s; falling back per edge",
-            push.repo,
-        )
+        _log_closed_error("session_commit_observation_batch_error", push.repo, exc)
         stored_count, duplicate_count = _store_session_commit_observations_per_edge(
             push, observations, store
         )
@@ -330,8 +353,8 @@ def _derive_push_attributions(
         # driver diagnostics. Keep the fact-first background path fail-soft
         # without putting any of that secret-bearing context in the log.
         logger.error("attribution_derivation_database_unavailable repo=%s", push.repo)
-    except Exception:
-        logger.exception("attribution_derivation_error repo=%s", push.repo)
+    except Exception as exc:
+        _log_closed_error("attribution_derivation_error", push.repo, exc)
 
 
 @router.post(

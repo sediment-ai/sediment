@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import logging
 from pathlib import Path
 import shutil
@@ -18,7 +18,8 @@ from fastapi.responses import JSONResponse, Response
 import psycopg
 from sediment_core import FactStore, Push
 from sediment_core.postgres_engine import create_postgres_engine
-from sediment_derive.mirror import git_timeout_budget
+from sediment_derive.mirror import cancel_active_git_processes, git_timeout_budget
+from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import (
     DisconnectionError,
@@ -39,6 +40,7 @@ QUERY_BUDGET_SECONDS = 30.0
 MIRROR_BUDGET_SECONDS = 120.0
 MAX_RESULT_BYTES = 64 * 1024 * 1024
 MIRROR_FREE_BYTES = 1024 * 1024 * 1024
+TERMINATION_GRACE_SECONDS = 5.0
 
 WorkFn = Callable[[FactStore], Response]
 
@@ -49,6 +51,43 @@ def _unavailable(reason: str) -> Response:
 
 def _is_query_canceled(exc: BaseException) -> bool:
     return isinstance(getattr(exc, "orig", None), psycopg.errors.QueryCanceled)
+
+
+def _pqcancel(dbapi: object) -> None:
+    cancel = getattr(dbapi, "cancel", None)
+    if callable(cancel):
+        with suppress(Exception):
+            cancel()
+
+
+class _ExecutionScope:
+    """Track one pool thread's live DBAPI connection for cooperative cancel."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._dbapi: object | None = None
+        self._cancelled = False
+
+    def attach_dbapi(self, dbapi: object) -> None:
+        cancel_now = False
+        with self._lock:
+            self._dbapi = dbapi
+            cancel_now = self._cancelled
+        if cancel_now:
+            _pqcancel(dbapi)
+
+    def detach_dbapi(self, dbapi: object) -> None:
+        with self._lock:
+            if self._dbapi is dbapi:
+                self._dbapi = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            dbapi = self._dbapi
+            self._dbapi = None
+        if dbapi is not None:
+            _pqcancel(dbapi)
 
 
 class WorkerSupervisor:
@@ -70,6 +109,30 @@ class WorkerSupervisor:
         self._engine: Engine | None = None
         self._engine_url: str | None = None
         self._closed = False
+        self._scopes: set[_ExecutionScope] = set()
+        self._scopes_lock = threading.Lock()
+        self._thread_scope = threading.local()
+        self._hooked_engine: Engine | None = None
+
+    def _install_scope_hooks(self, engine: Engine) -> None:
+        if self._hooked_engine is engine:
+            return
+
+        @event.listens_for(engine, "checkout")
+        def _checkout(
+            dbapi_conn: object, connection_rec: object, connection_proxy: object
+        ) -> None:
+            scope = getattr(self._thread_scope, "current", None)
+            if scope is not None:
+                scope.attach_dbapi(dbapi_conn)
+
+        @event.listens_for(engine, "checkin")
+        def _checkin(dbapi_conn: object, connection_rec: object) -> None:
+            scope = getattr(self._thread_scope, "current", None)
+            if scope is not None:
+                scope.detach_dbapi(dbapi_conn)
+
+        self._hooked_engine = engine
 
     def _get_engine(self) -> Engine:
         url = settings.database_url.get_secret_value()
@@ -79,14 +142,28 @@ class WorkerSupervisor:
                     self._engine.dispose()
                 self._engine = create_postgres_engine(url, api_work=True)
                 self._engine_url = url
+                self._install_scope_hooks(self._engine)
             return self._engine
+
+    @contextmanager
+    def _occupy_scope(self, scope: _ExecutionScope) -> Iterator[None]:
+        with self._scopes_lock:
+            self._scopes.add(scope)
+        self._thread_scope.current = scope
+        try:
+            yield
+        finally:
+            self._thread_scope.current = None
+            with self._scopes_lock:
+                self._scopes.discard(scope)
 
     def _execute(self, kind: str, fn: WorkFn, deadline: float) -> Response:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             logger.warning("worker_budget_exceeded kind=%s", kind)
             return _unavailable("work budget exceeded")
-        with git_timeout_budget(remaining):
+        scope = _ExecutionScope()
+        with self._occupy_scope(scope), git_timeout_budget(remaining):
             try:
                 store = FactStore(self._get_engine(), statement_deadline=deadline)
                 response = fn(store)
@@ -290,6 +367,21 @@ class WorkerSupervisor:
                 "mirror_background_work_failed status=%s", response.status_code
             )
 
+    def _cancel_execution_scopes(self) -> None:
+        with self._scopes_lock:
+            scopes = tuple(self._scopes)
+        for scope in scopes:
+            scope.cancel()
+        cancel_active_git_processes()
+
+    def _shutdown_executor(self, executor: ThreadPoolExecutor, deadline: float) -> None:
+        executor.shutdown(wait=False, cancel_futures=True)
+        for thread in tuple(executor._threads):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            thread.join(timeout=remaining)
+
     async def close(self) -> None:
         self._closed = True
         tasks = self._query_tasks | self._mirror_tasks
@@ -299,10 +391,15 @@ class WorkerSupervisor:
         self._query_tasks.clear()
         self._mirror_tasks.clear()
         self._push_tasks.clear()
-        self._query_executor.shutdown(wait=False, cancel_futures=True)
-        self._mirror_executor.shutdown(wait=False, cancel_futures=True)
+        await asyncio.to_thread(self._cancel_execution_scopes)
+        deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
+        await asyncio.to_thread(self._shutdown_executor, self._query_executor, deadline)
+        await asyncio.to_thread(
+            self._shutdown_executor, self._mirror_executor, deadline
+        )
         with self._engine_lock:
             if self._engine is not None:
                 self._engine.dispose()
                 self._engine = None
                 self._engine_url = None
+                self._hooked_engine = None
