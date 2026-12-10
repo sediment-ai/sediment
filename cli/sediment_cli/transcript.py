@@ -132,9 +132,17 @@ def _nanos(timestamp: object) -> int | None:
     if timestamp.endswith("Z"):  # fromisoformat only accepts Z on 3.11+
         timestamp = timestamp[:-1] + "+00:00"
     try:
-        return int(datetime.fromisoformat(timestamp).timestamp() * 1_000_000_000)
+        moment = datetime.fromisoformat(timestamp)
     except ValueError:
         return None
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    delta = moment.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
+    return (
+        delta.days * 86_400 * 1_000_000_000
+        + delta.seconds * 1_000_000_000
+        + delta.microseconds * 1_000
+    )
 
 
 def _ms_nanos(timestamp: object) -> int | None:
@@ -1758,7 +1766,8 @@ def _resource_user_id() -> str | None:
 
 
 def _event_time(time_unix_nano: int) -> str:
-    moment = datetime.fromtimestamp(int(time_unix_nano) / 1_000_000_000, tz=UTC)
+    seconds, nanos = divmod(int(time_unix_nano), 1_000_000_000)
+    moment = datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=nanos // 1000)
     return moment.isoformat()
 
 

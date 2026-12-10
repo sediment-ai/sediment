@@ -2541,12 +2541,12 @@ def _emission_summary(capsys):
     return json.loads(summary), "\n".join(lines)
 
 
-def test_event_time_preserves_the_otlp_instant():
+def test_event_time_keeps_the_source_microsecond():
     from datetime import UTC, datetime
 
-    nanos = 1784858400499998976
-    moment = datetime.fromtimestamp(nanos / 1_000_000_000, tz=UTC)
-    assert mod._event_time(nanos) == moment.isoformat()
+    moment = datetime(2026, 7, 24, 2, 0, 0, 499999, tzinfo=UTC)
+    assert mod._event_time(mod._nanos(moment.isoformat())) == moment.isoformat()
+    assert mod._event_time(1784858400499998976) == "2026-07-24T02:00:00.499998+00:00"
 
 
 def _small_emission(tmp_path, monkeypatch, count=4):
