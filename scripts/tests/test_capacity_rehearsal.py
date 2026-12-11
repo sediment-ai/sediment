@@ -219,7 +219,7 @@ def test_output_directory_is_private_and_cannot_be_reused(tmp_path):
         rehearsal.prepare_workspace(output)
 
 
-def test_api_cleanup_stops_detached_report_worker(tmp_path, postgres_database_factory):
+def test_api_cleanup_stops_blocked_report_query(tmp_path, postgres_database_factory):
     from sqlalchemy import create_engine
 
     database = postgres_database_factory()
@@ -235,7 +235,6 @@ def test_api_cleanup_stops_detached_report_worker(tmp_path, postgres_database_fa
         port = sock.getsockname()[1]
     server = rehearsal.start_api(port, tmp_path, env)
     engine = create_engine(database)
-    worker_pid = None
     try:
         with httpx.Client(
             base_url=f"http://127.0.0.1:{port}", timeout=15, trust_env=False
@@ -249,7 +248,7 @@ def test_api_cleanup_stops_detached_report_worker(tmp_path, postgres_database_fa
                     pass
                 assert time.monotonic() < until and server.poll() is None
                 time.sleep(0.05)
-            # A real report blocks on this table until its worker is cancelled.
+            # A real report blocks on this table until the API shuts down.
             with engine.connect() as blocker:
                 blocker.exec_driver_sql(
                     "LOCK TABLE inference_calls IN ACCESS EXCLUSIVE MODE"
@@ -267,34 +266,44 @@ def test_api_cleanup_stops_detached_report_worker(tmp_path, postgres_database_fa
                         headers={"Authorization": "Bearer capacity-test-operator"},
                     )
                     until = time.monotonic() + 10
-                    while worker_pid is None:
-                        rows = subprocess.check_output(
-                            ["ps", "-axo", "pid=,ppid="], text=True
-                        )
-                        children = [
-                            int(row.split()[0])
-                            for row in rows.splitlines()
-                            if int(row.split()[1]) == server.pid
-                        ]
-                        if children:
-                            worker_pid = children[0]
+                    while True:
+                        with engine.connect() as observer:
+                            blocked = observer.exec_driver_sql(
+                                "SELECT count(*) FROM pg_stat_activity "
+                                "WHERE datname = current_database() "
+                                "AND wait_event_type = 'Lock'"
+                            ).scalar_one()
+                        if blocked:
                             break
                         assert time.monotonic() < until
                         time.sleep(0.02)
-                    assert os.getpgid(worker_pid) != os.getpgid(server.pid)
+                    rows = subprocess.check_output(
+                        ["ps", "-axo", "pid=,ppid="], text=True
+                    )
+                    assert not [
+                        int(row.split()[0])
+                        for row in rows.splitlines()
+                        if int(row.split()[1]) == server.pid
+                    ]
                     rehearsal.stop_process(server)
-                    with pytest.raises(ProcessLookupError):
-                        os.kill(worker_pid, 0)
+                    assert server.poll() is not None
+                    until = time.monotonic() + 5
+                    while True:
+                        with engine.connect() as observer:
+                            remaining = observer.exec_driver_sql(
+                                "SELECT count(*) FROM pg_stat_activity "
+                                "WHERE datname = current_database() "
+                                "AND wait_event_type = 'Lock'"
+                            ).scalar_one()
+                        if remaining == 0:
+                            break
+                        assert time.monotonic() < until
+                        time.sleep(0.02)
                     try:
                         pending.result(timeout=5)
                     except httpx.HTTPError:
                         pass
     finally:
-        if worker_pid is not None:
-            try:
-                os.killpg(worker_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
         rehearsal.stop_process(server)
         engine.dispose()
 

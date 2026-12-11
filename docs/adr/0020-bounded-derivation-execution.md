@@ -10,11 +10,11 @@ Amends [ADR 0016](0016-bundle-derivation-consistency.md). Preserves
 
 ## Context
 
-Complete evidence does not require simultaneously resident payloads. Eager Fact
+Complete evidence doesn't require simultaneously resident payloads. Eager Fact
 reads, snapshot content caches, complete bundle objects, semantic validation,
 and whole-file serialization make peak memory grow with historical payload
-volume. Row limits do not bound message bytes. Disposable worker processes share
-their container's memory budget.
+volume. Row limits don't bound message bytes. Concurrent API operations share
+the API container's memory and connection budgets.
 
 ## Decision
 
@@ -84,9 +84,56 @@ population, partial Session, or successful smaller dataset. Existing controlled
 HTTP failure handling remains the report interface.
 
 The working set includes bounded shared context, the active dependency group,
-and bounded buffers. This does not claim constant memory for arbitrary records
+and bounded buffers. This doesn't claim constant memory for arbitrary records
 or arbitrary organization populations. Limits and supported workloads require
 public-consumer measurements, including simultaneous workers where supported.
+
+### Bounded in-process API execution
+
+Decision: run expensive API read, report, evidence, context, and Mirror
+operations in bounded in-process thread pools rather than spawning a fresh
+Python interpreter per request.
+
+`WorkerSupervisor` owns two separate `ThreadPoolExecutor` pools guarded by
+`asyncio.Semaphore` concurrency caps: two query/report/evidence slots with no
+waiting queue and two Mirror slots with a 16-job queue. Saturated admission
+returns HTTP 503 immediately. A separate bounded SQLAlchemy engine serves these
+pools so heavy reads and refreshes don't starve ingest connections.
+
+Each operation runs under an explicit wall-clock deadline (30 seconds for read
+operations, 120 seconds including queue wait for Mirror operations). The
+admission permit stays with the pool thread until that thread returns, so a
+timed-out caller receives HTTP 503 while its slot stays occupied. Inside
+every `FactStore.read_snapshot()` call, PostgreSQL sets transaction-local
+`statement_timeout` from the time remaining until that deadline before each
+statement (`set_config('statement_timeout', :ms, true)`). An already-expired
+deadline aborts instead of clamping to 1 ms, so a late statement cannot run for
+a fresh full budget after the caller already received 503. Serialized query and
+report responses stop at 64 MiB (`MAX_RESULT_BYTES`), in addition to the
+narrower 1 MiB evidence and `selection.max_bytes` context ceilings and
+established row limits. Mirror admission counts a push until its pool thread
+returns, so a timed-out refresh still occupies capacity and coalesces on
+`push_id` while the worker finishes.
+
+Mirror operations keep `git` as a bounded child subprocess with per-repository
+locks, a 1 GiB free-disk-space preflight (`MIRROR_FREE_BYTES`), a remaining-budget
+timeout that kills the Git process group, HTTP low-speed bounds, and an
+environment stripped of `SEDIMENT_*`, `DATABASE_URL`, `PGPASSWORD`,
+`PGPASSFILE`, and `PGSERVICEFILE` so Git never inherits database credentials
+or API secrets. Closed
+diagnostic logging omits raw Git stderr and database driver errors from API
+logs. API shutdown cancels live statements and Git process groups, then joins
+pool threads for a bounded grace period before disposing the work engine.
+
+Tradeoffs versus per-request OS fork: in-process execution removes Python
+interpreter startup latency, pipe framing, and IPC re-parsing, while keeping
+memory, row, byte, concurrency, and PostgreSQL statement budgets enforced
+inside the API process. Git timeouts still kill that child process group.
+Unlike OS fork, an uninterruptible pure-Python CPU loop inside a worker
+thread can't be reclaimed by `SIGKILL` alone without recycling the API
+process; the contract relies on bounded input sizes, PostgreSQL
+`statement_timeout`, and bounded Git subprocess timeouts to keep in-process
+work bounded.
 
 ## Consequences
 

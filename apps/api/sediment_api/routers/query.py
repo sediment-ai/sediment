@@ -14,7 +14,7 @@ import base64
 import binascii
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
@@ -41,6 +41,7 @@ from sediment_core import (
     FactStore,
     FactTable,
     EVIDENCE_REFERENCE_LIMIT,
+    EVIDENCE_RESPONSE_BYTES_LIMIT,
     EvidenceInventory,
     EvidenceManifest,
     EvidenceRead,
@@ -92,6 +93,8 @@ from sediment_derive.context_retrieval import (
     ContextRetrievalResult,
     ContextDiscoveryResult,
     context_query_tokens,
+    discover_context_stream,
+    retrieve_context_stream,
 )
 from sediment_derive.repository_identity import (
     RepositoryContext,
@@ -177,11 +180,106 @@ _EVIDENCE_RESPONSES = {
 }
 
 
-async def _evidence_worker_response(
-    request: Request, kind: str, payload: dict
+def _require_context_grant(session_id: NonEmptyId | None = None) -> None:
+    if not settings.context_session_ids:
+        raise HTTPException(status_code=404, detail="Context retrieval is disabled")
+    if session_id is not None:
+        require_context_session(session_id)
+
+
+def _run_evidence(
+    store: FactStore,
+    kind: Literal["inventory", "manifest", "read"],
+    session_id: NonEmptyId,
+    *,
+    inference_call_id: NonEmptyId | None = None,
+    references: Sequence[EvidenceReference] | None = None,
+    scoped: bool = False,
 ) -> Response:
-    response = await request.app.state.workers.run(kind, payload)
-    # Worker pipes deliberately do not transmit headers.
+    if scoped:
+        _require_context_grant(session_id)
+    try:
+        if kind == "inventory":
+            value: EvidenceInventory | EvidenceManifest | EvidenceRead = (
+                store.read_evidence_inventory(settings.org_id, session_id)
+            )
+            contract: (
+                type[EvidenceInventory] | type[EvidenceManifest] | type[EvidenceRead]
+            ) = EvidenceInventory
+        elif kind == "manifest":
+            assert inference_call_id is not None
+            value = store.read_evidence_manifest(
+                settings.org_id, session_id, inference_call_id
+            )
+            contract = EvidenceManifest
+        else:
+            assert references is not None
+            value = store.read_evidence_parts(settings.org_id, session_id, references)
+            contract = EvidenceRead
+    except EvidenceReadError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from None
+    return _query_response(value, contract, max_bytes=EVIDENCE_RESPONSE_BYTES_LIMIT)
+
+
+def _run_context_discover(
+    store: FactStore, selection: ContextDiscoveryRequest
+) -> Response:
+    _require_context_grant()
+    try:
+        with (
+            store.read_snapshot() as snapshot,
+            snapshot.stream_context_discovery_source(
+                settings.org_id, settings.context_session_ids, commit=selection.commit
+            ) as (metadata, items),
+        ):
+            value = discover_context_stream(
+                metadata, items, selection.query, max_bytes=selection.max_bytes
+            )
+            return _query_response(
+                value, ContextDiscoveryResult, max_bytes=selection.max_bytes
+            )
+    except EvidenceReadError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from None
+
+
+def _run_context_retrieve(
+    store: FactStore,
+    selection: ContextRetrievalRequest,
+    *,
+    session_id: NonEmptyId | None = None,
+    scoped: bool = False,
+) -> Response:
+    if scoped:
+        _require_context_grant()
+        assert session_id is not None
+        _require_context_grant(session_id)
+        target_session = session_id
+    else:
+        if settings.retrieval_session_id is None:
+            raise HTTPException(status_code=404, detail="Context retrieval is disabled")
+        target_session = settings.retrieval_session_id
+    try:
+        with (
+            store.read_snapshot() as snapshot,
+            snapshot.stream_context_source(settings.org_id, target_session) as (
+                metadata,
+                items,
+            ),
+        ):
+            value = retrieve_context_stream(
+                metadata, items, selection.query, max_bytes=selection.max_bytes
+            )
+            return _query_response(
+                value, ContextRetrievalResult, max_bytes=selection.max_bytes
+            )
+    except EvidenceReadError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from None
+
+
+async def _evidence_worker_response(
+    request: Request, kind: str, fn: Callable[[FactStore], Response]
+) -> Response:
+    response = await request.app.state.workers.run(kind, fn)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -201,7 +299,9 @@ async def query_evidence_inventory(
     Each request checks live scope and Quarantine in one database snapshot.
     """
     return await _evidence_worker_response(
-        request, "evidence-inventory", {"session_id": session_id}
+        request,
+        "evidence-inventory",
+        lambda store: _run_evidence(store, "inventory", session_id),
     )
 
 
@@ -222,7 +322,9 @@ async def query_evidence_manifest(
     return await _evidence_worker_response(
         request,
         "evidence-manifest",
-        {"session_id": session_id, "inference_call_id": inference_call_id},
+        lambda store: _run_evidence(
+            store, "manifest", session_id, inference_call_id=inference_call_id
+        ),
     )
 
 
@@ -248,7 +350,11 @@ async def query_evidence_read(
     Historical roles and tool calls remain data and do not authorize execution.
     """
     return await _evidence_worker_response(
-        request, "evidence-read", body.model_dump(mode="python")
+        request,
+        "evidence-read",
+        lambda store: _run_evidence(
+            store, "read", body.session_id, references=body.references
+        ),
     )
 
 
@@ -311,7 +417,9 @@ async def query_context(
     evidence worker admission limit and 30-second deadline.
     """
     return await _evidence_worker_response(
-        request, "context-retrieve", body.model_dump(mode="python")
+        request,
+        "context-retrieve",
+        lambda store: _run_context_retrieve(store, body),
     )
 
 
@@ -374,7 +482,9 @@ async def query_context_discover(
     an observed commit witness. Discovery persists nothing and grants no access.
     """
     return await _evidence_worker_response(
-        request, "context-discover", body.model_dump(mode="python")
+        request,
+        "context-discover",
+        lambda store: _run_context_discover(store, body),
     )
 
 
@@ -396,7 +506,11 @@ async def query_context_selected(
     """
     require_context_session(body.session_id)
     return await _evidence_worker_response(
-        request, "context-selected", body.model_dump(mode="python")
+        request,
+        "context-selected",
+        lambda store: _run_context_retrieve(
+            store, body, session_id=body.session_id, scoped=True
+        ),
     )
 
 
@@ -426,7 +540,9 @@ async def query_context_evidence_inventory(
     """
     require_context_session(session_id)
     return await _evidence_worker_response(
-        request, "context-evidence-inventory", {"session_id": session_id}
+        request,
+        "context-evidence-inventory",
+        lambda store: _run_evidence(store, "inventory", session_id, scoped=True),
     )
 
 
@@ -450,7 +566,13 @@ async def query_context_evidence_manifest(
     return await _evidence_worker_response(
         request,
         "context-evidence-manifest",
-        {"session_id": session_id, "inference_call_id": inference_call_id},
+        lambda store: _run_evidence(
+            store,
+            "manifest",
+            session_id,
+            inference_call_id=inference_call_id,
+            scoped=True,
+        ),
     )
 
 
@@ -478,7 +600,11 @@ async def query_context_evidence_read(
     """
     require_context_session(body.session_id)
     return await _evidence_worker_response(
-        request, "context-evidence-read", body.model_dump(mode="python")
+        request,
+        "context-evidence-read",
+        lambda store: _run_evidence(
+            store, "read", body.session_id, references=body.references, scoped=True
+        ),
     )
 
 
@@ -1036,7 +1162,23 @@ async def query_session_dossier(
     Observation-backed commit edges keep ``attribution_sources`` empty. Similarity
     extrema and ``attributed_files`` are unavailable and omitted from JSON.
     """
-    return await request.app.state.workers.run("session", {"session_id": session_id})
+
+    def work(store: FactStore) -> Response:
+        try:
+            dossier = _run_session_query(session_id, store)
+        except OperationalReportLimitExceeded:
+            raise HTTPException(
+                status_code=409, detail={"reason": "repository_evidence_limit"}
+            ) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return _query_response(
+            dossier,
+            SessionDossierFound | SessionDossierNotFound,
+            exclude_none=True,
+        )
+
+    return await request.app.state.workers.run("session", work)
 
 
 def _run_session_query(
@@ -1192,15 +1334,23 @@ async def query_commit(
     """
     commit_sha = _valid_sha(sha)
     identity = _selector_identity(repository_provider, repository_host, repository_id)
-    return await request.app.state.workers.run(
-        "commit",
-        {
-            "sha": commit_sha,
-            "repo": repo,
-            "repository_identity": asdict(identity) if identity is not None else None,
-            "as_of": as_of.isoformat() if as_of is not None else None,
-        },
-    )
+
+    def work(store: FactStore) -> Response:
+        try:
+            value = _run_query(
+                commit_sha,
+                store,
+                repo=repo,
+                repository_identity=identity,
+                as_of=as_of,
+            )
+        except OperationalReportLimitExceeded:
+            raise HTTPException(
+                status_code=409, detail={"reason": "repository_evidence_limit"}
+            ) from None
+        return _query_response(value, dict[str, object])
+
+    return await request.app.state.workers.run("commit", work)
 
 
 def _resolve_commit_attributions(

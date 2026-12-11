@@ -228,16 +228,21 @@ def test_context_stream_accepts_more_than_materialized_part_limit(retrieval):
 
 
 def test_context_deadline_releases_worker_slots(retrieval, monkeypatch):
-    import sys
+    import threading
+    from fastapi.responses import JSONResponse
     from sediment_api import workers
 
+    release = threading.Event()
     monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (sys.executable, "-c", "import time; time.sleep(60)"),
+        workers.WorkerSupervisor,
+        "_execute",
+        lambda self, k, fn, budget: (release.wait(5), JSONResponse({}))[1],
     )
     monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
-    result = post(retrieval)
+    try:
+        result = post(retrieval)
+    finally:
+        release.set()
     assert result.status_code == 503
     assert result.headers["cache-control"] == "no-store"
     assert not retrieval.app.state.workers._query_tasks
@@ -268,20 +273,14 @@ def test_context_state_overflow_returns_no_partial_counts(retrieval):
 def test_context_worker_failures_do_not_echo_diagnostics(
     retrieval, monkeypatch, caplog
 ):
-    import sys
-    from sediment_api import workers
+    from sediment_api.routers import query
 
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "import sys; sys.stderr.write('sentinel-evidence-secret'); sys.exit(1)",
-        ),
-    )
+    def explode(*args, **kwargs):
+        raise RuntimeError("sentinel-evidence-secret")
+
+    monkeypatch.setattr(query, "_run_context_retrieve", explode)
     result = post(retrieval)
-    assert result.status_code == 503
+    assert result.status_code == 500
     assert "sentinel-evidence-secret" not in result.text
     assert "sentinel-evidence-secret" not in caplog.text
 

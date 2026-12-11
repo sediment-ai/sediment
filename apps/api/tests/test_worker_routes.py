@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""API routes use the bounded process boundary, including failure cases."""
+"""API routes use the bounded execution pools, including failure cases."""
 
 from __future__ import annotations
 
-import sys
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
@@ -33,20 +32,27 @@ import pytest
         ),
     ],
 )
-def test_every_expensive_read_uses_process_deadline(client, monkeypatch, path, params):
+def test_every_expensive_read_uses_execution_deadline(
+    client, monkeypatch, path, params
+):
+    from fastapi.responses import JSONResponse
     from sediment_api import workers
 
+    release = threading.Event()
     monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (sys.executable, "-c", "import time; time.sleep(60)"),
+        workers.WorkerSupervisor,
+        "_execute",
+        lambda self, k, fn, budget: (release.wait(5), JSONResponse({}))[1],
     )
     monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
-    response = client.get(
-        path,
-        params=params,
-        headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
-    )
+    try:
+        response = client.get(
+            path,
+            params=params,
+            headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
+        )
+    finally:
+        release.set()
     assert response.status_code == 503
     assert response.json() == {"detail": "work budget exceeded"}
     assert client.get("/health").status_code == 200
@@ -113,15 +119,29 @@ def test_mirror_free_space_reserve_declines_after_storing_push(
 
 
 def test_overloaded_read_workers_leave_health_and_authenticated_ingest_responsive(
-    client, monkeypatch, tmp_path
+    client, monkeypatch
 ):
+    from fastapi.responses import JSONResponse
+    from sediment_api import workers
     from sediment_api.config import settings
-    from test_evidence_workers import _barrier_command
     from test_gateway_capture_receipt import _body, _post
     from test_push_mirror import _post_push, _push_payload
-    from test_worker_processes import _exists, _file
 
-    _barrier_command(monkeypatch, tmp_path)
+    started = [threading.Event(), threading.Event()]
+    release = threading.Event()
+    counter = 0
+    lock = threading.Lock()
+
+    def hold(self, kind, fn, budget):
+        nonlocal counter
+        with lock:
+            index = counter
+            counter += 1
+        started[index].set()
+        release.wait(timeout=5)
+        return JSONResponse({})
+
+    monkeypatch.setattr(workers.WorkerSupervisor, "_execute", hold)
     supervisor = client.app.state.workers
     auth = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -135,11 +155,8 @@ def test_overloaded_read_workers_leave_health_and_authenticated_ingest_responsiv
             for name in ("a", "b")
         ]
         try:
-            pids = [
-                int(client.portal.call(_file, tmp_path / name / "started"))
-                for name in ("a", "b")
-            ]
-            assert all(_exists(pid) for pid in pids)
+            assert started[0].wait(timeout=5)
+            assert started[1].wait(timeout=5)
             assert all(not read.done() for read in reads)
             assert len(supervisor._query_tasks) == 2
             assert client.get("/health").status_code == 200
@@ -166,18 +183,13 @@ def test_overloaded_read_workers_leave_health_and_authenticated_ingest_responsiv
                 assert response.status_code == 503
                 assert response.json() == {"detail": "work capacity exceeded"}
             assert all(not read.done() for read in reads)
-            assert all(_exists(pid) for pid in pids)
             assert len(supervisor._query_tasks) == 2
         finally:
-            for name in ("a", "b"):
-                directory = tmp_path / name
-                directory.mkdir(exist_ok=True)
-                (directory / "release").touch()
+            release.set()
         for read in reads:
             response = read.result(timeout=5)
             assert response.status_code == 200
             assert response.headers["cache-control"] == "no-store"
-    assert all(not _exists(pid) for pid in pids)
     assert not supervisor._query_tasks
 
 

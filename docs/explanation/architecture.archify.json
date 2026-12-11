@@ -118,7 +118,7 @@
       "sources": [
         { "path": "apps/api/sediment_api/main.py", "line": 234, "end_line": 237, "label": "query and report routers" },
         { "path": "apps/api/sediment_api/routers/query.py", "line": 849, "end_line": 864, "label": "query reads one snapshot" },
-        { "path": "apps/api/sediment_api/worker.py", "line": 255, "end_line": 278, "label": "report job" }
+        { "path": "apps/api/sediment_api/routers/reports.py", "line": 53, "end_line": 71, "label": "report job" }
       ]
     },
     {

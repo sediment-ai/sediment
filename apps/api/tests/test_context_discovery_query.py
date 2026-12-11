@@ -2,7 +2,6 @@
 """Candidate discovery and selection cross the real HTTP worker boundary."""
 
 import json
-import sys
 
 import pytest
 from pydantic import SecretStr
@@ -271,15 +270,21 @@ def test_context_set_malformed_json_is_content_free(discovery, route, body):
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_context_set_deadline_releases_worker_slots(discovery, monkeypatch, route):
+    import threading
+    from fastapi.responses import JSONResponse
     from sediment_api import workers
 
+    release = threading.Event()
     monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (sys.executable, "-c", "import time; time.sleep(60)"),
+        workers.WorkerSupervisor,
+        "_execute",
+        lambda self, k, fn, budget: (release.wait(5), JSONResponse({}))[1],
     )
     monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
-    response = post(discovery, route)
+    try:
+        response = post(discovery, route)
+    finally:
+        release.set()
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
     assert not discovery.app.state.workers._query_tasks

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -663,17 +664,9 @@ def test_query_session_dossier_reports_quarantined_omissions(
 def test_query_session_dossier_rejects_large_sessions(
     client: TestClient, monkeypatch
 ) -> None:
-    from sediment_api import workers
+    from sediment_api.routers import query
 
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from sediment_api import worker; worker.query._SESSION_DOSSIER_LIMIT = 1; raise SystemExit(worker.main())",
-        ),
-    )
+    monkeypatch.setattr(query, "_SESSION_DOSSIER_LIMIT", 1)
     store = app.state.fact_store
     for call_id in ("large-1", "large-2"):
         store.store_inference_call(
@@ -879,52 +872,52 @@ def test_query_timeout_returns_503(
 ) -> None:
     """A query that exceeds the time budget returns 503 with a clear
     detail — never blocks indefinitely, never 500s."""
+    import threading
+    from fastapi.responses import JSONResponse
     from sediment_api import workers
 
+    release = threading.Event()
     # Pin the budget to a tiny window so the test doesn't sleep long.
     monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.1)
     monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (sys.executable, "-c", "import time; time.sleep(60)"),
+        workers.WorkerSupervisor,
+        "_execute",
+        lambda self, k, fn, budget: (release.wait(5), JSONResponse({}))[1],
     )
-
-    resp = client.get(
-        f"/query/commit/{seeded_attribution}",
-        headers=AUTH,
-    )
+    try:
+        resp = client.get(
+            f"/query/commit/{seeded_attribution}",
+            headers=AUTH,
+        )
+    finally:
+        release.set()
     assert resp.status_code == 503
     detail = resp.json()["detail"]
     assert "budget" in detail
 
 
 def test_query_concurrent_health_succeeds(
-    client: TestClient, seeded_attribution: str, monkeypatch, tmp_path
+    client: TestClient, seeded_attribution: str, monkeypatch
 ) -> None:
     """While a heavy query runs, /health and ingest doors stay responsive
     — the derivation is off the event loop.  Fires both concurrently and
     asserts the health check completes before the query finishes."""
     import threading
-    import time
 
+    from fastapi.responses import JSONResponse
     from sediment_api import workers
 
     # A latch so the stub blocks until we let it go — the health check
     # must prove responsiveness *during* the derivation, not after.
-    entered = tmp_path / "entered"
-    latch = tmp_path / "released"
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from pathlib import Path\nimport time\n"
-            f"Path({str(entered)!r}).touch()\n"
-            f"while not Path({str(latch)!r}).exists(): time.sleep(0.01)\n"
-            "print('200'); print('{}')",
-        ),
-    )
+    entered = threading.Event()
+    latch = threading.Event()
+
+    def slow(self, kind, fn, budget):
+        entered.set()
+        latch.wait(timeout=5)
+        return JSONResponse({})
+
+    monkeypatch.setattr(workers.WorkerSupervisor, "_execute", slow)
 
     results: dict[str, int | None] = {"query": None, "health": None}
 
@@ -936,12 +929,9 @@ def test_query_concurrent_health_succeeds(
         results["query"] = resp.status_code
 
     def _do_health() -> None:
-        # Wait for the query thread to enter _slow, proving the derivation
+        # Wait for the query thread to enter slow, proving the derivation
         # is in-flight.
-        deadline = time.monotonic() + 5
-        while not entered.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert entered.exists()
+        assert entered.wait(timeout=5)
         resp = client.get("/health")
         results["health"] = resp.status_code
 
@@ -957,7 +947,7 @@ def test_query_concurrent_health_succeeds(
         assert results["query"] is None
         assert client.get("/v1/facts", headers=AUTH).status_code == 200
     finally:
-        latch.touch()
+        latch.set()
         query_thread.join(timeout=5)
     assert results["query"] == 200
 
@@ -968,24 +958,36 @@ def test_query_process_survives_slow_query(
     monkeypatch,
 ) -> None:
     """An over-budget query returns 503 and the process keeps serving."""
+    import threading
+    from fastapi.responses import JSONResponse
     from sediment_api import workers
 
+    release = threading.Event()
     # monkeypatch.context(), not manual save/restore: a failing assert
     # inside the block must not leak the sleeping stub into later tests.
     with monkeypatch.context() as m:
         m.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
         m.setattr(
-            workers,
-            "_WORKER_COMMAND",
-            (sys.executable, "-c", "import time; time.sleep(60)"),
+            workers.WorkerSupervisor,
+            "_execute",
+            lambda self, k, fn, budget: (release.wait(5), JSONResponse({}))[1],
         )
 
-        # First query: times out.
-        resp = client.get(
-            f"/query/commit/{seeded_attribution}",
-            headers=AUTH,
-        )
-        assert resp.status_code == 503
+        try:
+            # First query: times out.
+            resp = client.get(
+                f"/query/commit/{seeded_attribution}",
+                headers=AUTH,
+            )
+            assert resp.status_code == 503
+        finally:
+            release.set()
+
+        # The timed-out thread keeps the slot until it leaves the pool.
+        for _ in range(100):
+            if not client.app.state.workers._query_slots.locked():
+                break
+            time.sleep(0.01)
 
         # Process must still be alive: health and a real query must work.
         assert client.get("/health").status_code == 200
@@ -1489,7 +1491,7 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
 def test_commit_query_only_bounds_output_needed_for_attribution(
     client: TestClient, seeded_attribution: str, monkeypatch, in_candidate_window
 ) -> None:
-    from sediment_api import workers
+    from sediment_core import store as store_module
 
     store = app.state.fact_store
     [original] = store.read_inference_calls(ORG)
@@ -1510,17 +1512,7 @@ def test_commit_query_only_bounds_output_needed_for_attribution(
         ),
     )
     store.store_inference_call(unrelated)
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from sediment_core import store; "
-            "store.INFERENCE_CALL_ROW_BYTES_LIMIT = 10000; "
-            "from sediment_api.worker import main; raise SystemExit(main())",
-        ),
-    )
+    monkeypatch.setattr(store_module, "INFERENCE_CALL_ROW_BYTES_LIMIT", 10000)
     response = client.get(f"/query/commit/{seeded_attribution}", headers=AUTH)
     if in_candidate_window:
         assert response.status_code == 409
@@ -1533,7 +1525,7 @@ def test_commit_query_only_bounds_output_needed_for_attribution(
 def test_commit_query_refuses_excess_requested_aliases_without_partial_attachment(
     client: TestClient, seeded_attribution: str, monkeypatch
 ) -> None:
-    from sediment_api import workers
+    from sediment_core import store as store_module
 
     app.state.fact_store.store_decision(
         DeveloperDecision(
@@ -1548,17 +1540,7 @@ def test_commit_query_refuses_excess_requested_aliases_without_partial_attachmen
             occurred_at=datetime.now(UTC),
         )
     )
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from sediment_core import store; "
-            "store.COMPOSITE_FILTER_KEY_LIMIT = 1; "
-            "from sediment_api.worker import main; raise SystemExit(main())",
-        ),
-    )
+    monkeypatch.setattr(store_module, "COMPOSITE_FILTER_KEY_LIMIT", 1)
     response = client.get(f"/query/commit/{seeded_attribution}", headers=AUTH)
     assert response.status_code == 409
     assert response.json() == {"detail": {"reason": "repository_evidence_limit"}}
@@ -1620,7 +1602,7 @@ def test_commit_query_historical_notes_come_from_captured_observations(
 def test_commit_query_long_note_window_only_loads_observed_sessions(
     client: TestClient, seeded_attribution: str, monkeypatch, observed_session
 ) -> None:
-    from sediment_api import workers
+    from sediment_core import store as store_module
 
     store = app.state.fact_store
     [original] = store.read_inference_calls(ORG)
@@ -1639,17 +1621,7 @@ def test_commit_query_long_note_window_only_loads_observed_sessions(
             ],
         )
     )
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from sediment_core import store; "
-            "store.INFERENCE_CALL_ROW_BYTES_LIMIT = 10000; "
-            "from sediment_api.worker import main; raise SystemExit(main())",
-        ),
-    )
+    monkeypatch.setattr(store_module, "INFERENCE_CALL_ROW_BYTES_LIMIT", 10000)
     response = client.get(f"/query/commit/{seeded_attribution}", headers=AUTH)
     if observed_session:
         assert response.status_code == 409
@@ -1662,23 +1634,13 @@ def test_commit_query_long_note_window_only_loads_observed_sessions(
 def test_commit_query_compacts_repeated_repository_evidence_before_cap(
     client: TestClient, seeded_attribution: str, monkeypatch
 ) -> None:
-    from sediment_api import workers
+    from sediment_derive import repository_context
 
     for index in range(20):
         app.state.fact_store.store_ci_outcome(
             _ci_outcome(outcome_id=f"history-{index}", run_id=f"history-{index}")
         )
-    monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (
-            sys.executable,
-            "-c",
-            "from sediment_derive import repository_context; "
-            "repository_context.REPOSITORY_IDENTITY_LIMIT = 4; "
-            "from sediment_api.worker import main; raise SystemExit(main())",
-        ),
-    )
+    monkeypatch.setattr(repository_context, "REPOSITORY_IDENTITY_LIMIT", 4)
     response = client.get(f"/query/commit/{seeded_attribution}", headers=AUTH)
     assert response.status_code == 200
     assert response.json()["repos"][0]["decisions"] == 1
