@@ -105,12 +105,15 @@ operations, 120 seconds including queue wait for Mirror operations). The
 admission permit stays with the pool thread until that thread returns, so a
 timed-out caller receives HTTP 503 while its slot stays occupied. Inside
 every `FactStore.read_snapshot()` call, PostgreSQL sets transaction-local
-`statement_timeout` from the time remaining until that deadline
-(`set_config('statement_timeout', :ms, true)`), so a late statement cannot
-run for a fresh full budget. Serialized query and
+`statement_timeout` from the time remaining until that deadline before each
+statement (`set_config('statement_timeout', :ms, true)`). An already-expired
+deadline aborts instead of clamping to 1 ms, so a late statement cannot run for
+a fresh full budget after the caller already received 503. Serialized query and
 report responses stop at 64 MiB (`MAX_RESULT_BYTES`), in addition to the
 narrower 1 MiB evidence and `selection.max_bytes` context ceilings and
-established row limits.
+established row limits. Mirror admission counts a push until its pool thread
+returns, so a timed-out refresh still occupies capacity and coalesces on
+`push_id` while the worker finishes.
 
 Mirror operations keep `git` as a bounded child subprocess with per-repository
 locks, a 1 GiB free-disk-space preflight (`MIRROR_FREE_BYTES`), a remaining-budget

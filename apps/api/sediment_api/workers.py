@@ -90,6 +90,15 @@ class _ExecutionScope:
             _pqcancel(dbapi)
 
 
+class _MirrorLease:
+    """Count one push against mirror capacity until its pool thread returns."""
+
+    def __init__(self, key: tuple[str, str]) -> None:
+        self.key = key
+        self.finished = threading.Event()
+        self.response: Response | None = None
+
+
 class WorkerSupervisor:
     """Own bounded thread pools, concurrency caps, and deadlines for one API."""
 
@@ -97,6 +106,9 @@ class WorkerSupervisor:
         self._query_tasks: set[asyncio.Task[Response]] = set()
         self._mirror_tasks: set[asyncio.Task[Response]] = set()
         self._push_tasks: dict[tuple[str, str], asyncio.Task[Response]] = {}
+        self._mirror_leases: set[_MirrorLease] = set()
+        self._push_leases: dict[tuple[str, str], _MirrorLease] = {}
+        self._lease_lock = threading.Lock()
         self._query_slots = asyncio.Semaphore(QUERY_SLOTS)
         self._mirror_slots = asyncio.Semaphore(MIRROR_SLOTS)
         self._query_executor = ThreadPoolExecutor(
@@ -211,6 +223,22 @@ class WorkerSupervisor:
             )
         return response
 
+    def _finish_mirror_lease(
+        self, lease: _MirrorLease, response: Response | None = None
+    ) -> None:
+        with self._lease_lock:
+            if lease not in self._mirror_leases:
+                return
+            if response is not None:
+                lease.response = response
+            self._mirror_leases.discard(lease)
+            if self._push_leases.get(lease.key) is lease:
+                self._push_leases.pop(lease.key)
+            task = self._push_tasks.get(lease.key)
+            if task is not None and task.done():
+                self._push_tasks.pop(lease.key, None)
+        lease.finished.set()
+
     def _call_and_release(
         self,
         loop: asyncio.AbstractEventLoop,
@@ -218,14 +246,19 @@ class WorkerSupervisor:
         kind: str,
         fn: WorkFn,
         deadline: float,
+        lease: _MirrorLease | None = None,
     ) -> Response:
+        response: Response | None = None
         try:
-            return self._execute(kind, fn, deadline)
+            response = self._execute(kind, fn, deadline)
+            return response
         finally:
             try:
                 loop.call_soon_threadsafe(slots.release)
             except RuntimeError:
                 pass
+            if lease is not None:
+                self._finish_mirror_lease(lease, response)
 
     async def _occupy(
         self,
@@ -234,21 +267,28 @@ class WorkerSupervisor:
         kind: str,
         fn: WorkFn,
         deadline: float,
+        lease: _MirrorLease | None = None,
     ) -> Response:
         """Run one job. The thread releases `slots` unless the job never starts."""
         loop = asyncio.get_running_loop()
         try:
             completed: Future[Response] = executor.submit(
-                self._call_and_release, loop, slots, kind, fn, deadline
+                self._call_and_release, loop, slots, kind, fn, deadline, lease
             )
         except RuntimeError:
             slots.release()
+            if lease is not None:
+                self._finish_mirror_lease(lease, _unavailable("work capacity exceeded"))
             raise
         try:
             return await asyncio.wrap_future(completed)
         finally:
             if completed.cancel() or completed.cancelled():
                 slots.release()
+                if lease is not None:
+                    self._finish_mirror_lease(
+                        lease, _unavailable("work budget exceeded")
+                    )
 
     async def _finish_tracked(self, task: asyncio.Task[Response]) -> Response:
         try:
@@ -288,8 +328,13 @@ class WorkerSupervisor:
             if task is None:
                 self._query_slots.release()
 
-    async def _run_mirror(self, kind: str, fn: WorkFn) -> Response:
+    async def _await_push_lease(self, lease: _MirrorLease) -> Response:
+        await asyncio.to_thread(lease.finished.wait)
+        return lease.response or _unavailable("work budget exceeded")
+
+    async def _run_mirror(self, kind: str, fn: WorkFn, lease: _MirrorLease) -> Response:
         acquired = False
+        handed_off = False
         try:
             async with asyncio.timeout(MIRROR_BUDGET_SECONDS) as clock:
                 await self._mirror_slots.acquire()
@@ -298,12 +343,14 @@ class WorkerSupervisor:
                 if deadline is None:
                     return _unavailable("work budget exceeded")
                 acquired = False
+                handed_off = True
                 return await self._occupy(
                     self._mirror_slots,
                     self._mirror_executor,
                     kind,
                     fn,
                     deadline,
+                    lease,
                 )
         except TimeoutError:
             logger.warning("worker_budget_exceeded kind=%s", kind)
@@ -311,6 +358,8 @@ class WorkerSupervisor:
         finally:
             if acquired:
                 self._mirror_slots.release()
+            if not handed_off:
+                self._finish_mirror_lease(lease, _unavailable("work budget exceeded"))
 
     def submit_push(
         self,
@@ -320,11 +369,26 @@ class WorkerSupervisor:
         fetch_clone_url: str | None = None,
     ) -> asyncio.Task[Response]:
         key = (push.org_id, push.push_id)
-        active = self._push_tasks.get(key)
-        if active is not None and not active.done():
-            return active
-        if self._closed or len(self._mirror_tasks) >= MIRROR_SLOTS + MIRROR_QUEUE_SIZE:
-            raise HTTPException(status_code=503, detail="mirror capacity exceeded")
+        with self._lease_lock:
+            existing_lease = self._push_leases.get(key)
+            if existing_lease is not None and not existing_lease.finished.is_set():
+                active = self._push_tasks.get(key)
+                if active is not None and not active.done():
+                    return active
+                # Timed-out asyncio work can finish while the pool thread still
+                # holds the slot; coalesce onto that lease instead of starting
+                # a twin.
+                waiter = asyncio.create_task(self._await_push_lease(existing_lease))
+                self._push_tasks[key] = waiter
+                return waiter
+            if (
+                self._closed
+                or len(self._mirror_leases) >= MIRROR_SLOTS + MIRROR_QUEUE_SIZE
+            ):
+                raise HTTPException(status_code=503, detail="mirror capacity exceeded")
+            lease = _MirrorLease(key)
+            self._mirror_leases.add(lease)
+            self._push_leases[key] = lease
         path = Path(settings.mirror_path or ".").absolute()
         while not path.exists():
             path = path.parent
@@ -334,6 +398,7 @@ class WorkerSupervisor:
             free = 0
         if free < MIRROR_FREE_BYTES:
             logger.warning("mirror_storage_reserve_exhausted")
+            self._finish_mirror_lease(lease)
             raise HTTPException(status_code=503, detail="mirror storage unavailable")
 
         def run_push(store: FactStore) -> Response:
@@ -346,14 +411,14 @@ class WorkerSupervisor:
             )
             return JSONResponse({"completed": True})
 
-        task = asyncio.create_task(self._run_mirror("push", run_push))
+        task = asyncio.create_task(self._run_mirror("push", run_push, lease))
         self._mirror_tasks.add(task)
         self._push_tasks[key] = task
 
         def completed(done: asyncio.Task[Response]) -> None:
             self._mirror_tasks.discard(done)
-            if self._push_tasks.get(key) is done:
-                self._push_tasks.pop(key)
+            # Keep `_push_tasks` until the lease ends so timed-out work still
+            # coalesces. `_finish_mirror_lease` drops a done task then.
 
         task.add_done_callback(completed)
         return task
@@ -385,12 +450,22 @@ class WorkerSupervisor:
     async def close(self) -> None:
         self._closed = True
         tasks = self._query_tasks | self._mirror_tasks
+        for task in list(self._push_tasks.values()):
+            tasks.add(task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._query_tasks.clear()
         self._mirror_tasks.clear()
         self._push_tasks.clear()
+        with self._lease_lock:
+            leases = tuple(self._mirror_leases)
+            self._mirror_leases.clear()
+            self._push_leases.clear()
+        for lease in leases:
+            if lease.response is None:
+                lease.response = _unavailable("work capacity exceeded")
+            lease.finished.set()
         await asyncio.to_thread(self._cancel_execution_scopes)
         deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
         await asyncio.to_thread(self._shutdown_executor, self._query_executor, deadline)

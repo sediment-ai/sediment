@@ -14,12 +14,14 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, TypeVar
 
+import psycopg
 from pydantic import Field, TypeAdapter
 from sqlalchemy import (
     Table,
     and_,
     case,
     column as sql_column,
+    event,
     false,
     func,
     inspect,
@@ -35,6 +37,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, array, insert
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import OperationalError
 
 from . import evidence
 from .evidence import (
@@ -2602,6 +2605,15 @@ class _FactReadMixin:
             )
 
 
+def _statement_deadline_exceeded() -> OperationalError:
+    """Raise the same cancel shape PostgreSQL uses for statement_timeout."""
+    return OperationalError(
+        "statement deadline exceeded",
+        {},
+        psycopg.errors.QueryCanceled("canceling statement due to statement timeout"),
+    )
+
+
 class FactStore(_FactReadMixin):
     """The PostgreSQL fact store over a process-owned SQLAlchemy engine."""
 
@@ -2627,7 +2639,9 @@ class FactStore(_FactReadMixin):
             remaining_ms = math.ceil(
                 (self._statement_deadline - time.monotonic()) * 1000
             )
-            timeout_ms = max(1, remaining_ms)
+            if remaining_ms <= 0:
+                raise _statement_deadline_exceeded()
+            timeout_ms = remaining_ms
         else:
             timeout_ms = self._statement_timeout_ms
         if timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms <= 0):
@@ -3338,14 +3352,46 @@ class FactStore(_FactReadMixin):
         self, *, statement_timeout_ms: int | None = None
     ) -> Iterator[_FactSnapshot]:
         timeout_ms = self._resolved_statement_timeout_ms(statement_timeout_ms)
+        # A call-site override is a fixed budget. The store deadline refreshes
+        # remaining time before every statement so later queries cannot inherit
+        # the full opening budget after the caller already timed out.
+        deadline = (
+            None if statement_timeout_ms is not None else self._statement_deadline
+        )
         connection = self._engine.connect()
         transaction = None
+        listening = False
+
+        def _refresh_remaining_timeout(
+            conn: Connection,
+            cursor: object,
+            statement: object,
+            parameters: object,
+            context: object,
+            executemany: bool,
+        ) -> None:
+            assert deadline is not None
+            remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                raise _statement_deadline_exceeded()
+            # DBAPI cursor — does not re-enter SQLAlchemy before_cursor_execute.
+            cursor.execute(
+                "SELECT set_config('statement_timeout', %s, true)",
+                (str(remaining_ms),),
+            )
+            cursor.fetchone()
+
         try:
             transaction = connection.begin()
             connection.exec_driver_sql(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-            if timeout_ms is not None:
+            if deadline is not None:
+                event.listen(
+                    connection, "before_cursor_execute", _refresh_remaining_timeout
+                )
+                listening = True
+            elif timeout_ms is not None:
                 connection.execute(
                     text("SELECT set_config('statement_timeout', :ms, true)"),
                     {"ms": str(timeout_ms)},
@@ -3355,6 +3401,10 @@ class FactStore(_FactReadMixin):
             connection.execute(select(1)).scalar_one()
             yield _FactSnapshot(connection)
         finally:
+            if listening:
+                event.remove(
+                    connection, "before_cursor_execute", _refresh_remaining_timeout
+                )
             if transaction is not None and transaction.is_active:
                 transaction.rollback()
             connection.close()

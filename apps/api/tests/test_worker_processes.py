@@ -311,6 +311,95 @@ def test_failed_push_can_retry_same_identity(monkeypatch):
     asyncio.run(check())
 
 
+def test_timed_out_mirror_still_counts_against_capacity_until_worker_finishes(
+    monkeypatch,
+):
+    from sediment_api import workers
+    from sediment_api.routers import forge
+
+    monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
+    monkeypatch.setattr(workers, "MIRROR_QUEUE_SIZE", 0)
+    monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.2)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_refresh(push, store, **kwargs):
+        started.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(forge, "_refresh_mirror", slow_refresh)
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        try:
+            first = supervisor.submit_push(_push(0))
+            await _wait_event(started)
+            result = await first
+            assert result.status_code == 503
+            assert result.body == b'{"detail":"work budget exceeded"}'
+            assert len(supervisor._mirror_leases) == 1
+            with pytest.raises(HTTPException) as error:
+                supervisor.submit_push(_push(1))
+            assert error.value.status_code == 503
+            assert error.value.detail == "mirror capacity exceeded"
+            release.set()
+            await _wait_until_unlocked(supervisor._mirror_slots)
+            for _ in range(200):
+                if not supervisor._mirror_leases:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("mirror lease survived after worker finished")
+            second = supervisor.submit_push(_push(1))
+            assert (await second).status_code == 200
+        finally:
+            release.set()
+            await supervisor.close()
+
+    asyncio.run(check())
+
+
+def test_duplicate_push_id_waits_out_timed_out_mirror_lease(monkeypatch):
+    from sediment_api import workers
+    from sediment_api.routers import forge
+
+    monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
+    monkeypatch.setattr(workers, "MIRROR_QUEUE_SIZE", 0)
+    monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.2)
+    started = threading.Event()
+    release = threading.Event()
+    runs = {"count": 0}
+    lock = threading.Lock()
+
+    def slow_refresh(push, store, **kwargs):
+        with lock:
+            runs["count"] += 1
+        started.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(forge, "_refresh_mirror", slow_refresh)
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        try:
+            first = supervisor.submit_push(_push(0))
+            await _wait_event(started)
+            assert (await first).status_code == 503
+            duplicate = supervisor.submit_push(_push(0))
+            assert duplicate is not first
+            assert not duplicate.done()
+            await asyncio.sleep(0.05)
+            assert runs["count"] == 1
+            release.set()
+            assert (await duplicate).status_code == 200
+            assert runs["count"] == 1
+        finally:
+            release.set()
+            await supervisor.close()
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize(
     ("error_cls_name", "message", "visible"),
     [
