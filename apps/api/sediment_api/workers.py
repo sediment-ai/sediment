@@ -223,6 +223,16 @@ class WorkerSupervisor:
             )
         return response
 
+    def _drop_push_task_if_idle(
+        self, key: tuple[str, str], task: asyncio.Task[Response], lease: _MirrorLease
+    ) -> None:
+        """Drop a finished task once its lease is no longer the active push."""
+        if (
+            self._push_tasks.get(key) is task
+            and self._push_leases.get(key) is not lease
+        ):
+            self._push_tasks.pop(key, None)
+
     def _finish_mirror_lease(
         self, lease: _MirrorLease, response: Response | None = None
     ) -> None:
@@ -236,7 +246,7 @@ class WorkerSupervisor:
                 self._push_leases.pop(lease.key)
             task = self._push_tasks.get(lease.key)
             if task is not None and task.done():
-                self._push_tasks.pop(lease.key, None)
+                self._drop_push_task_if_idle(lease.key, task, lease)
         lease.finished.set()
 
     def _call_and_release(
@@ -380,6 +390,12 @@ class WorkerSupervisor:
                 # a twin.
                 waiter = asyncio.create_task(self._await_push_lease(existing_lease))
                 self._push_tasks[key] = waiter
+
+                def waiter_done(done: asyncio.Task[Response]) -> None:
+                    with self._lease_lock:
+                        self._drop_push_task_if_idle(key, done, existing_lease)
+
+                waiter.add_done_callback(waiter_done)
                 return waiter
             if (
                 self._closed
@@ -417,8 +433,11 @@ class WorkerSupervisor:
 
         def completed(done: asyncio.Task[Response]) -> None:
             self._mirror_tasks.discard(done)
-            # Keep `_push_tasks` until the lease ends so timed-out work still
-            # coalesces. `_finish_mirror_lease` drops a done task then.
+            # Keep `_push_tasks` while the lease is active so timed-out work
+            # still coalesces. Drop the entry once the lease is gone and this
+            # task is the registered one.
+            with self._lease_lock:
+                self._drop_push_task_if_idle(key, done, lease)
 
         task.add_done_callback(completed)
         return task

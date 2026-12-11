@@ -8,6 +8,7 @@ import time
 import psycopg
 import pytest
 from sediment_core.store import FactStore
+from sqlalchemy import select, values
 from sqlalchemy.exc import OperationalError
 
 
@@ -42,3 +43,14 @@ def test_deadline_reached_between_statements_aborts_immediately(postgres_engine)
             snapshot._connection.exec_driver_sql("SELECT 1")
     assert isinstance(error.value.orig, psycopg.errors.QueryCanceled)
     assert "statement deadline exceeded" in str(error.value)
+
+
+def test_deadline_refresh_preserves_yield_per_server_cursor(postgres_engine):
+    from sqlalchemy import Integer, column
+
+    store = FactStore(postgres_engine, statement_deadline=time.monotonic() + 30.0)
+    rows = values(column("n", Integer), name="stream_rows").data([(1,), (2,), (3,)])
+    statement = select(rows.c.n).execution_options(yield_per=1)
+    with store.read_snapshot() as snapshot:
+        with snapshot._connection.execute(statement) as result:
+            assert [row[0] for row in result] == [1, 2, 3]

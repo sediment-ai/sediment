@@ -14,7 +14,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, TypeVar
 
-import psycopg
 from pydantic import Field, TypeAdapter
 from sqlalchemy import (
     Table,
@@ -2607,6 +2606,8 @@ class _FactReadMixin:
 
 def _statement_deadline_exceeded() -> OperationalError:
     """Raise the same cancel shape PostgreSQL uses for statement_timeout."""
+    import psycopg
+
     return OperationalError(
         "statement deadline exceeded",
         {},
@@ -3374,12 +3375,16 @@ class FactStore(_FactReadMixin):
             remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0:
                 raise _statement_deadline_exceeded()
-            # DBAPI cursor — does not re-enter SQLAlchemy before_cursor_execute.
-            cursor.execute(
-                "SELECT set_config('statement_timeout', %s, true)",
-                (str(remaining_ms),),
-            )
-            cursor.fetchone()
+            # Use a separate client-side cursor. The event cursor may be a named
+            # server-side cursor (yield_per); executing set_config on it would
+            # declare that name before the real statement runs.
+            dbapi = cursor.connection
+            with dbapi.cursor() as timeout_cursor:
+                timeout_cursor.execute(
+                    "SELECT set_config('statement_timeout', %s, true)",
+                    (str(remaining_ms),),
+                )
+                timeout_cursor.fetchone()
 
         try:
             transaction = connection.begin()

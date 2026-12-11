@@ -311,6 +311,55 @@ def test_failed_push_can_retry_same_identity(monkeypatch):
     asyncio.run(check())
 
 
+def test_push_tasks_cleared_after_success_and_timeout(monkeypatch):
+    from sediment_api import workers
+    from sediment_api.routers import forge
+
+    monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
+    monkeypatch.setattr(workers, "MIRROR_QUEUE_SIZE", 0)
+    monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.2)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_then_ok(push, store, **kwargs):
+        started.set()
+        release.wait(timeout=5)
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        try:
+            monkeypatch.setattr(forge, "_refresh_mirror", lambda *a, **kw: None)
+            ok = supervisor.submit_push(_push(0))
+            assert (await ok).status_code == 200
+            for _ in range(200):
+                if not supervisor._push_tasks and not supervisor._mirror_leases:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("successful push left _push_tasks populated")
+            assert not supervisor._push_leases
+
+            monkeypatch.setattr(forge, "_refresh_mirror", slow_then_ok)
+            timed_out = supervisor.submit_push(_push(1))
+            await _wait_event(started)
+            assert (await timed_out).status_code == 503
+            assert supervisor._push_tasks
+            release.set()
+            await _wait_until_unlocked(supervisor._mirror_slots)
+            for _ in range(200):
+                if not supervisor._push_tasks and not supervisor._mirror_leases:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("timed-out push left _push_tasks populated")
+            assert not supervisor._push_leases
+        finally:
+            release.set()
+            await supervisor.close()
+
+    asyncio.run(check())
+
+
 def test_timed_out_mirror_still_counts_against_capacity_until_worker_finishes(
     monkeypatch,
 ):
