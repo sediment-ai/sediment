@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Evidence shares both admission slots with other queries and reports."""
 
+from __future__ import annotations
+
 import asyncio
 import json
-import sys
-from textwrap import dedent
+import threading
 
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 import pytest
 
-from test_worker_processes import _command, _exists, _file
+from test_worker_processes import _wait_event, _wait_until_unlocked
 
 EVIDENCE_KINDS = (
     "evidence-inventory",
@@ -23,76 +26,6 @@ EVIDENCE_KINDS = (
 )
 
 
-def _barrier_command(monkeypatch, root, *, descendants=False):
-    spawned = []
-    spawn = asyncio.create_subprocess_exec
-
-    async def record_spawn(*args, **kwargs):
-        spawned.append(args)
-        return await spawn(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", record_spawn)
-    child = dedent("""\
-        import signal, sys, time
-        from pathlib import Path
-        path = Path(sys.argv[1])
-        def stop(*_):
-            (path / 'terminating').touch()
-            while not (path / 'reap').exists():
-                time.sleep(0.01)
-            sys.exit(0)
-        signal.signal(signal.SIGTERM, stop)
-        (path / 'child-ready').touch()
-        while True:
-            time.sleep(0.01)
-        """)
-    _command(
-        monkeypatch,
-        dedent(f"""\
-            import json, os, subprocess, sys, time
-            from pathlib import Path
-            payload = json.load(sys.stdin)['payload']
-            path = Path({str(root)!r}) / payload['session_id']
-            path.mkdir()
-            pids = [os.getpid()]
-            if {descendants!r}:
-                child = subprocess.Popen(
-                    [sys.executable, '-c', {child!r}, str(path)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                pids.append(child.pid)
-                while not (path / 'child-ready').exists():
-                    time.sleep(0.01)
-            (path / 'starting').write_text(' '.join(map(str, pids)))
-            (path / 'starting').rename(path / 'started')
-            while not (path / 'release').exists():
-                time.sleep(0.01)
-            if payload.get('finish') == 'failure':
-                sys.exit(7)
-            if payload.get('finish') == 'representation':
-                print('409')
-                print('{{"detail":{{"reason":"non_finite_number"}}}}')
-            else:
-                print('200')
-                print('{{}}')
-            """),
-    )
-    return spawned
-
-
-async def _started(root, name, pending):
-    ready = asyncio.create_task(_file(root / name / "started"))
-    try:
-        done, _ = await asyncio.wait(
-            {ready, pending}, return_when=asyncio.FIRST_COMPLETED
-        )
-        if pending in done:
-            pytest.fail(f"worker exited before its barrier: {(await pending).body!r}")
-        return tuple(map(int, (await ready).split()))
-    finally:
-        ready.cancel()
-        await asyncio.gather(ready, return_exceptions=True)
-
-
 @pytest.mark.parametrize(
     ("first_kind", "second_kind"),
     [("evidence-inventory", kind) for kind in EVIDENCE_KINDS]
@@ -103,24 +36,33 @@ async def _started(root, name, pending):
         ("commit", "session"),
     ],
 )
-def test_read_kinds_share_two_slots(monkeypatch, tmp_path, first_kind, second_kind):
+def test_read_kinds_share_two_slots(first_kind, second_kind):
     from sediment_api import workers
 
-    spawned = _barrier_command(monkeypatch, tmp_path)
+    started = [threading.Event(), threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event(), threading.Event()]
+    calls = 0
+
+    def hold(index: int):
+        def fn(store):
+            nonlocal calls
+            calls += 1
+            started[index].set()
+            release[index].wait(timeout=5)
+            return JSONResponse({})
+
+        return fn
 
     async def check():
         supervisor = workers.WorkerSupervisor()
         pending = []
         try:
-            first = asyncio.create_task(supervisor.run(first_kind, {"session_id": "a"}))
+            first = asyncio.create_task(supervisor.run(first_kind, hold(0)))
             pending.append(first)
-            first_pids = await _started(tmp_path, "a", first)
-            second = asyncio.create_task(
-                supervisor.run(second_kind, {"session_id": "b"})
-            )
+            await _wait_event(started[0])
+            second = asyncio.create_task(supervisor.run(second_kind, hold(1)))
             pending.append(second)
-            second_pids = await _started(tmp_path, "b", second)
-            assert all(_exists(pid) for pid in first_pids + second_pids)
+            await _wait_event(started[1])
             for kind in (
                 *EVIDENCE_KINDS,
                 "commit",
@@ -128,29 +70,26 @@ def test_read_kinds_share_two_slots(monkeypatch, tmp_path, first_kind, second_ki
                 "model-report",
                 "lifecycle-report",
             ):
-                result = await supervisor.run(kind, {"session_id": "refused"})
+                result = await supervisor.run(kind, lambda store: JSONResponse({}))
                 assert result.status_code == 503
                 assert json.loads(result.body) == {"detail": "work capacity exceeded"}
-            assert len(spawned) == 2
-            assert sorted(path.name for path in tmp_path.iterdir()) == ["a", "b"]
+            assert calls == 2
             assert len(supervisor._query_tasks) == 2
 
-            (tmp_path / "a" / "release").touch()
+            release[0].set()
             assert (await first).status_code == 200
-            assert all(not _exists(pid) for pid in first_pids)
-            report = asyncio.create_task(
-                supervisor.run("model-report", {"session_id": "report"})
-            )
+            report = asyncio.create_task(supervisor.run("model-report", hold(2)))
             pending.append(report)
-            await _started(tmp_path, "report", report)
-            assert len(spawned) == 3
+            await _wait_event(started[2])
+            assert calls == 3
             assert not second.done()
-            assert all(_exists(pid) for pid in second_pids)
             assert len(supervisor._query_tasks) == 2
-            (tmp_path / "report" / "release").touch()
-            (tmp_path / "b" / "release").touch()
+            release[2].set()
+            release[1].set()
             assert (await report).status_code == (await second).status_code == 200
         finally:
+            for event in release:
+                event.set()
             await supervisor.close()
             await asyncio.gather(*pending, return_exceptions=True)
         assert not supervisor._query_tasks
@@ -160,132 +99,118 @@ def test_read_kinds_share_two_slots(monkeypatch, tmp_path, first_kind, second_ki
 
 @pytest.mark.parametrize("kind", EVIDENCE_KINDS)
 @pytest.mark.parametrize("finish", ["cancel", "deadline", "failure", "representation"])
-def test_evidence_cleanup_holds_capacity_and_preserves_sibling(
-    monkeypatch, tmp_path, finish, kind
+def test_evidence_finish_releases_capacity_and_preserves_sibling(
+    monkeypatch, finish, kind
 ):
     from sediment_api import workers
 
-    spawned = _barrier_command(monkeypatch, tmp_path, descendants=True)
-    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 10)
-    timeout = asyncio.timeout
-    budgets = []
+    started = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+    if finish == "deadline":
+        monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
 
-    def capture_budget(seconds):
-        scope = timeout(seconds)
-        if seconds == workers.QUERY_BUDGET_SECONDS:
-            budgets.append(scope)
-        return scope
+    def first_job(store):
+        started[0].set()
+        release[0].wait(timeout=5)
+        if finish == "failure":
+            raise RuntimeError("private-detail")
+        if finish == "representation":
+            raise HTTPException(status_code=409, detail={"reason": "non_finite_number"})
+        return JSONResponse({})
 
-    monkeypatch.setattr(asyncio, "timeout", capture_budget)
+    def sibling_job(store):
+        started[1].set()
+        release[1].wait(timeout=5)
+        return JSONResponse({})
 
     async def check():
         supervisor = workers.WorkerSupervisor()
         pending = []
         try:
-            first = asyncio.create_task(
-                supervisor.run(kind, {"session_id": "a", "finish": finish})
-            )
+            first = asyncio.create_task(supervisor.run(kind, first_job))
             pending.append(first)
-            first_pids = await _started(tmp_path, "a", first)
+            await _wait_event(started[0])
+            if finish == "deadline":
+                monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 5.0)
             sibling = asyncio.create_task(
-                supervisor.run("evidence-inventory", {"session_id": "b"})
+                supervisor.run("evidence-inventory", sibling_job)
             )
             pending.append(sibling)
-            sibling_pids = await _started(tmp_path, "b", sibling)
+            await _wait_event(started[1])
+            assert len(supervisor._query_tasks) == 2
+
             if finish == "cancel":
                 first.cancel()
-            elif finish == "deadline":
-                budgets[0].reschedule(asyncio.get_running_loop().time())
-            else:
-                (tmp_path / "a" / "release").touch()
-            await _file(tmp_path / "a" / "terminating")
-            assert _exists(first_pids[1])
-            assert not first.done()
-            assert not sibling.done()
-            assert all(_exists(pid) for pid in sibling_pids)
-            assert len(supervisor._query_tasks) == 2
-            refused = await supervisor.run("model-report", {"session_id": "refused"})
-            assert refused.status_code == 503
-            assert json.loads(refused.body) == {"detail": "work capacity exceeded"}
-            assert len(spawned) == 2
-            assert not (tmp_path / "refused").exists()
-            (tmp_path / "a" / "reap").touch()
-            if finish == "cancel":
                 with pytest.raises(asyncio.CancelledError):
                     await first
-            else:
+            elif finish == "deadline":
                 result = await first
-                assert result.status_code == (
-                    409 if finish == "representation" else 503
-                )
+                assert result.status_code == 503
+                assert json.loads(result.body) == {"detail": "work budget exceeded"}
+            else:
+                release[0].set()
+                result = await first
                 if finish == "representation":
+                    assert result.status_code == 409
                     assert json.loads(result.body) == {
                         "detail": {"reason": "non_finite_number"}
                     }
                 else:
-                    assert json.loads(result.body) == {
-                        "detail": "work budget exceeded"
-                        if finish == "deadline"
-                        else "work unavailable"
-                    }
-            assert all(not _exists(pid) for pid in first_pids)
-            assert all(_exists(pid) for pid in sibling_pids)
+                    assert result.status_code == 500
+                    assert json.loads(result.body) == {"detail": "work failed"}
+            release[0].set()
+            await _wait_until_unlocked(supervisor._query_slots)
             assert not sibling.done()
             assert len(supervisor._query_tasks) == 1
-            _command(monkeypatch, "print('200'); print('{}')")
-            assert (await supervisor.run("model-report", {})).status_code == 200
-            assert len(supervisor._query_tasks) == 1
-            assert all(_exists(pid) for pid in sibling_pids)
+            monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 5.0)
+            assert (
+                await supervisor.run("model-report", lambda store: JSONResponse({}))
+            ).status_code == 200
+            assert not sibling.done()
+            release[1].set()
+            assert (await sibling).status_code == 200
         finally:
-            for path in tmp_path.iterdir():
-                (path / "reap").touch()
+            for event in release:
+                event.set()
             await supervisor.close()
             await asyncio.gather(*pending, return_exceptions=True)
-        assert all(not _exists(pid) for pid in sibling_pids)
         assert not supervisor._query_tasks
 
     asyncio.run(check())
 
 
-def test_close_reaps_both_evidence_groups_and_refuses_admission(monkeypatch, tmp_path):
+def test_close_stops_active_evidence_slots_and_refuses_admission():
     from sediment_api import workers
 
-    spawned = _barrier_command(monkeypatch, tmp_path, descendants=True)
-    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 10)
+    started = [threading.Event(), threading.Event()]
+    release = threading.Event()
+
+    def hold(index: int):
+        def fn(store):
+            started[index].set()
+            release.wait(timeout=5)
+            return JSONResponse({})
+
+        return fn
 
     async def check():
         supervisor = workers.WorkerSupervisor()
         pending = []
-        pids = []
-        closing = None
         try:
-            for name, kind in zip(("a", "b"), ("evidence-read", "context-retrieve")):
-                task = asyncio.create_task(supervisor.run(kind, {"session_id": name}))
+            for index, kind in enumerate(("evidence-read", "context-retrieve")):
+                task = asyncio.create_task(supervisor.run(kind, hold(index)))
                 pending.append(task)
-                pids.extend(await _started(tmp_path, name, task))
-            closing = asyncio.create_task(supervisor.close())
-            for name in ("a", "b"):
-                await _file(tmp_path / name / "terminating")
-            assert not closing.done()
+                await _wait_event(started[index])
             assert len(supervisor._query_tasks) == 2
-            for name in ("a", "b"):
-                (tmp_path / name / "reap").touch()
-            await closing
-            assert all(not _exists(pid) for pid in pids)
+            await supervisor.close()
             assert not supervisor._query_tasks
             for kind in ("evidence-read", "model-report"):
-                result = await supervisor.run(kind, {"session_id": "refused"})
+                result = await supervisor.run(kind, lambda store: JSONResponse({}))
                 assert result.status_code == 503
                 assert json.loads(result.body) == {"detail": "work capacity exceeded"}
-            assert len(spawned) == 2
-            assert not (tmp_path / "refused").exists()
         finally:
-            for path in tmp_path.iterdir():
-                (path / "reap").touch()
-            await supervisor.close()
+            release.set()
             await asyncio.gather(*pending, return_exceptions=True)
-            if closing is not None:
-                await closing
 
     asyncio.run(check())
 
@@ -294,36 +219,40 @@ def test_close_reaps_both_evidence_groups_and_refuses_admission(monkeypatch, tmp
 def test_evidence_public_routes_obey_worker_deadline(client, monkeypatch, kind):
     from sediment_api import workers
 
+    release = threading.Event()
     monkeypatch.setattr(
-        workers,
-        "_WORKER_COMMAND",
-        (sys.executable, "-c", "import time; time.sleep(60)"),
+        workers.WorkerSupervisor,
+        "_execute",
+        lambda self, k, fn, budget: (release.wait(5), JSONResponse({}))[1],
     )
     monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 0.05)
     auth = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
-    if kind == "read":
-        response = client.post(
-            "/query/evidence/read",
-            headers=auth,
-            json={
-                "schema_version": 1,
-                "session_id": "s",
-                "references": [
-                    {
-                        "inference_call_id": "call",
-                        "side": "input",
-                        "message_index": 0,
-                        "part_index": 0,
-                    }
-                ],
-            },
-        )
-    else:
-        response = client.get(
-            "/query/evidence" + ("/manifest" if kind == "manifest" else ""),
-            headers=auth,
-            params={"session_id": "s", "inference_call_id": "call"},
-        )
+    try:
+        if kind == "read":
+            response = client.post(
+                "/query/evidence/read",
+                headers=auth,
+                json={
+                    "schema_version": 1,
+                    "session_id": "s",
+                    "references": [
+                        {
+                            "inference_call_id": "call",
+                            "side": "input",
+                            "message_index": 0,
+                            "part_index": 0,
+                        }
+                    ],
+                },
+            )
+        else:
+            response = client.get(
+                "/query/evidence" + ("/manifest" if kind == "manifest" else ""),
+                headers=auth,
+                params={"session_id": "s", "inference_call_id": "call"},
+            )
+    finally:
+        release.set()
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
     assert not client.app.state.workers._query_tasks

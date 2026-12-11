@@ -44,7 +44,7 @@ database migration, checkpoint, persistent summary, or retrieval cache.
 | Scoped reads | `packages/core/sediment_core/store.py` | Bounded metadata and selected-content projections using the existing Session lookup index. |
 | Response construction | `apps/api/sediment_api/routers/query.py` | Evidence operations and frozen response projections; reuse strict query serialization. |
 | Authentication | `apps/api/sediment_api/deps.py` | Reuse operator authority and deployment-bound organization. |
-| Bounded execution | `apps/api/sediment_api/workers.py`, `apps/api/sediment_api/worker.py` | Register evidence operations and a fixed evidence admission sublimit. |
+| Bounded execution | `apps/api/sediment_api/workers.py`, `worker.py` | Register evidence operations and a fixed evidence admission sublimit. |
 | Reference consumer | `cli/sediment_cli/cli.py`, `cli/sediment_cli/client.py` | Remote evidence commands and private packet publication. |
 
 New projection and reference shapes are frozen dataclasses. HTTP request

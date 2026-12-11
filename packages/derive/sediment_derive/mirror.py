@@ -25,13 +25,16 @@ from __future__ import annotations
 import fcntl
 import ipaddress
 import logging
+import math
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import threading
+import time
 from collections.abc import Iterable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Literal
 from enum import StrEnum
@@ -169,12 +172,32 @@ class MirrorPolicy:
 class MirrorError(RuntimeError):
     """A git subprocess failed, timed out, or the process could not start."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        kind: str = "git_failed",
+        returncode: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.returncode = returncode
+
 
 class MirrorPolicyError(MirrorError):
     """The webhook-supplied clone_url was refused by the confinement policy.
     A subclass so callers can tell a *deterministic* rejection from a
     *transient* git failure: retrying a rejected URL never succeeds, so the
     webhook should skip cleanly rather than 500 and be redelivered forever."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        kind: str = "policy",
+        returncode: int | None = None,
+    ) -> None:
+        super().__init__(message, kind=kind, returncode=returncode)
 
 
 class FileReadStatus(StrEnum):
@@ -210,6 +233,78 @@ class OversizedFile:
 FileRead = ReadableFile | AbsentFile | BinaryFile | OversizedFile
 
 
+_GIT_DEADLINE = threading.local()
+_GIT_EXCLUDED_ENV_KEYS = frozenset(
+    {"DATABASE_URL", "PGPASSWORD", "PGPASSFILE", "PGSERVICEFILE"}
+)
+_ACTIVE_GIT_LOCK = threading.Lock()
+_ACTIVE_GIT: set[subprocess.Popen[str]] = set()
+
+
+def _git_env() -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("SEDIMENT_") and key not in _GIT_EXCLUDED_ENV_KEYS
+    }
+    env["GIT_ALLOW_PROTOCOL"] = _ALLOWED_GIT_PROTOCOLS
+    return env
+
+
+@contextmanager
+def git_timeout_budget(seconds: float) -> Iterator[None]:
+    """Bound Git subprocesses on the current thread to ``seconds``."""
+    previous = getattr(_GIT_DEADLINE, "value", None)
+    _GIT_DEADLINE.value = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _GIT_DEADLINE.value = previous
+
+
+def _effective_git_timeout(command: str) -> float:
+    deadline: float | None = getattr(_GIT_DEADLINE, "value", None)
+    if deadline is None:
+        return float(_GIT_TIMEOUT_SECONDS)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise MirrorError(f"git {command} timed out", kind="git_timeout")
+    return min(float(_GIT_TIMEOUT_SECONDS), remaining)
+
+
+def _signal_git_group(process: subprocess.Popen[str], sig: signal.Signals) -> None:
+    """Deliver ``sig`` to the Git session; never wait or drain pipes."""
+    try:
+        os.killpg(process.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        with suppress(ProcessLookupError, PermissionError):
+            process.send_signal(sig)
+
+
+def _kill_git_group(process: subprocess.Popen[str]) -> None:
+    """Owning-thread kill: signal the group, then reap pipes on this Popen."""
+    _signal_git_group(process, signal.SIGKILL)
+    try:
+        process.communicate()
+    except OSError:
+        process.wait()
+
+
+def cancel_active_git_processes() -> None:
+    """Signal every registered Git process group without reaping.
+
+    Another thread may already be blocked in ``Popen.communicate``; a second
+    ``communicate``/``wait`` here is not thread-safe and can stall shutdown.
+    The owning worker reaps after the signals unblock it.
+    """
+    with _ACTIVE_GIT_LOCK:
+        processes = tuple(_ACTIVE_GIT)
+    for process in processes:
+        _signal_git_group(process, signal.SIGTERM)
+    for process in processes:
+        _signal_git_group(process, signal.SIGKILL)
+
+
 def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git and return the completed process — exit code NOT checked, for
     the callers whose answer *is* the exit code (``is_ancestor``).
@@ -221,12 +316,14 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     degrade to the jaccard fallback, while paths with no handler still
     surface the failure, just as a ``MirrorError``.
     """
+    timeout = _effective_git_timeout(args[0])
     try:
-        return subprocess.run(
+        process = subprocess.Popen(
             ["git", *args],
             cwd=cwd,
-            capture_output=True,
-            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             # Git output is bytes; repos legally hold non-UTF-8 content (a
             # latin-1 source file in a diff, an arbitrary note blob). The
             # default strict decode would raise UnicodeDecodeError — which no
@@ -234,22 +331,42 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
             # derivation on one legacy-encoded object. Replace: the bad bytes
             # degrade to U+FFFD (never a similarity token, never valid JSON)
             # and every fail-soft path keeps its contract.
+            text=True,
             errors="replace",
-            timeout=_GIT_TIMEOUT_SECONDS,
-            env={**os.environ, "GIT_ALLOW_PROTOCOL": _ALLOWED_GIT_PROTOCOLS},
+            start_new_session=True,
+            env=_git_env(),
         )
-    except subprocess.TimeoutExpired as exc:
-        raise MirrorError(
-            f"git {args[0]} timed out after {_GIT_TIMEOUT_SECONDS}s"
-        ) from exc
     except OSError as exc:
-        raise MirrorError(f"git {args[0]} could not run: {exc}") from exc
+        raise MirrorError(
+            f"git {args[0]} could not run: {exc}", kind="git_spawn_failed"
+        ) from exc
+    with _ACTIVE_GIT_LOCK:
+        _ACTIVE_GIT.add(process)
+    try:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_git_group(process)
+            raise MirrorError(
+                f"git {args[0]} timed out after {timeout:.1f}s",
+                kind="git_timeout",
+            ) from None
+        return subprocess.CompletedProcess(
+            ["git", *args], process.returncode, stdout, stderr
+        )
+    finally:
+        with _ACTIVE_GIT_LOCK:
+            _ACTIVE_GIT.discard(process)
 
 
 def _git(cwd: Path | None, *args: str) -> str:
     result = _run_git(cwd, *args)
     if result.returncode != 0:
-        raise MirrorError(f"git {args[0]} failed: {result.stderr.strip()}")
+        raise MirrorError(
+            f"git {args[0]} failed: {result.stderr.strip()}",
+            kind="git_failed",
+            returncode=result.returncode,
+        )
     return result.stdout
 
 
@@ -305,7 +422,10 @@ class RepoMirror:
         try:
             size = int(size_text)
         except ValueError as exc:  # pragma: no cover - git contract guard
-            raise MirrorError("git cat-file returned a non-integer size") from exc
+            raise MirrorError(
+                "git cat-file returned a non-integer size",
+                kind="git_output_invalid",
+            ) from exc
         if size > max_bytes:
             return OversizedFile()
         text = _git(self.path, "cat-file", "blob", "--end-of-options", object_id)
@@ -510,7 +630,9 @@ class RepoMirror:
         if result.returncode == 1:
             return False
         raise MirrorError(
-            f"git merge-base --is-ancestor failed: {result.stderr.strip()}"
+            f"git merge-base --is-ancestor failed: {result.stderr.strip()}",
+            kind="git_failed",
+            returncode=result.returncode,
         )
 
     def diff_range(self, base_sha: str, head_sha: str) -> str:
@@ -798,10 +920,15 @@ class MirrorManager:
             # would let an allowed public host 302 the info/refs request to an
             # internal address (169.254.169.254, …) — SSRF past the host check.
             # Deny redirects so the confined host is the only host contacted.
+            fetch_timeout = max(1, math.ceil(_effective_git_timeout("fetch")))
             _git(
                 path,
                 "-c",
                 "http.followRedirects=false",
+                "-c",
+                "http.lowSpeedLimit=1",
+                "-c",
+                f"http.lowSpeedTime={fetch_timeout}",
                 "fetch",
                 "--prune",
                 "--quiet",
