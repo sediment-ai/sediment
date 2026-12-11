@@ -277,7 +277,8 @@ def _scp_remote_path(raw: str) -> str | None:
     """Path of an ``[user@]host:path`` remote, or None.
 
     ``host`` is a dotted name or an SSH config alias. A slash before the
-    colon is a local path. A single-letter host is a Windows drive letter.
+    colon is a local path. A single-letter host without ``user@`` is a
+    Windows drive letter.
     """
     host, sep, path = raw.partition(":")
     if not sep or "/" in host:
@@ -285,7 +286,7 @@ def _scp_remote_path(raw: str) -> str | None:
     user, at, hostname = host.rpartition("@")
     if (
         (at and not user)
-        or (len(hostname) == 1 and hostname.isalpha())
+        or (not at and len(hostname) == 1 and hostname.isalpha())
         or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", hostname)
     ):
         return None

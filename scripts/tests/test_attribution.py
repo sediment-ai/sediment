@@ -665,6 +665,7 @@ def test_repo_slug_from_remote_covers_url_forms() -> None:
     assert parse("github.com:acme/widget.git") == "acme/widget"
     assert parse("github.com:acme/widget") == "acme/widget"
     assert parse("gh:acme/widget.git") == "acme/widget"
+    assert parse("git@c:acme/widget.git") == "acme/widget"
     assert parse("https://gitlab.example.com/group/sub/repo.git") is None
     assert parse("git@gitlab.com:group/sub/repo.git") is None
     assert parse("https://user:secret@github.com/acme/repo.git") == "acme/repo"
