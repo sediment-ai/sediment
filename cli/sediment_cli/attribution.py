@@ -273,6 +273,25 @@ def _normalize_repo_slug(value: str) -> str | None:
     return slug
 
 
+def _scp_remote_path(raw: str) -> str | None:
+    """Path of an ``[user@]host:path`` remote, or None.
+
+    ``host`` is a dotted name or an SSH config alias. A slash before the
+    colon is a local path. A single-letter host is a Windows drive letter.
+    """
+    host, sep, path = raw.partition(":")
+    if not sep or "/" in host:
+        return None
+    user, at, hostname = host.rpartition("@")
+    if (
+        (at and not user)
+        or (len(hostname) == 1 and hostname.isalpha())
+        or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", hostname)
+    ):
+        return None
+    return path
+
+
 def _repo_slug_from_remote(url: str) -> str | None:
     """Extract an ``owner/repo`` slug from a Git remote URL, or return None."""
     raw = url.strip()
@@ -283,10 +302,10 @@ def _repo_slug_from_remote(url: str) -> str | None:
         if parsed.scheme.lower() not in {"http", "https", "ssh", "git"}:
             return None
         path = parsed.path
-    elif "@" in raw.split("/", 1)[0] and ":" in raw:
-        path = raw.split(":", 1)[1]
     else:
-        return None
+        path = _scp_remote_path(raw)
+        if path is None:
+            return None
     trimmed = path.strip("/")
     if trimmed.lower().endswith(".git"):
         trimmed = trimmed[:-4]
@@ -2144,17 +2163,17 @@ def _is_loopback_host(host: str) -> bool:
     )
 
 
-def _safe_server_url(url: str) -> bool:
-    """Validate a deployment base URL (shared with ``client.validate_server_url``)."""
+def _normalized_server_url(url: str) -> str | None:
+    """Deployment base URL with one trailing slash removed, or None."""
     if any(ord(character) < 32 or ord(character) == 127 for character in url):
-        return False
+        return None
     value = url.strip()
     try:
         parsed = urllib.parse.urlsplit(value)
         host = parsed.hostname
         _ = parsed.port
     except ValueError:
-        return False
+        return None
     if (
         parsed.scheme not in {"http", "https"}
         or not host
@@ -2166,8 +2185,17 @@ def _safe_server_url(url: str) -> bool:
         or "#" in value
         or parsed.netloc.endswith(":")
     ):
-        return False
-    return parsed.scheme == "https" or _is_loopback_host(host)
+        return None
+    if parsed.scheme != "https" and not _is_loopback_host(host):
+        return None
+    if parsed.path == "/" and value.endswith("/"):
+        value = value[:-1]
+    return value
+
+
+def _safe_server_url(url: str) -> bool:
+    """Validate a deployment base URL (shared with ``client.validate_server_url``)."""
+    return _normalized_server_url(url) is not None
 
 
 _CAPTURE_LOGIN = (

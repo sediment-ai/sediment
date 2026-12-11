@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from sediment_cli import attribution as attribution_mod
+from sediment_cli.client import validate_server_url
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "sediment_attribution.py"
 
@@ -659,11 +660,29 @@ def test_repo_slug_from_remote_covers_url_forms() -> None:
     parse = mod._repo_slug_from_remote
     assert parse("https://github.com/Acme/Repo.git") == "acme/repo"
     assert parse("git@github.com:acme/repo.git") == "acme/repo"
+    assert parse("git@localhost:acme/repo.git") == "acme/repo"
     assert parse("ssh://git@github.com/acme/repo") == "acme/repo"
+    assert parse("github.com:acme/widget.git") == "acme/widget"
+    assert parse("github.com:acme/widget") == "acme/widget"
+    assert parse("gh:acme/widget.git") == "acme/widget"
     assert parse("https://gitlab.example.com/group/sub/repo.git") is None
+    assert parse("git@gitlab.com:group/sub/repo.git") is None
     assert parse("https://user:secret@github.com/acme/repo.git") == "acme/repo"
     assert parse("/local/path/repo.git") is None
+    assert parse("foo/bar:acme/widget.git") is None
+    assert parse("C:/acme/widget.git") is None
+    assert parse("C:acme/widget.git") is None
+    assert parse("ftp://github.com/acme/widget.git") is None
+    assert parse("github.com:acme") is None
     assert parse("") is None
+
+
+def test_safe_server_url_trims_before_removing_trailing_slash() -> None:
+    mod = _load_module()
+    assert mod._normalized_server_url("https://example.com/ ") == "https://example.com"
+    assert validate_server_url("https://example.com/ ") == "https://example.com"
+    assert mod._normalized_server_url("https://example.com/\n") is None
+    assert mod._safe_server_url("https://example.com/\n") is False
 
 
 def test_stamp_delivers_session_commit_observations_and_clears_markers(

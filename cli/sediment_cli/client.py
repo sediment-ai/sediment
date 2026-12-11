@@ -21,7 +21,7 @@ import httpx
 from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, EVIDENCE_RESPONSE_BYTES_LIMIT
 
 from . import __version__, ui, version_skew_advice
-from .attribution import _is_loopback_host, _safe_server_url
+from .attribution import _is_loopback_host, _normalized_server_url
 
 CONFIG_PATH = Path.home() / ".sediment" / "config.json"
 _TIMEOUT_SECONDS = 10.0
@@ -62,10 +62,10 @@ def is_loopback_host(host: str) -> bool:
 
 def validate_server_url(url: str) -> str:
     """Validate and normalize a deployment base URL before token use."""
-    if not _safe_server_url(url):
+    normalized = _normalized_server_url(url)
+    if normalized is None:
         raise ClientError(_URL_ERROR)
-    value = url.strip()
-    return value[:-1] if value.endswith("/") else value
+    return normalized
 
 
 def read_config() -> dict[str, object]:
