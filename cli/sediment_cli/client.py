@@ -12,18 +12,16 @@ unreachable server (connection refused) — never a traceback.
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, EVIDENCE_RESPONSE_BYTES_LIMIT
 
 from . import __version__, ui, version_skew_advice
-from .attribution import _valid_server_host as _valid_host
+from .attribution import _is_loopback_host, _safe_server_url
 
 CONFIG_PATH = Path.home() / ".sediment" / "config.json"
 _TIMEOUT_SECONDS = 10.0
@@ -59,49 +57,22 @@ _URL_ERROR = (
 
 def is_loopback_host(host: str) -> bool:
     """Whether *host* is localhost or a literal loopback IP address."""
-    if host.lower() == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback and (
-        isinstance(address, ipaddress.IPv4Address)
-        or address == ipaddress.IPv6Address("::1")
-    )
+    return _is_loopback_host(host)
 
 
 def validate_server_url(url: str) -> str:
     """Validate and normalize a deployment base URL before token use."""
-    if any(ord(character) < 32 or ord(character) == 127 for character in url):
+    if not _safe_server_url(url):
         raise ClientError(_URL_ERROR)
     value = url.strip()
-    try:
-        parsed = urlsplit(value)
-        host = parsed.hostname
-        _ = parsed.port
-    except ValueError as exc:
-        raise ClientError(_URL_ERROR) from exc
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not host
-        or not _valid_host(host)
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path not in {"", "/"}
-        or "?" in value
-        or "#" in value
-        or parsed.netloc.endswith(":")
-        or (parsed.scheme == "http" and not is_loopback_host(host))
-    ):
-        raise ClientError(_URL_ERROR)
-    return value[:-1] if parsed.path == "/" else value
+    return value[:-1] if value.endswith("/") else value
 
 
 def read_config() -> dict[str, object]:
-    """The config file as a dict; ``{}`` when absent or unparseable.  Unknown
-    keys are preserved by callers — the attribution stamper keeps its own
-    ``auto_install_remotes`` key in the same file."""
+    """The config file as a dict; ``{}`` when absent or unparseable.
+
+    Unknown keys are preserved by callers so hand-authored settings survive.
+    """
     try:
         raw = CONFIG_PATH.read_text(encoding="utf-8")
     except OSError:

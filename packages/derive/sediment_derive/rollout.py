@@ -72,7 +72,6 @@ from .repository_identity import (
     IdentifiedRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
-    RepositoryKey,
     commit_sort_key,
 )
 from .split import Split, split_of
@@ -202,11 +201,9 @@ def derive_rollout_result(
     policy: RolloutPolicy | None = None,
     *,
     policy_digest: str | None = None,
-    mirror_repos: Iterable[str] | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
-    mirror_repositories: Iterable[RepositoryKey] | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
 ) -> RolloutResult:
     """Derive complete Sessions and return their structured diagnostics.
@@ -225,11 +222,9 @@ def derive_rollout_result(
             org_id,
             policy,
             policy_digest=policy_digest,
-            mirror_repos=mirror_repos,
             session_commit_observations=session_commit_observations,
             as_of=as_of,
             repository_context=repository_context,
-            mirror_repositories=mirror_repositories,
             rollout_sink=rollout_sink,
         )
 
@@ -241,18 +236,14 @@ def _derive_rollout_result(
     policy: RolloutPolicy | None = None,
     *,
     policy_digest: str | None = None,
-    mirror_repos: Iterable[str] | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
-    mirror_repositories: Iterable[RepositoryKey] | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
 ) -> RolloutResult:
     """Derive rollouts inside the caller's fact snapshot."""
 
     result = RolloutResult()
-    if mirror_repos is not None and mirror_repositories is not None:
-        raise ValueError("choose one mirror repository inventory")
     preloaded_without_context = (
         session_commit_observations is not None and repository_context is None
     )

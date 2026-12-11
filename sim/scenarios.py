@@ -1406,7 +1406,7 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
         file="app/billing/settlements.py",
         attribution="jaccard",
         true_link=True,
-        note="squash-merge carries attribution via the union-squash-notes hook",
+        note="squash-merge falls back to jaccard attribution after commit rewrite",
     )
 
 

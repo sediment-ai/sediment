@@ -546,26 +546,26 @@ def _resolve_note_bindings(
     legacy_notes: Mapping[tuple[str, str], frozenset[str]] | None,
     notes: Mapping[CommitKey, frozenset[str]] | None,
     skipped: Counter[str],
-) -> tuple[Mapping[CommitKey, frozenset[str]] | None, dict[CommitKey, frozenset[str]]]:
+) -> Mapping[CommitKey, frozenset[str]]:
     if legacy_notes is not None:
-        notes, note_skips = _qualify_legacy_note_sessions(
+        qualified, note_skips = _qualify_legacy_note_sessions(
             legacy_notes, repository_context, org_id
         )
         skipped.update(note_skips)
+        return qualified
+    if notes is not None:
+        return notes
     captured_sets: dict[CommitKey, set[str]] = {}
-    if notes is None:
-        bindings = bind_session_commit_keys_result(
-            store.read_session_commit_observations(
-                org_id, as_of=repository_context.as_of
-            ),
-            org_id,
-            as_of=repository_context.as_of,
-            repository_context=repository_context,
-        )
-        skipped.update(bindings.skipped)
-        for commit, session_id in bindings.bindings:
-            captured_sets.setdefault(commit, set()).add(session_id)
-    return notes, {commit: frozenset(s) for commit, s in captured_sets.items()}
+    bindings = bind_session_commit_keys_result(
+        store.read_session_commit_observations(org_id, as_of=repository_context.as_of),
+        org_id,
+        as_of=repository_context.as_of,
+        repository_context=repository_context,
+    )
+    skipped.update(bindings.skipped)
+    for commit, session_id in bindings.bindings:
+        captured_sets.setdefault(commit, set()).add(session_id)
+    return {commit: frozenset(s) for commit, s in captured_sets.items()}
 
 
 def _derive_attribution_result(
@@ -628,7 +628,7 @@ def _derive_attribution_result(
         result.skipped["no_inference_call_candidates"] += len(pushes)
         return result
 
-    qualified_notes, captured_notes = _resolve_note_bindings(
+    note_bindings = _resolve_note_bindings(
         store,
         org_id,
         repository_context,
@@ -667,11 +667,7 @@ def _derive_attribution_result(
                 scorer,
                 result.skipped,
                 repository_resolution=resolved,
-                note_session_ids=(
-                    qualified_notes.get(commit_key, frozenset())
-                    if qualified_notes is not None
-                    else frozenset(captured_notes.get(commit_key, ()))
-                ),
+                note_session_ids=note_bindings.get(commit_key, frozenset()),
             )
     return result
 

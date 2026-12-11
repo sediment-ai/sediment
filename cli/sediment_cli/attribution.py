@@ -218,14 +218,13 @@ def _skipped(message: str) -> str:
 # ── attribution log ───────────────────────────────────────────────────────
 #
 # Local, greppable record of both the chain's healthy path (`mark`,
-# `note-created`) and the misses that are otherwise invisible: a best-effort
-# hook prints at most one stderr line, buried in git output — an unhooked
-# repo an agent is editing, a notes push that cannot land. A `mark` with no
-# following `note-created` for the same git_dir/session_id is a broken
-# chain; doctor's `_DOCTOR_LOG_EVENTS` still names only the misses,
-# so the breadcrumbs stay invisible to its summary and are meant to be
-# grepped directly. Local file only; never shipped — the marker/note
-# privacy contract is unchanged.
+# `observation-delivered`) and the misses that are otherwise invisible: a
+# best-effort hook prints at most one stderr line, buried in git output — an
+# unhooked repo an agent is editing, an observation POST that could not land.
+# A `mark` with no following `observation-delivered` for the same
+# git_dir/session_id is a broken chain; doctor's `_DOCTOR_LOG_EVENTS` still
+# names only the misses, so the breadcrumbs stay invisible to its summary and
+# are meant to be grepped directly. Local file only; never shipped.
 
 ATTRIBUTION_LOG_ENV = "SEDIMENT_ATTRIBUTION_LOG"
 ATTRIBUTION_LOG_CAP_BYTES = 256 * 1024
@@ -2131,15 +2130,27 @@ def _valid_server_host(host: str) -> bool:
     return True
 
 
-def _safe_server_url(url: str) -> bool:
-    """Validate saved config in this standalone stdlib-only fleet file.
+def _is_loopback_host(host: str) -> bool:
+    """Whether *host* is localhost or a literal loopback IP address."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback and (
+        isinstance(address, ipaddress.IPv4Address)
+        or address == ipaddress.IPv6Address("::1")
+    )
 
-    Keep this boundary synchronized with ``client.validate_server_url``.
-    """
+
+def _safe_server_url(url: str) -> bool:
+    """Validate a deployment base URL (shared with ``client.validate_server_url``)."""
     if any(ord(character) < 32 or ord(character) == 127 for character in url):
         return False
+    value = url.strip()
     try:
-        parsed = urllib.parse.urlsplit(url.strip())
+        parsed = urllib.parse.urlsplit(value)
         host = parsed.hostname
         _ = parsed.port
     except ValueError:
@@ -2151,21 +2162,12 @@ def _safe_server_url(url: str) -> bool:
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path not in {"", "/"}
-        or parsed.query
-        or parsed.fragment
+        or "?" in value
+        or "#" in value
         or parsed.netloc.endswith(":")
     ):
         return False
-    if parsed.scheme == "https" or host.lower() == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback and (
-        isinstance(address, ipaddress.IPv4Address)
-        or address == ipaddress.IPv6Address("::1")
-    )
+    return parsed.scheme == "https" or _is_loopback_host(host)
 
 
 _CAPTURE_LOGIN = (

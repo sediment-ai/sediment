@@ -6,14 +6,14 @@
 //                  to $SEDIMENT_OTLP_ENDPOINT/v1/events, through the Python
 //                  delivery helper when buffering is enrolled (accepted,
 //                  explicit=false: stock pi has no human approval gesture)
-//   attribution  — edit-tool executions invoke sediment_attribution.py
-//                  `mark --tool pi` (the stamper is tool-agnostic)
-//   transcripts  — session_shutdown invokes sediment_transcript.py
-//                  `--agent pi` (the pair is the fact; ADR 0007)
+//   attribution  — edit-tool executions invoke `sediment mark --tool pi`
+//                  (or sediment-hooks.pyz / sediment_attribution.py fallback)
+//   transcripts  — session_shutdown invokes `sediment transcript --agent pi`
+//                  (the pair is the fact; ADR 0007)
 //   completions  — the native provider-header event attaches the current
 //                  Session to requests for the configured gateway
 //
-// Capture failures degrade to the notes/jaccard backstop and must never
+// Capture failures degrade to the observation/jaccard backstop and must never
 // break the agent.
 
 import { accessSync, constants, existsSync } from "node:fs";

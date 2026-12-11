@@ -303,7 +303,7 @@ def _derive_attribution_share_result(
             if inference_observed_at(call).astimezone(UTC) <= as_of.astimezone(UTC)
         ]
 
-    explicit_notes, captured_notes = _resolve_note_bindings(
+    notes = _resolve_note_bindings(
         store,
         org_id,
         repository_context,
@@ -329,7 +329,6 @@ def _derive_attribution_share_result(
             result.skipped["mirror_absent"] += len(repo_pushes)
             logger.debug("mirror_absent", extra={"repo": repo})
             continue
-        notes = explicit_notes if explicit_notes is not None else captured_notes
 
         attributions_by_commit: dict[str, set[AttributionSource]] = defaultdict(set)
         attribution_result = derive_attribution_result(

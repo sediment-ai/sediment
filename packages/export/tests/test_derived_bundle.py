@@ -188,8 +188,6 @@ def test_mirror_revisions_and_rollout_share_locked_disk_truth_after_rename(
     renamed = "acme-corp/backend-renamed"
     assert mirrors.rename(ORG, REPO, renamed) is True
 
-    original = derived_bundle_module.derive_rollout_result
-    received_repos: list[tuple[str, ...] | None] = []
     original_snapshot = mirrors.read_repository_snapshot
     locked_repos: list[tuple[str, ...]] = []
 
@@ -199,13 +197,6 @@ def test_mirror_revisions_and_rollout_share_locked_disk_truth_after_rename(
         with original_snapshot(repositories) as snapshot:
             yield snapshot
 
-    def derive_with_observed_repos(*args, mirror_repositories=None, **kwargs):
-        received_repos.append(tuple(key.repo for key in mirror_repositories))
-        return original(*args, mirror_repositories=mirror_repositories, **kwargs)
-
-    monkeypatch.setattr(
-        derived_bundle_module, "derive_rollout_result", derive_with_observed_repos
-    )
     monkeypatch.setattr(mirrors, "read_repository_snapshot", read_observed_snapshot)
 
     bundle = build_derived_bundle(store, mirrors, ORG)
@@ -216,7 +207,6 @@ def test_mirror_revisions_and_rollout_share_locked_disk_truth_after_rename(
     # move; disk truth keeps the renamed mirror locked and reported.
     assert set(bundle.mirror_revisions) == {renamed}
     assert locked_repos == [tuple(sorted((REPO, renamed)))]
-    assert received_repos == [(renamed,)]
     assert (
         bundle.mirror_revisions[renamed]["refs/heads/main"]
         == store.read_pushes(ORG)[0].after_sha

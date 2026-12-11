@@ -1994,8 +1994,8 @@ def findings(result: subprocess.CompletedProcess) -> dict[str, str]:
 def installed_repo(
     tmp_path: Path, home: Path, name: str = "r", *, env: bool = False
 ) -> Path:
-    """A repo in the state a correct install leaves: git hooks, agent hook
-    entries under the fixture HOME, notes.rewriteRef.
+    """A repo in the state a correct install leaves: post-commit hook and agent
+    hook entries under the fixture HOME.
 
     Creates the agent config directories so the presence gate lets the
     per-agent installers through."""

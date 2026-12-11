@@ -1858,7 +1858,7 @@ def _validated_endpoint(
     """Validate an explicit capture endpoint without including its value in errors."""
     if not configured:
         return None
-    return _delivery_client().configured_destination(
+    return _delivery.configured_destination(
         channel, {"SEDIMENT_OTLP_ENDPOINT": configured}
     )
 
@@ -1876,20 +1876,15 @@ def _endpoint() -> str | None:
         return None
 
 
-def _delivery_client():
-    return _delivery
-
-
 def _post(url: str, payload: dict, *, buffered: bool = False) -> None:
     """Accept one prepared payload; Cursor's existing caller remains direct."""
-    delivery = _delivery_client()
-    request = delivery.prepare_request(
+    request = _delivery.prepare_request(
         "events", url, json.dumps(payload, allow_nan=False).encode("utf-8")
     )
     if buffered:
-        result = delivery.deliver(request)
+        result = _delivery.deliver(request)
     else:
-        result = delivery.send_once(request)
+        result = _delivery.send_once(request)
     if result.status not in {"queued", "acknowledged"}:
         raise RuntimeError(result.reason)
 
@@ -1899,7 +1894,6 @@ def _prepare_requests(url: str, payload: dict):
 
     Preserve the same JSON encoding as _post, including envelope and separators.
     """
-    delivery = _delivery_client()
     prefix = b'{"schema_version": 1, "events": ['
     suffix = b"]}"
     envelope_bytes = len(prefix) + len(suffix)
@@ -1911,7 +1905,7 @@ def _prepare_requests(url: str, payload: dict):
     def finish():
         prepared.append(
             (
-                delivery.prepare_request(
+                _delivery.prepare_request(
                     "events", url, prefix + b", ".join(chunk) + suffix
                 ),
                 len(chunk),
@@ -1920,10 +1914,10 @@ def _prepare_requests(url: str, payload: dict):
 
     for event in payload["events"]:
         encoded = json.dumps(event, allow_nan=False).encode("utf-8")
-        if envelope_bytes + len(encoded) > delivery.MAX_ENTRY_BYTES:
+        if envelope_bytes + len(encoded) > _delivery.MAX_ENTRY_BYTES:
             oversized += 1
             continue
-        if chunk and chunk_bytes + 2 + len(encoded) > delivery.MAX_ENTRY_BYTES:
+        if chunk and chunk_bytes + 2 + len(encoded) > _delivery.MAX_ENTRY_BYTES:
             finish()
             chunk = []
             chunk_bytes = envelope_bytes
@@ -1936,7 +1930,7 @@ def _prepare_requests(url: str, payload: dict):
 
 def _publish(url: str, payload: dict) -> bool:
     """Attempt each prepared request once and report publication by unit."""
-    delivery = _delivery_client()
+    delivery = _delivery
     candidates = Counter(event["kind"] for event in payload["events"])
     prepared, oversized = _prepare_requests(url, payload)
     summary = {
