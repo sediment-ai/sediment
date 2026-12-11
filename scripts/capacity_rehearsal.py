@@ -697,6 +697,7 @@ def rehearse(profile, workspace: Path, admin_url: str) -> dict:
                         post_and_wait,
                         url,
                         secret=env["SEDIMENT_GITHUB_WEBHOOK_SECRET"],
+                        bearer_token=env["SEDIMENT_API_BEARER_TOKEN"],
                         store=store,
                         probe=probe,
                         timeout=min(profile.job_timeout_seconds, 135),

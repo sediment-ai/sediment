@@ -10,8 +10,7 @@ Three parser sources, because the CLI dispatches three ways:
 - ``sediment_cli.cli.build_parser`` — the argparse tree (`facts`, `login`,
   `export …`, quarantine verbs, `server`).
 - ``sediment_cli.attribution.build_parser`` — `install`/`uninstall`/`doctor`/
-  `stamp`/`repair-notes`, whose arguments live only there; `cli.py` carries
-  help stubs.
+  `stamp`, whose arguments live only there; `cli.py` carries help stubs.
 - the report modules, ``sediment_api.mirror_gc``, ``sediment_cli.delivery``,
   and ``sediment_cli.transcript``, dispatched pre-argparse with argv
   forwarded verbatim. Each module's own ``build_parser`` describes it; the
@@ -24,9 +23,8 @@ Report defaults that read the environment (``--org`` from
 is generated with those unset — it documents the contract a reader gets on
 a bare shell, not one machine's environment.
 
-The hook-only verbs (`cursor-hook`, `mark`, `union-squash-notes`,
-`push-notes`) are omitted: hooks invoke them, humans do not, and they are
-already hidden from `--help`.
+The hook-only verbs (`cursor-hook`, `mark`) are omitted: hooks invoke them,
+humans do not, and they are already hidden from `--help`.
 """
 
 from __future__ import annotations
@@ -41,10 +39,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT_PATH = REPO_ROOT / "docs" / "reference" / "cli.md"
 
-_PLUMBING = {"cursor-hook", "mark", "union-squash-notes", "push-notes"}
+_PLUMBING = {"cursor-hook", "mark"}
 
 # Help stubs in cli.py whose real parser lives elsewhere: install/uninstall/
-# doctor/stamp/repair-notes come from the attribution tree; transcript,
+# doctor/stamp come from the attribution tree; transcript,
 # mirror-gc, delivery, and each report from their own module's build_parser.
 # Rendering the stub would document a verb as flagless.
 _STUBS = {
@@ -52,7 +50,6 @@ _STUBS = {
     "uninstall",
     "doctor",
     "stamp",
-    "repair-notes",
     "transcript",
     "report",
     "mirror-gc",
@@ -180,7 +177,7 @@ def render() -> str:
     lines: list[str] = []
     lines += _render(cli.build_parser(), ())
 
-    # install/uninstall/doctor/stamp/repair-notes: cli.py holds help stubs,
+    # install/uninstall/doctor/stamp: cli.py holds help stubs,
     # the real arguments are in the attribution parser. Rendered here so the
     # page is complete.
     attribution_tree = attribution.build_parser()

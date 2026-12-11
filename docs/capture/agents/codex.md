@@ -126,14 +126,14 @@ Remote checks need a separate [operator login](../local-capture.md#verify-captur
 1. Check the configuration:
 
    ```bash
-   sediment doctor --fetch /path/to/repo
+   sediment doctor /path/to/repo
    ```
 
 2. Ask Codex to apply a patch, end the Session, and commit the change.
-3. Read the commit's Session note:
+3. Check the attribution log to read the Session ID and confirm delivery:
 
    ```bash
-   git notes --ref=refs/notes/sediment show HEAD
+   tail -n 10 ~/.sediment/attribution.log
    ```
 
 4. After telemetry flushes, check that Session on the server:
@@ -142,9 +142,9 @@ Remote checks need a separate [operator login](../local-capture.md#verify-captur
    sediment doctor /path/to/repo --agent codex --session-id '<session_id>'
    ```
 
-   The check needs a Codex Developer decision in that Session and its entry in
-   the note. With transcript capture, add `--transcripts`. For a
-   gateway-routed Session, add `--inference-calls`.
+   The check needs a Codex Developer decision in that Session and a captured
+   `SessionCommitObservation` for `HEAD`. With transcript capture, add
+   `--transcripts`. For a gateway-routed Session, add `--inference-calls`.
 
 ## Limits and troubleshooting
 
@@ -160,8 +160,8 @@ Remote checks need a separate [operator login](../local-capture.md#verify-captur
   output. Inference-call capture includes model inputs and outputs.
 - To remove the telemetry profile, see
   [Uninstall capture](../local-capture.md#uninstall-capture).
-- If `doctor --fetch` reports a notes-ref failure, follow
-  [Repair a notes ref](../local-capture.md#repair-a-notes-ref).
+- If `~/.sediment/attribution.log` reports a failed commit observation, follow
+  [Recover a pending stamp](../local-capture.md#recover-a-pending-stamp).
 
 [Privacy boundaries and ceilings](../../explanation/how-capture-works.md#privacy-boundaries-and-ceilings)
 lists the fields that each capture path sends.

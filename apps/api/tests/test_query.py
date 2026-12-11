@@ -100,7 +100,6 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
     base = commit_all(work, "scaffold")
     (work / "app" / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci helper")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-query"), head)
 
     remote = make_remote(tmp_path, work)
 

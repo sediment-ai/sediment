@@ -11,7 +11,6 @@ import argparse
 import base64
 import binascii
 import errno
-import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -814,6 +813,8 @@ _worker_owner = False
 
 @contextmanager
 def _worker_lock(dir_fd: int) -> Iterator[None]:
+    import fcntl
+
     global _worker_owner
     try:
         fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -832,6 +833,8 @@ def _worker_running(dir_fd: int) -> bool:
     # would drop the worker lock status() is trying to observe.
     if _worker_owner:
         return True
+    import fcntl
+
     try:
         fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

@@ -20,6 +20,7 @@ from sediment_core import (
     CIResult,
     ForgeProvider,
     Push,
+    SessionCommitObservation,
 )
 from sediment_derive import MirrorManager
 from export_factories import inference_call, message
@@ -430,7 +431,6 @@ def _make_remote(tmp_path: Path, work: Path) -> Path:
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     return remote
 
 
@@ -444,26 +444,12 @@ def test_export_rlvr_writes_environment_manifest_beside_tasks(
     monkeypatch.delenv("SEDIMENT_OPENENV_PACKAGE", raising=False)
     monkeypatch.delenv("SEDIMENT_NEMO_GYM_RESOURCES_SERVER", raising=False)
     monkeypatch.delenv("SEDIMENT_NEMO_GYM_CONFIG", raising=False)
-    import json
 
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text("")
     _commit(work, "scaffold")
     (work / "math_utils.py").write_text("def fib(n):\n    return n\n")
     head = _commit(work, "add fib")
-    note = json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": "sess-1",
-                    "stamped_at": "2026-07-15T00:00:00+00:00",
-                }
-            ],
-        }
-    )
-    _git(work, "notes", "--ref=sediment", "add", "-m", note, head)
 
     store = postgres_store
     remote = _make_remote(tmp_path, work)
@@ -479,6 +465,15 @@ def test_export_rlvr_writes_environment_manifest_beside_tasks(
     )
     mirrors.ensure(push)
     store.store_push(push)
+    store.store_session_commit_observation(
+        SessionCommitObservation(
+            org_id=ORG,
+            repo=REPO,
+            commit_sha=head,
+            session_id="sess-1",
+            source_push_id=push.push_id,
+        )
+    )
     store.store_inference_call(
         inference_call(
             inference_call_id="inference-1",

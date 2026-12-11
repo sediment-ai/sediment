@@ -478,28 +478,21 @@ def _derive_default_attributions(
     captured_notes = {
         commit: frozenset(sessions) for commit, sessions in observed_sessions.items()
     }
-    pushes_by_identity: dict[bool, list[object]] = defaultdict(list)
-    for push in store.read_pushes(org_id):
-        pushes_by_identity[push.repository_id is not None].append(push)
-    attributions: list[Attribution] = []
-    skipped: Counter[str] = Counter()
-    # Reuse this assembly's binding and loss counts for identified Pushes.
-    # Legacy Pushes keep the Attribution owner's native Git-note path.
-    for identified, pushes in sorted(pushes_by_identity.items()):
-        attribution_result = derive_attribution_result(
-            store,
-            mirrors,
-            org_id,
-            policy.attribution,
-            pushes=pushes,
-            note_session_ids_by_commit=captured_notes if identified else None,
-            policy_digest=policy_digest,
-            repository_context=context,
-            as_of=boundary,
-        )
-        skipped.update(attribution_result.skipped)
-        attributions.extend(attribution_result.attributions)
-    return attributions, skipped
+    pushes = store.read_pushes(org_id)
+    if not pushes:
+        return [], Counter()
+    attribution_result = derive_attribution_result(
+        store,
+        mirrors,
+        org_id,
+        policy.attribution,
+        pushes=pushes,
+        note_session_ids_by_commit=captured_notes,
+        policy_digest=policy_digest,
+        repository_context=context,
+        as_of=boundary,
+    )
+    return list(attribution_result.attributions), Counter(attribution_result.skipped)
 
 
 def _decline_attribution_reason(

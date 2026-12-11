@@ -31,7 +31,7 @@ from pathlib import Path
 # deeper than cli/tests/, so parents[3] is the repo root.
 sys.path.insert(0, str(Path(__file__).parents[3] / "packages" / "derive" / "tests"))
 
-from gitfixtures import commit_all, make_remote, make_work_repo, run_git
+from gitfixtures import commit_all, make_remote, make_work_repo
 from sediment_api.reports.attribution_share_report import (
     _baseline_rows,
     main,
@@ -42,6 +42,7 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
     TextPart,
 )
 from sediment_derive import (
@@ -109,20 +110,15 @@ def _append_push_commits(
     n: int,
     prefix: str,
     noted_indices: set[int],
-    note_session: str,
-) -> str:
-    """Append ``n`` commits (each adding a distinct file with identical
-    content), stamp a sediment note referencing ``note_session`` on the commits
-    whose 0-based index is in ``noted_indices``. Returns the new HEAD sha."""
+) -> tuple[str, list[str]]:
     head = before_sha
+    noted_shas: list[str] = []
     for i in range(n):
         (work / f"{prefix}_{i}.py").write_text(HELPERS)
         head = commit_all(work, f"{prefix} commit {i}")
         if i in noted_indices:
-            run_git(
-                work, "notes", "--ref=sediment", "add", "-m", _note(note_session), head
-            )
-    return head
+            noted_shas.append(head)
+    return head, noted_shas
 
 
 def _build_scenario(
@@ -131,43 +127,28 @@ def _build_scenario(
     *,
     pushes: list[dict],
 ) -> tuple[MirrorManager, list[Push]]:
-    """Build a single-repo git fixture with several pushes and a real
-    ``FactStore``.
-
-    ``pushes`` is an ordered list of specifications ``{"n", "prefix", "noted_indices",
-    "note_session", "captured_at"}``. A root commit seeds the repo (so the first
-    push's ``before_sha`` is a real commit, not all-zeros -- otherwise
-    ``list_push_commits`` degrades to head-only and would report one commit
-    instead of ``n``). One inference call per push (matching that push's note
-    session, content ``HELPERS``, observed five minutes before the push) is
-    stored -- it satisfies the git-notes window for noted commits and the
-    jaccard window for unnoted commits of the same push, and is far enough from
-    every other push that no cross-push window contamination occurs.
-    """
     work = make_work_repo(tmp_path)
     (work / "README.md").write_text("# repo\n")
     root = commit_all(work, "root")
 
     heads: list[str] = []
+    noted_per_push: list[list[str]] = []
     for spec in pushes:
-        head = _append_push_commits(
+        head, noted_shas = _append_push_commits(
             work,
             root if not heads else heads[-1],
             n=spec["n"],
             prefix=spec["prefix"],
             noted_indices=spec["noted_indices"],
-            note_session=spec["note_session"],
         )
         heads.append(head)
+        noted_per_push.append(noted_shas)
 
-    # One bare remote holding the full history (commits + the sediment notes
-    # ref stamped above); every push points at it so a single mirror clone
-    # carries every push's commits and notes.
     remote = make_remote(tmp_path, work)
 
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     push_facts: list[Push] = []
-    for spec, after in zip(pushes, heads, strict=True):
+    for spec, after, noted_shas in zip(pushes, heads, noted_per_push, strict=True):
         before = root if len(push_facts) == 0 else push_facts[-1].after_sha
         push = Push(
             org_id=ORG,
@@ -181,6 +162,17 @@ def _build_scenario(
         )
         mirrors.ensure(push)
         store.store_push(push)
+        for sha in noted_shas:
+            store.store_session_commit_observation(
+                SessionCommitObservation(
+                    org_id=ORG,
+                    repo=REPO,
+                    commit_sha=sha,
+                    session_id=spec["note_session"],
+                    source_push_id=push.push_id,
+                    captured_at=spec["captured_at"],
+                )
+            )
         store.store_inference_call(
             _inference_call(
                 spec["note_session"],

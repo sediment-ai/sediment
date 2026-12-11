@@ -245,6 +245,7 @@ def test_diff_sft_declines_each_unproved_member_without_joining_lifetimes(
 def test_mixed_assembly_keeps_native_legacy_notes_and_distinct_loss_units(
     tmp_path, postgres_store, supplied_observations
 ):
+    from sediment_core import SessionCommitObservation
     from test_derived_bundle import _repository
 
     _, mirrors, push, _, _, _ = _identified_scenario(tmp_path, postgres_store)
@@ -275,6 +276,16 @@ def test_mixed_assembly_keeps_native_legacy_notes_and_distinct_loss_units(
         captured_at=T0,
     )
     postgres_store.store_push(legacy)
+    legacy_observation = SessionCommitObservation(
+        observation_id="legacy-observation",
+        org_id=ORG,
+        repo=legacy.repo,
+        commit_sha=head,
+        session_id="legacy-session",
+        source_push_id=legacy.push_id,
+        captured_at=T0,
+    )
+    postgres_store.store_session_commit_observation(legacy_observation)
     postgres_store.store_inference_call(
         _inference_call(
             "legacy-session", "alice", inference_call_id="legacy-call", captured_at=T0
@@ -292,13 +303,19 @@ def test_mixed_assembly_keeps_native_legacy_notes_and_distinct_loss_units(
     [legacy_row] = [
         row for row in result.attributed_completions if row.repo == legacy.repo
     ]
-    assert legacy_row.attribution_source == AttributionSource.GIT_NOTES
-    assert legacy_row.inference_call_id == "legacy-call"
+    assert legacy_row.attribution_source == (
+        AttributionSource.JACCARD
+        if supplied_observations
+        else AttributionSource.GIT_NOTES
+    )
+    assert legacy_row.inference_call_id == (
+        "identified-call" if supplied_observations else "legacy-call"
+    )
     assert legacy_row.repository_identity is None
     assert result.skipped["repository_identity_absent"] == 1
     assert result.skipped["repository_source_absent"] == (
         0 if supplied_observations else 1
     )
-    assert all(
-        not row.session_commit_observations for row in result.attributed_completions
+    assert legacy_row.session_commit_observations == (
+        () if supplied_observations else (legacy_observation,)
     )

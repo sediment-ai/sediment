@@ -31,7 +31,6 @@ _DISPATCH_ONLY = {
     "uninstall",
     "doctor",
     "stamp",
-    "repair-notes",
     "transcript",
     "delivery",
 }
@@ -42,7 +41,6 @@ _DISPATCH_PATHS = [
     ("uninstall",),
     ("doctor",),
     ("stamp",),
-    ("repair-notes",),
     ("transcript",),
     ("delivery",),
     *(("delivery", name) for name in ("enqueue", "status", "replay")),
@@ -155,8 +153,14 @@ def test_hook_only_verbs_stay_out_of_help() -> None:
     # tell people to run the other three, so those are listed.
     commands = set(_subparsers_action(build_parser()).choices)
 
-    assert not commands & {"mark", "cursor-hook", "union-squash-notes", "push-notes"}
-    assert {"stamp", "repair-notes", "transcript"} <= commands
+    assert not commands & {
+        "mark",
+        "cursor-hook",
+        "union-squash-notes",
+        "push-notes",
+        "repair-notes",
+    }
+    assert {"stamp", "transcript"} <= commands
 
 
 @pytest.mark.parametrize(

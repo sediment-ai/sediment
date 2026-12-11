@@ -21,6 +21,7 @@ from sediment_core import (
     InferenceCall,
     Push,
     ReasoningPart,
+    SessionCommitObservation,
     ToolCallPart,
 )
 from sediment_core.store import FactStore
@@ -74,23 +75,9 @@ def _repository(
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "add fibonacci", env=env)
     head = _git(work, "rev-parse", "HEAD")
-    note = json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": session_id,
-                    "stamped_at": T0.isoformat(),
-                }
-            ],
-        }
-    )
-    _git(work, "notes", "--ref=sediment", "add", "-m", note, head, env=env)
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     return remote, head
 
 
@@ -121,6 +108,7 @@ def _scenario(
     inference_calls: list[InferenceCall],
     *,
     source_text: str = FIB,
+    observe: bool = True,
 ) -> tuple[FactStore, MirrorManager]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     remote, head = _repository(
@@ -140,6 +128,18 @@ def _scenario(
     for call in inference_calls:
         store.store_inference_call(call)
     store.store_push(push)
+    if observe:
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                observation_id=f"obs-{head[:12]}-{inference_calls[0].session_id}",
+                org_id=ORG,
+                repo=REPO,
+                commit_sha=head,
+                session_id=inference_calls[0].session_id,
+                source_push_id=push.push_id,
+                captured_at=T0,
+            )
+        )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(push)
     return store, mirrors
@@ -536,7 +536,7 @@ def test_bundle_boundary_includes_carried_session_observation_capture(
     from sediment_core import SessionCommitObservation
 
     call = _inference_call("session", "user", inference_call_id="call", captured_at=T0)
-    store, mirrors = _scenario(tmp_path, postgres_store, [call])
+    store, mirrors = _scenario(tmp_path, postgres_store, [call], observe=False)
     push = store.read_pushes(ORG)[0]
     fact = SessionCommitObservation(
         observation_id="late-observation",
@@ -565,7 +565,7 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
     call = _inference_call(
         "session-1", "alice", inference_call_id="completion-1", captured_at=T0
     )
-    store, mirrors = _scenario(tmp_path, postgres_store, [call])
+    store, mirrors = _scenario(tmp_path, postgres_store, [call], observe=False)
     push = store.read_pushes(ORG)[0]
     observation = SessionCommitObservation(
         observation_id="observation-boundary",

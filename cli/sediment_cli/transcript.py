@@ -70,7 +70,6 @@ from __future__ import annotations
 
 import difflib
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -81,6 +80,8 @@ import time
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
+
+from . import delivery as _delivery
 
 EVENT_NAME = "edit_observation"
 # The refused-edit record. Claude Code only: the pi session format
@@ -99,7 +100,6 @@ _MULTI_EDIT_TOOL = "MultiEdit"
 # ponytail: fixed per-side cap keeps a pathological file from turning the
 # hook into a multi-MB POST; raise if real source files exceed it.
 MAX_TEXT_BYTES = 256 * 1024
-_DELIVERY_MODULE = None
 
 
 def _trail(msg: str) -> None:
@@ -1877,26 +1877,7 @@ def _endpoint() -> str | None:
 
 
 def _delivery_client():
-    """Load the same stdlib owner from a package or adjacent standalone copy."""
-    global _DELIVERY_MODULE
-    if _DELIVERY_MODULE is None:
-        if __package__:
-            from . import delivery
-
-            _DELIVERY_MODULE = delivery
-        else:
-            directory = Path(__file__).resolve().parent
-            path = directory / "delivery.py"
-            if not path.is_file():
-                path = directory / "sediment_delivery.py"
-            spec = importlib.util.spec_from_file_location("_sediment_delivery", path)
-            if spec is None or spec.loader is None:
-                raise RuntimeError("helper_unavailable")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            spec.loader.exec_module(module)
-            _DELIVERY_MODULE = module
-    return _DELIVERY_MODULE
+    return _delivery
 
 
 def _post(url: str, payload: dict, *, buffered: bool = False) -> None:

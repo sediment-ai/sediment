@@ -53,7 +53,6 @@ Global options:
 - [`sediment export diff-sft`](#sediment-export-diff-sft)
 - [`sediment export recovery`](#sediment-export-recovery)
 - [`sediment stamp`](#sediment-stamp)
-- [`sediment repair-notes`](#sediment-repair-notes)
 - [`sediment doctor`](#sediment-doctor)
 - [`sediment install`](#sediment-install)
 - [`sediment uninstall`](#sediment-uninstall)
@@ -497,30 +496,16 @@ Options:
 
 ## sediment stamp
 
-Write this repository's pending Session markers to the note on HEAD under refs/notes/sediment, then clear the markers that it wrote. The post-commit hook runs this command after each commit. Run it yourself only to recover a pending stamp, while HEAD is still the commit that the markers belong to. The command always exits 0, prints each failure on stderr, and logs it to ~/.sediment/attribution.log.
+Send this repository's pending Session markers for HEAD as session_commit_observation events to POST /v1/events through the delivery buffer, then clear the markers that it submitted. The post-commit hook runs this command after each commit. Run it yourself only to recover pending markers while HEAD is still the commit that the markers belong to. The command always exits 0, prints each failure on stderr, and logs it to ~/.sediment/attribution.log.
 
 ```text
 sediment stamp [-h]
 ```
 
-## sediment repair-notes
-
-Fetch refs/notes/sediment from the remote, union-merge it into the local notes ref, and push the result. Run it inside a repository when `sediment doctor --fetch` reports a notes ref that is behind or diverged. Unlike the pre-push hook, the command exits 1 when it can't reconcile or push.
-
-```text
-sediment repair-notes [-h] [remote]
-```
-
-Arguments:
-
-| Name | Default | Description |
-|---|---|---|
-| `remote` | `origin` | remote to fetch from and push to; use origin, the remote that doctor checks (default: origin) |
-
 ## sediment doctor
 
 ```text
-sediment doctor [-h] [--fetch] [--agent {cursor,codex,pi}] [--session-id SESSION_ID] [--transcripts] [--inference-calls] [REPO ...]
+sediment doctor [-h] [--agent {cursor,codex,pi}] [--session-id SESSION_ID] [--transcripts] [--inference-calls] [REPO ...]
 ```
 
 Arguments:
@@ -533,7 +518,6 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--fetch` | `false` | allow one fetch into the notes tracking ref, so a notes ref whose remote tip is not a local object can be classified as behind vs diverged; without it doctor writes nothing at all |
 | `--agent` | — | verify this harness's installation and captured Session evidence (choices: `cursor`, `codex`, `pi`) |
 | `--session-id` | — | verify this exact Session with --agent and one REPO |
 | `--transcripts` | `false` | also require this harness's Edit observation and transcript opt-in |

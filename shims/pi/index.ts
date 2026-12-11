@@ -131,6 +131,15 @@ function resolveScripts(): Deps["scripts"] {
   const dir =
     process.env.SEDIMENT_SCRIPT_DIR ||
     join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts");
+  const bundle = join(dir, "sediment-hooks.pyz");
+  if (existsSync(bundle)) {
+    const python = process.env.SEDIMENT_PYTHON ?? "python3";
+    return {
+      attribution: { executable: python, arguments: [bundle] },
+      transcript: { executable: python, arguments: [bundle, "transcript"] },
+      delivery: { executable: python, arguments: [bundle, "delivery"] },
+    };
+  }
   const attribution = join(dir, "sediment_attribution.py");
   const transcript = join(dir, "sediment_transcript.py");
   const delivery = join(dir, "sediment_delivery.py");

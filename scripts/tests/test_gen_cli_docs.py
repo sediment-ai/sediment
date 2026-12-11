@@ -65,7 +65,7 @@ def test_every_command_and_flag_is_on_the_page() -> None:
     walk(cli.build_parser())
     # These carry their arguments only in the attribution tree.
     attribution_sub = mod._subparsers(attribution.build_parser())
-    for name in ("install", "uninstall", "doctor", "stamp", "repair-notes"):
+    for name in ("install", "uninstall", "doctor", "stamp"):
         walk(attribution_sub.choices[name], (name,))
     # transcript, mirror-gc, delivery, and each report own their parser too.
     walk(mod._module_parser("sediment_cli.transcript"), ("transcript",))
@@ -106,7 +106,13 @@ def test_env_defaults_do_not_leak_into_the_page(monkeypatch) -> None:
 def test_plumbing_verbs_stay_off_the_page() -> None:
     # Hooks invoke these; documenting them invites hand-running them.
     page = mod.render()
-    for verb in ("mark", "cursor-hook", "union-squash-notes", "push-notes"):
+    for verb in (
+        "mark",
+        "cursor-hook",
+        "union-squash-notes",
+        "push-notes",
+        "repair-notes",
+    ):
         assert f"sediment {verb}" not in page
 
 
@@ -118,7 +124,6 @@ def test_hand_run_capture_commands_describe_themselves() -> None:
     attribution_sub = mod._subparsers(attribution.build_parser()).choices
     for parser in (
         attribution_sub["stamp"],
-        attribution_sub["repair-notes"],
         transcript.build_parser(),
     ):
         assert parser.description, parser.prog

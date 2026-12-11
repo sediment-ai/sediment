@@ -10,7 +10,6 @@ translator so the two ends of the contract can never drift apart.
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import os
@@ -24,21 +23,11 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parents[2] / "cli" / "sediment_cli" / "transcript.py"
 CHECKOUT_SHIM = Path(__file__).parent.parent / "sediment_transcript.py"
 TRANSCRIPT_FIXTURES = Path(__file__).parent / "fixtures" / "transcripts"
 
+from sediment_cli import transcript as mod  # noqa: E402
 from sediment_core import AgentHarness  # noqa: E402
-
-
-def _load_module():
-    spec = importlib.util.spec_from_file_location("sediment_transcript", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-mod = _load_module()
 
 
 def test_rejected_configured_endpoint_reports_credential_safe_diagnostic(
@@ -752,7 +741,7 @@ def capture_server():
 
 def _run_hook(payload: dict, env: dict, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
+        [sys.executable, str(CHECKOUT_SHIM), *args],
         input=json.dumps(payload),
         capture_output=True,
         text=True,
@@ -917,7 +906,7 @@ def test_unconfigured_or_broken_paths_always_exit_zero(tmp_path: Path) -> None:
         == 0
     )
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "--agent", "claude-code"],
+        [sys.executable, str(CHECKOUT_SHIM), "--agent", "claude-code"],
         input="not json",
         capture_output=True,
         text=True,

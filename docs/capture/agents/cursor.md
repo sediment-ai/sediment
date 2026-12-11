@@ -91,26 +91,25 @@ Remote checks need a separate [operator login](../local-capture.md#verify-captur
 1. Check the configuration:
 
    ```bash
-   sediment doctor --fetch /path/to/repo
+   sediment doctor /path/to/repo
    ```
 
 2. Ask Cursor Agent, not Tab, to create a small file with its `Write` tool, and
    commit the file.
-3. Read the commit's Session note:
+3. Check the attribution log for the `mark` entry with `tool=cursor`:
 
    ```bash
-   git notes --ref=refs/notes/sediment show HEAD
+   tail -n 10 ~/.sediment/attribution.log
    ```
 
-4. Copy the `session_id` from the entry with `tool: "cursor"`, and check that
-   Session on the server:
+4. Copy the `session_id` from that entry, and check that Session on the server:
 
    ```bash
    sediment doctor /path/to/repo --agent cursor --session-id '<session_id>'
    ```
 
-   The check needs a Cursor Developer decision in that Session and its entry in
-   the note.
+   The check needs a Cursor Developer decision in that Session and a captured
+   `SessionCommitObservation` for `HEAD`.
 
 ## Limits and troubleshooting
 
@@ -130,8 +129,8 @@ Remote checks need a separate [operator login](../local-capture.md#verify-captur
 - If `env.sh` is missing or malformed, a successful write still marks the
   Session but sends no decision, and `doctor` reports `FAIL`. Rerun
   `sediment install` to regenerate it.
-- If `doctor --fetch` reports a notes-ref failure, follow
-  [Repair a notes ref](../local-capture.md#repair-a-notes-ref).
+- If `~/.sediment/attribution.log` reports a failed commit observation, follow
+  [Recover a pending stamp](../local-capture.md#recover-a-pending-stamp).
 
 [Developer decisions by agent harness](../../explanation/how-capture-works.md#developer-decisions-by-agent-harness)
 defines the canonical Cursor decision unit and missing-signal behavior.

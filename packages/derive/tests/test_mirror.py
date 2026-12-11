@@ -68,9 +68,6 @@ def fixture_remote(tmp_path: Path) -> dict:
     (work / "app" / "math_utils.py").write_text(FIB)
     (work / "README.md").write_text("# Backend Service\nAdds a fibonacci helper.\n")
     head = commit_all(work, "add fibonacci helper")
-    run_git(
-        work, "notes", "--ref=sediment", "add", "-m", '{"tool":"claude-code"}', head
-    )
 
     remote = make_remote(tmp_path, work)
     return {"work": work, "remote": remote, "base": base, "head": head}
@@ -153,7 +150,7 @@ def test_read_snapshot_over_missing_base_creates_nothing_and_stays_absent(
     assert manager.open(org, repo) is not None
 
 
-def test_refresh_snapshot_keeps_fetched_notes_stable_until_observation_finishes(
+def test_refresh_snapshot_keeps_fetched_refs_stable_until_caller_finishes(
     tmp_path: Path, fixture_remote: dict, fixture_push: Push
 ) -> None:
     manager = MirrorManager(str(tmp_path / "mirrors"))
@@ -166,41 +163,27 @@ def test_refresh_snapshot_keeps_fetched_notes_stable_until_observation_finishes(
         refresh_completed.set()
 
     with manager.refresh_snapshot(fixture_push) as snapshot:
-        run_git(
-            fixture_remote["work"],
-            "notes",
-            "--ref=sediment",
-            "add",
-            "-f",
-            "-m",
-            '{"tool":"cursor"}',
-            fixture_remote["head"],
-        )
+        (fixture_remote["work"] / "README.md").write_text("# Updated\n")
+        next_head = commit_all(fixture_remote["work"], "update readme")
         run_git(
             fixture_remote["work"],
             "push",
             "-q",
-            "-f",
             str(fixture_remote["remote"]),
-            "refs/notes/*:refs/notes/*",
+            "refs/heads/*:refs/heads/*",
         )
         thread = threading.Thread(target=refresh_again)
         thread.start()
         assert refresh_started.wait(timeout=1)
         assert not refresh_completed.wait(timeout=0.1)
         assert (
-            run_git(
-                snapshot.path,
-                "notes",
-                "--ref=sediment",
-                "show",
-                fixture_remote["head"],
-            ).strip()
-            == '{"tool":"claude-code"}'
+            run_git(snapshot.path, "rev-parse", "refs/heads/main").strip()
+            == fixture_remote["head"]
         )
 
     assert refresh_completed.wait(timeout=5)
     thread.join(timeout=1)
+    assert run_git(snapshot.path, "rev-parse", "refs/heads/main").strip() == next_head
 
 
 def test_commit_exists_distinguishes_present_absent_and_non_commit(
@@ -435,17 +418,15 @@ def test_diff_range_ignores_developer_global_diff_config(
     assert {fd.file_path for fd in parsed} == {"app/math_utils.py", "README.md"}
 
 
-def test_mirror_contains_notes_pr_and_branch_refs(
+def test_mirror_contains_pr_and_branch_refs_without_notes(
     tmp_path: Path, fixture_push: Push
 ) -> None:
-    # The notes-attribution enabler: after a push the mirror holds the branch head,
-    # refs/notes/sediment, and PR head refs.
     mirror = MirrorManager(str(tmp_path / "mirrors")).ensure(fixture_push)
 
     refs = run_git(mirror.path, "for-each-ref", "--format=%(refname)").split()
     assert "refs/heads/main" in refs
-    assert "refs/notes/sediment" in refs
     assert "refs/pull/1/head" in refs
+    assert "refs/notes/sediment" not in refs
 
 
 def test_mirror_config_has_unconditional_refspecs(
@@ -484,7 +465,8 @@ def test_redelivered_push_refresh_is_idempotent(
     first = run_git(manager.ensure(fixture_push).path, "for-each-ref")
     second = run_git(manager.ensure(fixture_push).path, "for-each-ref")
     assert first == second
-    assert "refs/notes/sediment" in second
+    assert "refs/heads/main" in second
+    assert "refs/notes/sediment" not in second
 
 
 def test_open_returns_existing_mirror_without_fetching(

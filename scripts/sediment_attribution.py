@@ -1,20 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Checkout shim: the attribution stamper moved into the package at
-``cli/sediment_cli/attribution.py`` so installed CLIs carry it
-(``sediment install`` / ``mark`` / ``doctor`` …). This shim keeps every
-documented ``python3 scripts/sediment_attribution.py …`` invocation working
-on a bare checkout — stdlib-only, no venv required — by executing the moved
-file by path. Fleet/MDM bundles are unaffected: ``install --fleet`` copies
-the implementation file's own bytes, not this shim."""
+"""Checkout entry point for ``sediment_cli.attribution``."""
 
-import runpy
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 
-_TARGET = (
-    Path(__file__).resolve().parent.parent / "cli" / "sediment_cli" / "attribution.py"
-)
+_CLI_ROOT = str(Path(__file__).resolve().parents[1] / "cli")
+if _CLI_ROOT not in sys.path:
+    sys.path.insert(0, _CLI_ROOT)
+
+from sediment_cli.attribution import main  # noqa: E402
 
 if __name__ == "__main__":
-    sys.argv[0] = str(_TARGET)
-    runpy.run_path(str(_TARGET), run_name="__main__")
+    sys.exit(main())

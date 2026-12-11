@@ -204,26 +204,10 @@ def _commit(work: Path, message: str) -> str:
     return _git(work, "rev-parse", "HEAD").strip()
 
 
-def _note(session_id: str) -> str:
-    return json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": session_id,
-                    "stamped_at": "2026-07-15T00:00:00+00:00",
-                }
-            ],
-        }
-    )
-
-
 def _make_remote(tmp_path: Path, work: Path) -> Path:
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     return remote
 
 
@@ -329,7 +313,6 @@ def _seed_one_full_attributed_completion(
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-1"), head)
     remote = _make_remote(tmp_path, work)
 
     database_url, store = postgres_store_factory()
@@ -610,11 +593,9 @@ def _seed_two_models(postgres_store_factory, tmp_path: Path) -> tuple[str, str]:
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head_a = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-a"), head_a)
 
     (work / "other.py").write_text("x = 1\n")
     head_b = _commit(work, "add other")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-b"), head_b)
 
     remote = _make_remote(tmp_path, work)
 

@@ -11,18 +11,18 @@ style ``test_precision_harness.py`` uses for ``PrecisionRecallResult`` math.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from gitfixtures import commit_all, make_remote, make_work_repo, run_git
+from gitfixtures import commit_all, make_remote, make_work_repo
 from sediment_core import (
     ForgeProvider,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
     TextPart,
 )
 from sediment_core.store import FactStore
@@ -46,20 +46,17 @@ LOOKUP = "def find_item(catalog, key):\n    return catalog.get(key)\n"
 UNRELATED_PROSE = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do"
 
 
-def _note(*session_ids: str) -> str:
-    return json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": s,
-                    "stamped_at": "2026-07-13T00:00:00+00:00",
-                }
-                for s in session_ids
-            ],
-        }
-    )
+def _observe(store: FactStore, push: Push, commit_sha: str, *session_ids: str) -> None:
+    for session_id in session_ids:
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                org_id=ORG,
+                repo=push.repo,
+                commit_sha=commit_sha,
+                session_id=session_id,
+                source_push_id=push.push_id,
+            )
+        )
 
 
 def _mirror_and_store(
@@ -118,10 +115,10 @@ def test_grain_is_commit_not_file_notes_only_full_share(
     (work / "math_utils.py").write_text(MATH)
     (work / "cart.py").write_text(CART)
     head = commit_all(work, "add math and cart")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-1"), head)
     store, mirrors, push = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    _observe(store, push, head, "sess-1")
     captured = push.captured_at - timedelta(minutes=5)
     store.store_inference_call(_inference_call("sess-1", MATH, observed_at=captured))
     store.store_inference_call(_inference_call("sess-1", CART, observed_at=captured))
@@ -148,10 +145,10 @@ def test_supplied_note_snapshot_controls_attribution_and_plausibility(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(MATH)
     head = commit_all(work, "add math")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("later"), head)
     store, mirrors, push = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    _observe(store, push, head, "later")
     store.store_inference_call(
         _inference_call(
             "recorded",

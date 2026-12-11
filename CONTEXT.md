@@ -297,12 +297,13 @@ A forge push receipt: repo, ref, before and after SHAs. It is a trigger and an
 audit Fact. Git truth itself lives in the mirror. _Avoid:_ storing diffs on the push.
 
 ### Session-to-commit observation (`SessionCommitObservation`)
-The first time a successful mirror refresh exposes a valid Git-note
-relationship between one Session and one repository-qualified commit. The Fact
-records the triggering Push and capture time without copying the note body.
-It establishes when Sediment could use the relationship in a historical
-Derivation; it isn't an Attribution. _Avoid:_ "attribution observation";
-backfilling capture time from a Push timestamp.
+The first time Sediment observes a deterministic relationship between one
+Session and one repository-qualified commit, submitted by the local
+`post-commit` hook via `POST /v1/events` (ADR 0013). The Fact records the
+repository, commit SHA, Session ID, `source_push_id`, and capture time. It
+establishes when Sediment could use the relationship in a historical Derivation;
+it isn't an Attribution. _Avoid:_ "attribution observation"; backfilling
+capture time from a Push timestamp.
 
 ### Pull request merge (`PullRequestMerge`)
 A forge-neutral Fact that records one pull request's final head, target branch,
@@ -331,12 +332,12 @@ _Avoid:_ "delete" and "purge" for fact removal, because facts are never
 deleted; `quarantine_state`; treating quarantine as a mutation of the fact.
 
 ### Mirror
-The local bare Git repository carrying branches, `refs/notes/sediment`
-(Git-notes Attribution), and PR head refs. It is part of the raw substrate
-alongside PostgreSQL. ADR 0019 keys identified mirrors by Repository identity
-in a separate namespace from legacy (org, repo) mirrors. The path is ownership
-metadata, not proof of the remote repository's identity. Known unsafe refreshes
-decline visibly; unobserved remote name reuse remains a substrate limit.
+The local bare Git repository carrying branches and PR head refs. It is part of
+the raw substrate alongside PostgreSQL. ADR 0019 keys identified mirrors by
+Repository identity in a separate namespace from legacy (org, repo) mirrors. The
+path is ownership metadata, not proof of the remote repository's identity. Known
+unsafe refreshes decline visibly; unobserved remote name reuse remains a
+substrate limit.
 
 ### Derivation
 A pure, recomputable function of (Facts, policy): Attribution, verifier-result
@@ -461,19 +462,20 @@ say "agent docs layer".
 
 ### Attribution
 The derived join between an inference call and a commit: `git_notes`
-(deterministic, from the git-notes Session stamp) with `jaccard`
-(token-overlap similarity) as
-the universal fallback. Carries `attribution_source` provenance. The word is
-the record-linking sense (as in Attribution IDs), not the statistical one —
-an Attribution's `similarity_score` is a Jaccard similarity, not an attribution
+(deterministic, from captured `SessionCommitObservation` Facts; the schema value
+keeps its historical name) with `jaccard` (token-overlap similarity) as the
+universal fallback. Carries `attribution_source` provenance. The word is the
+record-linking sense (as in Attribution IDs), not the statistical one — an
+Attribution's `similarity_score` is a Jaccard similarity, not an attribution
 coefficient.
 _Avoid:_ "correlation", "match record", "link", `score`, "Tier 0"/"Tier 1".
 
 ### Attribution source (`attribution_source`)
 The provenance value on every Attribution-derived artifact: `git_notes`
-(deterministic git-notes stamp) or `jaccard` (token-overlap guess). Gates
-Confidence. Sediment never discounts a git-notes Attribution. A jaccard Attribution
-multiplies Confidence by the similarity score. _Avoid:_ `notes`, "tier", "match type".
+(deterministic `SessionCommitObservation` match) or `jaccard` (token-overlap
+guess). Gates Confidence. Sediment never discounts a `git_notes` Attribution. A
+`jaccard` Attribution multiplies Confidence by the similarity score. _Avoid:_
+`notes`, "tier", "match type".
 
 ### Merge retention (`MergeRetention`)
 The diagnostic Derivation that measures how much of one attributed file
@@ -496,10 +498,11 @@ _Avoid:_ "tool time" for between-call time, because a person waiting lands
 in the same gap; "task" for the Session unit.
 
 ### Attribution stamper
-The client-side writer of the `refs/notes/sediment` stamp that git-notes
-Attribution consumes: `scripts/sediment_attribution.py`. Install
-mechanics are `sediment install` (`docs/quickstart.md`). _Avoid:_ "hook"
-alone.
+The client-side `post-commit` hook (`sediment stamp`, packaged as
+`sediment-hooks.pyz` for standalone and fleet installs) that submits
+`session_commit_observation` events to `POST /v1/events` via the delivery
+buffer. Install mechanics are `sediment install` (`docs/quickstart.md`).
+_Avoid:_ "hook" alone.
 
 ### Attributed completion (`AttributedCompletion`)
 One of the two canonical derived artifacts (ADR 0004, with the Rollout): a

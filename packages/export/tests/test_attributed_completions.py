@@ -2,7 +2,7 @@
 """
 AttributedCompletion-assembly tests over real facts and real git fixtures — never mocked
 (per AGENTS.md). Every commit-binding case builds an actual git repository,
-stamps a real ``refs/notes/sediment`` note, mirrors it through
+records a real ``SessionCommitObservation`` fact, mirrors the repo through
 ``MirrorManager``, writes real completion/decision/CI facts to a real
 ``FactStore``, and runs ``assemble_attributed_completions`` as a consumer would.
 
@@ -37,6 +37,7 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
 )
 from sediment_core.store import FactStore
 from sediment_derive import (
@@ -110,24 +111,24 @@ def _make_remote(tmp_path: Path, work: Path) -> Path:
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     return remote
 
 
-def _note(session_id: str) -> str:
-    import json
-
-    return json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": session_id,
-                    "stamped_at": "2026-07-15T00:00:00+00:00",
-                }
-            ],
-        }
+def _observation(
+    session_id: str,
+    commit_sha: str,
+    *,
+    repo: str = REPO,
+    source_push_id: str | None = None,
+    captured_at: datetime | None = None,
+) -> SessionCommitObservation:
+    return SessionCommitObservation(
+        org_id=ORG,
+        repo=repo,
+        commit_sha=commit_sha,
+        session_id=session_id,
+        source_push_id=source_push_id or f"local-post-commit:{commit_sha}",
+        captured_at=captured_at if captured_at is not None else _recent(),
     )
 
 
@@ -252,17 +253,17 @@ def _store_ci(
 def _stamped_scenario(
     postgres_store_factory, tmp_path: Path, *, session_id: str = "sess-1"
 ):
-    """A single-commit, notes-stamped, mirror-backed fixture: one file
+    """A single-commit, observed, mirror-backed fixture: one file
     (``math_utils.py``) whose content matches a completion's output closely
-    enough to attribute through git notes. Returns
+    enough to attribute through SessionCommitObservation. Returns
     ``(store, mirrors, head)``."""
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    store.store_session_commit_observation(_observation(session_id, head))
     store.store_inference_call(
         _completion(session_id, [message(role="user", content="write fib")], FIB)
     )
@@ -774,10 +775,10 @@ def test_attribution_with_decision_and_ci_becomes_one_fully_populated_attributed
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    store.store_session_commit_observation(_observation(session_id, head))
     completion = _completion(
         session_id, [message(role="user", content="write fib")], FIB, call_id="call-1"
     )
@@ -823,10 +824,10 @@ def test_ambiguous_call_id_shared_by_two_completions_drops_decision(
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-1"), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    store.store_session_commit_observation(_observation("sess-1", head))
     attributed = _completion(
         "sess-1",
         [message(role="user", content="write fib")],
@@ -916,10 +917,10 @@ def _filled_scenario(
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    store.store_session_commit_observation(_observation(session_id, head))
     completion = _completion(
         session_id, [message(role="user", content="write fib")], FIB, call_id="call-1"
     )
@@ -986,10 +987,10 @@ def test_quarantined_decision_is_excluded_and_provenance_reflects_state(
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    store.store_session_commit_observation(_observation(session_id, head))
     completion = _completion(
         session_id, [message(role="user", content="write fib")], FIB, call_id="call-1"
     )
@@ -1022,10 +1023,10 @@ def test_rerunning_over_the_same_facts_is_byte_identical(
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    store.store_session_commit_observation(_observation(session_id, head))
     store.store_inference_call(
         _completion(
             session_id, [message(role="user", content="write fib")], FIB, call_id="c1"
@@ -1071,7 +1072,6 @@ def test_shuffled_ingest_order_yields_identical_attributed_completions(
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
 
     c1 = _completion(
         session_id, [message(role="user", content="write fib")], FIB, call_id="c1"
@@ -1092,9 +1092,11 @@ def test_shuffled_ingest_order_yields_identical_attributed_completions(
         applied_text="def unrelated():\n",
         observed_file_text=FIB,
     )
+    commit_obs = _observation(session_id, head)
 
     _, forward = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, forward, work, "0" * 40, head)
+    forward.store_session_commit_observation(commit_obs)
     for completion in (c1, c2):
         forward.store_inference_call(completion)
     for decision in (d1, d2):
@@ -1105,6 +1107,7 @@ def test_shuffled_ingest_order_yields_identical_attributed_completions(
     _, backward = postgres_store_factory()
     # Source Push identity is part of canonical Attribution evidence.
     backward.store_push(forward.read_pushes(ORG)[0])
+    backward.store_session_commit_observation(commit_obs)
     for outcome in (o2, o1):
         backward.store_edit_observation(outcome)
     for decision in (d2, d1):
@@ -1186,9 +1189,10 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-1"), head)
+    commit_obs = _observation("sess-1", head)
     _, first_store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, first_store, work, "0" * 40, head)
+    first_store.store_session_commit_observation(commit_obs)
     call = _completion("sess-1", [message("user", "write fib")], FIB, call_id="unique")
     other = _completion("sess-2", [message("user", "unrelated")], "unrelated")
     decisions = [_decision("sess-2", "unique")]
@@ -1197,6 +1201,7 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
     facts = [call, other, *decisions]
     _, shuffled_store = postgres_store_factory()
     shuffled_store.store_push(first_store.read_pushes(ORG)[0])
+    shuffled_store.store_session_commit_observation(commit_obs)
     for store, population in ((first_store, facts), (shuffled_store, reversed(facts))):
         for fact in population:
             if isinstance(fact, InferenceCall):
@@ -1295,7 +1300,6 @@ def test_public_observation_defaults_keep_both_fold_instants(
     base = _commit(work, "base")
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note("session"), head)
     push = Push(
         push_id="push",
         org_id=ORG,
@@ -1341,11 +1345,14 @@ def test_public_observation_defaults_keep_both_fold_instants(
             org_id=ORG,
             repo=REPO,
             commit_sha=sha,
-            session_id="session",
+            session_id=session_name,
             source_push_id="push",
             captured_at=when,
         )
-        for identifier, sha, when in (("early", base, early), ("late", head, late))
+        for identifier, sha, session_name, when in (
+            ("early", base, "other-session", early),
+            ("late", head, "session", late),
+        )
     ]
     for fact in observations:
         postgres_store.store_session_commit_observation(fact)

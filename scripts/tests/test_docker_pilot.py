@@ -155,6 +155,14 @@ def test_fresh_docker_pilot_enrollment_and_restart(tmp_path):
             return run(*command, cwd=repo, env=client_env, input=input)
 
         run("git", "init", "-q", cwd=repo, env=client_env)
+        run(
+            "git",
+            "config",
+            "sediment.repo",
+            "pilot/hook-check",
+            cwd=repo,
+            env=client_env,
+        )
         original_hook = "#!/bin/sh\n# Existing developer hook.\n"
         hook = repo / ".git/hooks/post-commit"
         hook.write_text(original_hook)
@@ -214,20 +222,13 @@ def test_fresh_docker_pilot_enrollment_and_restart(tmp_path):
             cwd=repo,
             env=client_env,
         )
-        assert "pilot-hook-check" in run(
-            "git",
-            "notes",
-            "--ref=refs/notes/sediment",
-            "show",
-            "HEAD",
-            cwd=repo,
-            env=client_env,
-        )
+        after_commit = facts()
+        assert after_commit["tables"]["session_commit_observations"]["total"] == 1
 
         run(*compose, "down")
         run(*compose, "up", "--wait", "--wait-timeout", "120", timeout=180)
         url = endpoint()  # Docker may allocate another ephemeral host port.
-        assert facts() == before
+        assert facts() == after_commit
         run(
             sys.executable,
             "-S",

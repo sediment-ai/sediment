@@ -369,7 +369,9 @@ def test_identified_copied_notes_and_shared_sha_do_not_bind_fork(
     postgres_store.store_ci_outcome(fork_ci)
     declared = _context(first, later, observation, ci, fork, fork_ci)
     mirrors.ensure(fork, repository_context=declared)
-    assert run_git(fork_remote, "notes", "--ref=sediment", "show", first.after_sha)
+    assert mirrors.open_repository(declared.resolve_fact(fork).key).commit_exists(
+        first.after_sha
+    )
     population = (first, later, observation, ci, fork, fork_ci)
     for order in (population, tuple(reversed(population))):
         result = derive_rollout_result(

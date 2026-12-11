@@ -72,11 +72,12 @@ def test_push_storage_survives_admission_failure_and_redelivery_retries(
 ):
     from sediment_api import workers
     from sediment_api.config import settings
-    from test_push_mirror import _make_remote, _note, _post_push, _push_payload
+    from test_push_mirror import _make_remote, _mirror, _post_push, _push_payload
 
-    remote, head = _make_remote(tmp_path, note_body=_note("bounded-session"))
+    remote, head = _make_remote(tmp_path)
+    mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "dev_mode", True)
-    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
+    monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(workers, "MIRROR_QUEUE_SIZE", -workers.MIRROR_SLOTS)
     payload = _push_payload(str(remote), head)
 
@@ -84,16 +85,14 @@ def test_push_storage_survives_admission_failure_and_redelivery_retries(
     assert rejected.status_code == 503
     pushes = client.app.state.fact_store.read_pushes(settings.org_id)
     assert len(pushes) == 1
+    assert _mirror(mirrors) is None
 
     monkeypatch.setattr(workers, "MIRROR_QUEUE_SIZE", 16)
     delivered = _post_push(client, payload)
     assert delivered.status_code == 200
     assert delivered.json()["stored"] is False
-    observed = client.app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert len(observed) == 1
-    assert observed[0].source_push_id == pushes[0].push_id
+    mirror = _mirror(mirrors)
+    assert mirror is not None and mirror.commit_exists(head)
     assert len(client.app.state.fact_store.read_pushes(settings.org_id)) == 1
 
 
@@ -232,14 +231,27 @@ def test_repository_rename_receipt_does_not_wait_for_mirror_lock(
             pending.join(timeout=5)
 
 
-def test_distinct_concurrent_pushes_preserve_both_git_observation_sets(
-    client, monkeypatch, tmp_path
-):
+def test_distinct_concurrent_pushes_both_refresh_mirror(client, monkeypatch, tmp_path):
     from sediment_api.config import settings
-    from test_push_mirror import _make_three_commit_remote, _post_push, _push_payload
+    from test_push_mirror import _git, _mirror, _post_push, _push_payload
 
-    remote, shas = _make_three_commit_remote(tmp_path)
-    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "config", "user.email", "dev@example.com")
+    _git(work, "config", "user.name", "Dev")
+    shas: list[str] = []
+    for number in range(3):
+        (work / "a.py").write_text(f"x = {number}\n")
+        _git(work, "add", "-A")
+        _git(work, "commit", "-q", "-m", f"commit {number}")
+        shas.append(_git(work, "rev-parse", "HEAD").strip())
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", str(remote))
+    _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
+
+    mirrors = tmp_path / "mirrors"
+    monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
     first = _push_payload(str(remote), shas[0])
     second = _push_payload(str(remote), shas[2]) | {"before": shas[0]}
@@ -260,14 +272,10 @@ def test_distinct_concurrent_pushes_preserve_both_git_observation_sets(
     pushes = {
         push.after_sha: push.push_id for push in store.read_pushes(settings.org_id)
     }
-    observations = store.read_session_commit_observations(settings.org_id)
-    assert {
-        (row.commit_sha, row.session_id, row.source_push_id) for row in observations
-    } == {
-        (shas[0], "s-0", pushes[shas[0]]),
-        (shas[1], "s-1", pushes[shas[2]]),
-        (shas[2], "s-2", pushes[shas[2]]),
-    }
+    assert set(pushes) == {shas[0], shas[2]}
+    mirror = _mirror(mirrors)
+    assert mirror is not None
+    assert all(mirror.commit_exists(sha) for sha in shas)
 
 
 def test_stalled_git_remote_expires_without_blocking_ingest(

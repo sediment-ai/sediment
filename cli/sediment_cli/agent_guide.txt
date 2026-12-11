@@ -67,28 +67,28 @@ and shell configuration. Run these steps when the developer requests capture.
 | Inspect evidence for a pushed commit | `sediment commit <full commit SHA>` | [Measure agent work](measure-agent-work.md) |
 | Remove capture | `sediment uninstall <repo>` | [Uninstall capture](../capture/local-capture.md#uninstall-capture) |
 
-Default `doctor` checks configuration and contacts the server and `origin`.
-It changes nothing unless you pass `--fetch`, which updates a notes tracking
-ref. Only `FAIL` lines make it exit 1. A sandbox network restriction or an
-unloaded capture environment can explain a failure. Use the agent procedure's
-Session checks to verify delivery. `commit` requires an operator credential;
-`no attributions` before the push and notes reach the server isn't a failure.
+Default `doctor` checks configuration and contacts the server. It changes
+nothing on disk. Only `FAIL` lines make it exit 1. A sandbox network
+restriction or an unloaded capture environment can explain a failure. Use the
+agent procedure's Session checks to verify delivery. `commit` requires an
+operator credential; `no attributions` before the push and observations reach
+the server isn't a failure.
 
 ## Preserve capture while doing repository work
 
-- Leave the marked `sediment-attribution` Git hook blocks, `notes.rewriteRef`,
-  and `refs/notes/sediment` in place. Don't bypass hooks or change
-  `core.hooksPath`. If hook files are tracked, leave Sediment's uncommitted
-  blocks for the developer; don't commit, stash, or revert them incidentally.
+- Leave the marked `sediment-attribution` `post-commit` Git hook block in
+  place. Don't bypass hooks or change `core.hooksPath`. If hook files are
+  tracked, leave Sediment's uncommitted block for the developer; don't commit,
+  stash, or revert it incidentally.
 - Keep the `sediment` executable at its installed path. Hooks use that absolute
   path; source installs also depend on their checkout and virtual environment.
 - Preserve the `sediment env` blocks in shell profiles and Sediment's entries
   in Claude Code settings, Codex hooks and profiles, Cursor hooks, and pi
   settings. User-level agent hooks apply across repositories.
 - Read hook output. Sediment commands end in `|| true`, so they never fail a
-  commit or push. The marked block keeps the hook's previous exit status.
-  Commands after the block still run. A zero status alone doesn't prove that
-  capture succeeded.
+  commit. The marked block keeps the hook's previous exit status. Commands
+  after the block still run. A zero status alone doesn't prove that capture
+  succeeded.
 
 [What the installer changes](../capture/local-capture.md#what-the-installer-changes)
 describes the hooks. [Roll out managed capture](../capture/managed-capture.md)
@@ -96,9 +96,10 @@ covers system settings, gateways, and fleet installation.
 
 ## Remove capture within its installation scope
 
-- `uninstall <repo>` removes that repository's hook blocks and Sediment's
-  `notes.rewriteRef` value. Require `removed git hooks from` in its output;
-  a silent exit can mean that the path isn't a Git repository.
+- `uninstall <repo>` removes that repository's Sediment hook blocks (including
+  any legacy `prepare-commit-msg` or `pre-push` blocks). Require `removed git
+  hooks from` in its output; a silent exit can mean that the path isn't a Git
+  repository.
 - `uninstall <repo> --agents` also removes user-level agent hooks, including
   pi, environment files, shell blocks, and verified Codex telemetry blocks.
   These user-level removals affect capture across repositories. The command
@@ -108,9 +109,7 @@ covers system settings, gateways, and fleet installation.
   for those installations. Report skipped files; don't claim complete removal.
 - `logout` removes stored CLI credentials, but environment files retain their
   ingest token and hooks keep running. It doesn't stop capture.
-- Neither uninstall form removes existing notes, remote notes, or
-  `~/.sediment/`. An `auto_install_remotes` allowlist can reinstall hooks at
-  the next Session. Remove that entry as part of an authorized teardown.
+- Neither uninstall form removes `~/.sediment/` or already-submitted Facts.
   Restart running agents so they stop using the earlier environment.
 
 ## Keep credentials and captured content private
@@ -125,11 +124,11 @@ Follow [Secure a deployment](security.md) when handling secrets.
 
 Capture can leave the developer machine in these forms:
 
-- The pre-push hook sends the whole notes ref to `origin` only, even during
-  `git push --dry-run`. A push to any other remote, such as a fork, sends and
-  fetches no notes. Notes contain commit SHAs, agent names, Session
-  identifiers, and timestamps, including other branches' notes. They don't
-  contain prompts, diffs, file paths, model names, or hostnames.
+- The `post-commit` hook submits `session_commit_observation` events to
+  `POST /v1/events` (through the local delivery buffer when
+  `SEDIMENT_DELIVERY_DIR` is set). Each event contains only the repository
+  slug, commit SHA, Session ID, and `source_push_id`. It doesn't contain
+  prompts, diffs, file paths, model names, or hostnames.
 - Agent telemetry goes to the Sediment server. Claude Code tool details can
   include paths, shell commands, edit text, and the Claude account email.
   Codex decisions can include patch code and tool arguments; Sediment removes
