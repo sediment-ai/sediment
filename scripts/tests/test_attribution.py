@@ -81,6 +81,7 @@ def run_cli(
 class _CursorDecisionCapture(BaseHTTPRequestHandler):
     requests: list[tuple[str, str | None, dict]] = []
     response_status = 200
+    response_body = b'{"stored":1,"duplicates":0,"skipped":{}}'
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -90,7 +91,7 @@ class _CursorDecisionCapture(BaseHTTPRequestHandler):
         self.send_response(self.response_status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b'{"stored":1,"duplicates":0,"skipped":{}}')
+        self.wfile.write(type(self).response_body)
 
     def log_message(self, *args: object) -> None:
         pass
@@ -101,6 +102,7 @@ def cursor_decision_endpoint(monkeypatch):
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "cursor-token")
     _CursorDecisionCapture.requests.clear()
     _CursorDecisionCapture.response_status = 200
+    _CursorDecisionCapture.response_body = b'{"stored":1,"duplicates":0,"skipped":{}}'
     server = ThreadingHTTPServer(("127.0.0.1", 0), _CursorDecisionCapture)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -750,6 +752,7 @@ def test_stamp_offline_enqueues_to_wal_and_replays_cleanly(tmp_path: Path) -> No
 
     _CursorDecisionCapture.requests.clear()
     _CursorDecisionCapture.response_status = 200
+    _CursorDecisionCapture.response_body = b'{"stored":1,"duplicates":0,"skipped":{}}'
     server = ThreadingHTTPServer(("127.0.0.1", port), _CursorDecisionCapture)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -807,6 +810,99 @@ def test_stamp_unconfigured_or_unresolved_repo_skips_softly(tmp_path: Path) -> N
     assert run_cli(["stamp"], cwd=repo).returncode == 0
     assert marker_file(repo).exists()
     assert "stamp_repo_unresolved" in log_events(repo)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"stored":0,"duplicates":0,"skipped":1}',
+        b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1}}',
+    ],
+)
+def test_stamp_keeps_markers_when_every_event_is_skipped(
+    tmp_path: Path, cursor_decision_endpoint: str, body: bytes
+) -> None:
+    repo = make_repo(tmp_path / "r")
+    mark(repo, session="sess-skipped")
+    _CursorDecisionCapture.response_body = body
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker_file(repo).exists()
+    assert "observation-skipped" in result.stderr
+    [logged] = [e for e in log_entries(repo) if e["event"] == "observation-skipped"]
+    assert logged["delivery_status"] == "pending"
+    assert logged["session_ids"] == "sess-skipped"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"stored":1,"duplicates":0,"skipped":1}',
+        b'{"stored":0,"duplicates":1,"skipped":{}}',
+    ],
+)
+def test_stamp_clears_markers_when_an_event_is_stored_or_duplicated(
+    tmp_path: Path, cursor_decision_endpoint: str, body: bytes
+) -> None:
+    repo = make_repo(tmp_path / "r")
+    mark(repo, session="sess-kept")
+    _CursorDecisionCapture.response_body = body
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+    )
+    assert result.returncode == 0, result.stderr
+    assert not marker_file(repo).exists()
+    assert "observation-skipped" not in result.stderr
+
+
+def test_stamp_env_fills_delivery_dir_beside_a_process_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_module()
+    home = tmp_path / "home"
+    env_file = home / ".sediment" / "env.sh"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "export SEDIMENT_OTLP_ENDPOINT='http://from-file'\n"
+        "export SEDIMENT_INGEST_TOKEN='file-token'\n"
+        "export SEDIMENT_DELIVERY_DIR='/from/file'\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://from-process")
+    monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
+    monkeypatch.delenv("SEDIMENT_DELIVERY_DIR", raising=False)
+    env = mod._stamp_env()
+    assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-process"
+    assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
+    assert env["SEDIMENT_DELIVERY_DIR"] == "/from/file"
+
+
+def test_stamp_env_keeps_process_delivery_dir_when_file_supplies_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_module()
+    home = tmp_path / "home"
+    env_file = home / ".sediment" / "env.sh"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "export SEDIMENT_OTLP_ENDPOINT='http://from-file'\n"
+        "export SEDIMENT_INGEST_TOKEN='file-token'\n"
+        "export SEDIMENT_DELIVERY_DIR='/from/file'\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
+    monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", "/from/process")
+    env = mod._stamp_env()
+    assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-file"
+    assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
+    assert env["SEDIMENT_DELIVERY_DIR"] == "/from/process"
 
 
 def test_stamp_reads_managed_env_file_when_hook_env_is_bare(
@@ -2926,6 +3022,69 @@ class _FakeOpener:
         if self._error is not None:
             raise self._error
         return self._response
+
+
+def _session_dossier(repo: str, sha: str) -> bytes:
+    return json.dumps(
+        {
+            "found": True,
+            "session_id": "sess-doctor",
+            "omitted_events": 0,
+            "timeline": [],
+            "attributed_commits": [
+                {
+                    "repo": repo,
+                    "commit_sha": sha,
+                    "session_commit_observation_ids": ["obs-1"],
+                }
+            ],
+        }
+    ).encode()
+
+
+def _commit_observation_finding(findings: list) -> tuple[str, str, str]:
+    return next(item for item in findings if item[1] == "commit Session observation")
+
+
+def test_doctor_session_observation_requires_the_current_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_module()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    _login_config(home)
+    repo = make_repo(tmp_path / "r", repo_slug="acme/widget")
+    sha = git(repo, "rev-parse", "HEAD")
+
+    def check(body: bytes) -> tuple[str, str, str]:
+        opener = _FakeOpener(_FakeResponse(body))
+        monkeypatch.setattr(
+            mod.urllib.request, "build_opener", lambda *_handlers: opener
+        )
+        findings: list = []
+        mod._doctor_session_evidence(
+            findings, repo, "claude-code", "sess-doctor", False, False
+        )
+        return _commit_observation_finding(findings)
+
+    matched = check(_session_dossier("acme/widget", sha))
+    assert matched[0] == mod.DOCTOR_OK
+    assert matched[2] == "observed for HEAD"
+    foreign = check(_session_dossier("other/fork", sha))
+    assert foreign[0] == mod.DOCTOR_FAIL
+    assert foreign[2] == "missing for HEAD in this Session"
+
+    unresolved = make_repo(tmp_path / "bare", repo_slug="")
+    bare_sha = git(unresolved, "rev-parse", "HEAD")
+    opener = _FakeOpener(_FakeResponse(_session_dossier("other/fork", bare_sha)))
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *_handlers: opener)
+    findings: list = []
+    mod._doctor_session_evidence(
+        findings, unresolved, "claude-code", "sess-doctor", False, False
+    )
+    status, _check, detail = _commit_observation_finding(findings)
+    assert status == mod.DOCTOR_OK
+    assert detail == "observed for HEAD"
 
 
 def test_doctor_server_ok_and_skew(tmp_path, monkeypatch) -> None:

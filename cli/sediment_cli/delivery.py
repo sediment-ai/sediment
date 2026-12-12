@@ -368,6 +368,18 @@ def _configuration(req: DeliveryRequest, env: Mapping[str, str]) -> str:
     return _credential(req.channel, env)
 
 
+def _events_skip_total(value: object) -> int | None:
+    """Nonnegative skip count from an events receipt, or None when malformed."""
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, dict) and all(
+        isinstance(key, str) and type(count) is int and count >= 0
+        for key, count in value.items()
+    ):
+        return sum(value.values())
+    return None
+
+
 def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
     invalid = Disposition(req.delivery_id, "pending", "invalid_acknowledgment")
     try:
@@ -383,18 +395,17 @@ def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
             else invalid
         )
     if req.channel == "events":
+        skipped = _events_skip_total(res.get("skipped"))
         if (
             set(res) == {"stored", "duplicates", "skipped"}
             and type(res["stored"]) is int
             and res["stored"] >= 0
             and type(res["duplicates"]) is int
             and res["duplicates"] >= 0
-            and isinstance(res["skipped"], dict)
-            and all(
-                isinstance(k, str) and type(v) is int and v >= 0
-                for k, v in res["skipped"].items()
-            )
+            and skipped is not None
         ):
+            if res["stored"] == 0 and res["duplicates"] == 0 and skipped > 0:
+                return Disposition(req.delivery_id, "pending", "events_skipped")
             return Disposition(req.delivery_id, "acknowledged", "events_delivered")
         return invalid
     if set(res) == {"fact_id", "stored"}:

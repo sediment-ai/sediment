@@ -749,17 +749,24 @@ def _marker_entries(marker_path: Path) -> dict[tuple[str, str], dict]:
 
 
 def _stamp_env() -> dict[str, str]:
-    """Resolve capture settings from process env, falling back to ``env.sh``."""
+    """Resolve capture settings from process env, filling gaps from ``env.sh``.
+
+    An explicit process value wins. Keys in ``_STAMP_CAPTURE_ENV`` that the
+    process left unset, including ``SEDIMENT_DELIVERY_DIR``, come from
+    ``~/.sediment/env.sh`` when that file is readable.
+    """
     env = dict(os.environ)
-    if not env.get("SEDIMENT_OTLP_ENDPOINT"):
-        try:
-            enrolled = _read_env_file(_sh_env_file(), _STAMP_CAPTURE_ENV)
-        except (OSError, UnicodeError, ValueError):
-            enrolled = {}
-        if enrolled.get("SEDIMENT_OTLP_ENDPOINT"):
-            for key in _STAMP_CAPTURE_ENV:
-                env.pop(key, None)
-            env.update(enrolled)
+    missing = [key for key in _STAMP_CAPTURE_ENV if not env.get(key)]
+    if not missing:
+        return env
+    try:
+        enrolled = _read_env_file(_sh_env_file(), _STAMP_CAPTURE_ENV)
+    except (OSError, UnicodeError, ValueError):
+        return env
+    for key in missing:
+        value = enrolled.get(key)
+        if value:
+            env[key] = value
     return env
 
 
@@ -785,8 +792,10 @@ def cmd_stamp() -> int:
     """post-commit: submit pending Session markers for HEAD to POST /v1/events.
 
     Keep delivery I/O outside the short marker lock. Confirmed enqueue in the
-    delivery buffer or direct HTTP acknowledgment consumes only the snapshot
-    marker generations; concurrent edits survive for the next commit.
+    delivery buffer, or an acknowledgment that stored or deduplicated at least
+    one event, consumes only the snapshot marker generations. A batch the
+    server skipped entirely leaves those markers for the next commit.
+    Concurrent edits survive either way.
     """
     git_dir = None
     sha = ""
@@ -838,6 +847,21 @@ def cmd_stamp() -> int:
             _commit_observation_payload(repo, sha, session_ids),
         )
         result = delivery.deliver(request, env=env)
+        if result.status == "pending" and result.reason == "events_skipped":
+            _log_event(
+                "observation-skipped",
+                git_dir=str(git_dir),
+                sha=sha,
+                repo=repo,
+                session_ids=",".join(session_ids),
+                delivery_status=result.status,
+                delivery_id=result.delivery_id,
+            )
+            print(
+                f"sediment-attribution: observation-skipped sha={sha}",
+                file=sys.stderr,
+            )
+            return 0
         if result.status not in {"queued", "acknowledged"}:
             raise _CaptureFailure("stamp_delivery_failed")
         stage = "stamp_log_failed"
@@ -2669,6 +2693,14 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+def _observation_repo_matches(entry: dict, repo_slug: str | None) -> bool:
+    """True when *entry* is for *repo_slug*, or the local slug is unknown."""
+    if repo_slug is None:
+        return True
+    observed = entry.get("repo")
+    return isinstance(observed, str) and _normalize_repo_slug(observed) == repo_slug
+
+
 def _doctor_session_evidence(
     findings: list[Finding],
     repo: Path,
@@ -2764,12 +2796,14 @@ def _doctor_session_evidence(
             )
         )
         return
+    repo_slug = _resolve_repo_slug(repo)
     commit_observed = bool(head_sha) and any(
         isinstance(entry, dict)
         and isinstance(entry.get("commit_sha"), str)
         and entry["commit_sha"].lower() == head_sha
         and isinstance(entry.get("session_commit_observation_ids"), list)
         and bool(entry["session_commit_observation_ids"])
+        and _observation_repo_matches(entry, repo_slug)
         for entry in commits
     )
     findings.append(
