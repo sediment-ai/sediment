@@ -10,7 +10,7 @@ dependencies = [
     "anyio>=4.16.0",
     "fastapi>=0.142.2",
     "httpx>=0.29.0",
-    "uvicorn>=0.54.0,<0.56",
+    "uvicorn>=0.56.0,<0.57",
     "pydantic-settings>=2.16.2",
     "sediment-core==0.8.0",
     "sediment-capture==0.8.0",
