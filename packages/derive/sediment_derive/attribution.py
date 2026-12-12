@@ -3,12 +3,13 @@
 Attribution as a pure derivation (ADR 0001).
 
 ``derive_attributions`` is a pure function of (facts, mirror, policy): it
-reads the org's pushes and inference calls from the fact store, walks each push's
-commits in the bare mirror, and joins commits to inference calls — notes
-attribution first (the ``refs/notes/sediment`` stamp, a recorded fact), the
-jaccard guess (token-overlap similarity) as the universal fallback. Nothing
-here is persisted: a ``Attribution`` is derived data, recomputable over all
-history, versioned by the policy that produced it.
+reads the org's pushes, Session-to-commit observations, and inference calls
+from the fact store, walks each push's commits in the bare mirror, and joins
+commits to inference calls — stored ``SessionCommitObservation`` Facts first
+(``attribution_source="git_notes"``), the jaccard guess (token-overlap
+similarity) as the universal fallback. Nothing here is persisted: an
+``Attribution`` is derived data, recomputable over all history, versioned by
+the policy that produced it.
 
 Purity constraints (ADR 0001): every timestamp read here is a fact — the
 similarity lookback windows anchor on ``push.captured_at``, never on
@@ -50,7 +51,6 @@ from .inference_call import (
     render_scoring_text,
 )
 from .mirror import MirrorError, MirrorManager, RepoMirror
-from .notes import read_commit_note
 from .provenance import Provenance
 from .repository_context import read_repository_context
 from .repository_identity import (
@@ -543,30 +543,29 @@ def _resolve_note_bindings(
     store: FactStore,
     org_id: OrgId,
     repository_context: RepositoryContext,
-    keys: Iterable[RepositoryKey],
     legacy_notes: Mapping[tuple[str, str], frozenset[str]] | None,
     notes: Mapping[CommitKey, frozenset[str]] | None,
     skipped: Counter[str],
-) -> tuple[Mapping[CommitKey, frozenset[str]] | None, dict[CommitKey, frozenset[str]]]:
+) -> Mapping[CommitKey, frozenset[str]]:
     if legacy_notes is not None:
-        notes, note_skips = _qualify_legacy_note_sessions(
+        qualified, note_skips = _qualify_legacy_note_sessions(
             legacy_notes, repository_context, org_id
         )
         skipped.update(note_skips)
+        return qualified
+    if notes is not None:
+        return notes
     captured_sets: dict[CommitKey, set[str]] = {}
-    if notes is None and any(isinstance(key, IdentifiedRepositoryKey) for key in keys):
-        bindings = bind_session_commit_keys_result(
-            store.read_session_commit_observations(
-                org_id, as_of=repository_context.as_of
-            ),
-            org_id,
-            as_of=repository_context.as_of,
-            repository_context=repository_context,
-        )
-        skipped.update(bindings.skipped)
-        for commit, session_id in bindings.bindings:
-            captured_sets.setdefault(commit, set()).add(session_id)
-    return notes, {commit: frozenset(s) for commit, s in captured_sets.items()}
+    bindings = bind_session_commit_keys_result(
+        store.read_session_commit_observations(org_id, as_of=repository_context.as_of),
+        org_id,
+        as_of=repository_context.as_of,
+        repository_context=repository_context,
+    )
+    skipped.update(bindings.skipped)
+    for commit, session_id in bindings.bindings:
+        captured_sets.setdefault(commit, set()).add(session_id)
+    return {commit: frozenset(s) for commit, s in captured_sets.items()}
 
 
 def _derive_attribution_result(
@@ -629,11 +628,10 @@ def _derive_attribution_result(
         result.skipped["no_inference_call_candidates"] += len(pushes)
         return result
 
-    qualified_notes, captured_notes = _resolve_note_bindings(
+    note_bindings = _resolve_note_bindings(
         store,
         org_id,
         repository_context,
-        (row.key for _, row in resolved_pushes),
         note_sessions_by_commit,
         note_session_ids_by_commit,
         result.skipped,
@@ -669,13 +667,7 @@ def _derive_attribution_result(
                 scorer,
                 result.skipped,
                 repository_resolution=resolved,
-                note_session_ids=(
-                    qualified_notes.get(commit_key, frozenset())
-                    if qualified_notes is not None
-                    else frozenset(captured_notes.get(commit_key, ()))
-                    if isinstance(resolved.key, IdentifiedRepositoryKey)
-                    else None
-                ),
+                note_session_ids=note_bindings.get(commit_key, frozenset()),
             )
     return result
 
@@ -724,12 +716,13 @@ def _attribute_commit(
     skipped: Counter[str],
     *,
     repository_resolution: RepositoryResolution,
-    note_session_ids: frozenset[str] | None = None,
+    note_session_ids: frozenset[str] = frozenset(),
 ) -> list[Attribution]:
-    """Attribute one commit's changed code files. Per file, git-notes attribution
-    first: the note proves the session→commit edge, so a match within the
-    noted sessions supersedes any org-wide guess — even a stronger-scoring
-    one. Only a file the note leaves unmatched falls to the jaccard guess."""
+    """Attribute one commit's changed code files. Per file, observed-Session
+    attribution first: the stored Session-to-commit Fact proves the
+    session→commit edge, so a match within the observed Sessions supersedes any
+    org-wide guess — even a stronger-scoring one. Only a file left unmatched
+    falls back to the jaccard guess."""
     try:
         raw_diff = mirror.fetch_commit_diff(push.repo, commit_sha)
     except MirrorError as exc:
@@ -751,17 +744,10 @@ def _attribute_commit(
             skipped["no_code_diff"] += 1
         return []
 
-    session_ids: set[str] | frozenset[str] = frozenset()
-    if note_session_ids is None:
-        note = read_commit_note(mirror.path, commit_sha)  # None → jaccard
-        if note is not None:
-            session_ids = {session.session_id for session in note.sessions}
-    else:
-        session_ids = note_session_ids
     session_candidates: list[_Candidate] = []
-    if session_ids:
+    if note_session_ids:
         session_candidates = [
-            (c, t) for c, t in git_notes_candidates if c.session_id in session_ids
+            (c, t) for c, t in git_notes_candidates if c.session_id in note_session_ids
         ]
 
     out: list[Attribution] = []

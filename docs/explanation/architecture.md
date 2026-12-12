@@ -66,9 +66,9 @@ Sediment doesn't sit in the model request path.
 PostgreSQL stores immutable Facts. Facts are the only persisted service state,
 and capture never changes an earlier Fact to add a later interpretation.
 
-Git mirrors hold repository history and `refs/notes/sediment`. Mirrors provide
-commit content, diffs, ancestry, and git-notes Attribution evidence. They form
-part of the raw substrate beside PostgreSQL, but they aren't part of the Fact
+Git mirrors hold repository history (branches and pull request heads). Mirrors
+provide commit content, diffs, and ancestry. They form part of the raw
+substrate beside PostgreSQL, but they aren't part of the Fact
 store.
 
 This division keeps observations exact. A Push records what the forge reported,

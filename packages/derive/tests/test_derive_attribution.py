@@ -28,6 +28,7 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
     TextPart,
     ToolCallPart,
 )
@@ -51,20 +52,22 @@ REPO = "acme-corp/backend-service"
 CART_PARTIAL = "class ShoppingCart:\n    def add_item(self, item):\n        pass\n"
 
 
-def _note(*session_ids: str) -> str:
-    return json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": s,
-                    "stamped_at": "2026-07-13T00:00:00+00:00",
-                }
-                for s in session_ids
-            ],
-        }
-    )
+def _observe(
+    store: FactStore,
+    push: Push,
+    commit_sha: str,
+    *session_ids: str,
+) -> None:
+    for session_id in session_ids:
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                org_id=ORG,
+                repo=push.repo,
+                commit_sha=commit_sha,
+                session_id=session_id,
+                source_push_id=push.push_id,
+            )
+        )
 
 
 def _mirror_and_store(
@@ -115,20 +118,17 @@ def _inference_call(session_id: str, text: str) -> InferenceCall:
     )
 
 
-def test_stamped_commit_correlates_via_notes_deterministically(
+def test_observed_commit_correlates_deterministically(
     tmp_path: Path,
     postgres_store,
 ) -> None:
-    # A commit stamped with a session note attributes to that session's
-    # completion with attribution_source="git_notes", and the derivation is
-    # deterministic: two runs over the same facts yield identical results.
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
-    store, mirrors, _ = _mirror_and_store(
+    store, mirrors, push = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    _observe(store, push, head, "sess-noted")
     fib = _inference_call("sess-noted", FIB)
     store.store_inference_call(fib)
     store.store_inference_call(_inference_call("sess-other", CART))  # decoy
@@ -231,25 +231,21 @@ def test_attribution_result_preserves_rows_and_counts_missing_mirror(
     assert absent.skipped == {"mirror_absent": 1}
 
 
-def test_notes_supersede_jaccard_for_same_commit_file(
+def test_observations_supersede_jaccard_for_same_commit_file(
     tmp_path: Path, postgres_store
 ) -> None:
-    # The supersede invariant: the noted session's completion scores only 0.6
-    # (below the org-wide jaccard threshold) while an un-noted session holds an EXACT
-    # match (1.0) — the recorded fact still beats the stronger guess, and the
-    # (commit, file) key yields exactly one attribution.
     work = make_work_repo(tmp_path)
     (work / "cart.py").write_text(CART)
     head = commit_all(work, "add cart")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
-    store, mirrors, _ = _mirror_and_store(
+    store, mirrors, push = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    _observe(store, push, head, "sess-noted")
     noted = _inference_call("sess-noted", CART_PARTIAL)
     store.store_inference_call(noted)
     store.store_inference_call(
         _inference_call("sess-other", CART)
-    )  # exact, but un-noted
+    )  # exact, but unobserved
 
     result = derive_attributions(store, mirrors, ORG)
     assert len(result) == 1
@@ -260,16 +256,16 @@ def test_notes_supersede_jaccard_for_same_commit_file(
     assert c.similarity_score == pytest.approx(0.6)
 
 
-def test_observed_note_sessions_override_mutable_mirror_note(
+def test_explicit_observation_map_overrides_stored_observations(
     tmp_path: Path, postgres_store
 ) -> None:
     work = make_work_repo(tmp_path)
     (work / "cart.py").write_text(CART)
     head = commit_all(work, "add cart")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-later"), head)
-    store, mirrors, _ = _mirror_and_store(
+    store, mirrors, push = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    _observe(store, push, head, "sess-later")
     earlier = _inference_call("sess-earlier", CART_PARTIAL)
     store.store_inference_call(earlier)
     store.store_inference_call(_inference_call("sess-later", CART))
@@ -288,77 +284,47 @@ def test_observed_note_sessions_override_mutable_mirror_note(
     assert attribution.inference_call_id == earlier.inference_call_id
 
 
-@pytest.mark.parametrize(
-    "bad_note",
-    [
-        "not json at all {{{",
-        # privacy-contract violation: extra field on a session record
-        json.dumps(
-            {
-                "v": 1,
-                "sessions": [
-                    {
-                        "tool": "claude-code",
-                        "session_id": "sess-noted",
-                        "stamped_at": "t",
-                        "prompt": "SECRET",
-                    }
-                ],
-            }
-        ),
-        # unknown schema version
-        json.dumps({"v": 2, "sessions": []}),
-        # JSON booleans are not integer schema versions
-        json.dumps(
-            {
-                "v": True,
-                "sessions": [
-                    {
-                        "tool": "claude-code",
-                        "session_id": "sess-1",
-                        "stamped_at": "t",
-                    }
-                ],
-            }
-        ),
-        # concatenated body where ONE payload is bad: the whole note drops
-        "not json at all {{{\n\n" + json.dumps({"v": 1, "sessions": []}),
-    ],
-)
-def test_malformed_note_fails_soft_to_jaccard(
-    tmp_path: Path, postgres_store, bad_note: str
-) -> None:
-    # A malformed/hostile note must never crash the derivation — the commit
-    # degrades to the jaccard fallback (skip + log).
-    work = make_work_repo(tmp_path)
-    (work / "math_utils.py").write_text(FIB)
-    head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", bad_note, head)
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
-    store.store_inference_call(_inference_call("sess-1", FIB))
-
-    result = derive_attributions(store, mirrors, ORG)
-    assert [c.attribution_source for c in result] == [AttributionSource.JACCARD]
-
-
-def test_concatenated_note_from_rewrite_unions_sessions(
+def test_git_notes_in_mirror_are_ignored_without_observation_fact(
     tmp_path: Path, postgres_store
 ) -> None:
-    # notes.rewriteMode defaults to concatenate, so with notes.rewriteRef set
-    # (the stamper installer does) an amend/squash leaves TWO blank-line-
-    # separated payloads in one note. The reader unions the sessions:
-    # a session appearing only in the appended payload still gets notes
-    # attribution.
     work = make_work_repo(tmp_path)
-    (work / "math_utils.py").write_text(FIB)
-    head = commit_all(work, "add fibonacci")
-    concatenated = _note("sess-other") + "\n\n" + _note("sess-noted")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", concatenated, head)
+    (work / "cart.py").write_text(CART)
+    head = commit_all(work, "add cart")
+    note = json.dumps(
+        {
+            "v": 1,
+            "sessions": [
+                {
+                    "tool": "claude-code",
+                    "session_id": "sess-noted",
+                    "stamped_at": "2026-07-13T00:00:00+00:00",
+                }
+            ],
+        }
+    )
+    run_git(work, "notes", "--ref=sediment", "add", "-m", note, head)
     store, mirrors, _ = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    store.store_inference_call(_inference_call("sess-noted", CART_PARTIAL))
+    store.store_inference_call(_inference_call("sess-other", CART))
+
+    result = derive_attributions(store, mirrors, ORG)
+    assert [(c.attribution_source, c.session_id) for c in result] == [
+        (AttributionSource.JACCARD, "sess-other")
+    ]
+
+
+def test_multiple_session_commit_observations_union_for_commit(
+    tmp_path: Path, postgres_store
+) -> None:
+    work = make_work_repo(tmp_path)
+    (work / "math_utils.py").write_text(FIB)
+    head = commit_all(work, "add fibonacci")
+    store, mirrors, push = _mirror_and_store(
+        tmp_path, postgres_store, work, "0" * 40, head
+    )
+    _observe(store, push, head, "sess-other", "sess-noted")
     store.store_inference_call(_inference_call("sess-noted", FIB))
 
     result = derive_attributions(store, mirrors, ORG)
@@ -420,16 +386,13 @@ def test_rederivation_changed_policy_same_facts_consistent_results(
 def test_quarantined_completion_never_correlates(
     tmp_path: Path, postgres_store
 ) -> None:
-    # Quarantine folds into the derivation on the next run (ADR 0001): the
-    # fact reads exclude the quarantined completion, and the provenance
-    # stamp changes with the quarantine state.
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
-    store, mirrors, _ = _mirror_and_store(
+    store, mirrors, push = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    _observe(store, push, head, "sess-noted")
     fib = _inference_call("sess-noted", FIB)
     store.store_inference_call(fib)
 
@@ -668,17 +631,13 @@ def test_inference_call_observed_just_after_push_still_correlates(
     tmp_path: Path,
     postgres_store,
 ) -> None:
-    # captured_at is ingest time: an agent that generates, auto-commits, and
-    # pushes within one OTLP export interval delivers the completion AFTER
-    # the push webhook. Capture slack keeps it correlatable; past the slack
-    # it stays out.
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     store, mirrors, push = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
+    _observe(store, push, head, "sess-noted")
     late = _inference_call("sess-noted", FIB).model_copy(
         update={"observed_at": push.captured_at + timedelta(minutes=5)}
     )
@@ -691,24 +650,18 @@ def test_inference_call_observed_just_after_push_still_correlates(
     assert derive_attributions(store, mirrors, ORG, too_late) == []
 
 
-def test_non_utf8_diff_and_note_never_crash_the_derivation(
+def test_non_utf8_diff_never_crashes_the_derivation(
     tmp_path: Path, postgres_store
 ) -> None:
-    # Git objects are bytes: a latin-1 source file and a binary note blob
-    # must degrade (replacement chars → jaccard fallback / no note), never
-    # raise out of the derivation.
     work = make_work_repo(tmp_path)
     (work / "legacy.py").write_bytes(b"x = 1  # caf\xe9\n")
     head = commit_all(work, "add legacy latin-1 file")
-    note_blob = tmp_path / "note.bin"
-    note_blob.write_bytes(b'{"v": 1, \xff\xfe garbage')
-    run_git(work, "notes", "--ref=sediment", "add", "-F", str(note_blob), head)
     store, mirrors, _ = _mirror_and_store(
         tmp_path, postgres_store, work, "0" * 40, head
     )
     store.store_inference_call(_inference_call("sess-1", "x = 1  # caf\n"))
 
-    result = derive_attributions(store, mirrors, ORG)  # must not raise
+    result = derive_attributions(store, mirrors, ORG)
     assert [c.attribution_source for c in result] == [AttributionSource.JACCARD]
     assert result[0].file_path == "legacy.py"
 

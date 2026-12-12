@@ -108,10 +108,11 @@ model.
 Remote checks need a separate [operator login](../local-capture.md#verify-capture).
 
 1. Ask pi to create a small file with its `write` tool, and end the Session.
-2. Commit the file, and read the commit's Session note:
+2. Commit the file, and check the attribution log for the Session ID and
+   `observation-delivered` entry:
 
    ```bash
-   git notes --ref=refs/notes/sediment show HEAD
+   tail -n 10 ~/.sediment/attribution.log
    ```
 
 3. Check that Session on the server:

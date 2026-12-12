@@ -1807,12 +1807,11 @@ def build_parser() -> argparse.ArgumentParser:
         "uninstall", help="remove the per-repo git hooks (--agents: user-level too)"
     )
     sub.add_parser("doctor", help="check attribution + server health on this machine")
-    # The docs tell people to run these three by hand; hooks also run `stamp`
+    # The docs tell people to run these by hand; hooks also run `stamp`
     # and `transcript`.
     sub.add_parser(
-        "repair-notes", help="reconcile a behind or diverged notes ref and push it"
+        "stamp", help="send pending Session markers for HEAD as commit observations"
     )
-    sub.add_parser("stamp", help="write pending Session markers to the note on HEAD")
     sub.add_parser(
         "transcript", help="send one Session's Edit observations from its transcript"
     )
@@ -2021,9 +2020,8 @@ def build_parser() -> argparse.ArgumentParser:
 _REMOTE_VERBS = {"login", "logout", "commit", "facts", "demo", "evidence"}
 
 # Dispatched pre-argparse to the stdlib-only attribution module. The verbs
-# that people run by hand (install, uninstall, doctor, stamp, repair-notes)
-# get help stubs; the hook-only verbs (cursor-hook, mark, union-squash-notes,
-# push-notes) are execution-only and stay out of --help.
+# that people run by hand (install, uninstall, doctor, stamp) get help stubs;
+# the hook-only verbs (cursor-hook, mark) are execution-only and stay out of --help.
 _ATTRIBUTION_VERBS = {
     "cursor-hook",
     "install",
@@ -2031,9 +2029,6 @@ _ATTRIBUTION_VERBS = {
     "doctor",
     "mark",
     "stamp",
-    "union-squash-notes",
-    "push-notes",
-    "repair-notes",
 }
 
 
@@ -2084,15 +2079,13 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] and argv[0] in _ATTRIBUTION_VERBS:
         # Forwarded verbatim to the attribution module's own parser —
         # stdlib-only, never constructs Settings. The hook-only verbs
-        # (cursor-hook, mark, union-squash-notes, push-notes) get no help
-        # stub: hooks invoke them, humans don't.
+        # (cursor-hook, mark) get no help stub: hooks invoke them, humans don't.
         module = importlib.import_module("sediment_cli.attribution")
         if argv[0] in {
             "install",
             "uninstall",
             "doctor",
             "stamp",
-            "repair-notes",
         } and argv[1:] in (["-h"], ["--help"]):
             action = _subparsers_action(module.build_parser())
             return _print_dispatched_help(

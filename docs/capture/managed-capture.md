@@ -45,10 +45,11 @@ provider identity.
 
 ## Configure repository mirrors
 
-Commit Attribution reads the git notes from a mirror that the server fetches
-after each Push. For a private repository, give the server account read-only
-Git credentials, through its credential manager or a `~/.netrc` file with mode
-`0600`:
+Commit Attribution reads commit diffs from a bare mirror that the server
+fetches after each Push, and joins them with `SessionCommitObservation` Facts
+submitted by developers' `post-commit` hooks. For a private repository, give
+the server account read-only Git credentials, through its credential manager or
+a `~/.netrc` file with mode `0600`:
 
 ```text
 machine github.com login x-access-token password <fine-grained PAT>
@@ -73,8 +74,7 @@ support, generate a long-lived deploy key as RSA-3072
 Details: [SSH identity keys](../operate/security.md#ssh-identity-keys).
 
 A Push Fact alone doesn't prove that the mirror fetch worked. After a test
-push, the API log shows `session_commit_observations_captured` with a nonzero
-count for that repository, and the
+push, the API log shows `attributions_derived` for that repository, and the
 [forge check](../operate/run-pilot.md#verify-forge-delivery) lists the Session.
 If the log shows `repository_mirror_identity_unresolved`, inspect the stored
 repository identities before you redeliver the Push.
@@ -281,40 +281,21 @@ that path, so they keep working if the original CLI moves.
 
 | File | Fleet destination |
 |---|---|
-| `sediment_attribution.py` | `<prefix>/sediment_attribution.py` |
-| `sediment_transcript.py` | `<prefix>/sediment_transcript.py`; it doesn't enable transcript capture |
-| `sediment_delivery.py` | `<prefix>/sediment_delivery.py` |
-| git hook template | `<prefix>/git-template/hooks/` |
+| `sediment-hooks.pyz` | `<prefix>/sediment-hooks.pyz` (stdlib `zipapp` packaging attribution, transcript, and delivery hooks; it doesn't enable transcript capture) |
+| git hook template | `<prefix>/git-template/hooks/post-commit` |
 | `gitconfig` fragment | System git configuration |
 | Claude Code managed settings | The platform's `managed-settings.json` |
 | Codex hook fragment | Each user's `~/.codex/hooks.json` |
 
-The gitconfig fragment sets `init.templateDir` and `notes.rewriteRef`, so every
-later `git clone` and `git init` gets the hooks. Codex has no system-managed
-settings file, so MDM merges its fragment into each user's profile.
-
-## Set the owner allowlist
-
-An agent can create a clone that no installer saw. The owner allowlist lets
-`sediment mark` install hooks in your organization's clones before their first
-commit. Place `config.json` beside the fleet stamper:
-
-```json
-{"auto_install_remotes": ["github.com/acme-corp/"]}
-```
-
-The matcher normalizes HTTPS and SSH remotes and matches whole path segments.
-
-The allowlist is a security boundary: the pre-push hook sends Session
-identifiers to the repository's `origin`, so never list third-party owners. An allowlisted
-repository reinstalls its hooks after a manual uninstall, so remove the owner
-from the list first.
+The gitconfig fragment sets `init.templateDir`, so every later `git clone` and
+`git init` gets the `post-commit` hook. Codex has no system-managed settings
+file, so MDM merges its fragment into each user's profile.
 
 ## Distribute the bundle
 
 1. Deploy the bundle, the system git configuration, the Claude Code managed
-   settings, the Codex fragment, and the optional allowlist through MDM.
-2. For existing clones, run `git init` in place to copy the template hooks, or
+   settings, and the Codex fragment through MDM.
+2. For existing clones, run `git init` in place to copy the template hook, or
    run `sediment install` in each one.
 
 To provision one machine without MDM, run
@@ -337,7 +318,7 @@ client.
 1. Schedule the health check on each machine through MDM:
 
    ```bash
-   sediment doctor --fetch ~/code/repo-a ~/code/repo-b
+   sediment doctor ~/code/repo-a ~/code/repo-b
    ```
 
    It exits with a failure when any installed integration is broken.
@@ -353,9 +334,9 @@ client.
 
    The response lists the test call with the expected provider and model.
 
-3. Check the other paths: Developer decisions grow after edits, the remote has
-   `refs/notes/sediment` after a push, Pushes and CI outcomes grow after forge
-   events, and the API log reports `attributions_derived` after a mirror
+3. Check the other paths: Developer decisions grow after edits, `post-commit`
+   logs `observation-delivered` after commits, Pushes and CI outcomes grow after
+   forge events, and the API log reports `attributions_derived` after a mirror
    refresh.
 
 | Failure | Action |
@@ -369,8 +350,8 @@ client.
 
 ## Remove managed capture
 
-Remove managed capture in this order, so that the allowlist or a managed
-profile doesn't reinstall something that you already removed:
+Remove managed capture in this order, so that a managed profile doesn't
+reinstall something that you already removed:
 
 1. Retire the MDM deployment policy, or switch it to removal mode. Keep the
    fleet prefix until nothing references it.
@@ -385,29 +366,24 @@ profile doesn't reinstall something that you already removed:
 5. Remove the distributed OpenTelemetry and pi variables from shell profiles,
    MDM, and agent services. Remove only Sediment's telemetry blocks from Codex
    profiles, and restart the agents.
-6. Remove `config.json` from the fleet prefix, which turns off automatic
-   installation.
-7. Remove Sediment's `PostToolUse` entry from the Claude Code managed settings
+6. Remove Sediment's `PostToolUse` entry from the Claude Code managed settings
    and from each user's Codex hooks file. Keep unrelated entries.
-8. Check the system git values:
+7. Check the system git value:
 
    ```bash
    git config --system --get init.templateDir
-   git config --system --get-all notes.rewriteRef
    ```
 
    If `init.templateDir` points to the Sediment prefix, remove only the
-   matching values. Replace `/opt/sediment` if you chose another prefix:
+   matching value. Replace `/opt/sediment` if you chose another prefix:
 
    ```bash
    sudo git config --system --fixed-value --unset-all \
      init.templateDir /opt/sediment/git-template
-   sudo git config --system --fixed-value --unset-all \
-     notes.rewriteRef refs/notes/sediment
    ```
 
-9. On each machine that used pi or transcript capture, run
+8. On each machine that used pi or transcript capture, run
    [Uninstall capture](local-capture.md#uninstall-capture) with `--agents`.
-10. Run `sediment uninstall /path/to/repo` in every other existing clone.
-11. Remove the fleet prefix through MDM. When no captured private repository
+9. Run `sediment uninstall /path/to/repo` in every other existing clone.
+10. Remove the fleet prefix through MDM. When no captured private repository
     needs them, revoke the server's mirror credentials.

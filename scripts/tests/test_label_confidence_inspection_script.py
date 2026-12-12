@@ -28,6 +28,7 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
     TextPart,
 )
 from sediment_derive import MirrorManager
@@ -83,22 +84,6 @@ def _commit(work: Path, filename: str, content: str, message: str) -> str:
     return _git(work, "rev-parse", "HEAD").strip()
 
 
-def _note(work: Path, session_id: str, commit_sha: str) -> None:
-    payload = json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": session_id,
-                    "stamped_at": "2026-07-15T00:00:00+00:00",
-                }
-            ],
-        }
-    )
-    _git(work, "notes", "--ref=sediment", "add", "-m", payload, commit_sha)
-
-
 def _seed_stratified_dataset(postgres_store_factory, tmp_path: Path) -> tuple[str, str]:
     """Seeds one repo with several commits spanning multiple real ladder
     branches: an explicit accept w/ CI pass, an explicit reject, an
@@ -131,11 +116,9 @@ def _seed_stratified_dataset(postgres_store_factory, tmp_path: Path) -> tuple[st
         filename = f"file_{idx}.py"
         content = f"def f_{idx}():\n    return {idx}\n"
         head = _commit(work, filename, content, f"commit {idx}")
-        _note(work, session_id, head)
         heads.append(head)
 
         _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-        _git(work, "push", "-q", "-f", str(remote), "refs/notes/*:refs/notes/*")
         push = Push(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
@@ -147,6 +130,15 @@ def _seed_stratified_dataset(postgres_store_factory, tmp_path: Path) -> tuple[st
         )
         mirrors.ensure(push)
         store.store_push(push)
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                org_id=ORG,
+                repo=REPO,
+                commit_sha=head,
+                session_id=session_id,
+                source_push_id=push.push_id,
+            )
+        )
         prev_head = head
 
         inference_call = InferenceCall(

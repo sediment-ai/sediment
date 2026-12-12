@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""One signed Push and its observed Git-note edge during a capacity run.
+"""One signed Push and its SessionCommitObservation event during a capacity run.
 
 The caller owns the seeded sim repository, HTTP API, FactStore, and job timing.
 File clone URLs require the runner's explicit isolated development policy.
@@ -20,7 +20,6 @@ from pydantic import TypeAdapter
 from sediment_capture import sign_payload
 from sediment_cli.client import validate_server_url
 from sediment_core import FactStore, ForgeProvider, NonEmptyId
-from sediment_derive.notes import AttributionNote, AttributionSession
 from sqlalchemy.exc import SQLAlchemyError
 
 from sim import scenarios
@@ -34,7 +33,7 @@ class PushProbe:
 
 
 def prepare_push(seed_workdir: Path, session_id: str) -> PushProbe:
-    """Append one commit and note to the original, clean sim repository."""
+    """Append one commit to the original, clean sim repository."""
     session_id = TypeAdapter(NonEmptyId).validate_python(session_id)
     repo = scenarios.gen_repo._Repo(
         (seed_workdir / scenarios.gen_repo.REPO_NAME).resolve(), random.Random(0)
@@ -47,25 +46,6 @@ def prepare_push(seed_workdir: Path, session_id: str) -> PushProbe:
     repo.clock = datetime.fromisoformat(repo.git("show", "-s", "--format=%cI", "HEAD"))
     repo.write("capacity/push-probe.txt", f"{session_id}\n{before}\n")
     after = repo.commit("Add capacity Push observation probe")
-    note = AttributionNote(
-        v=scenarios.SCHEMA_VERSION,
-        sessions=[
-            AttributionSession(
-                tool=scenarios.TOOL,
-                session_id=session_id,
-                stamped_at=repo.clock.isoformat(),
-            )
-        ],
-    )
-    repo.git(
-        "notes",
-        f"--ref={scenarios.NOTES_REF}",
-        "add",
-        "-F",
-        "-",
-        "HEAD",
-        stdin=note.model_dump_json(),
-    )
     payload = scenarios._fixture("github_push.json")
     payload.update(ref="refs/heads/main", before=before, after=after, forced=False)
     payload["repository"].update(
@@ -89,13 +69,18 @@ class PushProbeFailure(RuntimeError):
 
 
 def post_and_wait(
-    url: str, *, secret: str, store: FactStore, probe: PushProbe, timeout: float
+    url: str,
+    *,
+    secret: str,
+    bearer_token: str,
+    store: FactStore,
+    probe: PushProbe,
+    timeout: float,
 ) -> dict:
-    """Require a fresh observation, then verify the duplicate Push receipt.
+    """Record a Push and its SessionCommitObservation, then verify idempotent redelivery.
 
-    Monotonic timestamps share the caller's clock. An observation timeout proves
-    missing completion; worker logs distinguish lock timeout from other causes.
-    The caller owns the FactStore's connection/statement deadlines and cleanup.
+    Monotonic timestamps share the caller's clock. The caller owns the
+    FactStore's connection/statement deadlines and cleanup.
     """
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("push_probe_invalid_timeout")
@@ -120,6 +105,10 @@ def post_and_wait(
         "Content-Type": "application/json",
         "X-GitHub-Event": "push",
         "X-Hub-Signature-256": sign_payload(probe.body, secret),
+    }
+    event_headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {bearer_token}",
     }
     result["started"] = time.monotonic()
     deadline = result["started"] + timeout
@@ -167,21 +156,56 @@ def post_and_wait(
                 }
             )
 
-        post()
-        while True:
-            rows = observations()
-            if rows:
-                if len(rows) != 1 or rows[0].source_push_id != result["fact_id"]:
-                    raise PushProbeFailure("push_probe_observation_mismatch", result)
-                result.update(
-                    observed=time.monotonic(), observation_id=rows[0].observation_id
-                )
-                break
+        def post_observation(duplicate: bool = False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise PushProbeFailure("push_probe_observation_timeout", result)
-            time.sleep(min(0.1, remaining))
+                raise PushProbeFailure("push_probe_deadline", result)
+            event_body = json.dumps(
+                {
+                    "schema_version": 1,
+                    "events": [
+                        {
+                            "kind": "session_commit_observation",
+                            "repo": scenarios.REPO_FULL,
+                            "repository_provider": "github",
+                            "repository_host": "git.simcorp.example",
+                            "repository_id": str(scenarios.REPOSITORY_ID),
+                            "commit_sha": probe.commit_sha,
+                            "session_id": probe.session_id,
+                            "source_push_id": result["fact_id"],
+                        }
+                    ],
+                }
+            ).encode()
+            try:
+                response = client.post(
+                    url + "/v1/events",
+                    content=event_body,
+                    headers=event_headers,
+                    timeout=min(10, remaining),
+                )
+            except httpx.TransportError:
+                raise PushProbeFailure("push_probe_http_transport", result) from None
+            if response.status_code != 200:
+                raise PushProbeFailure("push_probe_http_status", result)
+            body = response.json()
+            expected_stored = 0 if duplicate else 1
+            expected_dups = 1 if duplicate else 0
+            if body != {
+                "stored": expected_stored,
+                "duplicates": expected_dups,
+                "skipped": {},
+            }:
+                raise PushProbeFailure("push_probe_observation_mismatch", result)
+
+        post()
+        post_observation()
+        rows = observations()
+        if len(rows) != 1 or rows[0].source_push_id != result["fact_id"]:
+            raise PushProbeFailure("push_probe_observation_mismatch", result)
+        result.update(observed=time.monotonic(), observation_id=rows[0].observation_id)
         post(duplicate=True)
+        post_observation(duplicate=True)
         if result["redelivery_fact_id"] != result["fact_id"]:
             raise PushProbeFailure("push_probe_redelivery_mismatch", result)
         if [row.observation_id for row in observations()] != [result["observation_id"]]:

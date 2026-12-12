@@ -881,6 +881,25 @@ def test_pipeline_receipts_require_exact_counts_independent_of_arrival_order():
                 },
             }
         )
+        receipts.append(
+            {
+                "events_received": 2,
+                "facts": {
+                    name: {
+                        "candidates": count,
+                        "stored": count if stored else 0,
+                        "duplicates": 0 if stored else count,
+                    }
+                    for name, count in (
+                        ("developer_decisions", 0),
+                        ("edit_observations", 0),
+                        ("rejected_edits", 0),
+                        ("retry_linkages", 0),
+                        ("session_commit_observations", 2),
+                    )
+                },
+            }
+        )
     validate = _load_rehearsal().validate_pipeline_receipts
     for order in permutations(receipts):
         assert validate(list(order))

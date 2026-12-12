@@ -100,7 +100,7 @@ def test_capture_hook_installation_does_not_import_postgresql_driver(
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     result = no_libpq("install", str(tmp_path), "--no-agents", "--no-env")
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / ".git/hooks/pre-push").is_file()
+    assert (tmp_path / ".git/hooks/post-commit").is_file()
 
 
 def test_capture_delivery_status_does_not_import_postgresql_driver(no_libpq, tmp_path):

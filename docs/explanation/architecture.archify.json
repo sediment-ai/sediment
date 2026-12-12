@@ -50,8 +50,8 @@
       "pos": [300, 230],
       "size": [160, 64],
       "sources": [
-        { "path": "cli/sediment_cli/attribution.py", "line": 153, "end_line": 157, "label": "git hooks: stamp, push-notes" },
-        { "path": "cli/sediment_cli/transcript.py", "line": 4, "end_line": 10, "label": "session-end hook ships OTLP logs" },
+        { "path": "cli/sediment_cli/attribution.py", "line": 765, "end_line": 775, "label": "post-commit hook: stamp" },
+        { "path": "cli/sediment_cli/transcript.py", "line": 4, "end_line": 10, "label": "session-end hook ships events" },
         { "path": "cli/sediment_cli/delivery.py", "line": 185, "label": "delivery paths" }
       ]
     },
@@ -63,16 +63,15 @@
       "pos": [300, 390],
       "size": [160, 64],
       "sources": [
-        { "path": "apps/api/sediment_api/routers/forge.py", "line": 289, "end_line": 306, "label": "GitHub push webhook" },
-        { "path": "apps/api/sediment_api/routers/ci_vendor.py", "line": 119, "end_line": 124, "label": "vendor-neutral CI POST" },
-        { "path": "cli/sediment_cli/attribution.py", "line": 1322, "end_line": 1346, "label": "notes pushed to origin" }
+        { "path": "apps/api/sediment_api/routers/forge.py", "line": 230, "end_line": 250, "label": "GitHub push webhook" },
+        { "path": "apps/api/sediment_api/routers/ci_vendor.py", "line": 119, "end_line": 124, "label": "vendor-neutral CI POST" }
       ]
     },
     {
       "id": "ingest",
       "type": "backend",
       "label": "Ingest API",
-      "sublabel": "/ingest/*, /v1/logs",
+      "sublabel": "/ingest/*, /v1/events, /v1/logs",
       "tag": "bearer or HMAC",
       "pos": [625, 230],
       "size": [160, 64],
@@ -86,7 +85,7 @@
       "id": "mirrors",
       "type": "database",
       "label": "Git mirrors",
-      "sublabel": "bare, refs/notes/sediment",
+      "sublabel": "bare, branches & PR heads",
       "pos": [930, 70],
       "size": [160, 64],
       "sources": [
@@ -186,13 +185,12 @@
     { "id": "agent-inference", "from": "agents", "to": "gateway", "label": "inference calls" },
     { "id": "agent-hooks", "from": "agents", "to": "hooks", "label": "hook events" },
     { "id": "gateway-callback", "from": "gateway", "to": "ingest", "label": "POST /ingest/gateway", "fromSide": "right", "toSide": "top" },
-    { "id": "hooks-otlp", "from": "hooks", "to": "ingest", "label": "OTLP logs", "variant": "emphasis" },
-    { "id": "hooks-notes", "from": "hooks", "to": "forge", "label": "git notes" },
+    { "id": "hooks-otlp", "from": "hooks", "to": "ingest", "label": "POST /v1/events", "variant": "emphasis" },
     { "id": "forge-events", "from": "forge", "to": "ingest", "label": "webhooks, CI outcomes", "fromSide": "right", "toSide": "bottom" },
     { "id": "append-facts", "from": "ingest", "to": "facts", "label": "append Facts", "variant": "emphasis" },
     { "id": "mirror-fetch", "from": "ingest", "to": "mirrors", "label": "git fetch on Push", "variant": "dashed" },
     { "id": "fact-snapshot", "from": "facts", "to": "derive", "label": "Fact snapshot", "variant": "emphasis" },
-    { "id": "mirror-evidence", "from": "mirrors", "to": "derive", "label": "commits, diffs, notes" },
+    { "id": "mirror-evidence", "from": "mirrors", "to": "derive", "label": "commits, diffs" },
     { "id": "derive-export", "from": "derive", "to": "export", "label": "Attributions, Rollouts", "variant": "emphasis" },
     { "id": "export-rows", "from": "export", "to": "rows", "label": "JSONL", "variant": "emphasis" },
     { "id": "bounded-reads", "from": "facts", "to": "reads", "label": "bounded reads" },

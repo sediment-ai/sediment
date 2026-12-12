@@ -124,30 +124,30 @@ gateway credential.
 1. Check the machine and repository configuration:
 
    ```bash
-   sediment doctor --fetch /path/to/repo
+   sediment doctor /path/to/repo
    ```
 
    `doctor` prints `ok`, `FAIL`, or `info` for each check and exits `1` on a
    failure. It checks configuration, not delivery.
 
-2. Have an agent edit a file, commit the change, and read the commit's Session
-   note:
+2. Have an agent edit a file, commit the change, and check the attribution log:
 
    ```bash
-   git notes --ref=refs/notes/sediment show HEAD
+   tail -n 20 ~/.sediment/attribution.log
    ```
 
-3. To check delivery, also sign in with an operator token. A capture token
-   can't read data:
+   After a commit, `post-commit` logs `observation-delivered` with
+   `delivery_status=acknowledged` (direct send) or `delivery_status=queued`
+   (when `SEDIMENT_DELIVERY_DIR` is enabled).
+
+3. To check delivery on the server, also sign in with an operator token. A
+   capture token can't read data:
 
    ```bash
    sediment login https://sediment-api.example.com
    ```
 
    Then check the Session with the steps in your agent's guide.
-
-After you push, `git ls-remote origin 'refs/notes/*'` lists
-`refs/notes/sediment` when the remote has the note.
 
 ## What the installer changes
 
@@ -173,61 +173,50 @@ tool calls that write a marker differ by agent:
 A marker records that the Session ran a hooked tool call in that working
 tree. It doesn't record that the Session changed a file. The next commit in
 that working tree consumes every pending marker, whoever makes the commit and
-whatever it changes. A note can therefore name a Session that only read files,
-on a commit that a person made later. The Attribution Derivation treats the
-noted Sessions as candidates and selects a call only when one meets the
-similarity threshold.
+whatever it changes. A `SessionCommitObservation` Fact can therefore name a
+Session that only read files, on a commit that a person made later. The
+Attribution Derivation treats the observed Sessions as candidates and selects a
+call only when one meets the similarity threshold.
 [Attribution](../explanation/attribution.md#attribution-sources) explains that
 selection.
 
 ### Git hooks
 
-The installer adds three marked blocks to the repository's hooks:
+The installer adds one marked block to the repository's `post-commit` hook:
 
-- `post-commit` writes the marked Session identifiers to `refs/notes/sediment`.
-- `prepare-commit-msg` carries notes through a local squash merge.
-- `pre-push` reconciles and pushes the notes ref when the push goes to
-  `origin`. A push to any other remote, such as a fork, syncs no notes.
+- `post-commit` reads the pending Session markers for `HEAD`, resolves the
+  repository slug from `git config sediment.repo` (or the `origin` remote URL),
+  and submits `session_commit_observation` events to `POST /v1/events` through
+  the delivery buffer.
 
-It appends to existing shell hooks, including husky and `core.hooksPath`
-setups, and never replaces them. It leaves a non-shell hook untouched and
-prints the command to add by hand. It also sets
-`notes.rewriteRef=refs/notes/sediment`, so Git carries notes through
-`commit --amend` and rebase.
+The installer appends to an existing shell hook, including husky and
+`core.hooksPath` setups, and never replaces it. It leaves a non-shell hook
+untouched and prints the command to add by hand. Re-running `sediment install`
+also removes retired `prepare-commit-msg` and `pre-push` Sediment hook blocks.
 
-The hooks never fail a commit or push. They log failures, without content, to
+The hook never fails a commit. It logs failures, without content, to
 `~/.sediment/attribution.log`, so a successful commit doesn't prove capture.
-The marked block keeps the previous command's exit status. Commands after
-the block still run. If the hook enables `set -u`, `prepare-commit-msg`
-accepts a missing commit source. If the hooks are already installed, run
-`sediment install` again to update the block.
+The marked block keeps the previous command's exit status, and commands after
+the block still run. If the hook is already installed, run `sediment install`
+again to update the block.
 
 ## Repair or recover capture
 
-### Repair a notes ref
-
-If `doctor --fetch` reports a notes ref that's behind or diverged, reconcile it:
-
-```bash
-sediment repair-notes origin
-```
-
-Unlike the pre-push hook, this command fails when it can't reconcile. It
-refuses a remote other than `origin` with `notes_remote_not_origin`.
-
 ### Recover a pending stamp
 
-If `~/.sediment/attribution.log` reports `stamp_busy`, a read or write failure,
-or interrupted cleanup, compare the recorded commit with the current one:
+If `~/.sediment/attribution.log` reports `stamp_busy`,
+`stamp_delivery_failed`, `stamp_repo_unresolved`, a read or write failure, or
+interrupted cleanup, compare the recorded commit with the current one:
 
 ```bash
 tail -n 20 ~/.sediment/attribution.log
-git notes --ref=refs/notes/sediment show '<recorded commit SHA>'
 git rev-parse HEAD
 ```
 
-If `HEAD` is still the recorded commit, run `sediment stamp`, and read the note
-again. If `HEAD` moved, don't stamp the pending markers onto the newer commit.
+If `HEAD` is still the recorded commit, fix the underlying issue (such as
+setting `git config sediment.repo owner/repo` or restoring network reachability)
+and run `sediment stamp`. If `HEAD` moved, don't stamp the pending markers onto
+the newer commit.
 [Concurrent marker capture](../explanation/attribution.md#concurrent-marker-capture)
 explains the recovery boundary.
 
@@ -237,9 +226,9 @@ restart the agents. An older CLI can erase a newer one's markers.
 
 ### Install hooks in an existing clone
 
-A clone that the installer never saw has no git hooks. Run the install command
-with your usual flags for it, or use the fleet
-[owner allowlist](managed-capture.md#set-the-owner-allowlist).
+A clone that the installer never saw has no `post-commit` hook. Run
+`sediment install` with your usual flags for that clone, or run `git init` in
+place on a fleet-provisioned machine to copy the template hook.
 
 ### Recover transcript pairs
 
@@ -267,12 +256,12 @@ can hold unredacted prompts, code, or credentials, so use it only with
 participants' approval, and on an encrypted volume if you need encryption at
 rest.
 
-The buffer covers pi decisions, transcript extraction, and the LiteLLM gateway
-callback. It doesn't cover Cursor hooks, native Codex telemetry, or forge
-webhooks.
+The buffer covers `post-commit` Session-to-commit observations, pi decisions,
+transcript extraction, and the LiteLLM gateway callback. It doesn't cover
+Cursor hooks, native Codex telemetry, or forge webhooks.
 
 If you upgrade the CLI, stop `sediment delivery replay --watch` first. The
-buffer format is version 2. The new CLI upgrades a version-1 buffer when it
+buffer format is version 2. The updated CLI upgrades a version-1 buffer when it
 opens the file. A worker that is still running the previous CLI refuses a
 version-2 buffer.
 

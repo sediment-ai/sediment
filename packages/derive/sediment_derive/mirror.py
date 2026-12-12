@@ -6,8 +6,7 @@ One bare repository per pushed repo lives under a base directory, created on
 first sight and refreshed with ``git fetch`` on every push. Diffs are
 extracted locally with ``git diff-tree``, so the diff path speaks plain git
 protocol — any forge, no REST rate limits — and the mirror carries
-``refs/notes/sediment`` (notes attribution) and ``refs/pull/*/head`` (squash
-aliasing) for the attribution derivation.
+``refs/pull/*/head`` for pull-request inspection and derivation.
 
 Auth is deployment config, not code: an SSH deploy key or a git credential
 helper for the mirror's remote. Subprocess ``git`` only — no cloud SDKs
@@ -54,15 +53,8 @@ from .repository_identity import (
 
 logger = logging.getLogger("sediment.derive.mirror")
 
-# What every mirror fetches, unconditionally — the notes and PR-head refs are
-# what the attribution derivation consumes; fetching them is cheap and keeps
-# the flag surface there. The notes refspec is a glob on purpose: an exact
-# refspec for a ref the remote doesn't have (any repo before the attribution
-# stamper's first push) makes the ENTIRE fetch fail with "couldn't find
-# remote ref", while a no-match glob is silently skipped.
 FETCH_REFSPECS = (
     "+refs/heads/*:refs/heads/*",
-    "+refs/notes/sediment*:refs/notes/sediment*",
     "+refs/pull/*/head:refs/pull/*/head",
 )
 
@@ -696,12 +688,6 @@ class MirrorManager:
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
-    def _observation_lock_file(self, mirror_dir_name: str) -> Path:
-        locks = self.base / ".observation-locks"
-        path = locks / mirror_dir_name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path
-
     def _repository_path(self, key: RepositoryKey) -> Path:
         if isinstance(key, LegacyRepositoryKey):
             return self._mirror_path(key.org_id, key.repo)
@@ -749,28 +735,6 @@ class MirrorManager:
             key = target.key
         self._validate_clone_url(repo, clone_url)
         return key, repo, clone_url
-
-    @contextmanager
-    def observation_capture(
-        self,
-        push: Push,
-        *,
-        repository_context: RepositoryContext | None = None,
-        fetch_repo: str | None = None,
-        fetch_clone_url: str | None = None,
-    ) -> Iterator[None]:
-        """Serialize refresh-to-persistence capture for one repository.
-
-        This lock is separate from the mirror lock. A capture can release the
-        mirror for Derivations before a database write completes without
-        allowing a later Push to persist the same Git-note edge first.
-        """
-        key, _, _ = self._refresh_target(
-            push, repository_context, fetch_repo, fetch_clone_url
-        )
-        name = str(self._repository_path(key).relative_to(self.base))
-        with _locked(self._observation_lock_file(name)):
-            yield
 
     def _validate_clone_url(self, repo: str, clone_url: str) -> None:
         reason = self.policy.rejection_reason(clone_url)

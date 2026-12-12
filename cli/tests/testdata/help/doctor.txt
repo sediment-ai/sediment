@@ -1,6 +1,6 @@
 USAGE:
-  sediment doctor [-h] [--fetch] [--agent {cursor,codex,pi}]
-                  [--session-id SESSION_ID] [--transcripts] [--inference-calls]
+  sediment doctor [-h] [--agent {cursor,codex,pi}] [--session-id SESSION_ID]
+                  [--transcripts] [--inference-calls]
                   [REPO ...]
 
 ARGUMENTS:
@@ -9,10 +9,6 @@ ARGUMENTS:
 
 OPTIONS:
   -h, --help            show this help message and exit
-  --fetch               allow one fetch into the notes tracking ref, so a notes
-                        ref whose remote tip is not a local object can be
-                        classified as behind vs diverged; without it doctor
-                        writes nothing at all
   --agent {cursor,codex,pi}
                         verify this harness's installation and captured Session
                         evidence

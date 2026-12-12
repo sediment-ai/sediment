@@ -473,7 +473,7 @@ def test_forge_mirror_logs_stay_closed_without_raw_stderr_or_secrets(
 
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     monkeypatch.setattr(settings, "dev_mode", True)
-    monkeypatch.setattr(MirrorManager, "observation_capture", raise_error)
+    monkeypatch.setattr(MirrorManager, "ensure", raise_error)
     with caplog.at_level(logging.WARNING, logger="sediment.api.forge"):
         forge._refresh_mirror(_push(0), postgres_store)
     assert (message in caplog.text) is visible
@@ -503,11 +503,9 @@ def test_git_subprocess_never_inherits_database_or_sediment_credentials(monkeypa
     assert "GIT_ALLOW_PROTOCOL" in env
 
 
-def test_in_process_observation_mirror_error_omits_git_stderr(
+def test_in_process_mirror_refresh_error_omits_git_stderr(
     monkeypatch, tmp_path, postgres_store, caplog
 ):
-    from contextlib import contextmanager
-
     from sediment_api.config import settings
     from sediment_api.routers import forge
     from sediment_derive import MirrorError, MirrorManager
@@ -515,35 +513,22 @@ def test_in_process_observation_mirror_error_omits_git_stderr(
     # Split so the history scan does not see a contiguous credential URL literal.
     secret = "https://" + "user:token@host/repo.git"
 
-    @contextmanager
-    def capture(self, push, **kwargs):
-        yield
-
-    @contextmanager
-    def refresh(self, push, **kwargs):
-        class _Mirror:
-            def list_push_commits(self, push, max_commits):
-                raise MirrorError(
-                    f"git rev-list failed: fatal: {secret}",
-                    kind="git_failed",
-                    returncode=128,
-                )
-
-        yield _Mirror()
+    def raise_error(self, push, **kwargs):
+        raise MirrorError(
+            f"git fetch failed: fatal: {secret}",
+            kind="git_failed",
+            returncode=128,
+        )
 
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     monkeypatch.setattr(settings, "dev_mode", True)
-    monkeypatch.setattr(MirrorManager, "observation_capture", capture)
-    monkeypatch.setattr(MirrorManager, "refresh_snapshot", refresh)
+    monkeypatch.setattr(MirrorManager, "ensure", raise_error)
     monkeypatch.setattr(forge, "_derive_push_attributions", lambda *a, **k: None)
-    with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
+    with caplog.at_level(logging.WARNING, logger="sediment.api.forge"):
         forge._refresh_mirror(_push(0), postgres_store)
     assert secret not in caplog.text
     assert "token@" not in caplog.text
-    assert "session_commit_observation_error" in caplog.text
-    assert "MirrorError" in caplog.text
-    assert "git_failed" in caplog.text
-    assert "exit_code=128" in caplog.text
+    assert "mirror_refresh_failed" in caplog.text
     assert "Traceback" not in caplog.text
 
 

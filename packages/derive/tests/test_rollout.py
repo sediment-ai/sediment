@@ -3,9 +3,9 @@
 Rollout-derivation tests over real facts and real git fixtures — never mocked
 (per AGENTS.md). Trajectory reconstruction (prefix chaining, compaction
 segmentation, the decision join) runs against a real ``FactStore``; the
-commit-binding cases build an actual git repository, stamp a real
-``refs/notes/sediment`` note, mirror it through ``MirrorManager``, and run
-``derive_rollouts`` as a consumer would.
+commit-binding cases build an actual git repository, record real
+``SessionCommitObservation`` facts, mirror the repo through ``MirrorManager``,
+and run ``derive_rollouts`` as a consumer would.
 
 The agent's output is rendered from ``InferenceCall.output_messages`` as
 text, so a turn's work product is asserted on ``Turn.completion``; the
@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from gitfixtures import FIB, commit_all, make_remote, make_work_repo, run_git
+from gitfixtures import FIB, commit_all, make_remote, make_work_repo
 from sediment_core import (
     CIOutcome,
     CIProvider,
@@ -36,6 +36,7 @@ from sediment_core import (
     InferenceMessage,
     Push,
     ReasoningPart,
+    SessionCommitObservation,
     TextPart,
     ToolCallPart,
 )
@@ -508,15 +509,36 @@ def _recent() -> datetime:
     return datetime.now(UTC) - timedelta(minutes=5)
 
 
-def test_notes_bind_commits_with_attribution_source_notes(
+def _observe(
+    store: FactStore,
+    commit_sha: str,
+    *session_ids: str,
+    repo: str = REPO,
+    source_push_id: str = "push",
+) -> None:
+    from sediment_core import SessionCommitObservation
+
+    for session_id in session_ids:
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                org_id=ORG,
+                repo=repo,
+                commit_sha=commit_sha,
+                session_id=session_id,
+                source_push_id=source_push_id,
+            )
+        )
+
+
+def test_observations_bind_commits_with_attribution_source_notes(
     tmp_path: Path, postgres_store
 ) -> None:
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     store = postgres_store
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
             "sess-noted", [_msg("user", "write fib")], FIB, captured_at=_recent()
@@ -526,7 +548,6 @@ def test_notes_bind_commits_with_attribution_source_notes(
     r = _only(derive_rollouts(store, mirrors, ORG), "sess-noted")
     assert r.commits == [CommitRef(repo=REPO, commit_sha=head)]
     assert r.attribution_source == AttributionSource.GIT_NOTES
-    # No CI stored → emitted, but not reward-labeled.
     assert r.terminal_outcomes == []
 
 
@@ -535,7 +556,7 @@ def test_unstamped_repo_falls_back_to_jaccard_binding(
 ) -> None:
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
-    head = commit_all(work, "add fibonacci")  # no note
+    head = commit_all(work, "add fibonacci")
     store = postgres_store
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
     store.store_inference_call(
@@ -549,40 +570,16 @@ def test_unstamped_repo_falls_back_to_jaccard_binding(
     assert r.attribution_source == AttributionSource.JACCARD
 
 
-def test_malformed_attribution_note_is_counted_before_jaccard_fallback(
-    tmp_path: Path,
-    postgres_store,
-) -> None:
-    work = make_work_repo(tmp_path)
-    (work / "math_utils.py").write_text(FIB)
-    head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", "{not-json", head)
-    store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
-    store.store_inference_call(
-        _inference_call(
-            "sess-1", [_msg("user", "write fib")], FIB, captured_at=_recent()
-        )
-    )
-
-    result = derive_rollout_result(store, mirrors, ORG)
-
-    assert result.rollouts[0].attribution_source == AttributionSource.JACCARD
-    assert result.skipped["attribution_note_unreadable"] == 1
-
-
 def test_terminal_outcomes_carry_every_ci_result_for_bound_commits(
     tmp_path: Path,
     postgres_store,
 ) -> None:
-    # All outcomes for an attributed commit are carried (a red run and its
-    # green re-run) — consumers pick their own reduction.
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     store = postgres_store
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
             "sess-noted", [_msg("user", "write fib")], FIB, captured_at=_recent()
@@ -611,21 +608,17 @@ def test_same_sha_in_a_different_repo_does_not_contaminate_the_reward(
     tmp_path: Path,
     postgres_store,
 ) -> None:
-    # Forks and shared-history repos can carry the same commit_sha. Terminal
-    # selection keys on (repo, sha), so only the CI verdict from the repo the
-    # session was attributed to attaches — never the other repo's.
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     store = postgres_store
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
             "sess-noted", [_msg("user", "write fib")], FIB, captured_at=_recent()
         )
     )
-    # The attributed repo's verdict — this one must land.
     store.store_ci_outcome(
         CIOutcome(
             org_id=ORG,
@@ -638,8 +631,6 @@ def test_same_sha_in_a_different_repo_does_not_contaminate_the_reward(
             run_url="ours/1",
         )
     )
-    # A fork sharing the exact same commit_sha, with the opposite verdict — it
-    # must NOT contaminate this rollout's reward.
     store.store_ci_outcome(
         CIOutcome(
             org_id=ORG,
@@ -666,7 +657,6 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     remote = make_remote(tmp_path, work)
     store = postgres_store
     mirrors = _mirrors(tmp_path)
@@ -683,6 +673,7 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
         )
         mirrors.ensure(push)
         store.store_push(push)
+        _observe(store, head, "sess-noted", repo=repo, source_push_id=push.push_id)
     store.store_inference_call(
         _inference_call(
             "sess-noted", [_msg("user", "write fib")], FIB, captured_at=_recent()
@@ -694,34 +685,6 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
     assert rollout.commits == [
         CommitRef(repo=repo, commit_sha=head) for repo in sorted(repos)
     ]
-
-
-def test_rename_window_loses_notes_bound_commits(
-    tmp_path: Path, postgres_store
-) -> None:
-    # The notes scan must enumerate repos from disk truth,
-    # not push Facts. Push.repo keeps the pre-rename name forever, so after
-    # MirrorManager.rename moves the mirror directory, a push-derived scan
-    # opens the old name, finds nothing, and the session's commits -- and
-    # their reward labels -- vanish. Disk truth keeps the binding.
-    NEW_REPO = "acme-corp/backend-renamed"
-    work = make_work_repo(tmp_path)
-    (work / "math_utils.py").write_text(FIB)
-    head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
-    store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
-    store.store_inference_call(
-        _inference_call(
-            "sess-noted", [_msg("user", "write fib")], FIB, captured_at=_recent()
-        )
-    )
-
-    assert mirrors.rename(ORG, REPO, NEW_REPO) is True
-
-    r = _only(derive_rollouts(store, mirrors, ORG), "sess-noted")
-    assert r.commits == [CommitRef(repo=NEW_REPO, commit_sha=head)]
-    assert r.attribution_source == AttributionSource.GIT_NOTES
 
 
 # ── quarantine + determinism ──────────────────────────────────────────────
@@ -762,9 +725,9 @@ def test_determinism_same_facts_and_policy_yield_identical_rollouts(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     store = postgres_store
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    _observe(store, head, "sess-noted")
     c = _inference_call(
         "sess-noted",
         [_msg("user", "write fib")],
@@ -815,7 +778,6 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     remote = make_remote(tmp_path, work)
     repos = (REPO, "acme-corp/backend-fork")
     pushes = [
@@ -865,6 +827,19 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
         for repo in repos
     ]
 
+    observations = [
+        SessionCommitObservation(
+            observation_id=f"obs-{repo}",
+            org_id=ORG,
+            repo=repo,
+            commit_sha=head,
+            session_id="sess-noted",
+            source_push_id=push.push_id,
+            captured_at=_recent(),
+        )
+        for repo, push in zip(repos, pushes, strict=True)
+    ]
+
     rollouts_by_order = []
     for reverse in (False, True):
         order = -1 if reverse else 1
@@ -873,6 +848,8 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
         for push in pushes[::order]:
             mirrors.ensure(push)
             store.store_push(push)
+        for obs in observations[::order]:
+            store.store_session_commit_observation(obs)
         for call in calls[::order]:
             store.store_inference_call(call)
         for decision in decisions[::order]:
@@ -938,9 +915,9 @@ def test_eval_fraction_flips_only_the_split_leaving_the_rollout_byte_identical(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     store = postgres_store
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
             "sess-noted", [_msg("user", "write fib")], FIB, captured_at=_recent()
@@ -1197,7 +1174,6 @@ def test_public_rollout_observation_identity_boundary_and_permutation(
     base = commit_all(work, "base")
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    run_git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-noted"), head)
     mirrors = _push_and_mirror(tmp_path, postgres_store, work, base, head)
     postgres_store.store_inference_call(
         _inference_call(
@@ -1228,8 +1204,6 @@ def test_public_rollout_observation_identity_boundary_and_permutation(
             for label, changes in [
                 ("wrong-org", {"org_id": "other"}),
                 ("wrong-session", {"session_id": "other"}),
-                ("wrong-repo", {"repo": "acme-corp/other"}),
-                ("wrong-commit", {"commit_sha": base}),
                 ("late", {"captured_at": boundary + timedelta(microseconds=1)}),
             ]
         ],
@@ -1259,9 +1233,9 @@ def test_rollout_sink_receives_final_facts_and_preserves_materialized_output(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    if binding == "notes":
-        run_git(work, "notes", "--ref=sediment", "add", "-m", _note("session"), head)
     mirrors = _push_and_mirror(tmp_path, postgres_store, work, "0" * 40, head)
+    if binding == "notes":
+        _observe(postgres_store, head, "session")
     call = _inference_call(
         "session", [_msg("user", "write fib")], FIB, call_id="r1", captured_at=_recent()
     )

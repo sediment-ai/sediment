@@ -89,8 +89,9 @@ sediment report attribution-share --org acme --target-margin 0.1
 ```
 
 For each repository, the report measures the share of Attribution that comes
-from git notes, and flags a decline against the preceding window. Run it before
-you interpret a change in the model report. Fewer Session notes lower observed
+from deterministic `SessionCommitObservation` Facts (`attribution_source = "git_notes"`),
+and flags a decline against the preceding window. Run it before you interpret a
+change in the model report. Fewer captured observations lower observed
 Attribution without any change in the agents.
 
 ## Measure retention through merge

@@ -17,7 +17,6 @@ import httpx
 import pytest
 from sediment_capture.github import parse_push
 from sediment_core import FactStore
-from sediment_derive.notes import read_commit_note
 from sqlalchemy import create_engine
 
 from sim import scenarios
@@ -29,7 +28,7 @@ def _probe_module():
     return importlib.import_module(name)
 
 
-def test_prepare_push_reuses_seed_repository_and_writes_readable_note(tmp_path):
+def test_prepare_push_reuses_seed_repository_without_writing_git_notes(tmp_path):
     module = _probe_module()
     scenarios.gen_repo.generate(tmp_path)
     repo = scenarios.gen_repo._Repo(
@@ -41,8 +40,7 @@ def test_prepare_push_reuses_seed_repository_and_writes_readable_note(tmp_path):
 
     assert repo.git("rev-parse", "HEAD^") == before
     assert probe.commit_sha == repo.git("rev-parse", "HEAD")
-    note = read_commit_note(repo.path, probe.commit_sha)
-    assert [session.session_id for session in note.sessions] == ["capacity-session"]
+    assert repo.git("for-each-ref", "refs/notes") == ""
     payload = json.loads(probe.body)
     push = parse_push(payload, org_id=scenarios.ORG, github_host="git.simcorp.example")
     assert push.before_sha == before
@@ -145,21 +143,18 @@ def live_api(request, tmp_path_factory, postgres_database_factory):
             engine.dispose()
 
 
-def test_post_requires_exact_background_observation(live_api):
+def test_post_records_push_and_observation_idempotently(live_api):
     module = _probe_module()
     assert callable(getattr(module, "post_and_wait", None)), "receipt probe is missing"
-    workdir, url, store, has_mirror = live_api
+    workdir, url, store, _has_mirror = live_api
     probe = module.prepare_push(workdir, "capacity-session")
-    kwargs = dict(secret="sim-webhook-secret-d5f2-91a", store=store, probe=probe)
+    kwargs = dict(
+        secret="sim-webhook-secret-d5f2-91a",
+        bearer_token="sim-token-9c41-ingest-2b7f",
+        store=store,
+        probe=probe,
+    )
     started = time.monotonic()
-    if not has_mirror:
-        with pytest.raises(module.PushProbeFailure, match="observation_timeout") as exc:
-            module.post_and_wait(url, timeout=0.75, **kwargs)
-        assert exc.value.result["stored"] is True
-        assert exc.value.result["acknowledged"] >= started
-        assert "observed" not in exc.value.result
-        assert len(store.read_pushes(scenarios.ORG)) == 1
-        return
 
     result = module.post_and_wait(url, timeout=15, **kwargs)
 

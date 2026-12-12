@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for the notes-attribution stamper (scripts/sediment_attribution.py).
+"""Tests for the attribution hook client and zipapp packaging (cli/sediment_cli/attribution.py).
 
-Every test drives the real CLI against real git repos (no mocks), per the repo
-testing conventions. The amend/rebase tests double as the rewrite-survival
-verification: post-commit fires on --amend, and notes.rewriteRef carries the
-note across history rewrites.
+Every test drives the real CLI against real git repos and real HTTP servers
+(no mocks), per the repo testing conventions.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -21,56 +19,41 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parents[2] / "cli" / "sediment_cli" / "attribution.py"
-TRANSCRIPT = Path(__file__).parents[2] / "cli" / "sediment_cli" / "transcript.py"
+from sediment_cli import attribution as attribution_mod
+from sediment_cli.client import validate_server_url
+
+SCRIPT = Path(__file__).parents[2] / "scripts" / "sediment_attribution.py"
 
 
 @pytest.fixture(autouse=True)
 def _hermetic_path(monkeypatch):
-    """Pin PATH for every test: the stamper resolves an installed `sediment`
-    executable from PATH at install time, so a developer's real
+    """Pin PATH for every test: the hook installer resolves an installed
+    `sediment` executable from PATH at install time, so a developer's real
     ~/.local/bin/sediment would silently flip every hook fixture from the
-    checkout-fallback form to the installed form (and break the moved-script
-    doctor test). /usr/bin:/bin keeps git and sh available; subprocesses run
-    via absolute sys.executable."""
+    zipapp fallback form to the installed form. /usr/bin:/bin keeps git and
+    sh available; subprocesses run via absolute sys.executable."""
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
 
 
-NOTES_REF = "refs/notes/sediment"
-
-
 @pytest.fixture(autouse=True)
-def _isolate_real_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # run_cli redirects the attribution log and config per call, but the
-    # in-process tests (mod.main, _log_event) read os.environ directly — one
-    # such path stamped a phantom notes-push-failed into the developer's real
-    # ~/.sediment/attribution.log on every suite run, and doctor then reported
-    # dozens of them. Isolate at the process-environment level so no
-    # invocation path can escape.
-    monkeypatch.setenv("SEDIMENT_ATTRIBUTION_LOG", str(tmp_path / "attribution.log"))
-    monkeypatch.setenv("SEDIMENT_ATTRIBUTION_CONFIG", str(tmp_path / "no-config.json"))
+def _isolate_real_state(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolated = tmp_path_factory.mktemp("attribution-home")
+    monkeypatch.setenv("HOME", str(isolated))
+    monkeypatch.setenv("SEDIMENT_ATTRIBUTION_LOG", str(isolated / "attribution.log"))
     for name in (
         "SEDIMENT_OTLP_ENDPOINT",
         "SEDIMENT_INGEST_TOKEN",
         "SEDIMENT_API_BEARER_TOKEN",
         "OTEL_EXPORTER_OTLP_HEADERS",
         "SEDIMENT_DELIVERY_DIR",
-        # _reconciled_push sets this recursion guard around its own
-        # `git push`. Left exported, it makes cmd_push_notes return before
-        # pushing, so every test that expects a notes push fails with an
-        # error that never names the variable.
-        "SEDIMENT_NOTES_PUSH_IN_PROGRESS",
     ):
         monkeypatch.delenv(name, raising=False)
 
 
 def _load_module():
-    """Import the stamper as a module for direct unit tests (scripts/ is not a
-    package, so load it by path)."""
-    spec = importlib.util.spec_from_file_location("sediment_attribution", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return attribution_mod
 
 
 def run_cli(
@@ -79,14 +62,9 @@ def run_cli(
     stdin: str = "",
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
-    # Redirect the attribution log into the test tree so the suite never
-    # writes to the developer's real ~/.sediment/attribution.log, and pin the
-    # config to a nonexistent path so a developer's real config.json can
-    # never flip auto-install on under the tests.
     env = {
         **os.environ,
         "SEDIMENT_ATTRIBUTION_LOG": str(attribution_log(cwd)),
-        "SEDIMENT_ATTRIBUTION_CONFIG": str(cwd / "no-config.json"),
         **(extra_env or {}),
     }
     return subprocess.run(
@@ -103,6 +81,7 @@ def run_cli(
 class _CursorDecisionCapture(BaseHTTPRequestHandler):
     requests: list[tuple[str, str | None, dict]] = []
     response_status = 200
+    response_body = b'{"stored":1,"duplicates":0,"skipped":{}}'
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -112,7 +91,7 @@ class _CursorDecisionCapture(BaseHTTPRequestHandler):
         self.send_response(self.response_status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b'{"stored":1,"duplicates":0,"skipped":{}}')
+        self.wfile.write(type(self).response_body)
 
     def log_message(self, *args: object) -> None:
         pass
@@ -123,6 +102,7 @@ def cursor_decision_endpoint(monkeypatch):
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "cursor-token")
     _CursorDecisionCapture.requests.clear()
     _CursorDecisionCapture.response_status = 200
+    _CursorDecisionCapture.response_body = b'{"stored":1,"duplicates":0,"skipped":{}}'
     server = ThreadingHTTPServer(("127.0.0.1", 0), _CursorDecisionCapture)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -162,11 +142,13 @@ def git(repo: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
-def make_repo(path: Path) -> Path:
+def make_repo(path: Path, *, repo_slug: str = "acme/widget") -> Path:
     path.mkdir(parents=True, exist_ok=True)
     git(path, "init", "-q")
     git(path, "config", "user.email", "t@local")
     git(path, "config", "user.name", "t")
+    if repo_slug:
+        git(path, "config", "sediment.repo", repo_slug)
     (path / "a.py").write_text("x = 1\n")
     git(path, "add", "-A")
     git(path, "commit", "-qm", "init")
@@ -196,16 +178,6 @@ def hooks_dir(repo: Path) -> Path:
 
 def marker_file(repo: Path) -> Path:
     return git_dir(repo) / "sediment-sessions"
-
-
-def note_on(repo: Path, ref: str = "HEAD") -> dict | None:
-    out = subprocess.run(
-        ["git", "notes", f"--ref={NOTES_REF}", "show", ref],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-    )
-    return json.loads(out.stdout) if out.returncode == 0 else None
 
 
 def test_mark_writes_and_dedupes(tmp_path: Path) -> None:
@@ -279,8 +251,8 @@ def _native_cursor_payload(repo: Path) -> dict:
 
 
 @pytest.mark.parametrize("include_tool_input", [False, True])
-def test_cursor_native_workspace_write_reaches_commit_note(
-    tmp_path: Path, include_tool_input: bool
+def test_cursor_native_workspace_write_reaches_commit_observation(
+    tmp_path: Path, cursor_decision_endpoint: str, include_tool_input: bool
 ) -> None:
     repo = make_repo(tmp_path / "edited")
     unrelated = make_repo(tmp_path / "hook-working-directory")
@@ -299,16 +271,37 @@ def test_cursor_native_workspace_write_reaches_commit_note(
     assert marker_file(repo).exists(), result.stderr
     assert not marker_file(unrelated).exists()
     git(repo, "add", "cursor_native.py")
-    git(repo, "commit", "-qm", "write from Cursor")
-    [session] = note_on(repo)["sessions"]
-    assert session["tool"] == "cursor"
-    assert session["session_id"] == payload["conversation_id"]
-    assert session["stamped_at"]
+    commit = subprocess.run(
+        ["git", "commit", "-qm", "write from Cursor"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_INGEST_TOKEN": "cursor-token",
+        },
+    )
+    assert commit.returncode == 0, commit.stderr
+    head = git(repo, "rev-parse", "HEAD")
+    [(_path, _auth, body)] = _CursorDecisionCapture.requests
+    assert body == {
+        "schema_version": 1,
+        "events": [
+            {
+                "kind": "session_commit_observation",
+                "repo": "acme/widget",
+                "commit_sha": head,
+                "session_id": payload["conversation_id"],
+                "source_push_id": f"local-post-commit:{head}",
+            }
+        ],
+    }
 
 
 @pytest.mark.parametrize("reverse_roots", [False, True])
 def test_cursor_absolute_write_selects_nested_repository(
-    tmp_path: Path, reverse_roots: bool
+    tmp_path: Path, cursor_decision_endpoint: str, reverse_roots: bool
 ) -> None:
     outer = make_repo(tmp_path / "outer")
     nested = make_repo(outer / "nested")
@@ -333,11 +326,22 @@ def test_cursor_absolute_write_selects_nested_repository(
     assert not marker_file(outer).exists()
     assert not marker_file(other).exists()
     git(nested, "add", "cursor_native.py")
-    git(nested, "commit", "-qm", "write in nested repository")
-    [session] = note_on(nested)["sessions"]
-    assert session["tool"] == "cursor"
-    assert session["session_id"] == payload["conversation_id"]
-    assert session["stamped_at"]
+    commit = subprocess.run(
+        ["git", "commit", "-qm", "write in nested repository"],
+        cwd=nested,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_INGEST_TOKEN": "cursor-token",
+        },
+    )
+    assert commit.returncode == 0, commit.stderr
+    head = git(nested, "rev-parse", "HEAD")
+    [(_path, _auth, body)] = _CursorDecisionCapture.requests
+    assert body["events"][0]["session_id"] == payload["conversation_id"]
+    assert body["events"][0]["commit_sha"] == head
 
 
 @pytest.mark.parametrize("event", ["postToolUse", "postToolUseFailure"])
@@ -653,498 +657,322 @@ def test_attribution_log_rotates_at_cap(
     assert json.loads(line)["session_id"] == "sess-1"
 
 
-def write_config(tmp_path: Path, remotes: list[str] | str) -> dict[str, str]:
-    """Write a config file (raw string = deliberately malformed) and return
-    the env override pointing mark at it."""
-    config = tmp_path / "config.json"
-    payload = (
-        remotes
-        if isinstance(remotes, str)
-        else json.dumps({"auto_install_remotes": remotes})
-    )
-    config.write_text(payload)
-    return {"SEDIMENT_ATTRIBUTION_CONFIG": str(config)}
-
-
-def test_mark_auto_installs_in_allowlisted_repo(tmp_path: Path) -> None:
-    # An agent edits a fresh clone whose origin the owner allowlisted — mark
-    # installs the hooks, so the very first commit after the edit is stamped.
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    env = write_config(tmp_path, [str(tmp_path) + "/"])
-    mark(repo, extra_env=env)
-    hooks = hooks_dir(repo)
-    for name in ("post-commit", "prepare-commit-msg", "pre-push"):
-        assert ">>> sediment-attribution >>>" in (hooks / name).read_text()
-    assert git(repo, "config", "--get-all", "notes.rewriteRef") == NOTES_REF
-    assert log_events(repo) == ["mark", "auto-installed"]
-    # a second session in the now-hooked repo converges silently — one more
-    # mark breadcrumb, but no second auto-installed (already hooked by now)
-    mark(repo, session="sess-2", extra_env=env)
-    assert log_events(repo) == ["mark", "auto-installed", "mark"]
-    # end to end: the next commit is stamped by the just-installed hook
-    (repo / "b.py").write_text("y = 2\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "agent work")
-    note = note_on(repo)
-    assert note is not None
-    assert {s["session_id"] for s in note["sessions"]} == {"sess-1", "sess-2"}
-
-
-def test_mark_skips_install_when_remote_not_allowlisted(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    env = write_config(tmp_path, ["github.com/acme-corp/"])
-    mark(repo, extra_env=env)
-    hooks = hooks_dir(repo)
-    assert not (hooks / "post-commit").exists()
-    assert log_events(repo) == ["mark", "unhooked-repo"]
-
-
-def test_mark_without_origin_remote_skips_install(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")  # no origin at all
-    env = write_config(tmp_path, [str(tmp_path) + "/"])
-    mark(repo, extra_env=env)
-    hooks = hooks_dir(repo)
-    assert not (hooks / "post-commit").exists()
-    assert log_events(repo) == ["mark", "unhooked-repo"]
-
-
-def test_mark_heals_partial_hook_set_in_allowlisted_repo(tmp_path: Path) -> None:
-    # A checkout missing prepare-commit-msg converges on the next agent edit.
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    assert run_cli(["install", str(repo), "--no-agents"], cwd=repo).returncode == 0
-    hooks = hooks_dir(repo)
-    (hooks / "prepare-commit-msg").unlink()
-    env = write_config(tmp_path, [str(tmp_path) + "/"])
-    mark(repo, extra_env=env)
-    assert ">>> sediment-attribution >>>" in (hooks / "prepare-commit-msg").read_text()
-    # hooked before → silent refresh: a mark breadcrumb, no auto-installed
-    assert log_events(repo) == ["mark"]
-
-
-def test_mark_config_error_logs_and_does_not_install(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    mark(repo, extra_env=write_config(tmp_path, "not json {"))
-    hooks = hooks_dir(repo)
-    assert not (hooks / "post-commit").exists()
-    assert log_events(repo) == ["mark", "config-error", "unhooked-repo"]
-    # wrong shape is a config error too, not a silent off-switch
-    repo2 = make_repo(tmp_path / "r2")
-    make_remote(tmp_path / "second", repo2)
-    mark(repo2, extra_env=write_config(tmp_path, '{"auto_install_remotes": "x"}'))
-    assert log_events(repo2) == ["mark", "config-error", "unhooked-repo"]
-    # a blank entry would normalize to "/" and match every local-path
-    # remote — rejected as a config error, not silently honored
-    repo3 = make_repo(tmp_path / "r3")
-    make_remote(tmp_path / "third", repo3)
-    mark(repo3, extra_env=write_config(tmp_path, [str(tmp_path) + "/", ""]))
-    hooks3 = hooks_dir(repo3)
-    assert not (hooks3 / "post-commit").exists()
-    assert log_events(repo3) == ["mark", "config-error", "unhooked-repo"]
-
-
-def test_normalize_remote_covers_url_forms() -> None:
+def test_repo_slug_from_remote_covers_url_forms() -> None:
     mod = _load_module()
-    n = mod._normalize_remote
-    assert n("https://github.com/Acme/Repo.git") == "github.com/acme/repo/"
-    assert n("git@github.com:acme/repo.git") == "github.com/acme/repo/"
-    assert n("ssh://git@github.com/acme/repo") == "github.com/acme/repo/"
-    assert n("github.com/acme/") == "github.com/acme/"
-    # segment-aligned: a repo prefix never matches a sibling repo
-    assert not n("https://github.com/acme/repo2").startswith(n("github.com/acme/repo"))
-    # an allowlisted prefix embedded in a foreign URL's path must not match
-    assert not n("https://evil.com/github.com/acme/x").startswith(n("github.com/acme/"))
+    parse = mod._repo_slug_from_remote
+    assert parse("https://github.com/Acme/Repo.git") == "acme/repo"
+    assert parse("git@github.com:acme/repo.git") == "acme/repo"
+    assert parse("git@localhost:acme/repo.git") == "acme/repo"
+    assert parse("ssh://git@github.com/acme/repo") == "acme/repo"
+    assert parse("github.com:acme/widget.git") == "acme/widget"
+    assert parse("github.com:acme/widget") == "acme/widget"
+    assert parse("gh:acme/widget.git") == "acme/widget"
+    assert parse("git@c:acme/widget.git") == "acme/widget"
+    assert parse("https://gitlab.example.com/group/sub/repo.git") is None
+    assert parse("git@gitlab.com:group/sub/repo.git") is None
+    assert parse("https://user:secret@github.com/acme/repo.git") == "acme/repo"
+    assert parse("/local/path/repo.git") is None
+    assert parse("foo/bar:acme/widget.git") is None
+    assert parse("C:/acme/widget.git") is None
+    assert parse("C:acme/widget.git") is None
+    assert parse("ftp://github.com/acme/widget.git") is None
+    assert parse("github.com:acme") is None
+    assert parse("") is None
 
 
-def test_stamp_writes_note_and_clears_markers(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
+def test_safe_server_url_trims_before_removing_trailing_slash() -> None:
+    mod = _load_module()
+    assert mod._normalized_server_url("https://example.com/ ") == "https://example.com"
+    assert validate_server_url("https://example.com/ ") == "https://example.com"
+    assert mod._normalized_server_url("https://example.com/\n") is None
+    assert mod._safe_server_url("https://example.com/\n") is False
+
+
+def test_stamp_delivers_session_commit_observations_and_clears_markers(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
+    repo = make_repo(tmp_path / "r", repo_slug="")
+    git(repo, "remote", "add", "origin", "git@github.com:acme/billing.git")
     mark(repo)
     mark(repo, tool="codex", session="sess-2")
-    assert run_cli(["stamp"], cwd=repo).returncode == 0
-    note = note_on(repo)
-    assert note is not None
-    assert note["v"] == 1
-    assert [(s["tool"], s["session_id"]) for s in note["sessions"]] == [
-        ("claude-code", "sess-1"),
-        ("codex", "sess-2"),
-    ]
-    assert not marker_file(repo).exists()  # cleared after stamping
-
-
-def test_stamp_without_markers_writes_nothing(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    assert run_cli(["stamp"], cwd=repo).returncode == 0
-    assert note_on(repo) is None
-
-
-def test_stamp_logs_note_created_with_sha_and_session_ids(tmp_path: Path) -> None:
-    # Pair with mark's breadcrumb so a session that marked but never
-    # shows up here is diagnosable from one machine's log alone.
-    repo = make_repo(tmp_path / "r")
-    mark(repo)
-    mark(repo, tool="codex", session="sess-2")
-    assert run_cli(["stamp"], cwd=repo).returncode == 0
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+    )
+    assert result.returncode == 0, result.stderr
+    assert not marker_file(repo).exists()
     head = git(repo, "rev-parse", "HEAD")
+    [(path, auth, payload)] = _CursorDecisionCapture.requests
+    assert path == "/v1/events"
+    assert auth == "Bearer cursor-token"
+    assert payload == {
+        "schema_version": 1,
+        "events": [
+            {
+                "kind": "session_commit_observation",
+                "repo": "acme/billing",
+                "commit_sha": head,
+                "session_id": "sess-1",
+                "source_push_id": f"local-post-commit:{head}",
+            },
+            {
+                "kind": "session_commit_observation",
+                "repo": "acme/billing",
+                "commit_sha": head,
+                "session_id": "sess-2",
+                "source_push_id": f"local-post-commit:{head}",
+            },
+        ],
+    }
+    [logged] = [e for e in log_entries(repo) if e["event"] == "observation-delivered"]
+    assert logged["sha"] == head
+    assert logged["session_ids"] == "sess-1,sess-2"
+    assert logged["delivery_status"] == "acknowledged"
 
-    entries = log_entries(repo)
-    [note_created] = [e for e in entries if e["event"] == "note-created"]
-    assert note_created["git_dir"] == str(repo / ".git")
-    assert note_created["sha"] == head
-    assert note_created["session_ids"] == "sess-1,sess-2"
 
-
-def test_stamp_without_markers_does_not_log_note_created(tmp_path: Path) -> None:
+def test_stamp_offline_enqueues_to_wal_and_replays_cleanly(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "r")
-    assert run_cli(["stamp"], cwd=repo).returncode == 0
-    assert not attribution_log(repo).exists()  # early return: nothing to log
+    mark(repo, session="sess-offline")
+    head = git(repo, "rev-parse", "HEAD")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    wal_dir = tmp_path / "wal"
+    env = {
+        "SEDIMENT_DELIVERY_DIR": str(wal_dir),
+        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{port}",
+        "SEDIMENT_INGEST_TOKEN": "wal-token",
+    }
+    stamped = run_cli(["stamp"], cwd=repo, extra_env=env)
+    assert stamped.returncode == 0, stamped.stderr
+    assert not marker_file(repo).exists()
+    [logged] = [e for e in log_entries(repo) if e["event"] == "observation-delivered"]
+    assert logged["delivery_status"] == "queued"
+
+    _CursorDecisionCapture.requests.clear()
+    _CursorDecisionCapture.response_status = 200
+    _CursorDecisionCapture.response_body = b'{"stored":1,"duplicates":0,"skipped":{}}'
+    server = ThreadingHTTPServer(("127.0.0.1", port), _CursorDecisionCapture)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        from sediment_cli import delivery
+
+        replayed = delivery.replay(wal_dir, env=env)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert replayed["pending"] == 0
+    [(path, auth, payload)] = _CursorDecisionCapture.requests
+    assert path == "/v1/events"
+    assert auth == "Bearer wal-token"
+    assert payload["events"][0]["session_id"] == "sess-offline"
+    assert payload["events"][0]["commit_sha"] == head
 
 
-def test_note_payload_privacy_contract(tmp_path: Path) -> None:
-    # The note must contain ONLY v + sessions[{tool, session_id, stamped_at}].
+def test_stamp_without_markers_is_noop(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
     repo = make_repo(tmp_path / "r")
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    note = note_on(repo)
-    assert note is not None
-    assert set(note.keys()) == {"v", "sessions"}
-    for session in note["sessions"]:
-        assert set(session.keys()) == {"tool", "session_id", "stamped_at"}
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+    )
+    assert result.returncode == 0
+    assert _CursorDecisionCapture.requests == []
+    assert not attribution_log(repo).exists()
 
 
-def test_note_survives_amend_via_rewrite_ref(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    git(repo, "config", "notes.rewriteRef", NOTES_REF)
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    old_head = git(repo, "rev-parse", "HEAD")
-    git(repo, "commit", "-q", "--amend", "-m", "amended")
-    assert git(repo, "rev-parse", "HEAD") != old_head
-    note = note_on(repo)  # the new HEAD
-    assert note is not None and note["sessions"][0]["session_id"] == "sess-1"
-
-
-def test_note_survives_rebase_via_rewrite_ref(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    git(repo, "config", "notes.rewriteRef", NOTES_REF)
-    default = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-    # feature branch with a stamped commit
-    git(repo, "checkout", "-qb", "feature")
-    (repo / "b.py").write_text("y = 2\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "feature work")
-    mark(repo, session="sess-rebase")
-    run_cli(["stamp"], cwd=repo)
-    # advance the default branch so the rebase rewrites the feature commit
-    git(repo, "checkout", "-q", default)
-    (repo / "c.py").write_text("z = 3\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "mainline moved")
-    git(repo, "checkout", "-q", "feature")
-    git(repo, "rebase", "-q", default)
-    note = note_on(repo)  # the rebased feature commit
-    assert note is not None and note["sessions"][0]["session_id"] == "sess-rebase"
-
-
-def make_remote(tmp_path: Path, repo: Path) -> Path:
-    remote = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
-    git(repo, "remote", "add", "origin", str(remote))
-    return remote
-
-
-def notes_tree_entries(repo: Path) -> set[str]:
-    """Annotated-commit SHAs present in ``repo``'s notes ref.
-
-    Reads the notes tree directly (entry names are the annotated SHAs,
-    possibly fanned out into subdirectories) so it works even when the
-    annotated commits themselves are absent from the repo — a notes push
-    carries the note objects, not the commits they annotate.
-    """
-    out = git(repo, "ls-tree", "-r", "--name-only", NOTES_REF)
-    return {line.replace("/", "") for line in out.splitlines()}
-
-
-def test_push_notes_pushes_ref(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    remote = make_remote(tmp_path, repo)
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    assert run_cli(["push-notes", "origin"], cwd=repo).returncode == 0
-    assert git(remote, "rev-parse", "--verify", NOTES_REF)  # on the remote
-
-
-def test_push_notes_without_ref_is_noop(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    assert run_cli(["push-notes", "origin"], cwd=repo).returncode == 0
-
-
-def test_push_notes_never_fails_on_bad_remote(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    assert run_cli(["push-notes", "nonexistent"], cwd=repo).returncode == 0
-
-
-def test_push_notes_exits_zero_when_the_skip_log_cannot_be_created(
+def test_stamp_network_failure_without_wal_retains_markers_and_exits_zero(
     tmp_path: Path,
 ) -> None:
     repo = make_repo(tmp_path / "r")
-    origin = tmp_path / "origin.git"
-    fork = tmp_path / "fork.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-    subprocess.run(["git", "init", "-q", "--bare", str(fork)], check=True)
-    git(repo, "remote", "add", "origin", str(origin))
-    git(repo, "remote", "add", "fork", str(fork))
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    assert git(repo, "rev-parse", "--verify", "--quiet", NOTES_REF)
-    pushed = run_cli(
-        ["push-notes", "fork"],
+    mark(repo, session="sess-retry")
+    result = run_cli(
+        ["stamp"],
         cwd=repo,
-        extra_env={"SEDIMENT_ATTRIBUTION_LOG": "/dev/null/attribution.log"},
+        extra_env={
+            "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:9",
+            "SEDIMENT_INGEST_TOKEN": "tok",
+        },
     )
-    assert pushed.returncode == 0
-    assert "log failed (FileExistsError)" in pushed.stderr
-
-
-def test_push_notes_reconciles_diverged_ref(tmp_path: Path) -> None:
-    # Machine B stamped before ever fetching the remote notes ref, so its
-    # notes history has a disjoint root and a plain non-merging
-    # push is rejected non-fast-forward forever. push-notes must reconcile
-    # (fetch + cat_sort_uniq union merge) and land BOTH machines' notes.
-    a = make_repo(tmp_path / "a")
-    remote = make_remote(tmp_path, a)
-    mark(a, session="sess-a")
-    run_cli(["stamp"], cwd=a)
-    assert run_cli(["push-notes", "origin"], cwd=a).returncode == 0
-    a_head = git(a, "rev-parse", "HEAD")
-
-    b = make_repo(tmp_path / "b")
-    (b / "b.py").write_text("y = 2\n")
-    git(b, "add", "-A")
-    git(b, "commit", "-qm", "b work")
-    git(b, "remote", "add", "origin", str(remote))
-    mark(b, session="sess-b")
-    run_cli(["stamp"], cwd=b)
-    b_head = git(b, "rev-parse", "HEAD")
-    assert run_cli(["push-notes", "origin"], cwd=b).returncode == 0
-
-    assert notes_tree_entries(remote) >= {a_head, b_head}
-    # B's local ref absorbed A's note in the merge, and its own survived.
-    assert notes_tree_entries(b) >= {a_head, b_head}
-    # No push failure was logged — the reconcile made the push succeed. (The
-    # log does hold mark's unhooked-repo lines: these test repos have no
-    # git hooks.)
-    assert "notes-push-failed" not in log_events(b)
-
-
-def test_repair_notes_repairs_diverged_machine(tmp_path: Path) -> None:
-    a = make_repo(tmp_path / "a")
-    remote = make_remote(tmp_path, a)
-    mark(a, session="sess-a")
-    run_cli(["stamp"], cwd=a)
-    assert run_cli(["push-notes", "origin"], cwd=a).returncode == 0
-    a_head = git(a, "rev-parse", "HEAD")
-
-    diverged = make_repo(tmp_path / "diverged")
-    git(diverged, "remote", "add", "origin", str(remote))
-    mark(diverged, session="sess-d")
-    run_cli(["stamp"], cwd=diverged)
-    result = run_cli(["repair-notes"], cwd=diverged)  # default remote: origin
     assert result.returncode == 0
-    assert "reconciled and pushed" in result.stdout
-    assert notes_tree_entries(remote) >= {a_head, git(diverged, "rev-parse", "HEAD")}
+    assert marker_file(repo).exists()
+    assert "stamp_delivery_failed" in result.stderr
 
 
-def test_repair_notes_adopts_remote_on_fresh_machine(tmp_path: Path) -> None:
-    a = make_repo(tmp_path / "a")
-    remote = make_remote(tmp_path, a)
-    mark(a, session="sess-a")
-    run_cli(["stamp"], cwd=a)
-    assert run_cli(["push-notes", "origin"], cwd=a).returncode == 0
-    a_head = git(a, "rev-parse", "HEAD")
-
-    fresh = make_repo(tmp_path / "fresh")
-    git(fresh, "remote", "add", "origin", str(remote))
-    assert run_cli(["repair-notes", "origin"], cwd=fresh).returncode == 0
-    assert a_head in notes_tree_entries(fresh)
-
-
-def test_repair_notes_with_no_refs_anywhere_is_noop(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    result = run_cli(["repair-notes", "origin"], cwd=repo)
-    assert result.returncode == 0
-    assert "nothing to do" in result.stdout
-
-
-def test_notes_sync_refuses_non_origin_remote(tmp_path: Path) -> None:
-    # A maintainer pushes a commit to an outside contributor's fork, by URL
-    # or by remote name. Reconciling with that fork would union-merge its
-    # notes into the local ref, and the next push to origin would publish
-    # them where the server-side Attribution Derivation reads.
-    repo = make_repo(tmp_path / "r")
-    origin = make_remote(tmp_path, repo)
-    mark(repo, session="sess-own")
-    run_cli(["stamp"], cwd=repo)
-    own = notes_tree_entries(repo)
-
-    outsider = make_repo(tmp_path / "outsider")
-    (outsider / "b.py").write_text("y = 2\n")
-    git(outsider, "add", "-A")
-    git(outsider, "commit", "-qm", "fork work")
-    fork = tmp_path / "fork.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(fork)], check=True)
-    git(outsider, "remote", "add", "origin", str(fork))
-    mark(outsider, session="sess-injected")
-    run_cli(["stamp"], cwd=outsider)
-    assert run_cli(["push-notes", "origin"], cwd=outsider).returncode == 0
-    fork_notes = notes_tree_entries(fork)
-    assert fork_notes and fork_notes.isdisjoint(own)
-
-    git(repo, "remote", "add", "fork", str(fork))
-    for target in (str(fork), "fork"):
-        pushed = run_cli(["push-notes", target], cwd=repo)
-        assert (pushed.returncode, pushed.stderr) == (0, "")  # skip, not failure
-        repaired = run_cli(["repair-notes", target], cwd=repo)
-        assert repaired.returncode == 1
-        assert "notes_remote_not_origin" in repaired.stderr
-    assert notes_tree_entries(repo) == own  # nothing merged in
-    assert notes_tree_entries(fork) == fork_notes  # nothing published out
-    assert git(repo, "for-each-ref", "refs/notes/sediment-remote") == ""  # no fetch
-    assert log_events(repo).count("notes-push-skipped") == 2
-    assert "notes-push-failed" not in log_events(repo)
-
-    # origin still syncs when the push names it by URL.
-    assert run_cli(["push-notes", str(origin)], cwd=repo).returncode == 0
-    assert notes_tree_entries(origin) == own
-
-
-def test_push_notes_final_failure_logs_event(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    git(repo, "remote", "add", "origin", str(tmp_path / "missing.git"))
+def test_stamp_unconfigured_or_unresolved_repo_skips_softly(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r", repo_slug="")
     mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    assert run_cli(["push-notes", "origin"], cwd=repo).returncode == 0  # best-effort
-    [push_event] = [e for e in log_entries(repo) if e["event"] == "notes-push-failed"]
-    assert push_event["remote"] == "origin"
-    assert push_event["git_dir"] == str(git_dir(repo))
+    assert run_cli(["stamp"], cwd=repo).returncode == 0
+    assert marker_file(repo).exists()
+    assert "stamp_repo_unresolved" in log_events(repo)
 
 
-def test_notes_push_failure_omits_url_credentials(tmp_path: Path) -> None:
-    # Git hands pre-push a pushed URL exactly as typed, so the remote
-    # argument can carry a token. Port 1 on loopback refuses the connection:
-    # the notes push fails with no network.
-    secret = "fake-token"
-    shown = "http://127.0.0.1:1/acme/repo.git"
-    url = f"http://x-access-token:{secret}@127.0.0.1:1/acme/repo.git"
-    repo = make_repo(tmp_path / "r")
-    git(repo, "remote", "add", "origin", shown)
-    nothing = run_cli(["repair-notes", url], cwd=repo)
-    assert f"on {shown}; nothing to do" in nothing.stdout
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    pushed = run_cli(["push-notes", url], cwd=repo)
-    repaired = run_cli(["repair-notes", url], cwd=repo)
-    assert (pushed.returncode, repaired.returncode) == (0, 1)
-    events = [e for e in log_entries(repo) if e["event"] == "notes-push-failed"]
-    assert [e["remote"] for e in events] == [shown] * 2
-    for result in (pushed, repaired):
-        assert f"to {shown} failed" in result.stderr
-    # Userinfo that Git rejects, here a space and a "/", still arrives as the
-    # argument when the command runs directly.
-    malformed = run_cli(
-        ["repair-notes", f"http://u:{secret} x/y@127.0.0.1:1/r.git"], cwd=repo
-    )
-    # A push that lands prints the remote too.
-    bare = tmp_path / "bare.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
-    git(repo, "remote", "set-url", "origin", str(bare))
-    git(repo, "config", f"url.{bare}.insteadOf", url)
-    landed = run_cli(["repair-notes", url], cwd=repo)
-    assert f"pushed to {shown}" in landed.stdout
-    for result in (nothing, pushed, repaired, malformed, landed):
-        assert secret not in result.stderr + result.stdout
-    assert secret not in attribution_log(repo).read_text()
-    # Git's own error line can repeat a push URL with its credentials: Git
-    # before 2.27 always, later Git when the userinfo holds an unencoded "/".
-    detail = _load_module()._push_failure_detail
-    for line in (
-        f"error: failed to push some refs to '{url}'",
-        f"fatal: unable to access 'http://u:{secret}/x@127.0.0.1:1/r.git/': rejected",
-    ):
-        for stdout, stderr in ((line, ""), ("", line)):
-            failed = subprocess.CompletedProcess([], 1, stdout, stderr)
-            assert secret not in detail(failed)
-
-
-def test_notes_push_timeout_is_a_failure_without_the_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"stored":0,"duplicates":0,"skipped":1}',
+        b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1}}',
+    ],
+)
+def test_stamp_keeps_markers_when_every_event_is_skipped(
+    tmp_path: Path, cursor_decision_endpoint: str, body: bytes
 ) -> None:
-    # TimeoutExpired's text holds git's whole argument list, the pushed URL
-    # included: uncaught, repair-notes ended in a traceback that printed it,
-    # and push-notes recorded nothing.
-    secret = "fake-token"
     repo = make_repo(tmp_path / "r")
-    git(repo, "remote", "add", "origin", "http://127.0.0.1:1/acme/repo.git")
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    fakebin = tmp_path / "fakebin"
-    fakebin.mkdir()
-    real_git = shutil.which("git")
-    assert real_git is not None
-    (fakebin / "git").write_text(
-        f'#!/bin/sh\nif [ "$1" = "push" ]; then exec sleep 5; fi\n'
-        f'exec "{real_git}" "$@"\n'
+    mark(repo, session="sess-skipped")
+    _CursorDecisionCapture.response_body = body
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
     )
-    (fakebin / "git").chmod(0o755)
+    assert result.returncode == 0, result.stderr
+    assert marker_file(repo).exists()
+    assert "observation-skipped" in result.stderr
+    [logged] = [e for e in log_entries(repo) if e["event"] == "observation-skipped"]
+    assert logged["delivery_status"] == "pending"
+    assert logged["session_ids"] == "sess-skipped"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"stored":1,"duplicates":0,"skipped":1}',
+        b'{"stored":0,"duplicates":1,"skipped":{}}',
+    ],
+)
+def test_stamp_clears_markers_when_an_event_is_stored_or_duplicated(
+    tmp_path: Path, cursor_decision_endpoint: str, body: bytes
+) -> None:
+    repo = make_repo(tmp_path / "r")
+    mark(repo, session="sess-kept")
+    _CursorDecisionCapture.response_body = body
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+    )
+    assert result.returncode == 0, result.stderr
+    assert not marker_file(repo).exists()
+    assert "observation-skipped" not in result.stderr
+
+
+def test_stamp_env_fills_delivery_dir_beside_a_process_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mod = _load_module()
-    monkeypatch.setattr(mod, "NOTES_PUSH_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setenv("PATH", f"{fakebin}:{os.environ['PATH']}")
-    monkeypatch.chdir(repo)
-    url = f"http://x-access-token:{secret}@127.0.0.1:1/acme/repo.git"
-    assert mod.main(["push-notes", url]) == 0
-    assert mod.main(["repair-notes", url]) == 1
-    output = capsys.readouterr()
-    assert output.err.count("git push timed out after 0.2s") == 2
-    assert secret not in output.err + output.out
-    log = (tmp_path / "attribution.log").read_text()
-    assert log.count('"event": "notes-push-failed"') == 2
-    assert secret not in log
+    home = tmp_path / "home"
+    env_file = home / ".sediment" / "env.sh"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "export SEDIMENT_OTLP_ENDPOINT='http://from-file'\n"
+        "export SEDIMENT_INGEST_TOKEN='file-token'\n"
+        "export SEDIMENT_DELIVERY_DIR='/from/file'\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://from-process")
+    monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
+    monkeypatch.delenv("SEDIMENT_DELIVERY_DIR", raising=False)
+    env = mod._stamp_env()
+    assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-process"
+    assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
+    assert env["SEDIMENT_DELIVERY_DIR"] == "/from/file"
 
 
-def test_push_failure_detail_falls_back_to_stdout() -> None:
-    # stderr wins when git prints one; stdout is the fallback when stderr is
-    # empty, and the exit code is the last resort when both are empty.
+def test_stamp_env_keeps_process_delivery_dir_when_file_supplies_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mod = _load_module()
-    stderr_case = subprocess.CompletedProcess(
-        args=[], returncode=1, stdout="", stderr="fatal: line one\nfatal: line two\n"
+    home = tmp_path / "home"
+    env_file = home / ".sediment" / "env.sh"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "export SEDIMENT_OTLP_ENDPOINT='http://from-file'\n"
+        "export SEDIMENT_INGEST_TOKEN='file-token'\n"
+        "export SEDIMENT_DELIVERY_DIR='/from/file'\n"
     )
-    assert mod._push_failure_detail(stderr_case) == "fatal: line two"
-    stdout_case = subprocess.CompletedProcess(
-        args=[], returncode=1, stdout="remote: denied\n", stderr=""
-    )
-    assert mod._push_failure_detail(stdout_case) == "remote: denied"
-    empty_case = subprocess.CompletedProcess(
-        args=[], returncode=1, stdout="", stderr=""
-    )
-    assert mod._push_failure_detail(empty_case) == "exit 1"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
+    monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", "/from/process")
+    env = mod._stamp_env()
+    assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-file"
+    assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
+    assert env["SEDIMENT_DELIVERY_DIR"] == "/from/process"
 
 
-def test_install_creates_hooks_and_config(tmp_path: Path) -> None:
+def test_stamp_reads_managed_env_file_when_hook_env_is_bare(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
+    repo = make_repo(tmp_path / "r")
+    home = tmp_path / "env-home"
+    env_file = home / ".sediment" / "env.sh"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        f"export SEDIMENT_OTLP_ENDPOINT='{cursor_decision_endpoint}'\n"
+        "export SEDIMENT_INGEST_TOKEN='cursor-token'\n"
+    )
+    mark(repo, session="sess-envfile", extra_env={"HOME": str(home)})
+    result = run_cli(["stamp"], cwd=repo, extra_env={"HOME": str(home)})
+    assert result.returncode == 0, result.stderr
+    assert not marker_file(repo).exists()
+    assert len(_CursorDecisionCapture.requests) == 1
+    assert _CursorDecisionCapture.requests[0][2]["events"][0]["session_id"] == (
+        "sess-envfile"
+    )
+
+
+def test_zipapp_runs_hooks_outside_checkout(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
+    mod = _load_module()
+    bundle = mod.build_hooks_zipapp(tmp_path / "isolated" / mod.HOOK_BUNDLE_FILENAME)
+    repo = make_repo(tmp_path / "repo")
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "PATH": "/usr/bin:/bin",
+        "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+        "SEDIMENT_INGEST_TOKEN": "cursor-token",
+    }
+    marked = subprocess.run(
+        [sys.executable, "-I", str(bundle), "mark", "--tool", "claude-code"],
+        cwd=tmp_path,
+        input=json.dumps({"session_id": "sess-pyz", "cwd": str(repo)}),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert marked.returncode == 0, marked.stderr
+    stamped = subprocess.run(
+        [sys.executable, "-I", str(bundle), "stamp"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert stamped.returncode == 0, stamped.stderr
+    assert not marker_file(repo).exists()
+    assert (
+        _CursorDecisionCapture.requests[0][2]["events"][0]["session_id"] == "sess-pyz"
+    )
+
+
+def test_install_creates_post_commit_hook_only(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "r")
     result = run_cli(["install", str(repo), "--no-agents"], cwd=repo)
     assert result.returncode == 0
     hooks = hooks_dir(repo)
-    for name in ("post-commit", "prepare-commit-msg", "pre-push"):
-        content = (hooks / name).read_text()
-        assert "sediment-attribution" in content
-        assert (hooks / name).stat().st_mode & 0o111  # executable
-    assert git(repo, "config", "notes.rewriteRef") == NOTES_REF
+    content = (hooks / "post-commit").read_text()
+    assert "sediment-attribution" in content
+    assert (hooks / "post-commit").stat().st_mode & 0o111
+    assert not (hooks / "prepare-commit-msg").exists()
+    assert not (hooks / "pre-push").exists()
 
 
 def test_install_is_idempotent_and_preserves_existing_hooks(tmp_path: Path) -> None:
@@ -1192,7 +1020,7 @@ def _run_hook(hook: Path, cwd: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.parametrize("hook_name", ("post-commit", "prepare-commit-msg", "pre-push"))
+@pytest.mark.parametrize("hook_name", ("post-commit",))
 @pytest.mark.parametrize("status", (0, 23))
 def test_installed_hook_preserves_repository_status(
     hook_installation: tuple[Path, Path, list[str]],
@@ -1204,17 +1032,16 @@ def test_installed_hook_preserves_repository_status(
     original = f"#!/bin/sh\n(exit {status})\n"
     hook.write_text(original)
     hook.chmod(0o755)
-    args = ("message", "message")
-    assert _run_hook(hook, repo, *args).returncode == status
+    assert _run_hook(hook, repo).returncode == status
     for _ in range(2):
         result = run_cli(install_args, cwd=repo)
         assert result.returncode == 0, result.stderr
-        result = _run_hook(hook, repo, *args)
+        result = _run_hook(hook, repo)
         assert result.returncode == status, result.stderr
     assert hook.read_text().count("# >>> sediment-attribution >>>") == 1
     _load_module()._remove_hook_block(hook)
     assert hook.read_text() == original
-    assert _run_hook(hook, repo, *args).returncode == status
+    assert _run_hook(hook, repo).returncode == status
 
 
 @pytest.mark.parametrize("status", (0, 23))
@@ -1224,11 +1051,8 @@ def test_reinstalled_hook_preserves_tail_code_and_incoming_status(
     status: int,
     errexit: bool,
 ) -> None:
-    # `(exit N) && :` leaves status N without tripping `set -e`. The block
-    # must hand that status to commands after it, and those commands decide
-    # the hook's result.
     repo, hooks, install_args = hook_installation
-    hook = hooks / "pre-push"
+    hook = hooks / "post-commit"
     original = (
         f"#!/bin/sh\nset -e\n(exit {status}) && :\n"
         if errexit
@@ -1243,26 +1067,11 @@ def test_reinstalled_hook_preserves_tail_code_and_incoming_status(
     )
     hook.write_text(hook.read_text() + tail)
     assert run_cli(install_args, cwd=repo).returncode == 0
-    result = _run_hook(hook, repo, "origin")
+    result = _run_hook(hook, repo)
     assert result.returncode == 31, result.stderr
     assert result.stdout == f"tail:{status}\n"
     _load_module()._remove_hook_block(hook)
     assert hook.read_text() == original + tail
-
-
-@pytest.mark.parametrize("source", ([], ["message"]))
-def test_prepare_commit_msg_optional_source_under_nounset(
-    hook_installation: tuple[Path, Path, list[str]], source: list[str]
-) -> None:
-    repo, hooks, install_args = hook_installation
-    hook = hooks / "prepare-commit-msg"
-    hook.write_text("#!/bin/sh\nset -eu\n")
-    assert run_cli(install_args, cwd=repo).returncode == 0
-    message = repo / "message"
-    message.write_text("ordinary commit\n")
-    result = _run_hook(hook, repo, str(message), *source)
-    assert result.returncode == 0, result.stderr
-    assert not result.stderr
 
 
 @pytest.mark.parametrize("shell", ("sh", "bash", "dash", "ash", "ksh", "zsh"))
@@ -1273,7 +1082,7 @@ def test_capture_failure_preserves_hook_status(
     executable = shutil.which(shell)
     if executable is None:
         pytest.skip(f"{shell} is unavailable")
-    hook = tmp_path / "pre-push"
+    hook = tmp_path / "post-commit"
     hook.write_text(f"#!{executable}\nset -eu\n(exit {status}) && :\n")
     assert _load_module()._install_hook_block(
         hook, "printf 'capture attempted\\n'; (exit 71) || true"
@@ -1283,69 +1092,13 @@ def test_capture_failure_preserves_hook_status(
     assert result.returncode == status
 
 
-@pytest.mark.parametrize("status", (0, 1))
-def test_install_preserves_pre_push_status_for_real_git_push(
-    tmp_path: Path, status: int
-) -> None:
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    hook = hooks_dir(repo) / "pre-push"
-    hook.write_text(f"#!/bin/sh\n(exit {status})\n")
-    hook.chmod(0o755)
-    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-    before = subprocess.run(
-        ["git", "push", "-q", "origin", branch],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert before.returncode == status
-    assert run_cli(["install", str(repo), "--no-agents"], cwd=repo).returncode == 0
-    after = subprocess.run(
-        ["git", "push", "-q", "origin", branch],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert after.returncode == status, after.stderr
-
-
-def test_plain_git_commit_survives_nounset_prepare_commit_msg(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    hook = hooks_dir(repo) / "prepare-commit-msg"
-    hook.write_text("#!/bin/sh\nset -eu\n")
-    hook.chmod(0o755)
-    assert run_cli(["install", str(repo), "--no-agents"], cwd=repo).returncode == 0
-    (repo / "a.py").write_text("x = 2\n")
-    git(repo, "add", "-A")
-    editor = tmp_path / "editor.sh"
-    editor.write_text('#!/bin/sh\nprintf "nounset commit\\n" > "$1"\n')
-    editor.chmod(0o755)
-    # git commit without -m calls prepare-commit-msg with only the message file.
-    env = os.environ.copy()
-    env["GIT_EDITOR"] = str(editor)
-    env.pop("VISUAL", None)
-    env.pop("EDITOR", None)
-    result = subprocess.run(
-        ["git", "commit", "-q"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        env=env,
-    )
-    assert result.returncode == 0, result.stderr
-
-
 def test_doctor_recognizes_hooks_after_status_preserving_install(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
     repo = make_repo(tmp_path / "r")
-    hook = hooks_dir(repo) / "pre-push"
+    hook = hooks_dir(repo) / "post-commit"
     hook.write_text("#!/bin/sh\nfalse\n")
     hook.chmod(0o755)
     assert run_cli(["install", str(repo), "--no-agents"], cwd=repo).returncode == 0
@@ -1366,10 +1119,9 @@ def test_install_respects_core_hooks_path(tmp_path: Path) -> None:
     assert "sediment-attribution" in (custom / "post-commit").read_text()
 
 
-def test_install_in_linked_worktree_targets_common_hooks_dir(tmp_path: Path) -> None:
-    # Adversarial-review finding: --absolute-git-dir/hooks in a linked worktree
-    # is the per-worktree dir git never executes hooks from. Install must land
-    # in the COMMON hooks dir, and the e2e mark→commit→note flow must work.
+def test_install_in_linked_worktree_targets_common_hooks_dir(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
     main = make_repo(tmp_path / "main")
     linked = tmp_path / "linked"
     git(main, "worktree", "add", "-q", str(linked))
@@ -1380,9 +1132,19 @@ def test_install_in_linked_worktree_targets_common_hooks_dir(tmp_path: Path) -> 
     mark(linked, session="sess-wt")
     (linked / "wt.py").write_text("w = 1\n")
     git(linked, "add", "-A")
-    git(linked, "commit", "-qm", "worktree commit")
-    note = note_on(linked)
-    assert note is not None and note["sessions"][0]["session_id"] == "sess-wt"
+    commit = subprocess.run(
+        ["git", "commit", "-qm", "worktree commit"],
+        cwd=linked,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_INGEST_TOKEN": "cursor-token",
+        },
+    )
+    assert commit.returncode == 0, commit.stderr
+    assert _CursorDecisionCapture.requests[0][2]["events"][0]["session_id"] == "sess-wt"
 
 
 def test_install_refuses_corrupt_agent_config(tmp_path: Path) -> None:
@@ -1420,37 +1182,19 @@ def test_install_skips_non_dict_hooks_key(tmp_path: Path) -> None:
     assert (home / ".claude" / "settings.json").read_text() == original
 
 
-def test_install_preserves_existing_notes_rewrite_ref(tmp_path: Path) -> None:
-    # notes.rewriteRef is multi-valued; a pre-existing value must survive
-    # install AND uninstall (we --add ours, --fixed-value --unset only ours).
-    repo = make_repo(tmp_path / "r")
-    git(repo, "config", "notes.rewriteRef", "refs/notes/other")
-    run_cli(["install", str(repo), "--no-agents"], cwd=repo)
-    values = git(repo, "config", "--get-all", "notes.rewriteRef").splitlines()
-    assert set(values) == {"refs/notes/other", NOTES_REF}
-    run_cli(["uninstall", str(repo)], cwd=repo)
-    values = git(repo, "config", "--get-all", "notes.rewriteRef").splitlines()
-    assert values == ["refs/notes/other"]
-
-
 def test_install_refuses_non_sh_hook(tmp_path: Path) -> None:
-    # Appending sh to a python hook would break every push — must refuse.
     repo = make_repo(tmp_path / "r")
     hooks = hooks_dir(repo)
     hooks.mkdir(exist_ok=True)
     python_hook = "#!/usr/bin/env python3\nprint('hi')\n"
-    (hooks / "pre-push").write_text(python_hook)
+    (hooks / "post-commit").write_text(python_hook)
     result = run_cli(["install", str(repo), "--no-agents"], cwd=repo)
     assert result.returncode == 0
-    assert (hooks / "pre-push").read_text() == python_hook  # untouched
+    assert (hooks / "post-commit").read_text() == python_hook
     assert "not an sh script" in result.stderr
-    # the other hook still installs
-    assert "sediment-attribution" in (hooks / "post-commit").read_text()
 
 
 def test_install_refuses_fish_hook(tmp_path: Path) -> None:
-    # "fish" contains the substring "sh" — a naive check would admit it and
-    # our appended sh block would break the fish hook. Must refuse.
     repo = make_repo(tmp_path / "r")
     hooks = hooks_dir(repo)
     hooks.mkdir(exist_ok=True)
@@ -1458,17 +1202,16 @@ def test_install_refuses_fish_hook(tmp_path: Path) -> None:
     (hooks / "post-commit").write_text(fish_hook)
     result = run_cli(["install", str(repo), "--no-agents"], cwd=repo)
     assert result.returncode == 0
-    assert (hooks / "post-commit").read_text() == fish_hook  # untouched
+    assert (hooks / "post-commit").read_text() == fish_hook
     assert "not an sh script" in result.stderr
-    # a bash-via-env hook IS accepted
     (hooks / "post-commit").write_text("#!/usr/bin/env bash\necho hi\n")
     run_cli(["install", str(repo), "--no-agents"], cwd=repo)
     assert "sediment-attribution" in (hooks / "post-commit").read_text()
 
 
-def test_stamp_dedupes_duplicate_markers(tmp_path: Path) -> None:
-    # Concurrent marks can append the same session twice (read-then-append is
-    # not atomic); stamp must dedupe and use one stamped_at for the note.
+def test_stamp_dedupes_duplicate_markers(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
     repo = make_repo(tmp_path / "r")
     entry = json.dumps(
         {
@@ -1478,175 +1221,35 @@ def test_stamp_dedupes_duplicate_markers(tmp_path: Path) -> None:
         }
     )
     marker_file(repo).write_text(entry + "\n" + entry + "\n")
-    run_cli(["stamp"], cwd=repo)
-    note = note_on(repo)
-    assert note is not None
-    assert len(note["sessions"]) == 1
-    assert note["sessions"][0]["session_id"] == "sess-dup"
-
-
-def test_squash_merge_unions_notes_via_installed_hooks(tmp_path: Path) -> None:
-    # A local `git merge --squash` creates a brand-new commit that
-    # note-rewrite copying (rebase/amend only) never reaches, and by then
-    # each squashed branch commit already cleared its own markers when it
-    # was individually stamped -- so the union has to come from reading
-    # those already-written notes back, not from any leftover markers.
-    repo = make_repo(tmp_path / "r")
-    run_cli(["install", str(repo), "--no-agents"], cwd=repo)
-    default = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-
-    git(repo, "checkout", "-qb", "feature")
-    mark(repo, session="sess-a")
-    (repo / "a.py").write_text("x = 2\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "feature commit 1")  # installed post-commit stamps
-
-    mark(repo, tool="codex", session="sess-b")
-    (repo / "b.py").write_text("y = 1\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "feature commit 2")  # installed post-commit stamps
-
-    git(repo, "checkout", "-q", default)
-    git(repo, "merge", "--squash", "-q", "feature")
-    # prepare-commit-msg (union-squash-notes) + post-commit (stamp) both fire
-    git(repo, "commit", "-qm", "squash feature")
-
-    note = note_on(repo)
-    assert note is not None
-    assert {(s["tool"], s["session_id"]) for s in note["sessions"]} == {
-        ("claude-code", "sess-a"),
-        ("codex", "sess-b"),
-    }
-    assert not marker_file(repo).exists()  # stamp still clears after unioning
-
-
-def test_squash_merge_of_amended_commit_keeps_attribution(tmp_path: Path) -> None:
-    # Regression: an agent amends a commit it just stamped AND records a new
-    # marker between the commit and the amend. notes.rewriteRef (rewriteMode
-    # defaults to concatenate) appends the copied note to the post-commit
-    # stamp's note, so the amended commit's note becomes two concatenated
-    # JSON objects. _read_note_sessions must parse that tolerantly -- as the
-    # server-side _parse_note_body already does -- or a later `git merge
-    # --squash` of this branch drops the amended commit's sessions from the
-    # squash union.
-    repo = make_repo(tmp_path / "r")
-    run_cli(["install", str(repo), "--no-agents"], cwd=repo)
-    default = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-
-    git(repo, "checkout", "-qb", "feature")
-    mark(repo, session="sess-a")
-    (repo / "a.py").write_text("x = 2\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "feature commit")  # post-commit stamps sess-a
-    # NEW marker between commit and amend -- the failing shape.
-    mark(repo, tool="codex", session="sess-b")
-    (repo / "a.py").write_text("x = 3\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "--amend", "-m", "feature commit amended")
-
-    # The amended commit's note is two concatenated payloads; a strict reader
-    # returns []. A tolerant reader unions both sessions.
-    amended_sha = git(repo, "rev-parse", "HEAD")
-    mod = _load_module()
-    sessions = {
-        (s["tool"], s["session_id"])
-        for s in mod._read_note_sessions(amended_sha, str(repo))
-    }
-    assert sessions == {("claude-code", "sess-a"), ("codex", "sess-b")}
-
-    # End-to-end: squash-merge must land both sessions on the squash commit.
-    git(repo, "checkout", "-q", default)
-    git(repo, "merge", "--squash", "-q", "feature")
-    git(repo, "commit", "-qm", "squash feature")
-    note = note_on(repo)
-    assert note is not None
-    assert {(s["tool"], s["session_id"]) for s in note["sessions"]} == {
-        ("claude-code", "sess-a"),
-        ("codex", "sess-b"),
-    }
-    assert not marker_file(repo).exists()  # stamp still clears after unioning
-
-
-def _squash_msg_path(repo: Path) -> Path:
-    return git_dir(repo) / "SQUASH_MSG"
-
-
-def test_union_squash_notes_ignores_source_and_msg_file_args(tmp_path: Path) -> None:
-    # `source`/`msg_file` (git's own hook args) are deliberately not the
-    # signal: an explicit `git commit -m "..."` after a squash classifies as
-    # source="message", not "squash", and msg_file then holds the
-    # developer's own text -- neither is a reliable "was this a squash"
-    # check. The real signal is <git-dir>/SQUASH_MSG, which is absent here
-    # (no squash merge ever happened in this repo), so this must no-op
-    # regardless of what source/msg_file claim.
-    repo = make_repo(tmp_path / "r")
-    mark(repo, session="sess-existing")
-    msg_file = repo / "COMMIT_EDITMSG"
-    msg_file.write_text("an ordinary commit message\n")
-    result = run_cli(["union-squash-notes", str(msg_file), "squash"], cwd=repo)
-    assert result.returncode == 0
-    # Existing markers (from a real mark(), not a squash) are untouched.
-    lines = marker_file(repo).read_text().strip().splitlines()
-    assert len(lines) == 1
-    assert json.loads(lines[0])["session_id"] == "sess-existing"
-
-
-def test_union_squash_notes_merges_with_existing_local_markers(tmp_path: Path) -> None:
-    # A marker already on the target branch (an agent edit made directly on
-    # main before the squash-merge lands) must survive the union, not be
-    # clobbered by it.
-    repo = make_repo(tmp_path / "r")
-    default = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-
-    git(repo, "checkout", "-qb", "feature")
-    mark(repo, session="sess-feature")
-    (repo / "f.py").write_text("f = 1\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "feature commit")
-    run_cli(["stamp"], cwd=repo)
-    feature_sha = git(repo, "rev-parse", "HEAD")
-
-    git(repo, "checkout", "-q", default)
-    mark(repo, tool="codex", session="sess-local")  # local, pre-squash marker
-    _squash_msg_path(repo).write_text(
-        f"Squashed commit of the following:\n\ncommit {feature_sha}\n"
+    run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
     )
-    result = run_cli(["union-squash-notes", "ignored", "squash"], cwd=repo)
-    assert result.returncode == 0
-
-    entries = [json.loads(line) for line in marker_file(repo).read_text().splitlines()]
-    assert {(e["tool"], e["session_id"]) for e in entries} == {
-        ("codex", "sess-local"),
-        ("claude-code", "sess-feature"),
-    }
+    assert len(_CursorDecisionCapture.requests) == 1
+    events = _CursorDecisionCapture.requests[0][2]["events"]
+    assert len(events) == 1
+    assert events[0]["session_id"] == "sess-dup"
 
 
-def test_union_squash_notes_no_squashed_commits_is_noop(tmp_path: Path) -> None:
+def test_uninstall_removes_legacy_hooks_and_keeps_foreign_lines(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "r")
-    _squash_msg_path(repo).write_text("Squashed commit of the following:\n\n")
-    result = run_cli(["union-squash-notes", "ignored", "squash"], cwd=repo)
-    assert result.returncode == 0
-    assert not marker_file(repo).exists()
-
-
-def test_union_squash_notes_no_squash_msg_file_exits_zero(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
-    result = run_cli(["union-squash-notes", "ignored", "squash"], cwd=repo)
-    assert result.returncode == 0
-
-
-def test_uninstall_removes_prepare_commit_msg_hook(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path / "r")
+    hooks = hooks_dir(repo)
+    hooks.mkdir(exist_ok=True)
+    for name in ("prepare-commit-msg", "pre-push"):
+        (hooks / name).write_text(
+            "#!/bin/sh\necho keep-me\n# >>> sediment-attribution >>>\necho old\n# <<< sediment-attribution <<<\n"
+        )
     run_cli(["install", str(repo), "--no-agents"], cwd=repo)
-    hook = repo / ".git" / "hooks" / "prepare-commit-msg"
-    assert hook.exists()
+    for name in ("prepare-commit-msg", "pre-push"):
+        content = (hooks / name).read_text()
+        assert "keep-me" in content
+        assert "sediment-attribution" not in content
     run_cli(["uninstall", str(repo)], cwd=repo)
-    assert "sediment-attribution" not in hook.read_text()
+    assert "sediment-attribution" not in (hooks / "post-commit").read_text()
 
 
 def test_uninstall_keeps_foreign_hook_sharing_our_block(tmp_path: Path) -> None:
-    # A user may add their own command to our block; uninstall must remove
-    # only our entry, not the whole block.
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     (home / ".claude" / "settings.json").write_text("{}")
@@ -1665,32 +1268,7 @@ def test_uninstall_keeps_foreign_hook_sharing_our_block(tmp_path: Path) -> None:
     assert [h["command"] for h in block["hooks"]] == ["my-formatter.sh"]
 
 
-def test_push_notes_failure_message_includes_prefix(tmp_path: Path) -> None:
-    # Precedence bug regression: a failed push with EMPTY stderr must still
-    # print the full diagnostic, not a blank line.
-    repo = make_repo(tmp_path / "r")
-    make_remote(tmp_path, repo)
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    fakebin = tmp_path / "fakebin"
-    fakebin.mkdir()
-    real_git = shutil.which("git")
-    assert real_git is not None
-    (fakebin / "git").write_text(
-        f'#!/bin/sh\nif [ "$1" = "push" ]; then exit 1; fi\nexec "{real_git}" "$@"\n'
-    )
-    (fakebin / "git").chmod(0o755)
-    result = run_cli(
-        ["push-notes", "origin"],
-        cwd=repo,
-        extra_env={"PATH": f"{fakebin}:{os.environ['PATH']}"},
-    )
-    assert result.returncode == 0
-    assert "notes push to origin failed" in result.stderr
-
-
 def test_claude_matcher_covers_multiedit(tmp_path: Path) -> None:
-    # 1.x clients dispatch matchers by exact token; MultiEdit must be listed.
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     repo = make_repo(tmp_path / "r")
@@ -1708,16 +1286,12 @@ def test_uninstall_removes_only_our_block(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "r")
     hooks = hooks_dir(repo)
     hooks.mkdir(exist_ok=True)
-    (hooks / "pre-push").write_text("#!/bin/sh\necho keep-me\n")
+    (hooks / "post-commit").write_text("#!/bin/sh\necho keep-me\n")
     run_cli(["install", str(repo), "--no-agents"], cwd=repo)
     run_cli(["uninstall", str(repo)], cwd=repo)
-    content = (hooks / "pre-push").read_text()
+    content = (hooks / "post-commit").read_text()
     assert "keep-me" in content
     assert "sediment-attribution" not in content
-    out = subprocess.run(
-        ["git", "config", "notes.rewriteRef"], cwd=repo, capture_output=True
-    )
-    assert out.returncode != 0  # unset
 
 
 def test_agent_hook_install_and_uninstall(
@@ -2083,36 +1657,51 @@ def test_install_picks_up_agent_after_reinstall(tmp_path: Path) -> None:
     assert len(settings["extensions"]) == 2  # foreign + ours
 
 
-def test_end_to_end_commit_and_push(tmp_path: Path) -> None:
+def test_end_to_end_commit_delivers_observation(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
     repo = make_repo(tmp_path / "r")
-    remote = make_remote(tmp_path, repo)
     run_cli(["install", str(repo), "--no-agents"], cwd=repo)
     mark(repo, session="sess-e2e")
     (repo / "new.py").write_text("n = 1\n")
     git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "agent work")  # post-commit hook stamps
-    note = note_on(repo)
-    assert note is not None and note["sessions"][0]["session_id"] == "sess-e2e"
-    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-    git(repo, "push", "-q", "origin", branch)  # pre-push hook carries the note
-    assert git(remote, "rev-parse", "--verify", NOTES_REF)
+    commit = subprocess.run(
+        ["git", "commit", "-qm", "agent work"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_INGEST_TOKEN": "cursor-token",
+        },
+    )
+    assert commit.returncode == 0, commit.stderr
+    head = git(repo, "rev-parse", "HEAD")
+    [(_path, _auth, payload)] = _CursorDecisionCapture.requests
+    assert payload["events"] == [
+        {
+            "kind": "session_commit_observation",
+            "repo": "acme/widget",
+            "commit_sha": head,
+            "session_id": "sess-e2e",
+            "source_push_id": f"local-post-commit:{head}",
+        }
+    ]
+    assert not marker_file(repo).exists()
 
 
 def test_reinstall_hook_block_with_backslash_command_does_not_crash(
     tmp_path: Path,
 ) -> None:
-    # _install_hook_block builds the replacement from an absolute script path;
-    # a `\` or `\g`/`\1` in it would be read as a regex-replacement escape and
-    # raise re.error on the RE-INSTALL (replace) path. A Windows-style path is
-    # the real-world trigger; assert idempotent replace with no crash.
     mod = _load_module()
     hook = tmp_path / "post-commit"
-    command = r'"C:\Program Files\py.exe" "C:\opt\gamma_1.py" stamp || true'
+    command = r'"C:\Program Files\py.exe" "C:\opt\gamma_1.pyz" stamp || true'
 
-    assert mod._install_hook_block(hook, command) is True  # first: append
-    assert mod._install_hook_block(hook, command) is True  # second: replace
+    assert mod._install_hook_block(hook, command) is True
+    assert mod._install_hook_block(hook, command) is True
     content = hook.read_text()
-    assert content.count(mod.HOOK_BLOCK_BEGIN) == 1  # single block, not doubled
+    assert content.count(mod.HOOK_BLOCK_BEGIN) == 1
     assert command in content
 
 
@@ -2122,6 +1711,7 @@ def test_is_our_hook_tolerates_non_string_command() -> None:
     assert mod._is_our_hook({"command": 123}) is False
     assert mod._is_our_hook({}) is False
     assert mod._is_our_hook({"command": 'x "y/sediment_attribution.py" z'}) is True
+    assert mod._is_our_hook({"command": 'x "y/sediment-hooks.pyz" z'}) is True
     assert mod._is_our_hook({"command": '"p" "q/attribution.py" mark'}) is True
     assert (
         mod._is_our_hook({"command": '"/u/.local/bin/sediment" mark || true'}) is True
@@ -2132,7 +1722,7 @@ def test_transcript_hook_ownership_requires_a_sediment_invocation() -> None:
     mod = _load_module()
     for command in (
         'python3 "/opt/sediment/sediment_transcript.py" --agent claude-code',
-        f'"{sys.executable}" "{TRANSCRIPT}" --agent claude-code || true',
+        'python3 "/opt/sediment/sediment-hooks.pyz" transcript --agent claude-code',
         '"/u/.local/bin/sediment" transcript --agent claude-code || true',
     ):
         assert mod._is_our_hook({"command": command}) is True
@@ -2147,8 +1737,6 @@ def test_transcript_hook_ownership_requires_a_sediment_invocation() -> None:
 FLEET_FIXTURES = Path(__file__).parent / "fixtures" / "fleet"
 FLEET_BUNDLE_FILES = (
     "git-template/hooks/post-commit",
-    "git-template/hooks/prepare-commit-msg",
-    "git-template/hooks/pre-push",
     "gitconfig",
     "claude-managed-settings.json",
     "codex-hooks.json",
@@ -2156,9 +1744,6 @@ FLEET_BUNDLE_FILES = (
 
 
 def test_fleet_emit_matches_fixtures(tmp_path: Path) -> None:
-    # The emitted fragments ARE the doc'd MDM recipe — byte-for-byte. The
-    # fixtures pin them so the script stays the single source of truth
-    # (CLAUDE_MATCHER drift has drifted from the docs before).
     out = tmp_path / "bundle"
     result = run_cli(
         ["install", "--fleet", "--out", str(out), "--prefix", "/opt/sediment"],
@@ -2168,10 +1753,10 @@ def test_fleet_emit_matches_fixtures(tmp_path: Path) -> None:
     for rel in FLEET_BUNDLE_FILES:
         expected = (FLEET_FIXTURES / Path(rel).name).read_text()
         assert (out / rel).read_text() == expected, rel
-    # the bundle carries the stamper itself, and the template hooks run
-    assert (out / "sediment_attribution.py").read_bytes() == SCRIPT.read_bytes()
-    for name in ("post-commit", "prepare-commit-msg", "pre-push"):
-        assert (out / "git-template" / "hooks" / name).stat().st_mode & 0o111
+    assert (out / "sediment-hooks.pyz").is_file()
+    assert (out / "git-template" / "hooks" / "post-commit").stat().st_mode & 0o111
+    assert not (out / "git-template" / "hooks" / "prepare-commit-msg").exists()
+    assert not (out / "git-template" / "hooks" / "pre-push").exists()
 
 
 def test_fleet_emit_default_out_dir(tmp_path: Path) -> None:
@@ -2246,21 +1831,16 @@ def test_fleet_apply_provisions_machine(
     mod, prefix, system_gitconfig, managed = fleet_apply(tmp_path, monkeypatch)
     rc = mod.main(["install", "--fleet", "--apply", "--prefix", str(prefix)])
     assert rc == 0
-    # bundle landed in the prefix itself — where the hooks point
-    assert (prefix / "sediment_attribution.py").exists()
+    assert (prefix / "sediment-hooks.pyz").exists()
     hook = (prefix / "git-template" / "hooks" / "post-commit").read_text()
-    assert f'"{prefix}/sediment_attribution.py" stamp' in hook
-    # system gitconfig wired
+    assert f'"{prefix}/sediment-hooks.pyz" stamp' in hook
     out = git_file_config(system_gitconfig, "--get", "init.templateDir")
     assert out.stdout.strip() == f"{prefix}/git-template"
-    out = git_file_config(system_gitconfig, "--get-all", "notes.rewriteRef")
-    assert out.stdout.strip() == NOTES_REF
-    # managed settings carry the marker hook with the canonical matcher
     settings = json.loads(managed.read_text())
     [block] = settings["hooks"]["PostToolUse"]
     assert block["matcher"] == mod.CLAUDE_MATCHER
     assert (
-        f'"{prefix}/sediment_attribution.py" mark --tool claude-code'
+        f'"{prefix}/sediment-hooks.pyz" mark --tool claude-code'
         in (block["hooks"][0]["command"])
     )
 
@@ -2268,24 +1848,12 @@ def test_fleet_apply_provisions_machine(
 def test_fleet_apply_is_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mod, prefix, system_gitconfig, managed = fleet_apply(tmp_path, monkeypatch)
+    mod, prefix, _system_gitconfig, managed = fleet_apply(tmp_path, monkeypatch)
     args = ["install", "--fleet", "--apply", "--prefix", str(prefix)]
     assert mod.main(args) == 0
     assert mod.main(args) == 0
-    out = git_file_config(system_gitconfig, "--get-all", "notes.rewriteRef")
-    assert out.stdout.splitlines() == [NOTES_REF]  # not duplicated
     settings = json.loads(managed.read_text())
     assert len(settings["hooks"]["PostToolUse"]) == 1
-
-
-def test_fleet_apply_preserves_existing_rewrite_ref(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mod, prefix, system_gitconfig, _ = fleet_apply(tmp_path, monkeypatch)
-    git_file_config(system_gitconfig, "notes.rewriteRef", "refs/notes/other")
-    assert mod.main(["install", "--fleet", "--apply", "--prefix", str(prefix)]) == 0
-    out = git_file_config(system_gitconfig, "--get-all", "notes.rewriteRef")
-    assert set(out.stdout.splitlines()) == {"refs/notes/other", NOTES_REF}
 
 
 def test_fleet_apply_refuses_foreign_template_dir(
@@ -2408,13 +1976,13 @@ def test_transcripts_flag_installs_session_end_hook(tmp_path: Path) -> None:
     settings = json.loads((home / ".claude" / "settings.json").read_text())
     [block] = settings["hooks"]["SessionEnd"]
     [hook] = block["hooks"]
-    assert f'"{sys.executable}" "{TRANSCRIPT}"' in hook["command"]
-    assert hook["command"].endswith("--agent claude-code || true")
+    assert "sediment-hooks.pyz" in hook["command"]
+    assert hook["command"].endswith("transcript --agent claude-code || true")
     codex = json.loads((codex_home / "hooks.json").read_text())
     [codex_block] = codex["hooks"]["SessionEnd"]
     [codex_hook] = codex_block["hooks"]
-    assert f'"{sys.executable}" "{TRANSCRIPT}"' in codex_hook["command"]
-    assert codex_hook["command"].endswith("--agent codex || true")
+    assert "sediment-hooks.pyz" in codex_hook["command"]
+    assert codex_hook["command"].endswith("transcript --agent codex || true")
 
     # uninstall --agents removes the transcript entry along with the marks.
     run_cli(["uninstall", str(repo), "--agents"], cwd=repo, extra_env=env)
@@ -2542,8 +2110,8 @@ def findings(result: subprocess.CompletedProcess) -> dict[str, str]:
 def installed_repo(
     tmp_path: Path, home: Path, name: str = "r", *, env: bool = False
 ) -> Path:
-    """A repo in the state a correct install leaves: git hooks, agent hook
-    entries under the fixture HOME, notes.rewriteRef.
+    """A repo in the state a correct install leaves: post-commit hook and agent
+    hook entries under the fixture HOME.
 
     Creates the agent config directories so the presence gate lets the
     per-agent installers through."""
@@ -2570,7 +2138,6 @@ def test_doctor_passes_on_a_correct_install(tmp_path: Path) -> None:
     assert "FAIL" not in result.stdout
     found = findings(result)
     assert found[f"hooks[{repo}]"].startswith("ok")
-    assert found[f"notes.rewriteRef[{repo}]"].startswith("ok")
 
 
 def test_doctor_reports_missing_agent_hook_entries(tmp_path: Path) -> None:
@@ -2805,7 +2372,6 @@ def test_doctor_flags_unparseable_agent_config(tmp_path: Path) -> None:
 
 
 def test_doctor_flags_repo_with_no_hooks(tmp_path: Path) -> None:
-    # An agent-created clone nobody ran install on.
     home = tmp_path / "home"
     home.mkdir()
     repo = make_repo(tmp_path / "r")
@@ -2813,49 +2379,24 @@ def test_doctor_flags_repo_with_no_hooks(tmp_path: Path) -> None:
     assert result.returncode == 1
     hooks = findings(result)[f"hooks[{repo}]"]
     assert hooks.startswith("FAIL")
-    for name in ("post-commit", "prepare-commit-msg", "pre-push"):
-        assert f"{name} missing" in hooks
-
-
-def test_doctor_flags_hook_set_missing_prepare_commit_msg(tmp_path: Path) -> None:
-    # A partial hook installation can silently lose squash-merge Attribution.
-    # Check each required hook rather than treating any hook as complete.
-    home = tmp_path / "home"
-    repo = installed_repo(tmp_path, home)
-    (repo / ".git" / "hooks" / "prepare-commit-msg").unlink()
-    result = doctor(repo, home, str(repo))
-    assert result.returncode == 1
-    hooks = findings(result)[f"hooks[{repo}]"]
-    assert "prepare-commit-msg missing" in hooks
-    assert "post-commit" not in hooks  # the two intact hooks are not blamed
+    assert "post-commit missing" in hooks
 
 
 def test_doctor_flags_hook_pointing_at_a_moved_script(tmp_path: Path) -> None:
-    # A hook whose block survives a moved/deleted checkout keeps exiting 0
-    # behind `|| true` while stamping nothing — indistinguishable from
-    # working, which is the whole problem.
     home = tmp_path / "home"
     repo = installed_repo(tmp_path, home)
     hook = repo / ".git" / "hooks" / "post-commit"
-    moved = tmp_path / "moved-checkout" / "sediment_attribution.py"
-    hook.write_text(hook.read_text().replace(str(SCRIPT), str(moved)))
+    moved = tmp_path / "moved-checkout" / "sediment-hooks.pyz"
+    text = hook.read_text()
+    bundle = _load_module()._referenced_script(text)
+    assert bundle is not None
+    hook.write_text(text.replace(str(bundle), str(moved)))
     result = doctor(repo, home, str(repo))
     assert result.returncode == 1
     assert "does not exist" in findings(result)[f"hooks[{repo}]"]
 
 
-def test_doctor_flags_missing_notes_rewrite_ref(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    repo = installed_repo(tmp_path, home)
-    git(repo, "config", "--unset-all", "notes.rewriteRef")
-    result = doctor(repo, home, str(repo))
-    assert result.returncode == 1
-    assert findings(result)[f"notes.rewriteRef[{repo}]"].startswith("FAIL")
-
-
 def test_doctor_flags_foreign_template_dir(tmp_path: Path) -> None:
-    # init.templateDir pointing anywhere but a sediment template means every
-    # future clone on this machine starts unhooked.
     home = tmp_path / "home"
     home.mkdir()
     foreign = tmp_path / "someone-elses-template"
@@ -2872,8 +2413,6 @@ def test_doctor_flags_foreign_template_dir(tmp_path: Path) -> None:
 
 
 def test_doctor_unset_template_dir_is_not_a_failure(tmp_path: Path) -> None:
-    # Most machines are per-repo installs. Failing them for having no fleet
-    # template would make doctor red everywhere and worth ignoring.
     home = tmp_path / "home"
     repo = installed_repo(tmp_path, home)
     result = doctor(repo, home, str(repo))
@@ -2881,27 +2420,9 @@ def test_doctor_unset_template_dir_is_not_a_failure(tmp_path: Path) -> None:
     assert findings(result)["fleet template"].startswith("info")
 
 
-def test_doctor_distinguishes_unreachable_origin_from_no_notes_ref(
+def test_doctor_unreadable_fleet_bundle_degrades_not_tracebacks(
     tmp_path: Path,
 ) -> None:
-    # ls-remote failure (offline, auth, deleted remote) is a different fact
-    # from "origin has no notes ref yet" — asserting the latter on failure
-    # reports green on a diverged machine behind a broken remote.
-    home = tmp_path / "home"
-    repo = installed_repo(tmp_path, home)
-    git(repo, "remote", "add", "origin", str(tmp_path / "gone"))
-    result = doctor(repo, home, str(repo))
-    state = findings(result)[f"notes ref[{repo}]"]
-    assert state.startswith("info")
-    assert "could not reach origin" in state
-    assert "no notes ref on origin yet" not in state
-
-
-def test_doctor_unreadable_fleet_script_degrades_not_tracebacks(
-    tmp_path: Path,
-) -> None:
-    # A root-owned 0600 deployed copy under an unprivileged doctor run: the
-    # byte-compare read must degrade to a finding, not swallow the report.
     home = tmp_path / "home"
     home.mkdir()
     out = tmp_path / "bundle"
@@ -2912,98 +2433,18 @@ def test_doctor_unreadable_fleet_script_degrades_not_tracebacks(
     )
     assert emit.returncode == 0, emit.stderr
     shutil.copytree(out, prefix)
-    deployed_script = prefix / "sediment_attribution.py"
-    deployed_script.chmod(0o000)
+    deployed_bundle = prefix / "sediment-hooks.pyz"
+    deployed_bundle.chmod(0o000)
     global_config = doctor_env(home)["GIT_CONFIG_GLOBAL"]
     git_file_config(global_config, "init.templateDir", str(prefix / "git-template"))
     try:
         result = doctor(tmp_path, home)
     finally:
-        deployed_script.chmod(0o644)
+        deployed_bundle.chmod(0o644)
     assert "Traceback" not in result.stderr
     fleet = findings(result)["fleet template"]
     assert fleet.startswith("info")
     assert "could not read" in fleet
-
-
-def diverged_notes_repo(tmp_path: Path, home: Path) -> Path:
-    """A repo whose notes history has no common ancestor with the remote's,
-    so every push is silently rejected forever."""
-    seeder = installed_repo(tmp_path, home, name="seeder")
-    remote = make_remote(tmp_path, seeder)
-    mark(seeder, session="sess-seed")
-    run_cli(["stamp"], cwd=seeder)
-    assert run_cli(["push-notes", "origin"], cwd=seeder).returncode == 0
-
-    repo = installed_repo(tmp_path, home, name="diverged")
-    git(repo, "remote", "add", "origin", str(remote))
-    mark(repo, session="sess-diverged")
-    run_cli(["stamp"], cwd=repo)  # stamped without ever fetching: disjoint root
-    return repo
-
-
-def test_doctor_detects_diverged_notes_ref_with_fetch(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    repo = diverged_notes_repo(tmp_path, home)
-    result = doctor(repo, home, str(repo), "--fetch")
-    assert result.returncode == 1
-    state = findings(result)[f"notes ref[{repo}]"]
-    assert "DIVERGED" in state
-    assert "repair-notes" in state  # the finding names its own fix
-
-
-def test_doctor_without_fetch_says_it_cannot_classify(tmp_path: Path) -> None:
-    # Read-only is the default, and a diverged machine is exactly one that
-    # never fetched the remote notes — so doctor must say the tip is
-    # unresolvable and name --fetch, not guess.
-    home = tmp_path / "home"
-    repo = diverged_notes_repo(tmp_path, home)
-    result = doctor(repo, home, str(repo))
-    state = findings(result)[f"notes ref[{repo}]"]
-    assert "--fetch" in state
-    assert "DIVERGED" not in state
-
-
-def test_doctor_writes_nothing_without_fetch(tmp_path: Path) -> None:
-    # "Best-effort read-only; never mutates anything". The tracking ref
-    # the --fetch path writes is the one observable difference.
-    home = tmp_path / "home"
-    repo = diverged_notes_repo(tmp_path, home)
-    before = git(repo, "show-ref")
-    notes_before = git(repo, "rev-parse", NOTES_REF)
-    assert "sediment-remote" not in before
-    assert doctor(repo, home, str(repo)).returncode == 0
-    assert git(repo, "show-ref") == before  # nothing written at all
-
-    assert doctor(repo, home, str(repo), "--fetch").returncode == 1
-    assert "sediment-remote" in git(repo, "show-ref")  # --fetch writes only this
-    # The real notes ref is never touched: doctor reports, repair-notes fixes.
-    assert git(repo, "rev-parse", NOTES_REF) == notes_before
-
-
-def test_doctor_default_run_cannot_fail_on_a_diverged_ref(tmp_path: Path) -> None:
-    # A consequence of the read-only default worth pinning: on a diverged
-    # machine that never fetched, a plain `doctor` exits 0. The finding says
-    # so in words, and a scheduled fleet run must pass --fetch (docs say so).
-    # If this ever needs to be a FAIL, it is a one-line change here and there.
-    home = tmp_path / "home"
-    repo = diverged_notes_repo(tmp_path, home)
-    result = doctor(repo, home, str(repo))
-    assert result.returncode == 0
-    state = findings(result)[f"notes ref[{repo}]"]
-    assert "cannot fail without it" in state
-
-
-def test_doctor_reports_in_sync_notes_ref(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    repo = installed_repo(tmp_path, home)
-    make_remote(tmp_path, repo)
-    mark(repo)
-    run_cli(["stamp"], cwd=repo)
-    assert run_cli(["push-notes", "origin"], cwd=repo).returncode == 0
-    result = doctor(repo, home, str(repo))
-    assert result.returncode == 0, result.stdout
-    assert findings(result)[f"notes ref[{repo}]"].startswith("ok")
 
 
 def test_doctor_flags_markers_older_than_head(tmp_path: Path) -> None:
@@ -3086,10 +2527,10 @@ def test_doctor_summarizes_log_misses_without_failing(tmp_path: Path) -> None:
                 },
                 {
                     "at": "2026-08-02T00:00:00+00:00",
-                    "event": "notes-push-failed",
-                    "remote": "origin",
+                    "event": "stamp_delivery_failed",
+                    "sha": "a" * 40,
                 },
-                {"at": "2026-08-03T00:00:00+00:00", "event": "auto-installed"},
+                {"at": "2026-08-03T00:00:00+00:00", "event": "observation-delivered"},
             )
         )
         + "\n"
@@ -3098,9 +2539,9 @@ def test_doctor_summarizes_log_misses_without_failing(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout
     log = findings(result)["attribution log"]
     assert log.startswith("info")
-    assert "1 unhooked-repo" in log and "1 notes-push-failed" in log
+    assert "1 unhooked-repo" in log and "1 stamp_delivery_failed" in log
     assert "/elsewhere/clone/.git" in log  # the actionable half
-    assert "auto-installed" not in log  # a success, not a miss
+    assert "observation-delivered" not in log  # a success, not a miss
 
 
 def test_doctor_flags_a_path_that_is_not_a_repo(tmp_path: Path) -> None:
@@ -3282,7 +2723,7 @@ def test_script_invocation_skips_venv_shims(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(mod.os, "get_exec_path", lambda: [str(venv_exe.parent)])
     invocation = mod._script_invocation("stamp")
     assert str(venv_exe) not in invocation  # never the foreign venv shim
-    assert "attribution.py" in invocation  # the checkout fallback
+    assert "sediment-hooks.pyz" in invocation
 
 
 def test_script_invocation_skips_venv_nested_under_sys_prefix(
@@ -3300,7 +2741,7 @@ def test_script_invocation_skips_venv_nested_under_sys_prefix(
     monkeypatch.setattr(mod.os, "get_exec_path", lambda: [str(venv_exe.parent)])
     invocation = mod._script_invocation("stamp")
     assert str(venv_exe) not in invocation
-    assert "attribution.py" in invocation
+    assert "sediment-hooks.pyz" in invocation
 
 
 def test_mark_tools_match_agent_harness_without_copilot() -> None:
@@ -3583,6 +3024,69 @@ class _FakeOpener:
         return self._response
 
 
+def _session_dossier(repo: str, sha: str) -> bytes:
+    return json.dumps(
+        {
+            "found": True,
+            "session_id": "sess-doctor",
+            "omitted_events": 0,
+            "timeline": [],
+            "attributed_commits": [
+                {
+                    "repo": repo,
+                    "commit_sha": sha,
+                    "session_commit_observation_ids": ["obs-1"],
+                }
+            ],
+        }
+    ).encode()
+
+
+def _commit_observation_finding(findings: list) -> tuple[str, str, str]:
+    return next(item for item in findings if item[1] == "commit Session observation")
+
+
+def test_doctor_session_observation_requires_the_current_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_module()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    _login_config(home)
+    repo = make_repo(tmp_path / "r", repo_slug="acme/widget")
+    sha = git(repo, "rev-parse", "HEAD")
+
+    def check(body: bytes) -> tuple[str, str, str]:
+        opener = _FakeOpener(_FakeResponse(body))
+        monkeypatch.setattr(
+            mod.urllib.request, "build_opener", lambda *_handlers: opener
+        )
+        findings: list = []
+        mod._doctor_session_evidence(
+            findings, repo, "claude-code", "sess-doctor", False, False
+        )
+        return _commit_observation_finding(findings)
+
+    matched = check(_session_dossier("acme/widget", sha))
+    assert matched[0] == mod.DOCTOR_OK
+    assert matched[2] == "observed for HEAD"
+    foreign = check(_session_dossier("other/fork", sha))
+    assert foreign[0] == mod.DOCTOR_FAIL
+    assert foreign[2] == "missing for HEAD in this Session"
+
+    unresolved = make_repo(tmp_path / "bare", repo_slug="")
+    bare_sha = git(unresolved, "rev-parse", "HEAD")
+    opener = _FakeOpener(_FakeResponse(_session_dossier("other/fork", bare_sha)))
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *_handlers: opener)
+    findings: list = []
+    mod._doctor_session_evidence(
+        findings, unresolved, "claude-code", "sess-doctor", False, False
+    )
+    status, _check, detail = _commit_observation_finding(findings)
+    assert status == mod.DOCTOR_OK
+    assert detail == "observed for HEAD"
+
+
 def test_doctor_server_ok_and_skew(tmp_path, monkeypatch) -> None:
     mod = _load_module()
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -3634,7 +3138,7 @@ def test_doctor_prints_only_display_identity(
     opener = _FakeOpener(_FakeResponse(json.dumps(response).encode()))
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *_: opener)
 
-    mod.cmd_doctor([], fetch=False)
+    mod.cmd_doctor([])
 
     output = capsys.readouterr()
     assert f"reachable, operator token valid (org {display})\n" in output.out
@@ -3871,8 +3375,8 @@ def test_transcripts_flag_installs_snapshot_hook(tmp_path: Path) -> None:
     # Only the write tools: the hook reads the file each call is about to
     # change, so Bash and the read-only tools have nothing for it to do.
     assert block["matcher"] == "Edit|Write|MultiEdit"
-    assert f'"{sys.executable}" "{TRANSCRIPT}"' in hook["command"]
-    assert hook["command"].endswith("snapshot --agent claude-code || true")
+    assert "sediment-hooks.pyz" in hook["command"]
+    assert hook["command"].endswith("transcript snapshot --agent claude-code || true")
 
     run_cli(["uninstall", str(repo), "--agents"], cwd=repo, extra_env=env)
     settings = json.loads((home / ".claude" / "settings.json").read_text())

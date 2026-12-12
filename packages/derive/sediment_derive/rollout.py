@@ -60,7 +60,6 @@ from .inference_call import (
     render_scoring_text,
 )
 from .mirror import MirrorError, MirrorManager, RepoMirror, _git
-from .notes import read_commit_note
 from .provenance import Provenance
 from .repository_context import (
     decline_preloaded_identified,
@@ -71,10 +70,8 @@ from .repository_context import (
 from .repository_identity import (
     CommitKey,
     IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
-    RepositoryKey,
     commit_sort_key,
 )
 from .split import Split, split_of
@@ -164,14 +161,6 @@ class RolloutResult:
     fragmented: Counter[RolloutFragmentReason] = field(default_factory=Counter)
 
 
-@dataclass
-class NotesBindingResult:
-    """Session-to-commit notes bindings plus fail-soft read losses."""
-
-    session_commits: dict[str, set[CommitRef]] = field(default_factory=dict)
-    skipped: Counter[str] = field(default_factory=Counter)
-
-
 def derive_rollouts(
     store: FactStore,
     mirrors: MirrorManager,
@@ -212,11 +201,9 @@ def derive_rollout_result(
     policy: RolloutPolicy | None = None,
     *,
     policy_digest: str | None = None,
-    mirror_repos: Iterable[str] | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
-    mirror_repositories: Iterable[RepositoryKey] | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
 ) -> RolloutResult:
     """Derive complete Sessions and return their structured diagnostics.
@@ -235,11 +222,9 @@ def derive_rollout_result(
             org_id,
             policy,
             policy_digest=policy_digest,
-            mirror_repos=mirror_repos,
             session_commit_observations=session_commit_observations,
             as_of=as_of,
             repository_context=repository_context,
-            mirror_repositories=mirror_repositories,
             rollout_sink=rollout_sink,
         )
 
@@ -251,18 +236,14 @@ def _derive_rollout_result(
     policy: RolloutPolicy | None = None,
     *,
     policy_digest: str | None = None,
-    mirror_repos: Iterable[str] | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
-    mirror_repositories: Iterable[RepositoryKey] | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
 ) -> RolloutResult:
     """Derive rollouts inside the caller's fact snapshot."""
 
     result = RolloutResult()
-    if mirror_repos is not None and mirror_repositories is not None:
-        raise ValueError("choose one mirror repository inventory")
     preloaded_without_context = (
         session_commit_observations is not None and repository_context is None
     )
@@ -341,42 +322,16 @@ def _derive_rollout_result(
     ci_outcomes = store.read_ci_outcome_projections(
         org_id, captured_through=as_of, limit=REPOSITORY_IDENTITY_LIMIT
     )
-    keys = (
-        tuple(mirror_repositories)
-        if mirror_repositories is not None
-        else tuple(LegacyRepositoryKey(org_id, repo) for repo in mirror_repos)
-        if mirror_repos is not None
-        else tuple(mirrors.list_mirrored_repositories(org_id))
-    )
-    legacy_repos = sorted(
-        key.repo
-        for key in keys
-        if isinstance(key, LegacyRepositoryKey) and key.org_id == org_id
-    )
-
     session_ids = {call.session_id for call in call_summaries}
     decs_by_session: dict[str, list[DeveloperDecision]] = defaultdict(list)
     for d in decisions:
         decs_by_session[d.session_id].append(d)
 
-    # Notes: session -> {commit_sha: repo}, from the refs/notes/sediment stamp.
-    notes_result = session_commits_from_notes_result(
-        mirrors, org_id, legacy_repos, repository_context=repository_context
-    )
-    result.skipped.update(notes_result.skipped)
-    notes_commits = notes_result.session_commits
-    qualified_note_sessions = defaultdict(set)
-    for session_id, commits in notes_commits.items():
-        for commit in commits:
-            key = _commit_key(commit, org_id, repository_context)
-            if key is not None:
-                qualified_note_sessions[key].add(session_id)
+    notes_commits: dict[str, set[CommitRef]] = defaultdict(set)
+    qualified_note_sessions: dict[CommitKey, set[str]] = defaultdict(set)
     for commit, session_id in bindings:
-        if isinstance(commit.repository, IdentifiedRepositoryKey):
-            qualified_note_sessions[commit].add(session_id)
-            notes_commits.setdefault(session_id, set()).add(
-                _commit_ref(commit, repository_context)
-            )
+        qualified_note_sessions[commit].add(session_id)
+        notes_commits[session_id].add(_commit_ref(commit, repository_context))
 
     # Jaccard: session -> {commit_sha: repo}, from attributions for the
     # session's completions. Computed only when some session lacks a notes
@@ -610,64 +565,6 @@ def _semantic_value(value: object) -> object:
         # A tagged tuple can't collide with a JSON string, list, or object.
         return (float, "nan" if math.isnan(value) else str(value))
     return value
-
-
-def session_commits_from_notes_result(
-    mirrors: MirrorManager,
-    org_id: str,
-    repos: list[str],
-    *,
-    repository_context: RepositoryContext | None = None,
-) -> NotesBindingResult:
-    """Read notes bindings and count listed notes that can't be decoded.
-
-    The ``refs/notes/sediment`` stamp names the Session. A note is proof of the
-    Session-to-commit edge regardless of push timing, so this reads the whole
-    notes ref, not a push window. Fail-soft throughout: a repo never mirrored,
-    or a mirror with no notes ref, contributes nothing.
-
-    ponytail: one ``read_commit_note`` subprocess per noted commit per repo. A
-    ``git notes ... show`` batched over the listed objects is the upgrade when
-    a repo's note volume makes the per-note fork cost show up."""
-
-    result = NotesBindingResult()
-    out: dict[str, set[CommitRef]] = defaultdict(set)
-    for repo in repos:
-        if repository_context is not None:
-            resolved = repository_context.resolve_reference(org_id, repo)
-            if resolved.key is None:
-                result.skipped[resolved.reason] += 1
-                logger.warning(
-                    "Rollout legacy notes declined reason=%s count=1", resolved.reason
-                )
-                continue
-            key = resolved.key
-        else:
-            key = LegacyRepositoryKey(org_id, repo)
-        mirror = mirrors.open_repository(key)
-        if mirror is None:
-            logger.debug("mirror_absent", extra={"repo": repo})
-            continue
-        try:
-            listing = _git(mirror.path, "notes", "--ref=sediment", "list")
-        except MirrorError:
-            # No notes ref (unstamped repo) or a transient git failure — notes
-            # attribution has nothing here; the session falls through to the
-            # jaccard fallback.
-            continue
-        for line in listing.splitlines():
-            parts = line.split()
-            if len(parts) != 2:
-                continue
-            commit_sha = parts[1]  # "<note_object> <annotated_commit>"
-            note = read_commit_note(mirror.path, commit_sha)
-            if note is None:
-                result.skipped["attribution_note_unreadable"] += 1
-                continue
-            for session in note.sessions:
-                out[session.session_id].add(CommitRef(repo=repo, commit_sha=commit_sha))
-    result.session_commits = dict(out)
-    return result
 
 
 def _commit_ref(commit: CommitKey, context: RepositoryContext) -> CommitRef:

@@ -716,24 +716,10 @@ def _commit_all(work, message):
     return _git(work, "rev-parse", "HEAD").strip()
 
 
-def _note(session_id):
-    return json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": session_id,
-                    "stamped_at": "2026-07-15T00:00:00+00:00",
-                }
-            ],
-        }
-    )
-
-
 def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
     """Real facts + a real mirror at the settings-pinned mirror path."""
     from sediment_api.config import settings
+    from sediment_core import SessionCommitObservation
 
     org, repo = "testorg", "testorg/backend"
     chosen_session = "sess-exp-chosen"
@@ -752,35 +738,17 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
     red = _commit_all(work, "red: naive fibonacci")
     (work / "math_utils.py").write_text(_FIB_GREEN)
     green = _commit_all(work, "green: fix fibonacci")
-    _git(
-        work,
-        "notes",
-        "--ref=sediment",
-        "add",
-        "-m",
-        _note(rejected_session),
-        red,
-    )
-    _git(
-        work,
-        "notes",
-        "--ref=sediment",
-        "add",
-        "-m",
-        _note(chosen_session),
-        green,
-    )
 
+    observed_edges = [(rejected_session, red), (chosen_session, green)]
     after = green
     if response_contrast == "mixed":
         (work / "math_duplicate.py").write_text(_FIB_GREEN)
         after = _commit_all(work, "rejected: duplicate fibonacci implementation")
-        _git(work, "notes", "--ref=sediment", "add", "-m", _note(equal_session), after)
+        observed_edges.append((equal_session, after))
 
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
 
     push = Push(
         org_id=org,
@@ -797,6 +765,17 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
 
     store = FactStore(cli_db)
     store.store_push(push)
+    for session_id, commit_sha in observed_edges:
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                org_id=org,
+                repo=repo,
+                commit_sha=commit_sha,
+                session_id=session_id,
+                source_push_id=push.push_id,
+                captured_at=recent,
+            )
+        )
     prompt = [InferenceMessage(role="user", parts=[TextPart(content="fix fibonacci")])]
     calls = (
         ("call-a", "a", chosen_session, _FIB_GREEN),

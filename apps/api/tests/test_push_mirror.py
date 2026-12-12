@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,7 +32,6 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
-    SessionCommitObservation,
     TextPart,
 )
 from sediment_derive import MirrorManager
@@ -52,7 +50,7 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _make_remote(tmp_path: Path, *, note_body: str | None = None) -> tuple[Path, str]:
+def _make_remote(tmp_path: Path) -> tuple[Path, str]:
     """A work repo with one commit, pushed to a bare remote; returns the
     remote path and the head sha."""
     work = tmp_path / "work"
@@ -64,51 +62,10 @@ def _make_remote(tmp_path: Path, *, note_body: str | None = None) -> tuple[Path,
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "init")
     head = _git(work, "rev-parse", "HEAD").strip()
-    if note_body is not None:
-        _git(work, "notes", "--ref=sediment", "add", "-m", note_body, head)
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    if note_body is not None:
-        _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     return remote, head
-
-
-def _note(*session_ids: str) -> str:
-    return json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "cursor",
-                    "session_id": session_id,
-                    "stamped_at": "2026-09-06T10:00:00Z",
-                }
-                for session_id in session_ids
-            ],
-        }
-    )
-
-
-def _make_three_commit_remote(tmp_path: Path) -> tuple[Path, list[str]]:
-    work = tmp_path / "work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    _git(work, "config", "user.email", "dev@example.com")
-    _git(work, "config", "user.name", "Dev")
-    shas: list[str] = []
-    for number in range(3):
-        (work / "a.py").write_text(f"x = {number}\n")
-        _git(work, "add", "-A")
-        _git(work, "commit", "-q", "-m", f"commit {number}")
-        sha = _git(work, "rev-parse", "HEAD").strip()
-        shas.append(sha)
-        _git(work, "notes", "--ref=sediment", "add", "-m", _note(f"s-{number}"), sha)
-    remote = tmp_path / "remote.git"
-    _git(tmp_path, "init", "-q", "--bare", str(remote))
-    _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
-    return remote, shas
 
 
 def _push_payload(
@@ -172,7 +129,7 @@ def _identified_mirror(mirrors: Path, push: Push):
 def test_identified_refresh_copies_retained_source_and_keeps_first_time(
     client, tmp_path, monkeypatch
 ):
-    remote, head = _make_remote(tmp_path, note_body=_note("identity-session"))
+    remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
@@ -180,17 +137,7 @@ def test_identified_refresh_copies_retained_source_and_keeps_first_time(
     first = _post_push(client, payload)
     assert first.status_code == 200
     [source] = app.state.fact_store.read_pushes(settings.org_id)
-    [observation] = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert observation.source_push_id == first.json()["fact_id"] == source.push_id
-    assert observation.repository_provider == source.repository_provider
-    assert observation.repository_host == source.repository_host
-    assert observation.repository_id == source.repository_id == "186853002"
-    assert (observation.session_id, observation.commit_sha) == (
-        "identity-session",
-        head,
-    )
+    assert source.repository_id == "186853002"
     mirror = _identified_mirror(mirrors, source)
     assert mirror is not None
     assert _git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
@@ -198,15 +145,12 @@ def test_identified_refresh_copies_retained_source_and_keeps_first_time(
     second = _post_push(client, payload)
     assert second.json() == {"fact_id": source.push_id, "stored": False}
     assert app.state.fact_store.read_pushes(settings.org_id) == [source]
-    assert app.state.fact_store.read_session_commit_observations(settings.org_id) == [
-        observation
-    ]
 
 
 def test_identified_duplicate_uses_separate_checked_fetch_location(
     client, tmp_path, monkeypatch
 ):
-    remote, head = _make_remote(tmp_path, note_body=_note("identity-session"))
+    remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
@@ -215,23 +159,20 @@ def test_identified_duplicate_uses_separate_checked_fetch_location(
     )
     first = _post_push(client, payload)
     [source] = app.state.fact_store.read_pushes(settings.org_id)
-    assert app.state.fact_store.read_session_commit_observations(settings.org_id) == []
+    mirror_before = _identified_mirror(mirrors, source)
+    assert mirror_before is None or not mirror_before.commit_exists(head)
     payload["repository"]["clone_url"] = str(remote)
     second = _post_push(client, payload)
     assert second.json() == {"fact_id": first.json()["fact_id"], "stored": False}
     assert app.state.fact_store.read_pushes(settings.org_id) == [source]
-    [observation] = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert observation.source_push_id == source.push_id
-    assert observation.repository_id == source.repository_id
-    assert _identified_mirror(mirrors, source) is not None
+    mirror_after = _identified_mirror(mirrors, source)
+    assert mirror_after is not None and mirror_after.commit_exists(head)
 
 
 def test_duplicate_name_needs_retained_evidence_before_refresh(
     client, tmp_path, monkeypatch, caplog
 ):
-    remote, head = _make_remote(tmp_path, note_body=_note("identity-session"))
+    remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
@@ -243,33 +184,28 @@ def test_duplicate_name_needs_retained_evidence_before_refresh(
     payload["repository"].update(full_name=NEW_REPO, clone_url=str(remote))
     declined = _post_push(client, payload)
     assert declined.json() == {"fact_id": first.json()["fact_id"], "stored": False}
-    assert app.state.fact_store.read_session_commit_observations(settings.org_id) == []
+    mirror_before = _identified_mirror(mirrors, source)
+    assert mirror_before is None or not mirror_before.commit_exists(head)
     assert "repository_mirror_identity_unresolved" in caplog.text
     rename = _post_repository(client, _repo_rename_payload("old-service", NEW_REPO))
     assert rename.json()["stored"] is True
     accepted = _post_push(client, payload)
     assert accepted.json() == declined.json()
     assert app.state.fact_store.read_pushes(settings.org_id) == [source]
-    [observation] = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert observation.repo == OLD_REPO
-    assert observation.source_push_id == source.push_id
-    assert observation.repository_id == source.repository_id
+    mirror = _identified_mirror(mirrors, source)
+    assert mirror is not None
+    assert _git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
 
 
-def test_known_competing_lifetime_keeps_existing_refs_and_observations(
+def test_known_competing_lifetime_keeps_existing_refs(
     client, tmp_path, monkeypatch, caplog
 ):
-    remote, head = _make_remote(tmp_path, note_body=_note("identity-session"))
+    remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
     _post_push(client, _push_payload(str(remote), head, repository_id=186853002))
     [source] = app.state.fact_store.read_pushes(settings.org_id)
-    prior_observations = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
     mirror = _identified_mirror(mirrors, source)
     assert mirror is not None
     work = tmp_path / "work"
@@ -277,23 +213,7 @@ def test_known_competing_lifetime_keeps_existing_refs_and_observations(
     _git(work, "add", "a.py")
     _git(work, "commit", "-q", "-m", "replacement")
     replacement = _git(work, "rev-parse", "HEAD").strip()
-    _git(
-        work,
-        "notes",
-        "--ref=sediment",
-        "add",
-        "-m",
-        _note("replacement-session"),
-        replacement,
-    )
-    _git(
-        work,
-        "push",
-        "-q",
-        str(remote),
-        "refs/heads/*:refs/heads/*",
-        "refs/notes/*:refs/notes/*",
-    )
+    _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
     competing = _post_push(
         client, _push_payload(str(remote), replacement, repository_id=186853003)
     )
@@ -303,10 +223,6 @@ def test_known_competing_lifetime_keeps_existing_refs_and_observations(
     )
     assert refresh.json()["stored"] is True
     assert _git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
-    assert (
-        app.state.fact_store.read_session_commit_observations(settings.org_id)
-        == prior_observations
-    )
     assert "repository_mirror_identity_unresolved" in caplog.text
     assert _mirror(mirrors) is None
 
@@ -314,25 +230,21 @@ def test_known_competing_lifetime_keeps_existing_refs_and_observations(
 def test_missing_identity_cannot_create_legacy_mirror_at_identified_name(
     client, tmp_path, monkeypatch, caplog
 ):
-    remote, head = _make_remote(tmp_path, note_body=_note("identity-session"))
+    remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
     _post_push(client, _push_payload(str(remote), head, repository_id=186853002))
-    prior = app.state.fact_store.read_session_commit_observations(settings.org_id)
     response = _post_push(client, _push_payload(str(remote), head))
     assert response.json()["stored"] is True
     assert _mirror(mirrors) is None
-    assert (
-        app.state.fact_store.read_session_commit_observations(settings.org_id) == prior
-    )
     assert "repository_identity_unresolved" in caplog.text
 
 
-def test_forks_with_equal_git_objects_capture_separate_session_edges(
+def test_forks_with_equal_git_objects_use_separate_identified_mirrors(
     client, tmp_path, monkeypatch
 ):
-    remote, head = _make_remote(tmp_path, note_body=_note("shared-session"))
+    remote, head = _make_remote(tmp_path)
     fork = tmp_path / "fork.git"
     _git(tmp_path, "clone", "--mirror", str(remote), str(fork))
     mirrors = tmp_path / "mirrors"
@@ -349,18 +261,8 @@ def test_forks_with_equal_git_objects_capture_separate_session_edges(
             is True
         )
     sources = app.state.fact_store.read_pushes(settings.org_id)
-    observations = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert len(observations) == len(sources) == 2
-    assert {item.repository_id for item in observations} == {"186853002", "186853003"}
+    assert len(sources) == 2
     assert len({_identified_mirror(mirrors, source).path for source in sources}) == 2
-    for observation in observations:
-        [source] = [
-            item for item in sources if item.push_id == observation.source_push_id
-        ]
-        assert observation.repository_id == source.repository_id
-        assert observation.session_id == "shared-session"
 
 
 @pytest.mark.parametrize("failure", ["database", "limit", "invalid"])
@@ -369,7 +271,7 @@ def test_context_read_failure_preserves_push_receipt_without_git(
 ):
     from sediment_core.store import OperationalReportLimitExceeded, _FactSnapshot
 
-    remote, head = _make_remote(tmp_path, note_body=_note("identity-session"))
+    remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
@@ -404,26 +306,26 @@ def test_context_read_failure_preserves_push_receipt_without_git(
     assert "private identity diagnostic" not in caplog.text
 
 
-def test_identity_snapshot_closes_before_git_observation(client, tmp_path, monkeypatch):
+def test_identity_snapshot_closes_before_mirror_ensure(client, tmp_path, monkeypatch):
     from sediment_core.store import _FactSnapshot
 
-    remote, head = _make_remote(tmp_path, note_body=_note("identity-session"))
+    remote, head = _make_remote(tmp_path)
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     monkeypatch.setattr(settings, "dev_mode", True)
     connections = []
     original_read = _FactSnapshot.read_repository_identities
-    original_capture = forge._capture_session_commit_observations
+    original_ensure = MirrorManager.ensure
 
     def read(snapshot, *args, **kwargs):
         connections.append(snapshot._connection)
         return original_read(snapshot, *args, **kwargs)
 
-    def capture(*args, **kwargs):
+    def ensure(self, *args, **kwargs):
         assert connections and all(connection.closed for connection in connections)
-        return original_capture(*args, **kwargs)
+        return original_ensure(self, *args, **kwargs)
 
     monkeypatch.setattr(_FactSnapshot, "read_repository_identities", read)
-    monkeypatch.setattr(forge, "_capture_session_commit_observations", capture)
+    monkeypatch.setattr(MirrorManager, "ensure", ensure)
     push = forge.parse_push(
         _push_payload(str(remote), head, repository_id=186853002),
         org_id=settings.org_id,
@@ -433,418 +335,38 @@ def test_identity_snapshot_closes_before_git_observation(client, tmp_path, monke
     forge._refresh_mirror(receipt.fact, app.state.fact_store)
     assert receipt.stored is True
     assert connections
-    assert (
-        len(app.state.fact_store.read_session_commit_observations(settings.org_id)) == 1
-    )
 
 
-def test_push_refreshes_mirror_when_configured(
+def test_push_refreshes_mirror_without_fetching_or_reading_git_notes(
     client: TestClient, tmp_path: Path, monkeypatch
 ) -> None:
     remote, head = _make_remote(tmp_path)
+    work = tmp_path / "work"
+    _git(work, "notes", "--ref=sediment", "add", "-m", '{"v":1,"sessions":[]}', head)
+    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
-    # dev posture: the fixture remote is a local path, which production
-    # enforcement rightly refuses (covered separately below).
     monkeypatch.setattr(settings, "dev_mode", True)
 
     resp = _post_push(client, _push_payload(str(remote), head))
     assert resp.status_code == 200
-    assert resp.json()["stored"] is True  # fact behavior unchanged
+    assert resp.json()["stored"] is True
 
-    # The mirror refresh runs as a background task; TestClient drives the full
-    # ASGI cycle (background tasks included) before returning, so it is done.
     mirror = _mirror(mirrors)
     assert mirror is not None
     assert _git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
-
-
-def test_successful_refresh_captures_git_note_session_edges_once(
-    client: TestClient, tmp_path: Path, monkeypatch
-) -> None:
-    remote, head = _make_remote(
-        tmp_path, note_body=_note("session-2", "session-1", "session-1")
-    )
-    mirrors = tmp_path / "mirrors"
-    monkeypatch.setattr(settings, "mirror_path", str(mirrors))
-    monkeypatch.setattr(settings, "dev_mode", True)
-
-    first = _post_push(client, _push_payload(str(remote), head))
-    second = _post_push(client, _push_payload(str(remote), head))
-
-    assert first.status_code == second.status_code == 200
-    observations = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert [(row.commit_sha, row.session_id) for row in observations] == [
-        (head, "session-1"),
-        (head, "session-2"),
-    ]
-    assert {row.source_push_id for row in observations} == {first.json()["fact_id"]}
-
-
-def test_redelivery_after_failed_refresh_uses_the_stored_push_identity(
-    client: TestClient, tmp_path: Path, monkeypatch
-) -> None:
-    remote, head = _make_remote(tmp_path, note_body=_note("session-1"))
-    unavailable = tmp_path / "unavailable.git"
-    remote.rename(unavailable)
-    mirrors = tmp_path / "mirrors"
-    monkeypatch.setattr(settings, "mirror_path", str(mirrors))
-    monkeypatch.setattr(settings, "dev_mode", True)
-    payload = _push_payload(str(remote), head)
-
-    first = _post_push(client, payload)
-    unavailable.rename(remote)
-    second = _post_push(client, payload)
-
-    assert first.json()["stored"] is True
-    assert second.json()["stored"] is False
-    [observation] = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert observation.source_push_id == first.json()["fact_id"]
-
-
-def test_malformed_note_records_no_session_commit_observation(
-    client: TestClient, tmp_path: Path, monkeypatch
-) -> None:
-    remote, head = _make_remote(tmp_path, note_body="not-json")
-    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
-    monkeypatch.setattr(settings, "dev_mode", True)
-
-    response = _post_push(client, _push_payload(str(remote), head))
-
-    assert response.status_code == 200
+    assert _git(mirror.path, "for-each-ref", "refs/notes").strip() == ""
     assert app.state.fact_store.read_session_commit_observations(settings.org_id) == []
 
 
-def test_observation_capture_uses_the_push_commit_bound(
-    client: TestClient, tmp_path: Path, monkeypatch
-) -> None:
-    remote, shas = _make_three_commit_remote(tmp_path)
-    mirrors = MirrorManager(str(tmp_path / "mirrors"))
-    push = Push(
-        push_id="bounded-push",
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        clone_url=str(remote),
-        ref="refs/heads/main",
-        before_sha=shas[0],
-        after_sha=shas[2],
-    )
-    app.state.fact_store.store_push(push)
-    mirror = mirrors.ensure(push)
-
-    observations = forge._capture_session_commit_observations(
-        push, mirror, push.push_id, max_commits=1
-    )
-    forge._store_session_commit_observations(push, observations, app.state.fact_store)
-
-    observations = app.state.fact_store.read_session_commit_observations(
-        settings.org_id
-    )
-    assert [(row.commit_sha, row.session_id) for row in observations] == [
-        (shas[2], "s-2")
-    ]
-
-
-def test_refresh_keeps_notes_stable_until_its_observation_pass_finishes(
-    tmp_path: Path, monkeypatch, postgres_store
-) -> None:
-    remote, head = _make_remote(tmp_path, note_body=_note("session-1"))
-    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
-    monkeypatch.setattr(settings, "dev_mode", True)
-    first = Push(
-        push_id="first-push",
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        clone_url=str(remote),
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha=head,
-    )
-    second = first.model_copy(
-        update={"push_id": "second-push", "ref": "refs/heads/other"}
-    )
-    postgres_store.store_push(first)
-    postgres_store.store_push(second)
-    original_capture = forge._capture_session_commit_observations
-    second_started = threading.Event()
-    second_capture_started = threading.Event()
-    threads: list[threading.Thread] = []
-
-    def capture(push, mirror, source_push_id, *, max_commits):
-        if push.push_id == first.push_id:
-            work = tmp_path / "work"
-            _git(
-                work,
-                "notes",
-                "--ref=sediment",
-                "add",
-                "-f",
-                "-m",
-                _note("session-2"),
-                head,
-            )
-            _git(work, "push", "-q", "-f", str(remote), "refs/notes/*:refs/notes/*")
-
-            def refresh_second() -> None:
-                second_started.set()
-                forge._refresh_mirror(second, postgres_store)
-
-            thread = threading.Thread(target=refresh_second)
-            threads.append(thread)
-            thread.start()
-            assert second_started.wait(timeout=1)
-            assert not second_capture_started.wait(timeout=0.1)
-        else:
-            second_capture_started.set()
-        return original_capture(push, mirror, source_push_id, max_commits=max_commits)
-
-    monkeypatch.setattr(forge, "_capture_session_commit_observations", capture)
-
-    forge._refresh_mirror(first, postgres_store)
-
-    assert second_capture_started.wait(timeout=5)
-    for thread in threads:
-        thread.join(timeout=1)
-    observations = postgres_store.read_session_commit_observations(settings.org_id)
-    assert {row.session_id: row.source_push_id for row in observations} == {
-        "session-1": first.push_id,
-        "session-2": second.push_id,
-    }
-
-
-def test_blocked_observation_store_does_not_hold_the_mirror_lock(
-    tmp_path: Path, monkeypatch, postgres_store
-) -> None:
-    remote, head = _make_remote(tmp_path, note_body=_note("session-1"))
-    mirror_path = tmp_path / "mirrors"
-    monkeypatch.setattr(settings, "mirror_path", str(mirror_path))
-    monkeypatch.setattr(settings, "dev_mode", True)
-    push = Push(
-        push_id="blocked-store-push",
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        clone_url=str(remote),
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha=head,
-    )
-    postgres_store.store_push(push)
-    store_entered = threading.Event()
-    allow_store = threading.Event()
-    snapshot_acquired = threading.Event()
-    original_store = postgres_store.store_session_commit_observations
-
-    def store_observations(observations):
-        store_entered.set()
-        assert allow_store.wait(timeout=5)
-        return original_store(observations)
-
-    monkeypatch.setattr(
-        postgres_store, "store_session_commit_observations", store_observations
-    )
-    refresh_thread = threading.Thread(
-        target=forge._refresh_mirror, args=(push, postgres_store)
-    )
-    refresh_thread.start()
-    assert store_entered.wait(timeout=5)
-
-    def read_snapshot() -> None:
-        with MirrorManager(str(mirror_path)).read_snapshot(settings.org_id, [REPO]):
-            snapshot_acquired.set()
-
-    snapshot_thread = threading.Thread(target=read_snapshot)
-    snapshot_thread.start()
-    try:
-        assert snapshot_acquired.wait(timeout=0.2)
-    finally:
-        allow_store.set()
-        refresh_thread.join(timeout=5)
-        snapshot_thread.join(timeout=5)
-
-
-def test_batch_observation_integrity_error_keeps_committed_prefix(
-    postgres_store, postgres_engine, caplog
-) -> None:
-    """A row-level IntegrityError in the batch path must not drop good edges.
-
-    ``store_session_commit_observations`` commits one transaction; on failure
-    forge falls back per edge so earlier observations still land — the same
-    fail-soft the pre-batch loop provided.
-    """
-    push = Push(
-        push_id="prefix-push",
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        clone_url="https://example.test/acme/backend.git",
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha="a" * 40,
-    )
-    postgres_store.store_push(push)
-    good = SessionCommitObservation(
-        observation_id="prefix-good",
-        org_id=settings.org_id,
-        repo=REPO,
-        commit_sha="a" * 40,
-        session_id="session-good",
-        source_push_id=push.push_id,
-        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
-    )
-    blocked = SessionCommitObservation(
-        observation_id="prefix-blocked",
-        org_id=settings.org_id,
-        repo=REPO,
-        commit_sha="b" * 40,
-        session_id="session-blocked",
-        source_push_id=push.push_id,
-        captured_at=datetime(2026, 8, 22, 12, 1, tzinfo=UTC),
-    )
-    with postgres_engine.begin() as connection:
-        connection.exec_driver_sql(
-            "ALTER TABLE session_commit_observations "
-            "ADD CONSTRAINT reject_blocked_session "
-            "CHECK (session_id <> 'session-blocked')"
-        )
-    caplog.set_level(logging.ERROR, logger="sediment.api.forge")
-    try:
-        forge._store_session_commit_observations(push, [good, blocked], postgres_store)
-    finally:
-        with postgres_engine.begin() as connection:
-            connection.exec_driver_sql(
-                "ALTER TABLE session_commit_observations "
-                "DROP CONSTRAINT reject_blocked_session"
-            )
-
-    stored = postgres_store.read_session_commit_observations(settings.org_id)
-    assert [row.observation_id for row in stored] == ["prefix-good"]
-    assert any(
-        "session_commit_observation_batch_database_unavailable" in record.message
-        for record in caplog.records
-    )
-    assert "session_blocked" not in caplog.text
-    assert "DETAIL" not in caplog.text
-
-
-def test_batch_observation_sqlalchemy_error_does_not_log_driver_diagnostics(
-    postgres_store, monkeypatch, caplog
-) -> None:
-    push = Push(
-        push_id="diag-push",
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        clone_url="https://example.test/acme/backend.git",
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha="a" * 40,
-    )
-    postgres_store.store_push(push)
-    observation = SessionCommitObservation(
-        observation_id="diag-obs",
-        org_id=settings.org_id,
-        repo=REPO,
-        commit_sha="a" * 40,
-        session_id="session-diag",
-        source_push_id=push.push_id,
-        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
-    )
-    sentinel = "sentinel-driver-diagnostic"
-    statement = "INSERT INTO session_commit_observations VALUES (:secret)"
-    params = {"secret": sentinel}
-    original_batch = postgres_store.store_session_commit_observations
-    calls = {"count": 0}
-
-    def fail_batch_once(observations):
-        calls["count"] += 1
-        if calls["count"] == 1:
-            raise OperationalError(statement, params, Exception(f"DETAIL: {sentinel}"))
-        return original_batch(observations)
-
-    monkeypatch.setattr(
-        postgres_store, "store_session_commit_observations", fail_batch_once
-    )
-    with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
-        forge._store_session_commit_observations(push, [observation], postgres_store)
-
-    assert "session_commit_observation_batch_database_unavailable" in caplog.text
-    assert "falling back per edge" in caplog.text
-    assert sentinel not in caplog.text
-    assert statement not in caplog.text
-    assert "DETAIL" not in caplog.text
-    assert "OperationalError" not in caplog.text
-    stored = postgres_store.read_session_commit_observations(settings.org_id)
-    assert [row.observation_id for row in stored] == ["diag-obs"]
-
-
-def test_batch_observation_identity_conflict_keeps_sibling_edges(
-    postgres_store, caplog
-) -> None:
-    push = Push(
-        push_id="conflict-push",
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        clone_url="https://example.test/acme/backend.git",
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha="a" * 40,
-        repository_provider=ForgeProvider.GITHUB,
-        repository_host="github.com",
-        repository_id="12345",
-    )
-    postgres_store.store_push(push)
-    good = SessionCommitObservation(
-        observation_id="conflict-good",
-        org_id=settings.org_id,
-        repo=REPO,
-        repository_provider=ForgeProvider.GITHUB,
-        repository_host="github.com",
-        repository_id="12345",
-        commit_sha="a" * 40,
-        session_id="session-good",
-        source_push_id=push.push_id,
-        captured_at=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
-    )
-    bad = SessionCommitObservation(
-        observation_id="conflict-bad",
-        org_id=settings.org_id,
-        repo=REPO,
-        repository_provider=ForgeProvider.GITHUB,
-        repository_host="github.com",
-        repository_id="99999",
-        commit_sha="b" * 40,
-        session_id="session-bad",
-        source_push_id=push.push_id,
-        captured_at=datetime(2026, 8, 22, 12, 1, tzinfo=UTC),
-    )
-    caplog.set_level(logging.ERROR, logger="sediment.api.forge")
-    forge._store_session_commit_observations(push, [good, bad], postgres_store)
-    stored = postgres_store.read_session_commit_observations(settings.org_id)
-    assert [row.observation_id for row in stored] == ["conflict-good"]
-
-
-@pytest.mark.parametrize("identified", [False, True])
+@pytest.mark.parametrize("observed", [False, True])
 def test_push_pokes_attribution_derivation_and_logs_counts(
-    client: TestClient, tmp_path: Path, monkeypatch, caplog, identified
+    client: TestClient, tmp_path: Path, monkeypatch, caplog, observed
 ) -> None:
-    # After the mirror refresh, the background
-    # task runs the attribution derivation for the pushed repo and logs
-    # structured counts. Trigger + log line only — nothing is persisted.
-    remote, head = _make_remote(
-        tmp_path, note_body=_note("sess-1") if identified else None
-    )
+    remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
-    # A completion whose text matches the pushed a.py exactly: one jaccard hit.
     store = app.state.fact_store
     store.store_inference_call(
         InferenceCall(
@@ -862,12 +384,28 @@ def test_push_pokes_attribution_derivation_and_logs_counts(
             duration_ms=1,
         )
     )
+    if observed:
+        auth = {"Authorization": f"Bearer {settings.api_bearer_token}"}
+        obs_resp = client.post(
+            "/v1/events",
+            json={
+                "schema_version": 1,
+                "events": [
+                    {
+                        "kind": "session_commit_observation",
+                        "repo": REPO,
+                        "commit_sha": head,
+                        "session_id": "sess-1",
+                        "source_push_id": f"local-post-commit:{head}",
+                    }
+                ],
+            },
+            headers=auth,
+        )
+        assert obs_resp.status_code == 200
 
     with caplog.at_level(logging.INFO, logger="sediment.api.forge"):
-        resp = _post_push(
-            client,
-            _push_payload(str(remote), head, repository_id=101 if identified else None),
-        )
+        resp = _post_push(client, _push_payload(str(remote), head))
     assert resp.status_code == 200
 
     derived = [
@@ -876,10 +414,8 @@ def test_push_pokes_attribution_derivation_and_logs_counts(
         if r.getMessage().startswith("attributions_derived")
     ]
     assert derived == [
-        f"attributions_derived repo={REPO} attributed=1 notes={int(identified)} jaccard={int(not identified)}"
+        f"attributions_derived repo={REPO} attributed=1 notes={int(observed)} jaccard={int(not observed)}"
     ]
-    # Trigger only, no cache: the store still holds exactly the two facts.
-    store = app.state.fact_store
     assert len(store.read_pushes(settings.org_id)) == 1
     assert len(store.read_inference_calls(settings.org_id)) == 1
 
@@ -913,34 +449,6 @@ def test_background_database_failure_does_not_log_driver_diagnostics(
     assert "attribution_derivation_database_unavailable" in caplog.text
     assert sentinel not in caplog.text
     assert "SELECT secret" not in caplog.text
-
-
-def test_observation_bug_does_not_escape_the_background_chain(
-    tmp_path: Path, monkeypatch, postgres_store, caplog
-) -> None:
-    remote, head = _make_remote(tmp_path)
-    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
-    monkeypatch.setattr(settings, "dev_mode", True)
-    push = Push(
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha=head,
-        clone_url=str(remote),
-    )
-    postgres_store.store_push(push)
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("capture bug")
-
-    monkeypatch.setattr(forge, "_capture_session_commit_observations", fail)
-
-    with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
-        forge._refresh_mirror(push, postgres_store)
-
-    assert "session_commit_observation_error" in caplog.text
 
 
 def test_push_mirror_failure_is_never_an_error_response(
@@ -1147,9 +655,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     _git(work, "add", "a.py")
     _git(work, "commit", "-q", "-m", "synthetic foundation change")
     head = _git(work, "rev-parse", "HEAD").strip()
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     mirrors = MirrorManager(tmp_path / "mirrors")
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     monkeypatch.setattr(settings, "dev_mode", True)
@@ -1202,6 +708,23 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     assert decision.call_id == "corpus-call-0"
     push = _post_push(client, _push_payload(str(remote), head))
     assert push.status_code == 200
+    obs_resp = client.post(
+        "/v1/events",
+        json={
+            "schema_version": 1,
+            "events": [
+                {
+                    "kind": "session_commit_observation",
+                    "repo": REPO,
+                    "commit_sha": head,
+                    "session_id": session_id,
+                    "source_push_id": push.json()["fact_id"],
+                }
+            ],
+        },
+        headers=auth,
+    )
+    assert obs_resp.status_code == 200
     merge_body = json.dumps(
         {
             "action": "closed",

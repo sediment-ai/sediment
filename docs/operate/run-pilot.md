@@ -114,16 +114,17 @@ Check one real Session for each agent that the team uses.
 
 3. Ask the agent to create a small file, and end the Session. Use Cursor
    Agent rather than Tab, pi's `write` tool, and a patch in Codex.
-4. Commit only that file, and read the commit's Session note:
+4. Commit only that file, and inspect the attribution log for the Session ID:
 
    ```bash
    git -C "$REPO" add -- '<created-file>'
    git -C "$REPO" commit -m 'test: verify agent capture'
-   git -C "$REPO" notes --ref=refs/notes/sediment show HEAD
+   tail -n 10 ~/.sediment/attribution.log
    ```
 
-5. Copy the `session_id` from the note, and check that Session on the server.
-   Set `--agent` to `codex`, `cursor`, or `pi`:
+5. Copy the `session_id` from the `mark` entry in `~/.sediment/attribution.log`,
+   and check that Session on the server. Set `--agent` to `codex`, `cursor`, or
+   `pi`:
 
    ```bash
    sediment doctor "$REPO" --agent '<agent>' --session-id '<session_id>'
@@ -146,14 +147,13 @@ Session:
 
 ```bash
 git -C "$REPO" push --set-upstream origin HEAD
-git -C "$REPO" ls-remote origin refs/notes/sediment
 sediment commit "$(git -C "$REPO" rev-parse HEAD)"
 ```
 
-The remote has `refs/notes/sediment`, and `sediment commit` lists the Session.
-After the CI workflow finishes, the commit also shows its CI outcome. Merge
-retention needs a real pull-request merge, so verify one before you read that
-report.
+`sediment commit` lists the Session linked by the `post-commit`
+`SessionCommitObservation` Fact. After the CI workflow finishes, the commit
+also shows its CI outcome. Merge retention needs a real pull-request merge, so
+verify one before you read that report.
 
 ## Know what each agent captures
 
