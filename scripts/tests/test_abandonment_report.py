@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for sediment_api/reports/abandonment_report.py: the CLI wraps
+"""Tests for cli/sediment_cli/reports/abandonment_report.py: the CLI wraps
 ``sediment_derive.derive_abandonment`` and prints the abandoned sessions plus
 the skip-reason breakdown.
 
