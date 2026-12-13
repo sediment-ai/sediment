@@ -683,7 +683,7 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--org` | — | org id (default: $SEDIMENT_ORG_ID) **(required)** |
-| `--since-days` | — | window inference calls (and their attributed completions) to the last N days by capture time; default: all history |
+| `--since-days` | — | window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most 50,000 calls |
 | `--json` | `false` | emit JSON rows instead of a table |
 | `--ci-grain` | `commit` | unit of analysis for ci_linked/ci_passed: 'commit' (default, correct) dedups a commit's file-grained attributed completions to one trial before counting; 'attributed_completion' is the legacy per-attributed-completion count, kept only as an escape hatch for explicit comparison — it inflates sample size and is not recommended for inference (choices: `commit`, `attributed_completion`) |
 | `--compare` | — | two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error |

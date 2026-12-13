@@ -15,7 +15,7 @@ import sys
 from dataclasses import asdict
 from datetime import UTC, datetime
 
-from sediment_core import normalize_org_id
+from sediment_core import INFERENCE_REPORT_ROW_LIMIT, normalize_org_id
 from sediment_derive import (
     AttributionShareAlert,
     MirrorManager,
@@ -310,7 +310,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="window inference calls (and their attributed completions) to the last N days by "
-        "capture time; default: all history",
+        "capture time; default: history through the report time, at most "
+        f"{INFERENCE_REPORT_ROW_LIMIT:,} calls",
     )
     add_json_argument(parser, help_text="emit JSON rows instead of a table")
     parser.add_argument(
@@ -396,7 +397,11 @@ def main(argv: list[str] | None = None) -> int:
             payload["comparison"] = asdict(comparison)
         print(json.dumps(payload, indent=2))
     else:
-        window = f"last {args.since_days} day(s)" if args.since_days else "all history"
+        window = (
+            f"last {args.since_days} day(s)"
+            if args.since_days
+            else f"history, at most {INFERENCE_REPORT_ROW_LIMIT:,} calls"
+        )
         print(f"org: {org_id}  window: {window}")
         _print_attribution_share(result.attribution_share, result.attribution_alerts)
         _print_table(rows)

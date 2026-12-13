@@ -12,7 +12,8 @@ OPTIONS:
   --since-days SINCE_DAYS
                         window inference calls (and their attributed
                         completions) to the last N days by capture time;
-                        default: all history
+                        default: history through the report time, at most 50,000
+                        calls
   --json                emit JSON rows instead of a table
   --ci-grain {commit,attributed_completion}
                         unit of analysis for ci_linked/ci_passed: 'commit'

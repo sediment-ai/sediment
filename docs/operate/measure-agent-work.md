@@ -40,7 +40,7 @@ difference, check the sample sizes and the per-repository rows. The
 `repository_skipped` and `ci_skipped` counts use separate populations, so
 don't add them.
 
-Without `--since-days`, the report reads all history.
+Without `--since-days`, the report reads history through the report time. It refuses more than 50,000 Inference calls.
 
 ## Find where accepted work stops
 
@@ -122,8 +122,7 @@ and gateway capture of the same Sessions.
 sediment report compute --org acme --since-days 30
 ```
 
-Without `--since-days`, the report reads all history — the same default as
-`report model`.
+Without `--since-days`, the compute report reads every visible Compute allocation.
 
 The report groups Sessions by their final Compute allocation, the *arm*. For
 each arm, it shows the median and quartiles of three durations:

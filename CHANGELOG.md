@@ -11,7 +11,8 @@
   `dataset_diagnostics.py`, `precision_report.py`,
   `label_confidence_inspection.py`, `recovery_yield_report.py`, and
   `attribution_share_report.py`) (#429). Run reports with `sediment report
-  <name>`.
+  <name>`. Without `--since-days`, `sediment report model` reads history
+  through the report time and refuses more than 50,000 Inference calls.
 - Prune unconsumed statistical flags and helpers from `sediment report model`,
   `sediment_export.significance`, and `sediment_export.outcome_report` (#429):
   remove `--trend`, `--target-mde`, `--completions-per-day`,
