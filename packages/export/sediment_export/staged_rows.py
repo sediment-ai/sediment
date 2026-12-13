@@ -1,49 +1,56 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Repeatable private ExportRow storage for bounded training orchestration."""
+"""Repeatable private ExportRow staging under a shared byte quota."""
 
+from __future__ import annotations
+
+import json
 from pathlib import Path
 
-from ._record_storage import RecordStore, FileRecords
+from pydantic import TypeAdapter, ValidationError
+
+from ._record_storage import RecordStore, StagedRecords
 from .derived_bundle import (
     BundleCapacityError,
     BundleLimits,
     BundleValidationError,
-    _private_json_chunks,
-    _decode_private_record,
-    _require_keys,
-    _validate_split,
+    parse_strict_json,
 )
 from .jsonl import ExportRow
 
-
-def _export_chunks(row):
-    # Trainer bytes use projector dictionary order, unlike sorted canonical JSON.
-    value = {"split": row.split, "body": row.body}
-    yield from _private_json_chunks(value)
+_EXPORT_ROW_ADAPTER: TypeAdapter[ExportRow] = TypeAdapter(ExportRow)
 
 
-def _restore_export_row(value):
-    _require_keys(value, {"split", "body"}, "staged ExportRow")
-    _validate_split(value["split"])
-    if not isinstance(value["body"], dict):
-        raise BundleValidationError("staged ExportRow body must be an object")
-    return ExportRow(value["split"], value["body"])
+def _encode_export_row(row: ExportRow) -> bytes:
+    return (
+        json.dumps(
+            {"split": row.split, "body": row.body},
+            ensure_ascii=False,
+            allow_nan=True,
+            separators=(",", ":"),
+        ).encode("utf-8", "surrogatepass")
+        + b"\n"
+    )
+
+
+def _decode_export_row(data: bytes, name: str) -> ExportRow:
+    raw = parse_strict_json(data.decode("utf-8", "surrogatepass"), name, extended=True)
+    if not isinstance(raw, dict) or not isinstance(raw.get("body"), dict):
+        raise BundleValidationError(f"{name} body must be an object")
+    try:
+        return _EXPORT_ROW_ADAPTER.validate_python(raw, extra="forbid")
+    except ValidationError as exc:
+        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
 
 
 class ExportRowStore(RecordStore):
-    """Stage independent trainer populations under one private byte quota.
-
-    Use as a context manager. Named populations support append/extend, seal,
-    repeated iteration, indexing, and encoded-byte inspection. Access expires
-    on exit. These files are unpublished execution resources.
-    """
+    """Stage independent trainer populations under one private byte quota."""
 
     def __init__(
         self,
         *,
         limits: BundleLimits | None = None,
         temporary_parent: Path | None = None,
-    ):
+    ) -> None:
         super().__init__(
             limits=limits or BundleLimits(),
             capacity_error=BundleCapacityError,
@@ -52,10 +59,7 @@ class ExportRowStore(RecordStore):
             _prefix=".sediment-training-",
         )
 
-    def records(self, name: str) -> FileRecords:
+    def records(self, name: str) -> StagedRecords[ExportRow]:
         return super().records(
-            name,
-            encoder=_export_chunks,
-            decoder=_decode_private_record,
-            restore=_restore_export_row,
+            name, encode=_encode_export_row, decode=_decode_export_row
         )

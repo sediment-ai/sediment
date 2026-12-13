@@ -18,8 +18,12 @@ from typing import get_type_hints
 
 from pydantic import TypeAdapter, ValidationError
 
-from ._record_storage import FileRecords
-from .derived_bundle import BundleCapacityError, BundleLimits, _json_chunks
+from ._record_storage import StagedRecords
+from .derived_bundle import (
+    BundleCapacityError,
+    BundleLimits,
+    canonical_json_bytes,
+)
 from .dpo import DPOPair
 from .jsonl import ExportRow, write_jsonl
 from .schema_identity import (
@@ -173,11 +177,10 @@ class _ProfileBudget:
             )
 
     def add(self, value):
-        for chunk in _json_chunks(value):
-            self.reserve(len(chunk))
+        self.reserve(len(canonical_json_bytes(value)))
 
     def population(self, values):
-        if isinstance(values, FileRecords):
+        if isinstance(values, StagedRecords):
             self.reserve(values.encoded_bytes)
         else:
             for value in values:
@@ -187,7 +190,7 @@ class _ProfileBudget:
 def _profile_rows(rows):
     # Refuse a staged population before decoding its first record. A caller's
     # iterable has no stored byte count, so count each value before retaining it.
-    if isinstance(rows, FileRecords):
+    if isinstance(rows, StagedRecords):
         _ProfileBudget().population(rows)
     budget = _ProfileBudget()
     for row in rows:

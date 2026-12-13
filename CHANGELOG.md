@@ -60,6 +60,16 @@
   date. Python, Node, PostgreSQL, libpq, and OpenSSL fail 14 days after
   upstream tags a newer patch. Vulnerability dispositions are unchanged.
 
+### Exports
+
+- Replace the hand-rolled streaming JSON chunk encoder and manual
+  field-by-field parsers in `derived_bundle.py`, `_record_storage.py`,
+  `staged_rows.py`, and `bounded_training.py` with module-level Pydantic v2
+  `TypeAdapter` validation, standard `json` / `hashlib.sha256` JSONL streaming,
+  and a single-pass private JSONL staging store (`#427`).
+  Bundle schema v4 wire bytes, deterministic ordering, duplicate-key and
+  non-finite checks, strict coercion refusal, and byte budgets remain unchanged.
+
 ### API
 
 - Replace the fork-per-request subprocess worker supervisor

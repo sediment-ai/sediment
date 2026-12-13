@@ -21,11 +21,13 @@ from sediment_core import (
     InteractionMode,
 )
 from sediment_derive import (
+    AttributionPolicy,
     AttributionSource,
     CommitRef,
     Provenance,
     Rollout,
     SessionAbandonment,
+    SimilarityPolicy,
     Turn,
     render_scoring_text,
     split_of,
@@ -133,6 +135,46 @@ def _bundle() -> DerivedBundle:
 
 def _tree_bytes(path: Path) -> dict[str, bytes]:
     return {item.name: item.read_bytes() for item in sorted(path.iterdir())}
+
+
+def test_integer_similarity_numbers_roundtrip_without_coercion(tmp_path: Path) -> None:
+    policy = DerivationPolicy(
+        attribution=AttributionPolicy(
+            git_notes=SimilarityPolicy(min_similarity=1, lookback_window_minutes=10080),
+            jaccard=SimilarityPolicy(min_similarity=1, lookback_window_minutes=60),
+        )
+    )
+    base = _bundle()
+
+    def fix(row):
+        return replace(
+            row, provenance=replace(row.provenance, policy_digest=policy.digest)
+        )
+
+    bundle = replace(
+        base,
+        policy=policy,
+        attributed_completions=tuple(
+            replace(fix(row), similarity_score=1) for row in base.attributed_completions
+        ),
+        rollouts=tuple(fix(row) for row in base.rollouts),
+    )
+    destination = tmp_path / "bundle"
+    write_derived_bundle(bundle, destination)
+    manifest = (destination / "manifest.json").read_text(encoding="utf-8")
+    completion = (destination / "attributed_completions.jsonl").read_text(
+        encoding="utf-8"
+    )
+    assert '"min_similarity":1' in manifest
+    assert 'similarity_score\\":1,' in completion
+    assert 'similarity_score\\":1.0' not in completion
+    loaded = read_derived_bundle(destination)
+    assert type(loaded.policy.attribution.git_notes.min_similarity) is int
+    assert loaded.policy.attribution.git_notes.min_similarity == 1
+    assert type(loaded.attributed_completions[0].similarity_score) is int
+    again = tmp_path / "again"
+    write_derived_bundle(loaded, again)
+    assert _tree_bytes(destination) == _tree_bytes(again)
 
 
 def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
@@ -1434,7 +1476,7 @@ def test_repository_source_claims_are_checked_at_every_bundle_boundary(
     tmp_path, boundary, mutation
 ):
     from datetime import timedelta
-    from sediment_export.derived_bundle import BundleRecord, _json_bytes
+    from sediment_export.derived_bundle import encode_bundle_record
     from sediment_export.rlvr import export_rlvr_from_bundle
 
     bundle = _identified_bundle()
@@ -1462,13 +1504,7 @@ def test_repository_source_claims_are_checked_at_every_bundle_boundary(
         _replace_artifact(
             destination,
             "repository_identities",
-            b"".join(
-                _json_bytes(
-                    BundleRecord(_json_bytes(row, extended=True).decode("ascii"))
-                )
-                + b"\n"
-                for row in rows
-            ),
+            b"".join(encode_bundle_record(row) for row in rows),
         )
         path = destination / "manifest.json"
         manifest = json.loads(path.read_bytes())

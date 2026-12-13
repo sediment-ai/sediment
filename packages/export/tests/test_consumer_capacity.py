@@ -40,10 +40,10 @@ def test_profile_refuses_file_backed_population_before_decoding(
         rows.seal()
         _limit(monkeypatch, rows.encoded_bytes - 1)
 
-        def oversized_decode(value):
+        def oversized_decode(*_args):
             pytest.fail("oversized file-backed population was decoded")
 
-        monkeypatch.setattr(rows, "_restore", oversized_decode)
+        monkeypatch.setattr(rows, "_decode", oversized_decode)
         with pytest.raises(BundleCapacityError, match="consumer profile.*byte budget"):
             compatibility.adapt_training_rows(rows, name)
     assert list(tmp_path.iterdir()) == []
@@ -100,10 +100,10 @@ def test_rlvr_profile_preflights_sources_before_hydration(tmp_path, monkeypatch,
         bundle = replace(base, rollouts=rollouts, inference_calls=calls)
         _limit(monkeypatch, 1)
 
-        def oversized_decode(value):
+        def oversized_decode(*_args):
             pytest.fail("oversized Rollout population was decoded")
 
-        monkeypatch.setattr(rollouts, "_restore", oversized_decode)
+        monkeypatch.setattr(rollouts, "_decode", oversized_decode)
         with pytest.raises(BundleCapacityError, match="consumer profile.*byte budget"):
             export_rlvr_profile(
                 bundle, None, tmp_path / "absent", name, ConsumerSettings()
@@ -158,7 +158,10 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
     from sediment_derive.rollout import project_session_turns
     from sediment_export import rlvr
     from sediment_export.consumer_rlvr import ConsumerSettings, export_rlvr_profile
-    from sediment_export.derived_bundle import _json_chunks, validate_derived_bundle
+    from sediment_export.derived_bundle import (
+        canonical_json_bytes,
+        validate_derived_bundle,
+    )
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     base = _bundle()
@@ -212,10 +215,9 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
     )
     validate_derived_bundle(bundle)
     size = sum(
-        len(chunk)
+        len(canonical_json_bytes(row))
         for rows in (bundle.inference_calls, bundle.rollouts)
         for row in rows
-        for chunk in _json_chunks(row)
     )
     _limit(monkeypatch, size + 1)
     versions = dict(compatibility.get_profile("nemo-gym-rollouts-v1").dependencies)
