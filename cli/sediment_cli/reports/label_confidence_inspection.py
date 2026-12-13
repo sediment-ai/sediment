@@ -1,35 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Label-confidence inspection — a stratified sample of attributed_completions with
-``resolve_confidence``'s factor breakdown, so an operator can eyeball what
-the label-confidence policy actually produced without writing Python. NVIDIA's
-agentic-RL guidance treats "run the reward function against 50-100 outputs
-and manually inspect the scores" as mandatory pre-training hygiene; this is
-that hygiene, wired to ``sediment_export.generate_label_confidence_inspection``.
-
-Prints an aligned table on stdout by default, or ``--json`` for machines.
-An empty result (no data for the org) is a valid answer — it prints
-"no data" and exits 0, not an error, same convention as
-``model_report.py``.
+``resolve_confidence``'s factor breakdown.
 
     sediment report label-confidence-inspection --org acme-corp
     sediment report label-confidence-inspection --org acme-corp --n 100
     sediment report label-confidence-inspection --org acme-corp --latency-buckets 4
     sediment report label-confidence-inspection --org acme-corp --json
     sediment report label-confidence-inspection --org acme-corp --sensitivity
-    sediment report label-confidence-inspection --org acme-corp --sensitivity \\
-      --knob implicit_accept_multiplier --values 1.0,1.1,1.5
-
-Every row carries a ``human_judgment`` field that is always empty/null — a
-column for a human to fill in later against real data. This tool never
-generates a judgment and labels it as if it were the human's (see
-``sediment_export.label_confidence_inspection``'s module docstring).
-
-Storage is read the same way ``model_report.py`` reads it —
-``--database-url``/``SEDIMENT_DATABASE_URL`` and ``--mirror-path``/
-``SEDIMENT_MIRROR_PATH`` — and, like that script, this one does NOT import
-``sediment_api.config.settings`` (which requires ``SEDIMENT_ORG_ID`` and,
-outside dev mode, real auth secrets just to construct): report any org a
-deployment holds via ``--org``, without touching API auth config.
 """
 
 from __future__ import annotations
@@ -53,10 +30,10 @@ from sediment_export import (
     generate_label_confidence_sensitivity,
 )
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
@@ -250,8 +227,7 @@ def _print_latency_report(report: DecisionLatencyReport) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The argv contract for this report, extracted so the generated
-    CLI reference can walk it."""
+    """Return the argv contract consumed by the generated CLI reference."""
     parser = argparse.ArgumentParser(
         prog="label_confidence_inspection", description=__doc__.splitlines()[0]
     )
@@ -263,9 +239,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"sample size, stratified across the confidence ladder's real "
         f"branches (default: {_DEFAULT_N})",
     )
-    parser.add_argument(
-        "--json", action="store_true", help="emit JSON rows instead of a table"
-    )
+    add_json_argument(parser, help_text="emit JSON rows instead of a table")
     parser.add_argument(
         "--recipe",
         choices=("sft_curated", "sft_verified"),
@@ -300,8 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="emit the decision-latency diagnostic using this many quantile "
         "buckets instead of the label-confidence-inspection sample",
     )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_storage_arguments(parser)
     return parser
 
 

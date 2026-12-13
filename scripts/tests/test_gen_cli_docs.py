@@ -80,7 +80,7 @@ def test_stubbed_verbs_render_their_real_flags() -> None:
     # are flagless help stubs, so rendering those would produce a section
     # that looks complete and documents nothing.
     page = mod.render()
-    for flag in ("--retention-days", "--compare-all", "--target-margin", "--fleet"):
+    for flag in ("--retention-days", "--compare", "--target-margin", "--fleet"):
         assert flag in page, flag
 
 

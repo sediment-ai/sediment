@@ -14,7 +14,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sediment_api.reports import abandonment_report
+from sediment_cli.reports import abandonment_report
 from sediment_core import (
     AgentHarness,
     DeveloperDecision,

@@ -4,20 +4,19 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+from dataclasses import asdict
 
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
+from sediment_export import generate_accepted_work_lifecycle_report
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
-)
-from ..services.operational_reports import (
-    LifecycleReportRequest,
-    generate_lifecycle_report,
 )
 
 
@@ -27,14 +26,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Report accepted-work progression and operational evidence.",
     )
     add_org_argument(parser)
-    parser.add_argument(
-        "--json",
-        action="store_true",
+    add_json_argument(
+        parser,
+        help_text="emit the canonical JSON artifact (required)",
         required=True,
-        help="emit the canonical JSON artifact (required)",
     )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_storage_arguments(parser)
     return parser
 
 
@@ -49,15 +46,15 @@ def main(argv: list[str] | None = None) -> int:
         with one_shot_fact_store(
             args.database_url, operation="generate accepted-work lifecycle report"
         ) as store:
-            envelope = generate_lifecycle_report(
+            report = generate_accepted_work_lifecycle_report(
                 store,
                 MirrorManager(args.mirror_path),
-                LifecycleReportRequest(org_id),
+                org_id,
             )
     except Exception as exc:
         print(f"error: couldn't generate lifecycle report: {exc}", file=sys.stderr)
         return 1
-    print(envelope.to_json())
+    print(json.dumps(asdict(report), sort_keys=True))
     return 0
 
 

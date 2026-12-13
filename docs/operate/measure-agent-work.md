@@ -31,8 +31,7 @@ To test whether two models differ over the last 30 days, run:
 sediment report model \
   --org acme \
   --since-days 30 \
-  --compare model-a model-b \
-  --non-inferiority-margin 0.05
+  --compare model-a model-b
 ```
 
 The comparison tests CI pass rate and Attribution rate. Attribution rate is a

@@ -21,7 +21,7 @@ PROD_ROOTS: tuple[str, ...] = (
 )
 
 # Keeps explicit Any references bounded until a static type checker runs in CI.
-ANY_REF_BUDGET = 24
+ANY_REF_BUDGET = 21
 
 FORBIDDEN_IMPORTS: dict[str, frozenset[str]] = {
     "sediment_core": frozenset(

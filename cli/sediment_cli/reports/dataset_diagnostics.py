@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """DPO/SFT dataset diagnostics.
 
-Prints ``sediment_export.generate_dataset_diagnostics`` for one org: compact
-tables on stdout by default, or ``--json`` for machines.
-
-    sediment report dataset-diagnostics --org acme-corp
-    sediment report dataset-diagnostics --org acme-corp --json
+sediment report dataset-diagnostics --org acme-corp
+sediment report dataset-diagnostics --org acme-corp --json
 """
 
 from __future__ import annotations
@@ -25,10 +22,10 @@ from sediment_export import (
     generate_dataset_diagnostics,
 )
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
@@ -217,15 +214,12 @@ def _print_table(report: DatasetDiagnostics) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The argv contract for this report, extracted so the generated
-    CLI reference can walk it."""
+    """Return the argv contract consumed by the generated CLI reference."""
     parser = argparse.ArgumentParser(
         prog="dataset_diagnostics", description=__doc__.splitlines()[0]
     )
     add_org_argument(parser)
-    parser.add_argument(
-        "--json", action="store_true", help="emit JSON report instead of tables"
-    )
+    add_json_argument(parser, help_text="emit JSON report instead of tables")
     parser.add_argument(
         "--dpo-recipe",
         choices=("dpo_human", "dpo_outcome"),
@@ -253,8 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"bucket flags (default: {DEFAULT_DPO_NEAR_DUPLICATE_THRESHOLD})"
         ),
     )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_storage_arguments(parser)
     return parser
 
 

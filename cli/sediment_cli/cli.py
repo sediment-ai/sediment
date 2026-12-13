@@ -101,43 +101,43 @@ _TABLES = [t.value for t in FactTable]
 # `sediment --help` stays fast and settings-free.
 _REPORTS = {
     "model": (
-        "sediment_api.reports.model_report",
+        "sediment_cli.reports.model_report",
         "per-model attribution/CI/acceptance; --compare significance",
     ),
     "label-confidence-inspection": (
-        "sediment_api.reports.label_confidence_inspection",
+        "sediment_cli.reports.label_confidence_inspection",
         "sample resolved confidence for human validation",
     ),
     "dataset-diagnostics": (
-        "sediment_api.reports.dataset_diagnostics",
+        "sediment_cli.reports.dataset_diagnostics",
         "export-side dataset health checks",
     ),
     "recovery-yield": (
-        "sediment_api.reports.recovery_yield_report",
+        "sediment_cli.reports.recovery_yield_report",
         "recovery-pair yield by skip reason",
     ),
     "precision": (
-        "sediment_api.reports.precision_report",
+        "sediment_cli.reports.precision_report",
         "attribution precision/recall against a ground-truth manifest",
     ),
     "abandonment": (
-        "sediment_api.reports.abandonment_report",
+        "sediment_cli.reports.abandonment_report",
         "sessions whose accepted edits never reached a commit",
     ),
     "attribution-share": (
-        "sediment_api.reports.attribution_share_report",
+        "sediment_cli.reports.attribution_share_report",
         "notes-attribution share and decline alert",
     ),
     "merge-retention": (
-        "sediment_api.reports.merge_retention_report",
+        "sediment_cli.reports.merge_retention_report",
         "attributed change retention through pull request merge",
     ),
     "compute": (
-        "sediment_api.reports.compute_report",
+        "sediment_cli.reports.compute_report",
         "Session completion time by final Compute allocation",
     ),
     "lifecycle": (
-        "sediment_api.reports.lifecycle_report",
+        "sediment_cli.reports.lifecycle_report",
         "accepted-work progression, retention, attrition, and rework evidence",
     ),
 }
@@ -371,7 +371,7 @@ def cmd_facts(args: argparse.Namespace) -> int:
     present ``SEDIMENT_DATABASE_URL`` opens the store directly, so
     ``docker compose exec api sediment facts`` is unchanged."""
     if args.database_url or os.environ.get("SEDIMENT_DATABASE_URL"):
-        from sediment_api.database import one_shot_fact_store
+        from sediment_core import one_shot_fact_store
 
         database_url = args.database_url or os.environ["SEDIMENT_DATABASE_URL"]
         org = os.environ.get("SEDIMENT_ORG_ID")
@@ -2136,7 +2136,7 @@ def main(argv: list[str] | None = None) -> int:
         # inside this boundary because Pydantic settings validation is an
         # expected operator-input failure.
         from sediment_api.config import settings
-        from sediment_api.database import one_shot_fact_store
+        from sediment_core import one_shot_fact_store
 
         args._mirror_path = settings.mirror_path
         with one_shot_fact_store(

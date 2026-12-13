@@ -3,7 +3,7 @@
 
 from datetime import UTC, datetime
 
-from sediment_api.reports.attribution_share_report import _print_row
+from sediment_cli.reports.attribution_share_report import _print_row
 from sediment_derive import Provenance, RepoAttributionShare
 
 
@@ -31,7 +31,7 @@ def test_text_report_renders_canonical_git_notes_fields(capsys) -> None:
 
 
 def test_both_text_report_paths_distinguish_same_label_lifetimes(capsys):
-    from sediment_api.reports.model_report import _print_attribution_share
+    from sediment_cli.reports.model_report import _print_attribution_share
     from sediment_derive import RepositoryIdentity
 
     rows = [

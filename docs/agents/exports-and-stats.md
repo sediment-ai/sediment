@@ -2,7 +2,7 @@
 
 Values drift; see `docs/agents/statistics.md` and `docs/exports/rlvr-export.md`. Operator exports borrow the process-owned PostgreSQL engine. Assembly uses one read-only `REPEATABLE READ` Fact snapshot and stamps its quarantine revision into `Provenance`.
 
-`OperationalReportScope` defines reproducible Inference-call cohort and `as_of` evidence bounds with a default 50,000-call cap. Model and lifecycle report assembly apply the cohort before aggregation, retain related evidence only through `as_of`, reject supporting Fact populations over the fixed 50,000-row cap, look up at most 30,000 distinct Decision identifiers across visible organization history through `as_of` before attachment, and use immutable `SessionCommitObservation` bindings instead of mutable Git notes. Supplied identity evidence, including an empty collection, is authoritative; omitted evidence retains the public builder's supplied call population. Two owners prove ambiguity without reading message content. Exceeding the requested-key budget refuses the complete report; database scan work remains subject to the worker deadline. Before either scoped report reads CI or pull-request evidence, it rejects derived repository-commit and repository-PR filters over the store's 30,000-key composite-filter cap.
+`OperationalReportScope` and `load_operational_cohort` in `operational_scope.py` define reproducible Inference-call cohort and `as_of` evidence bounds with a default 50,000-call cap, shared by `outcome_report.py` and `accepted_work_lifecycle.py`. Model and lifecycle report assembly apply the cohort before aggregation, retain related evidence only through `as_of`, reject supporting Fact populations over the fixed 50,000-row cap, look up at most 30,000 distinct Decision identifiers across visible organization history through `as_of` before attachment, and use immutable `SessionCommitObservation` bindings instead of mutable Git notes. Supplied identity evidence, including an empty collection, is authoritative; omitted evidence retains the public builder's supplied call population. Two owners prove ambiguity without reading message content. Exceeding the requested-key budget refuses the complete report; database scan work remains subject to the worker deadline. Before either scoped report reads CI or pull-request evidence, it rejects derived repository-commit and repository-PR filters over the store's 30,000-key composite-filter cap.
 
 ## Modules
 
@@ -165,36 +165,20 @@ Apply precedence first, then multiplication. Never average.
 - `significance.py`. `insufficient_data=True`, which fires when either n is 0,
   makes every numeric field a 0.0 placeholder. A degenerate pooled SE of 0
   yields `z=0.0, p=1.0` explicitly. The small-n flag never switches the test.
-  `bootstrap_two_proportion_interval_diagnostic` is a fixed-seed diagnostic, never
-  a persisted Derivation. The peeking correction is diagnostic only:
-  `information_fraction` populates `sequential_boundary` beside the naive
-  p-value, and never administers a trial.
-- `compare_all_models` runs `compare_models` per unordered pair, then
-  Benjamini-Hochberg over the computable p-values. Insufficient-data metrics
-  stay visible but never enter BH as fake `p=0.0`.
-- `effect_decay_check` displays nested, overlapping prefixes, for display
-  only. `decay_detected` instead runs `mann_kendall_trend_test` over Cohen's h
-  on disjoint blocks. A threshold or trend test over the nested series
-  false-positives on flat real effects.
-- `expected_regret` uses the closed-form normal positive-part expectation over
-  `p_alt - p_best`; its SE uses the plus-four smoothed rate so a boundary p in
-  {0,1} doesn't force SE (and regret) to 0.0.
-- Outcome-report policy version `"4"` gates CI populations in direct builders, strata, funnels, trends, and comparisons on matching captured observations. Missing edges count once under `session_commit_unobserved`; direct decisions remain available. The funnel describes this observed CI population, not total version-1 training yield. Precomputed aggregate rows cannot bypass this boundary. Outcome-report rows carry structured Provenance and a separate `grain` field.
+  `compare_models` runs `two_proportion_z_test` on CI pass rate and Attribution
+  rate with a Bonferroni family size of 2. `bootstrap_median_difference` serves
+  the compute report's duration comparisons with a fixed seed.
+- Outcome-report policy version `"4"` gates CI populations in direct builders, strata, funnels, and comparisons on matching captured observations. Missing edges count once under `session_commit_unobserved`; direct decisions remain available. The funnel describes this observed CI population, not total version-1 training yield. Precomputed aggregate rows cannot bypass this boundary. Outcome-report rows carry structured Provenance and a separate `grain` field.
   `since_days` windows inference calls and Attributed completions
   **together** on the inference call's `observed_at` using UTC instant comparisons — deliberately not the store's
-  `since=` filter (pre-filtering desyncs the model lookup). Effect-decay diagnostics reuse this population, including the inclusive `as_of` upper bound.
+  `since=` filter (pre-filtering desyncs the model lookup).
 - The top-level `attribution_share` and `attribution_alerts` use the model rows' `since_days` boundary.
   Attribution rate, signal-funnel Attribution, and mean similarity use Attribution-evidence rows only.
   The top-level `AbandonmentSummary` reports abandoned, grade-eligible, and implicit-only Sessions; emitted negative
   completions; unjoined explicit accepts; Derivation skips; and abandonment
   Provenance without guessing a model for Session-only evidence.
-- `ci_pass_rate` stratification includes raw and empirical-Bayes shrunk per-repo
-  rates (`outcome_report.py::shrink_stratified_rates`); reversal detection uses
-  the raw rates. `attribution_rate` stratification is hard-coded `NOT_CHECKABLE`.
-- Explicit scopes keep the same cohort in model rows, funnels, strata, and trends; `as_of` only qualifies evidence. Model and funnel `since_days` retain the rounded cohort duration. Temporal trends (`outcome_report.py::build_temporal_trend_report`): seven-day
-  captured-at buckets anchored to explicit `cohort_start` when supplied, empty-denominator buckets omitted, Mann-Kendall
-  (`outcome_report.py::mann_kendall_trend_test`) over ordered rates. Fewer than
-  three non-empty windows is `INSUFFICIENT_DATA`, not an exception.
+- `ci_pass_rate` stratification checks per-repository raw rates for Simpson's-paradox reversals; `attribution_rate` stratification is hard-coded `NOT_CHECKABLE`.
+- Explicit scopes keep the same cohort in model rows, funnels, and strata; `as_of` only qualifies evidence. Model and funnel `since_days` retain the rounded cohort duration.
 
 ## Diagnostics (`label_confidence_inspection.py`, `label_confidence_sensitivity.py`, `calibration.py`, `interrater.py`, `dataset_diagnostics.py`)
 
@@ -237,6 +221,6 @@ Apply precedence first, then multiplication. Never average.
 - Dataset diagnostics carries `AbandonmentSummary`. DPO sparsity and projection share `_bucket_candidates`: structural failures exclude members; representation failures remain until pair selection. Each Evidence recipe classifies its own candidate labels; abandonment alone supplies no DPO label.
 - `build_model_report` and `build_model_report_result` accept an authoritative `decisions` population for direct counts and Fate keys, independent of Attribution artifacts. The shared attachment checks uniqueness over all supplied calls before report cohort filtering, then organization and Session agreement; its closed diagnostics remain logged. Calls retain tool-call IDs; all-history generators reuse output/identity projections without input/raw content. Omitted `decisions` retains the supplied artifacts' assembled decision population. Store callers bound decisions and Edit observations by `as_of` and quarantine; callers supplying a `FateResult` must bound its source observations themselves.
 - Reports deduplicate decisions by `decision_id` and Fates by `observation_id`, split human-explicit accepts and external changes, and expose global Fate skips and Provenance. Fate isn't training evidence. The signal funnel remains an Attribution-conditioned training diagnostic.
-- Repository strata use organization and qualified identity. Model `shrunk_rates` is an ordered list of `RepositoryShrunkRates`, not a name-keyed map. `repository_skipped` separates evaluated source populations; `ci_skipped` separates source outcomes, runs, and commits. Never add those units. Model panels and effect-decay reuse the same complete CI qualification; lifecycle and merge reports preserve original observation IDs and independent denominators.
+- Repository strata use organization and qualified identity. `repository_skipped` separates evaluated source populations; `ci_skipped` separates source outcomes, runs, and commits. Never add those units. Model panels reuse the same complete CI qualification; lifecycle and merge reports preserve original observation IDs and independent denominators.
 - The merge-retention report keeps final-head and merged-commit distributions separate. Thresholds 0.8, 0.9, and 1.0 are sensitivity points, not filters. Decision attachment ambiguity is counted separately from Attribution and scoring skips. `generate_merge_retention_report_result` returns the aggregate and canonical rows from one snapshot; `--rows-out` uses the no-truncate `write_jsonl` path with splitting disabled. `LifecycleReportPolicy` version 3 preserves decision scope-mismatch counts in progression skips and missing coverage. It applies the observation boundary to scoped and all-history reads. `accepted_work_lifecycle.py` composes Attribution, abandonment, final Fate, continuous integration resolution, and merge retention once over one Fact and mirror snapshot. Its four panels retain separate grains and denominators. Never sum rework components into a score. Merge durability remains `partial_pull_request_history` because captured pull-request revision history can be incomplete. The artifact serializes aggregate measurements and Session identifiers, never captured content.
 - [Consumer and relationship checks](../adr/0014-factual-outcomes-and-training-evidence.md#contract-checks) cover positive capture-to-training output and factual populations. [Representation/version checks](../adr/0015-lossless-values-and-bundle-v2.md#contract-checks) cover owner propagation, counted exclusions, and the narrow cross-artifact retention view.

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from sediment_derive.session_commit import bind_session_commit_keys_result
 from sediment_derive.attachment import index_ci_outcomes_by_commit_key_result
 from sediment_derive.repository_identity import (
     CommitKey,
@@ -15,12 +14,15 @@ from sediment_derive.repository_identity import (
     repository_sort_key,
 )
 from sediment_derive.repository_context import read_repository_context
+from sediment_derive.session_commit import (
+    SessionCommitBindingResult,
+    bind_session_commit_keys_result,
+)
 from datetime import UTC, datetime
 
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
-from datetime import timedelta
 from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
 from pydantic import Field
@@ -73,15 +75,18 @@ from sediment_derive import (
 
 if TYPE_CHECKING:
     from sediment_derive.repository_identity import RepositoryKey
-from sediment_derive.attribution import tokenize
-from sediment_derive.inference_call import render_scoring_text
 from sediment_derive.rollout import CommitRef
 from sediment_derive.survival_scoring import four_gram_containment
 
 from .merge_retention_report import build_merge_retention_report
-from .operational_scope import OperationalReportScope
+from .operational_scope import (
+    SUPPORTING_FACT_LIMIT,
+    OperationalReportScope,
+    load_operational_cohort,
+    read_scoped_ci_outcomes,
+)
 
-_SUPPORTING_FACT_LIMIT = 50_000
+_SUPPORTING_FACT_LIMIT = SUPPORTING_FACT_LIMIT
 
 CoverageQualification = Literal["partial_pull_request_history"]
 
@@ -585,6 +590,7 @@ class _LifecycleCohort:
     attribution_candidates: list[tuple[ReportInferenceCall, frozenset[str]]] | None
     note_sessions_by_commit: dict[CommitKey, frozenset[str]] | None
     session_commits: dict[str, set[CommitRef]] | None
+    bindings: SessionCommitBindingResult | None = None
 
 
 def _load_lifecycle_cohort(
@@ -595,10 +601,10 @@ def _load_lifecycle_cohort(
     attribution_policy: AttributionPolicy,
     repository_context: RepositoryContext,
 ) -> _LifecycleCohort:
-    ci_population = snapshot.read_ci_outcome_projections(
-        org_id, captured_through=boundary, limit=_SUPPORTING_FACT_LIMIT
-    )
     if scope is None:
+        ci_population = snapshot.read_ci_outcome_projections(
+            org_id, captured_through=boundary, limit=_SUPPORTING_FACT_LIMIT
+        )
         calls = snapshot.read_report_inference_calls(org_id, observed_through=boundary)
         return _LifecycleCohort(
             calls=calls,
@@ -620,78 +626,25 @@ def _load_lifecycle_cohort(
             note_sessions_by_commit=None,
             session_commits=None,
         )
-    summaries = snapshot.read_inference_call_summaries(
+    shared = load_operational_cohort(
+        snapshot,
         org_id,
-        observed_between=(scope.cohort_start, scope.cohort_end),
-        limit=scope.max_inference_calls,
-    )
-    call_ids = {item.inference_call_id for item in summaries}
-    calls = snapshot.read_report_inference_calls(org_id, inference_call_ids=call_ids)
-    session_ids = {item.session_id for item in summaries}
-    decisions = snapshot.read_decisions(
-        org_id,
-        captured_through=scope.as_of,
-        session_ids=session_ids,
-        limit=_SUPPORTING_FACT_LIMIT,
-    )
-    observations_by_commit = snapshot.read_session_commit_observations(
-        org_id,
-        as_of=scope.as_of,
-        session_ids=session_ids,
-        limit=_SUPPORTING_FACT_LIMIT,
-    )
-    bindings = bind_session_commit_keys_result(
-        observations_by_commit,
-        org_id,
-        as_of=boundary,
-        repository_context=repository_context,
-    )
-    note_sessions: dict[CommitKey, set[str]] = defaultdict(set)
-    session_commit_sets: dict[str, set[CommitRef]] = defaultdict(set)
-    for commit, session_id in bindings.bindings:
-        note_sessions[commit].add(session_id)
-        session_commit_sets[session_id].add(
-            CommitRef(
-                repo=repository_context.repo_for(commit.repository),
-                commit_sha=commit.commit_sha,
-                repository_identity=commit.repository.identity
-                if isinstance(commit.repository, IdentifiedRepositoryKey)
-                else None,
-            )
-        )
-    decision_identities = (
-        snapshot.read_inference_call_identity_witnesses(
-            org_id,
-            call_ids={d.call_id for d in decisions if d.call_id is not None},
-            observed_through=scope.as_of,
-        )
-        if any(d.call_id is not None for d in decisions)
-        else []
+        scope,
+        repository_context,
+        post_push_grace_period_minutes=attribution_policy.post_push_grace_period_minutes,
+        supporting_fact_limit=_SUPPORTING_FACT_LIMIT,
     )
     return _LifecycleCohort(
-        calls=calls,
-        decisions=decisions,
-        observations=snapshot.read_edit_observations(
-            org_id,
-            captured_through=scope.as_of,
-            session_ids=session_ids,
-            limit=_SUPPORTING_FACT_LIMIT,
-        ),
+        calls=shared.calls,
+        decisions=shared.decisions,
+        observations=shared.observations,
         retries=snapshot.read_retry_linkages(
             org_id,
             captured_through=scope.as_of,
-            session_ids=session_ids,
+            session_ids=shared.session_ids,
             limit=_SUPPORTING_FACT_LIMIT,
         ),
-        pushes=snapshot.read_pushes(
-            org_id,
-            captured_between=(
-                scope.cohort_start
-                - timedelta(minutes=attribution_policy.post_push_grace_period_minutes),
-                scope.as_of + timedelta(microseconds=1),
-            ),
-            limit=_SUPPORTING_FACT_LIMIT,
-        ),
+        pushes=shared.pushes,
         merges=snapshot.read_pull_request_merges(
             org_id,
             captured_through=scope.as_of,
@@ -700,14 +653,13 @@ def _load_lifecycle_cohort(
         ),
         revisions=None,
         ci_outcomes=[],
-        ci_population=ci_population,
-        observations_by_commit=observations_by_commit,
-        decision_identities=decision_identities,
-        attribution_candidates=[
-            (call, tokenize(render_scoring_text(call))) for call in calls
-        ],
-        note_sessions_by_commit={k: frozenset(v) for k, v in note_sessions.items()},
-        session_commits=dict(session_commit_sets),
+        ci_population=shared.ci_population,
+        observations_by_commit=shared.commit_observations,
+        decision_identities=shared.decision_identities,
+        attribution_candidates=shared.attribution_candidates,
+        note_sessions_by_commit=shared.note_session_ids_by_commit,
+        session_commits=shared.session_commits,
+        bindings=shared.bindings,
     )
 
 
@@ -1090,11 +1042,15 @@ def generate_accepted_work_lifecycle_report(
         cohort = _load_lifecycle_cohort(
             snapshot, org_id, boundary, scope, attribution_policy, repository_context
         )
-        bindings = bind_session_commit_keys_result(
-            cohort.observations_by_commit,
-            org_id,
-            as_of=boundary,
-            repository_context=repository_context,
+        bindings = (
+            cohort.bindings
+            if cohort.bindings is not None
+            else bind_session_commit_keys_result(
+                cohort.observations_by_commit,
+                org_id,
+                as_of=boundary,
+                repository_context=repository_context,
+            )
         )
         attachments = join_decisions_by_call_id_result(
             cohort.decision_identities, cohort.decisions
@@ -1117,18 +1073,15 @@ def generate_accepted_work_lifecycle_report(
                 as_of=boundary,
             )
             if scope is not None:
-                attribution_keys = {
-                    repository_context.commit_key(
-                        item.org_id,
-                        item.repo,
-                        item.commit_sha,
-                        repository_identity=item.repository_identity,
-                    )
-                    for item in attribution.attributions
-                }
-                attribution_repos = {
-                    k.repository for k in attribution_keys if k is not None
-                }
+                attribution_keys, ci_outcomes = read_scoped_ci_outcomes(
+                    snapshot,
+                    org_id,
+                    attribution.attributions,
+                    repository_context,
+                    boundary,
+                    limit=_SUPPORTING_FACT_LIMIT,
+                )
+                attribution_repos = {k.repository for k in attribution_keys}
                 merges = [
                     item
                     for item in merges
@@ -1145,16 +1098,6 @@ def generate_accepted_work_lifecycle_report(
                             item.pr_number,
                         )
                         for item in merges
-                    },
-                    limit=_SUPPORTING_FACT_LIMIT,
-                )
-                ci_outcomes = snapshot.read_ci_outcomes(
-                    org_id,
-                    captured_through=boundary,
-                    repository_commits={
-                        (repository_read_key(key.repository), key.commit_sha)
-                        for key in attribution_keys
-                        if key is not None
                     },
                     limit=_SUPPORTING_FACT_LIMIT,
                 )

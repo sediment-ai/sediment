@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sediment_api.reports import label_confidence_inspection
+from sediment_cli.reports import label_confidence_inspection
 from sediment_core import (
     CIOutcome,
     CIProvider,

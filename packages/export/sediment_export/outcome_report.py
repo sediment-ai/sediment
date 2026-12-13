@@ -22,7 +22,11 @@ The report row (``ModelOutcomeReport``) is a derived report row, not a fact
 
 from __future__ import annotations
 
-from sediment_core.store import InferenceCallIdentity, CIOutcomeProjection
+from sediment_core.store import (
+    CIOutcomeProjection,
+    InferenceCallIdentity,
+    InferenceCallSummary,
+)
 from sediment_derive.session_commit import bind_session_commit_keys_result
 from sediment_derive.precision_harness import wilson_score_interval
 from sediment_derive.repository_identity import (
@@ -42,14 +46,14 @@ from sediment_derive.repository_identity import (
 from sediment_derive.attachment import index_ci_outcomes_by_commit_key_result
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 import logging
 from itertools import combinations
-from math import ceil, sqrt
-from statistics import NormalDist, median
+from math import ceil
+from statistics import median
 
 from sediment_core import (
     CIOutcome,
@@ -67,6 +71,8 @@ from sediment_derive import (
     CIResolutionPolicy,
     CIResolution,
     CIResolutionResult,
+    derive_abandonment,
+    derive_attribution_result,
     derive_ci_resolution_result,
     FatePolicy,
     FateResult,
@@ -97,9 +103,13 @@ from .attributed_completions import (
     assemble_attributed_completions_result,
     build_abandonment_summary,
 )
-from .operational_scope import OperationalReportScope
+from .operational_scope import (
+    SUPPORTING_FACT_LIMIT,
+    OperationalReportScope,
+    load_operational_cohort,
+    read_scoped_ci_outcomes,
+)
 
-_STANDARD_NORMAL = NormalDist()
 _DIFF_SIZE_BUCKET_LIMITS = (0, 5, 10, 25, 50, 100, 200, 500, 1000)
 logger = logging.getLogger(__name__)
 
@@ -166,22 +176,6 @@ class StratificationStatus(StrEnum):
     NOT_ENOUGH_MODELS = "not_enough_models"
     NOT_CHECKABLE = "not_checkable"
     NO_COMPARABLE_DATA = "no_comparable_data"
-
-
-class TrendMetric(StrEnum):
-    """Outcome-report rates that can be checked for temporal drift."""
-
-    ATTRIBUTION_RATE = "attribution_rate"
-    CI_PASS_RATE = "ci_pass_rate"
-
-
-class TrendStatus(StrEnum):
-    """Machine-readable Mann-Kendall trend-test outcome."""
-
-    SIGNIFICANT_INCREASE = "significant_increase"
-    SIGNIFICANT_DECREASE = "significant_decrease"
-    NO_SIGNIFICANT_TREND = "no_significant_trend"
-    INSUFFICIENT_DATA = "insufficient_data"
 
 
 @dataclass(frozen=True)
@@ -276,27 +270,6 @@ class StratifiedRate:
 
 
 @dataclass(frozen=True)
-class ShrunkStratifiedRate:
-    """Empirical-Bayes companion to one raw stratified rate.
-
-    ``shrunk_rate`` is the posterior mean from a beta-binomial partial-pooling
-    approximation: ``w * raw_rate + (1 - w) * grand_mean`` where
-    ``w = denominator / (denominator + pooling_strength)``. The raw
-    numerator/denominator/rate stay visible so operators can see the
-    diagnostic pull toward the pooled mean without losing the observed cell.
-    """
-
-    model: str
-    numerator: int
-    denominator: int
-    raw_rate: float
-    shrunk_rate: float
-    grand_mean: float
-    shrinkage_weight: float
-    pooling_strength: float
-
-
-@dataclass(frozen=True)
 class StratificationReversal:
     """A repo where the per-repo direction opposes the aggregate direction."""
 
@@ -309,43 +282,6 @@ class StratificationReversal:
     repo_delta: float
     org_id: OrgId | None = None
     repository_identity: RepositoryIdentity | None = None
-
-
-@dataclass(frozen=True)
-class RepositoryShrunkRates:
-    """Model rate cells for one repository lifetime, independent of its label."""
-
-    org_id: OrgId
-    repo: str
-    repository_identity: RepositoryIdentity | None
-    model_rates: dict[str, ShrunkStratifiedRate]
-
-
-@dataclass(frozen=True)
-class MantelHaenszelRiskDifference:
-    """Repo-stratified Mantel-Haenszel pooled risk-difference estimate.
-
-    ``naive_delta`` is the unadjusted aggregate risk difference
-    (``left.rate - right.rate``). ``adjusted_delta`` is the
-    Mantel-Haenszel pooled risk difference over comparable repo strata,
-    weighted by ``n_left * n_right / (n_left + n_right)`` per stratum:
-
-    ``sum(weight_i * (left_rate_i - right_rate_i)) / sum(weight_i)``.
-
-    This intentionally ships the hand-verifiable point estimate only. The
-    Mantel-Haenszel CI/test variance for risk difference is follow-up work;
-    this row does not expose p-values or confidence intervals.
-    """
-
-    left_model: str
-    right_model: str
-    aggregate_left: StratifiedRate
-    aggregate_right: StratifiedRate
-    naive_delta: float
-    adjusted_delta: float
-    compared_repos: int
-    skipped_repos: int
-    weight_sum: float
 
 
 @dataclass(frozen=True)
@@ -372,57 +308,6 @@ class StratificationCheck:
     comparisons: list[StratificationComparison]
     reason: str
     session_commit_unobserved: int = 0
-    adjusted_comparisons: list[MantelHaenszelRiskDifference] = field(
-        default_factory=list
-    )
-    shrunk_rates: list[RepositoryShrunkRates] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class MannKendallTrendTest:
-    """Mann-Kendall monotonic trend test over ordered window rates.
-
-    Chosen over a linear-regression slope test because the outcome report's
-    inputs are bounded rates with uneven denominators across windows; the
-    Mann-Kendall test only asks whether later rates tend to be higher or
-    lower than earlier rates, without assuming normally distributed residuals.
-    The implementation is stdlib-only: standard S statistic, tie-corrected
-    variance, continuity-corrected normal approximation, and two-sided
-    p-value via ``statistics.NormalDist``.
-    """
-
-    sample_size: int
-    s_statistic: int
-    variance: float
-    z_statistic: float
-    p_value: float | None
-    alpha: float
-    status: TrendStatus
-    reason: str
-
-
-@dataclass(frozen=True)
-class TemporalTrendWindow:
-    """One captured-at bucket used as an input to a temporal trend test."""
-
-    window_index: int
-    window_start: datetime
-    window_end: datetime
-    numerator: int
-    denominator: int
-    rate: float
-
-
-@dataclass(frozen=True)
-class ModelTemporalTrend:
-    """One model/metric temporal-drift result over rolling report windows."""
-
-    model: str
-    metric: TrendMetric
-    window_days: int
-    windows: list[TemporalTrendWindow]
-    test: MannKendallTrendTest
-    session_commit_unobserved: int = 0
 
 
 @dataclass(frozen=True)
@@ -434,7 +319,6 @@ class ModelOutcomeReportResult:
     attribution_share: list[RepoAttributionShare] = field(default_factory=list)
     attribution_alerts: list[AttributionShareAlert] = field(default_factory=list)
     signal_funnel: list[SignalFunnelReport] = field(default_factory=list)
-    trends: list[ModelTemporalTrend] = field(default_factory=list)
     abandonment: AbandonmentSummary = field(default_factory=AbandonmentSummary)
     fate_skipped: dict[str, int] = field(default_factory=dict)
     fate_provenance: Provenance | None = None
@@ -800,128 +684,12 @@ def _rate(model: str, numerator: int, denominator: int) -> StratifiedRate:
     )
 
 
-def shrink_stratified_rates(rates: list[StratifiedRate]) -> list[ShrunkStratifiedRate]:
-    """Shrink raw stratified rates toward their denominator-weighted mean.
-
-    This uses a method-of-moments beta-binomial empirical-Bayes estimate:
-    observed between-cell variance is reduced by expected binomial sampling
-    variance, then converted to a prior sample size ``k`` where
-    ``Var(theta) = grand_mean * (1 - grand_mean) / (k + 1)``. Cells are
-    shrunk as ``(x + k * grand_mean) / (n + k)``.
-
-    Tiny stratification tables often have non-positive between-cell variance
-    after subtracting sampling noise. In that numerically fragile case, the
-    function uses a documented conservative finite pooling strength equal to
-    the total denominator: small cells move substantially toward the grand
-    mean, while large cells keep most of their raw signal.
-    """
-    total_denominator = sum(rate.denominator for rate in rates)
-    if total_denominator <= 0:
-        return [
-            ShrunkStratifiedRate(
-                model=rate.model,
-                numerator=rate.numerator,
-                denominator=rate.denominator,
-                raw_rate=rate.rate,
-                shrunk_rate=rate.rate,
-                grand_mean=0.0,
-                shrinkage_weight=0.0,
-                pooling_strength=0.0,
-            )
-            for rate in rates
-        ]
-
-    grand_mean = sum(rate.numerator for rate in rates) / total_denominator
-    binomial_variance = grand_mean * (1 - grand_mean)
-    observed_variance = (
-        sum(
-            rate.denominator * ((rate.rate - grand_mean) ** 2)
-            for rate in rates
-            if rate.denominator
-        )
-        / total_denominator
-    )
-    expected_sampling_variance = (
-        sum(
-            rate.denominator * (binomial_variance / rate.denominator)
-            for rate in rates
-            if rate.denominator
-        )
-        / total_denominator
-    )
-    between_variance = observed_variance - expected_sampling_variance
-    if between_variance > 0 and binomial_variance > 0:
-        pooling_strength = max((binomial_variance / between_variance) - 1, 0.0)
-    else:
-        pooling_strength = float(total_denominator)
-
-    shrunk: list[ShrunkStratifiedRate] = []
-    for rate in rates:
-        if rate.denominator <= 0:
-            weight = 0.0
-            shrunk_rate = grand_mean
-        else:
-            weight = rate.denominator / (rate.denominator + pooling_strength)
-            shrunk_rate = (weight * rate.rate) + ((1 - weight) * grand_mean)
-        shrunk.append(
-            ShrunkStratifiedRate(
-                model=rate.model,
-                numerator=rate.numerator,
-                denominator=rate.denominator,
-                raw_rate=rate.rate,
-                shrunk_rate=shrunk_rate,
-                grand_mean=grand_mean,
-                shrinkage_weight=weight,
-                pooling_strength=pooling_strength,
-            )
-        )
-    return shrunk
-
-
 def _direction(delta: float) -> int:
     if delta > 0:
         return 1
     if delta < 0:
         return -1
     return 0
-
-
-def _mantel_haenszel_risk_difference(
-    left_model: str,
-    right_model: str,
-    aggregate_left: StratifiedRate,
-    aggregate_right: StratifiedRate,
-    strata: Iterable[tuple[StratifiedRate, StratifiedRate]],
-    *,
-    skipped_repos: int,
-) -> MantelHaenszelRiskDifference | None:
-    """Pool repo-level risk differences with Mantel-Haenszel stratum weights."""
-    numerator = 0.0
-    weight_sum = 0.0
-    compared_repos = 0
-    for left, right in strata:
-        if left.denominator == 0 or right.denominator == 0:
-            continue
-        stratum_size = left.denominator + right.denominator
-        weight = (left.denominator * right.denominator) / stratum_size
-        numerator += weight * (left.rate - right.rate)
-        weight_sum += weight
-        compared_repos += 1
-
-    if weight_sum == 0:
-        return None
-
-    return MantelHaenszelRiskDifference(
-        left_model=left_model,
-        right_model=right_model,
-        aggregate_left=aggregate_left,
-        aggregate_right=aggregate_right,
-        naive_delta=aggregate_left.rate - aggregate_right.rate,
-        adjusted_delta=numerator / weight_sum,
-        compared_repos=compared_repos,
-        skipped_repos=skipped_repos,
-        weight_sum=weight_sum,
-    )
 
 
 def model_report_inputs(
@@ -1195,135 +963,6 @@ def _has_reward_signal(
     )
 
 
-def mann_kendall_trend_test(
-    values: Sequence[float],
-    *,
-    alpha: float = 0.05,
-) -> MannKendallTrendTest:
-    """Return a stdlib-only Mann-Kendall monotonic trend test.
-
-    ``values`` must already be ordered by time. At least three windows are
-    required; one or two windows return ``INSUFFICIENT_DATA`` instead of
-    crashing or fabricating significance. Tied rates use the standard
-    tie-corrected variance term, so flat sequences report
-    ``NO_SIGNIFICANT_TREND`` with ``p_value=1.0``.
-    """
-    if not 0.0 < alpha < 1.0:
-        raise ValueError("alpha must be between 0.0 and 1.0")
-
-    n = len(values)
-    s_statistic = sum(
-        _direction(later - earlier) for earlier, later in combinations(values, 2)
-    )
-    if n < 3:
-        return MannKendallTrendTest(
-            sample_size=n,
-            s_statistic=s_statistic,
-            variance=0.0,
-            z_statistic=0.0,
-            p_value=None,
-            alpha=alpha,
-            status=TrendStatus.INSUFFICIENT_DATA,
-            reason="need at least three non-empty windows to test a trend",
-        )
-
-    ties = Counter(values)
-    tie_term = sum(
-        count * (count - 1) * (2 * count + 5) for count in ties.values() if count > 1
-    )
-    variance = (n * (n - 1) * (2 * n + 5) - tie_term) / 18
-    if variance <= 0:
-        return MannKendallTrendTest(
-            sample_size=n,
-            s_statistic=s_statistic,
-            variance=0.0,
-            z_statistic=0.0,
-            p_value=1.0,
-            alpha=alpha,
-            status=TrendStatus.NO_SIGNIFICANT_TREND,
-            reason="all window rates are tied",
-        )
-
-    if s_statistic > 0:
-        z_statistic = (s_statistic - 1) / sqrt(variance)
-    elif s_statistic < 0:
-        z_statistic = (s_statistic + 1) / sqrt(variance)
-    else:
-        z_statistic = 0.0
-    p_value = 2 * (1 - _STANDARD_NORMAL.cdf(abs(z_statistic)))
-
-    if p_value <= alpha and s_statistic > 0:
-        status = TrendStatus.SIGNIFICANT_INCREASE
-        reason = "window rates show a significant increasing monotonic trend"
-    elif p_value <= alpha and s_statistic < 0:
-        status = TrendStatus.SIGNIFICANT_DECREASE
-        reason = "window rates show a significant decreasing monotonic trend"
-    else:
-        status = TrendStatus.NO_SIGNIFICANT_TREND
-        reason = "window rates do not clear the configured significance threshold"
-
-    return MannKendallTrendTest(
-        sample_size=n,
-        s_statistic=s_statistic,
-        variance=variance,
-        z_statistic=z_statistic,
-        p_value=p_value,
-        alpha=alpha,
-        status=status,
-        reason=reason,
-    )
-
-
-def _floor_utc_day(value: datetime) -> datetime:
-    value = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    return value.replace(hour=0, minute=0, second=0, microsecond=0)
-
-
-def _window_index(captured_at: datetime, anchor: datetime, window_days: int) -> int:
-    captured_at = (
-        captured_at.replace(tzinfo=UTC)
-        if captured_at.tzinfo is None
-        else captured_at.astimezone(UTC)
-    )
-    seconds = window_days * 24 * 60 * 60
-    return int((captured_at - anchor).total_seconds() // seconds)
-
-
-def _trend_window(
-    *,
-    window_index: int,
-    anchor: datetime,
-    window_days: int,
-    numerator: int,
-    denominator: int,
-) -> TemporalTrendWindow:
-    start = anchor + timedelta(days=window_index * window_days)
-    return TemporalTrendWindow(
-        window_index=window_index,
-        window_start=start,
-        window_end=start + timedelta(days=window_days),
-        numerator=numerator,
-        denominator=denominator,
-        rate=_ratio(numerator, denominator),
-    )
-
-
-def _trend_from_windows(
-    model: str,
-    metric: TrendMetric,
-    window_days: int,
-    windows: list[TemporalTrendWindow],
-    alpha: float,
-) -> ModelTemporalTrend:
-    return ModelTemporalTrend(
-        model=model,
-        metric=metric,
-        window_days=window_days,
-        windows=windows,
-        test=mann_kendall_trend_test([window.rate for window in windows], alpha=alpha),
-    )
-
-
 def build_signal_funnel_report(
     completions: Iterable[InferenceCall],
     attributed_completions: Iterable[AttributedCompletion],
@@ -1446,162 +1085,6 @@ def build_signal_funnel_report(
     return rows
 
 
-def build_temporal_trend_report(
-    completions: Iterable[InferenceCall],
-    attributed_completions: Iterable[AttributedCompletion],
-    since_days: int | None = None,
-    *,
-    now: datetime | None = None,
-    policy: OutcomeReportPolicy | None = None,
-    window_days: int = 7,
-    alpha: float = 0.05,
-    cohort_start: datetime | None = None,
-    repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
-) -> list[ModelTemporalTrend]:
-    """Bucket per-model outcome rates into captured-at windows and test drift.
-
-    The report uses non-overlapping ``window_days`` buckets anchored to the
-    report window start (``now - since_days`` when supplied, otherwise the
-    earliest completion's UTC day). An explicit ``cohort_start`` anchors an
-    already selected cohort independently of the ``now`` evidence cutoff.
-    It computes Mann-Kendall trend tests for
-    the same two proportion metrics that support outcome-report inference:
-    ``attribution_rate`` (distinct attributed completions / completions) and
-    ``ci_pass_rate`` (CI-passed trials / CI-linked trials, using
-    ``OutcomeReportPolicy.ci_grain``). Empty-denominator buckets are omitted
-    from the test rather than treated as zero-rate evidence.
-    """
-    if window_days <= 0:
-        raise ValueError("window_days must be positive")
-    if not 0.0 < alpha < 1.0:
-        raise ValueError("alpha must be between 0.0 and 1.0")
-
-    now = _report_now(now, repository_context)
-    policy = policy if policy is not None else OutcomeReportPolicy()
-    completions_list = list(completions)
-    attributed_completions_list = list(attributed_completions)
-    ci_population = prepare_report_ci(
-        ci_population, attributed_completions_list, repository_context, now
-    )
-    windowed_completions, windowed_attributed_completions = model_report_inputs(
-        completions_list,
-        attributed_completions_list,
-        since_days,
-        now,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-    if not windowed_completions:
-        return []
-
-    anchor = (
-        cohort_start.astimezone(UTC)
-        if cohort_start is not None
-        else _floor_utc_day(now - timedelta(days=since_days))
-        if since_days is not None
-        else min(_floor_utc_day(inference_observed_at(c)) for c in windowed_completions)
-    )
-    completions_by_id = {inference_fact_id(c): c for c in windowed_completions}
-
-    attribution_denominators: dict[str, Counter[int]] = defaultdict(Counter)
-    attribution_successes: dict[str, dict[int, set[str]]] = defaultdict(
-        lambda: defaultdict(set)
-    )
-    attributed_completions_by_model_window: dict[
-        str, dict[int, list[AttributedCompletion]]
-    ] = defaultdict(lambda: defaultdict(list))
-
-    for completion in windowed_completions:
-        model = inference_model(completion)
-        if model is None:
-            continue
-        index = _window_index(inference_observed_at(completion), anchor, window_days)
-        attribution_denominators[model][index] += 1
-
-    for attributed_completion in windowed_attributed_completions:
-        completion = completions_by_id.get(attributed_completion.inference_call_id)
-        if completion is None:
-            continue
-        model = inference_model(completion)
-        if model is None:
-            continue
-        index = _window_index(inference_observed_at(completion), anchor, window_days)
-        if attributed_completion.abandonment is None:
-            attribution_successes[model][index].add(
-                attributed_completion.inference_call_id
-            )
-        attributed_completions_by_model_window[model][index].append(
-            attributed_completion
-        )
-
-    trends: list[ModelTemporalTrend] = []
-    for model in sorted(attribution_denominators):
-        attribution_windows = [
-            _trend_window(
-                window_index=index,
-                anchor=anchor,
-                window_days=window_days,
-                numerator=len(attribution_successes[model].get(index, set())),
-                denominator=denominator,
-            )
-            for index, denominator in sorted(attribution_denominators[model].items())
-            if denominator
-        ]
-        trends.append(
-            _trend_from_windows(
-                model,
-                TrendMetric.ATTRIBUTION_RATE,
-                window_days,
-                attribution_windows,
-                alpha,
-            )
-        )
-
-        ci_windows: list[TemporalTrendWindow] = []
-        for index, model_attributed_completions in sorted(
-            attributed_completions_by_model_window[model].items()
-        ):
-            ci_linked, ci_passed = _ci_counts(
-                model_attributed_completions,
-                policy.ci_grain,
-                policy.ci_resolution,
-                repository_context=repository_context,
-                ci_population=ci_population,
-            )
-            if ci_linked:
-                ci_windows.append(
-                    _trend_window(
-                        window_index=index,
-                        anchor=anchor,
-                        window_days=window_days,
-                        numerator=ci_passed,
-                        denominator=ci_linked,
-                    )
-                )
-        trends.append(
-            _trend_from_windows(
-                model,
-                TrendMetric.CI_PASS_RATE,
-                window_days,
-                ci_windows,
-                alpha,
-            )
-        )
-    return [
-        replace(
-            item,
-            session_commit_unobserved=_unobserved_edges(
-                row
-                for row in windowed_attributed_completions
-                if inference_model(completions_by_id[row.inference_call_id])
-                == item.model
-            ),
-        )
-        for item in trends
-    ]
-
-
 def _ci_rates_by_repo(
     completions: Iterable[InferenceCall],
     attributed_completions: Iterable[AttributedCompletion],
@@ -1695,41 +1178,8 @@ def _build_pairwise_stratification_check(
         key=repository_sort_key,
     )
 
-    rate_cells = [
-        (model, repo, rate)
-        for model in sorted(rates_by_model_repo)
-        for repo, rate in sorted(
-            rates_by_model_repo[model].items(),
-            key=lambda pair: repository_sort_key(pair[0]),
-        )
-        if rate.denominator
-    ]
-    shrunk_by_repo: dict[RepositoryKey, dict[str, ShrunkStratifiedRate]] = defaultdict(
-        dict
-    )
-    for (model, repo, _), shrunk in zip(
-        rate_cells,
-        shrink_stratified_rates([rate for _, _, rate in rate_cells]),
-        strict=True,
-    ):
-        shrunk_by_repo[repo][model] = shrunk
-    shrunk_rates = [
-        RepositoryShrunkRates(
-            org_id=repo.org_id,
-            repo=_report_repository_label(repo, repository_context),
-            repository_identity=repo.identity
-            if isinstance(repo, IdentifiedRepositoryKey)
-            else None,
-            model_rates=dict(sorted(rates.items())),
-        )
-        for repo, rates in sorted(
-            shrunk_by_repo.items(), key=lambda pair: repository_sort_key(pair[0])
-        )
-    ]
-
     rows_by_model = {row.model: row for row in rows}
     comparisons_out: list[StratificationComparison] = []
-    adjusted_out: list[MantelHaenszelRiskDifference] = []
     for left_model, right_model in combinations(models, 2):
         left_aggregate = _aggregate_rate(rows_by_model[left_model], metric)
         right_aggregate = _aggregate_rate(rows_by_model[right_model], metric)
@@ -1740,7 +1190,6 @@ def _build_pairwise_stratification_check(
         aggregate_direction = _direction(aggregate_delta)
 
         reversals: list[StratificationReversal] = []
-        comparable_strata: list[tuple[StratifiedRate, StratifiedRate]] = []
         compared_repos = 0
         skipped_repos = 0
         for repo in repos:
@@ -1756,7 +1205,6 @@ def _build_pairwise_stratification_check(
                 continue
 
             compared_repos += 1
-            comparable_strata.append((left, right))
             repo_delta = left.rate - right.rate
             if aggregate_direction and _direction(repo_delta) == -aggregate_direction:
                 reversals.append(
@@ -1775,20 +1223,7 @@ def _build_pairwise_stratification_check(
                     )
                 )
 
-        adjusted = _mantel_haenszel_risk_difference(
-            left_model,
-            right_model,
-            left_aggregate,
-            right_aggregate,
-            comparable_strata,
-            skipped_repos=skipped_repos,
-        )
-        if adjusted is not None:
-            adjusted_out.append(adjusted)
-
-        if aggregate_direction == 0:
-            continue
-        if compared_repos < 2:
+        if aggregate_direction == 0 or compared_repos < 2:
             continue
 
         comparisons_out.append(
@@ -1811,8 +1246,6 @@ def _build_pairwise_stratification_check(
             checked_repos=len(repos),
             comparisons=[],
             reason="need at least two repos with comparable metric data",
-            adjusted_comparisons=adjusted_out,
-            shrunk_rates=shrunk_rates,
         )
 
     if not comparisons_out:
@@ -1825,8 +1258,6 @@ def _build_pairwise_stratification_check(
                 "no model pair had non-zero aggregate denominators, a non-tied "
                 "aggregate direction, and at least two comparable repos"
             ),
-            adjusted_comparisons=adjusted_out,
-            shrunk_rates=shrunk_rates,
         )
 
     reversal_count = sum(len(comparison.reversals) for comparison in comparisons_out)
@@ -1837,8 +1268,6 @@ def _build_pairwise_stratification_check(
             checked_repos=len(repos),
             comparisons=comparisons_out,
             reason=f"{reversal_count} repo-level reversal(s) detected",
-            adjusted_comparisons=adjusted_out,
-            shrunk_rates=shrunk_rates,
         )
 
     return StratificationCheck(
@@ -1847,8 +1276,6 @@ def _build_pairwise_stratification_check(
         checked_repos=len(repos),
         comparisons=comparisons_out,
         reason="aggregate direction matched every comparable repo",
-        adjusted_comparisons=adjusted_out,
-        shrunk_rates=shrunk_rates,
     )
 
 
@@ -2276,7 +1703,6 @@ def build_model_report_result(
     decision_identities: Iterable[InferenceCallIdentity] | None = None,
     now: datetime | None = None,
     policy: OutcomeReportPolicy | None = None,
-    include_trends: bool = False,
     attribution_share: list[RepoAttributionShare] | None = None,
     attribution_alerts: list[AttributionShareAlert] | None = None,
     abandonment: AbandonmentSummary | None = None,
@@ -2344,27 +1770,12 @@ def build_model_report_result(
             1, ceil((scope.cohort_end - scope.cohort_start).total_seconds() / 86_400)
         )
         signal_funnel = [replace(row, since_days=cohort_days) for row in signal_funnel]
-    trends = (
-        build_temporal_trend_report(
-            completions_list,
-            attributed_completions_list,
-            since_days,
-            now=now,
-            policy=policy,
-            cohort_start=scope.cohort_start if scope is not None else None,
-            repository_context=repository_context,
-            ci_population=ci_population,
-        )
-        if include_trends
-        else []
-    )
     return ModelOutcomeReportResult(
         rows=rows,
         stratification=stratification,
         attribution_share=attribution_share or [],
         attribution_alerts=attribution_alerts or [],
         signal_funnel=signal_funnel,
-        trends=trends,
         abandonment=abandonment or AbandonmentSummary(),
         fate_skipped=(
             dict(sorted(fate_result.skipped.items())) if fate_result is not None else {}
@@ -2611,7 +2022,6 @@ def generate_model_report_result(
     since_days: int | None = None,
     policy: AttributedCompletionPolicy | None = None,
     report_policy: OutcomeReportPolicy | None = None,
-    include_trends: bool = False,
     fate_policy: FatePolicy | None = None,
     *,
     now: datetime | None = None,
@@ -2624,7 +2034,7 @@ def generate_model_report_result(
             snapshot, org_id, as_of=now
         )
         ci_population = snapshot.read_ci_outcome_projections(
-            org_id, captured_through=now, limit=50_000
+            org_id, captured_through=now, limit=SUPPORTING_FACT_LIMIT
         )
         completions = snapshot.read_report_inference_calls(org_id)
         assembly = assemble_attributed_completions_result(
@@ -2663,7 +2073,6 @@ def generate_model_report_result(
             now=now,
             decisions=snapshot.read_decision_projections(org_id),
             policy=report_policy,
-            include_trends=include_trends,
             attribution_share=attribution_share,
             attribution_alerts=attribution_alerts,
             abandonment=build_abandonment_summary(assembly),
@@ -2674,3 +2083,236 @@ def generate_model_report_result(
         )
 
         return with_model_assembly_diagnostics(result, assembly)
+
+
+def attribution_share_row_payload(row: RepoAttributionShare) -> dict[str, object]:
+    payload = asdict(row)
+    payload["window_start"] = row.window_start.isoformat()
+    payload["window_end"] = row.window_end.isoformat()
+    return payload
+
+
+def attribution_share_alert_payload(
+    alert: AttributionShareAlert,
+) -> dict[str, object]:
+    return {
+        "org_id": alert.org_id,
+        "repo": alert.repo,
+        "repository_identity": (
+            asdict(alert.repository_identity) if alert.repository_identity else None
+        ),
+        "kind": alert.kind.value,
+        "current": attribution_share_row_payload(alert.current),
+        "baseline": (
+            attribution_share_row_payload(alert.baseline)
+            if alert.baseline is not None
+            else None
+        ),
+        "reason": alert.reason,
+    }
+
+
+def base_model_report_payload(result: ModelOutcomeReportResult) -> dict[str, object]:
+    return {
+        "rows": [asdict(row) for row in result.rows],
+        "stratification": [asdict(check) for check in result.stratification],
+        "signal_funnel": [asdict(row) for row in result.signal_funnel],
+        "abandonment": asdict(result.abandonment),
+        "fate_skipped": result.fate_skipped,
+        "repository_skipped": result.repository_skipped,
+        "ci_skipped": result.ci_skipped,
+        "fate_provenance": (
+            asdict(result.fate_provenance)
+            if result.fate_provenance is not None
+            else None
+        ),
+        "attribution_share": [
+            attribution_share_row_payload(row) for row in result.attribution_share
+        ],
+        "attribution_alerts": [
+            attribution_share_alert_payload(alert)
+            for alert in result.attribution_alerts
+        ],
+    }
+
+
+@dataclass(frozen=True)
+class OperationalModelReport:
+    """Canonical scoped model report plus its bounded cohort metadata."""
+
+    result: ModelOutcomeReportResult
+    completions: list[InferenceCallSummary]
+    attributed_completions: list[AttributedCompletion]
+    repository_context: RepositoryContext | None = None
+    ci_population: tuple[CIOutcomeProjection, ...] = ()
+
+
+def generate_operational_model_report(
+    store: FactStore,
+    mirrors: MirrorManager,
+    org_id: str,
+    scope: OperationalReportScope,
+    *,
+    assembly_policy: AttributedCompletionPolicy | None = None,
+    report_policy: OutcomeReportPolicy | None = None,
+    supporting_fact_limit: int = SUPPORTING_FACT_LIMIT,
+    attribution_share_fn: Callable[
+        ..., tuple[list[RepoAttributionShare], list[AttributionShareAlert]]
+    ]
+    | None = None,
+) -> OperationalModelReport:
+    """Build a scoped model report from one Fact and mirror snapshot."""
+    assembly_policy = assembly_policy or AttributedCompletionPolicy()
+    share_fn = attribution_share_fn or derive_model_report_attribution_share
+    with store.read_snapshot() as snapshot:
+        repository_context = read_repository_context(
+            snapshot, org_id, as_of=scope.as_of
+        )
+        cohort = load_operational_cohort(
+            snapshot,
+            org_id,
+            scope,
+            repository_context,
+            post_push_grace_period_minutes=assembly_policy.attribution.post_push_grace_period_minutes,
+            supporting_fact_limit=supporting_fact_limit,
+            share_push_lookback_days=30,
+            read_all_commit_observations=True,
+        )
+        resolved_pushes = [
+            (push, repository_context.resolve_fact(push))
+            for push in cohort.share_pushes
+        ]
+        push_skips = Counter(
+            resolved.reason for _, resolved in resolved_pushes if resolved.key is None
+        )
+        keys = {
+            resolved.key for _, resolved in resolved_pushes if resolved.key is not None
+        }
+        with mirrors.read_repository_snapshot(keys):
+            share_commits: set[CommitKey] = set()
+            for push, resolved in resolved_pushes:
+                if resolved.key is None:
+                    continue
+                mirror = mirrors.open_repository(resolved.key)
+                if mirror is not None:
+                    share_commits.update(
+                        CommitKey(resolved.key, sha)
+                        for sha in mirror.list_push_commits(
+                            push, assembly_policy.attribution.max_commits_per_push
+                        )
+                    )
+            share_bindings = bind_session_commit_keys_result(
+                cohort.all_commit_observations,
+                org_id,
+                as_of=scope.as_of,
+                repository_context=repository_context,
+            )
+            share_notes: dict[CommitKey, set[str]] = defaultdict(set)
+            for commit, session_id in share_bindings.bindings:
+                if commit in share_commits:
+                    share_notes[commit].add(session_id)
+            share_note_session_ids_by_commit = {
+                key: frozenset(value) for key, value in share_notes.items()
+            }
+            attribution = derive_attribution_result(
+                snapshot,
+                mirrors,
+                org_id,
+                assembly_policy.attribution,
+                pushes=cohort.pushes,
+                candidates=cohort.attribution_candidates,
+                note_session_ids_by_commit=cohort.note_session_ids_by_commit,
+                repository_context=repository_context,
+                as_of=scope.as_of,
+            )
+            _, ci_outcomes = read_scoped_ci_outcomes(
+                snapshot,
+                org_id,
+                attribution.attributions,
+                repository_context,
+                scope.as_of,
+                limit=supporting_fact_limit,
+            )
+            abandonment = derive_abandonment(
+                snapshot,
+                mirrors,
+                org_id,
+                assembly_policy.abandonment,
+                attributions=attribution.attributions,
+                decisions=cohort.decisions,
+                pushes=cohort.pushes,
+                completions=cohort.calls,
+                as_of=scope.as_of,
+                session_commits=cohort.session_commits,
+                session_commit_observations=cohort.commit_observations,
+                repository_context=repository_context,
+            )
+            assembly = assemble_attributed_completions_result(
+                snapshot,
+                mirrors,
+                org_id,
+                assembly_policy,
+                attributions=attribution.attributions,
+                completions=cohort.calls,
+                decisions=cohort.decisions,
+                decision_identities=cohort.decision_identities,
+                edit_observations=cohort.observations,
+                ci_outcomes=ci_outcomes,
+                ci_population=cohort.ci_population,
+                abandonment=abandonment,
+                session_commit_observations=cohort.commit_observations,
+                as_of=scope.as_of,
+                repository_context=repository_context,
+            )
+            since_days = max(
+                1,
+                ceil((scope.cohort_end - scope.cohort_start).total_seconds() / 86_400),
+            )
+            attribution_share, attribution_alerts = share_fn(
+                snapshot,
+                mirrors,
+                org_id,
+                since_days,
+                now=scope.as_of,
+                pushes=cohort.share_pushes,
+                candidate_limit=supporting_fact_limit,
+                note_session_ids_by_commit=share_note_session_ids_by_commit,
+                repository_context=repository_context,
+            )
+        quarantine_revision = snapshot.quarantine_revision(org_id)
+        fate = derive_fate_result(
+            cohort.observations,
+            four_gram_containment,
+            quarantine_revision=quarantine_revision,
+        )
+        result = build_model_report_result(
+            cohort.calls,
+            assembly.rows,
+            ci_population=cohort.ci_population,
+            scope=scope,
+            repository_context=repository_context,
+            decisions=cohort.decisions,
+            decision_identities=cohort.decision_identities,
+            policy=report_policy,
+            attribution_share=attribution_share,
+            attribution_alerts=attribution_alerts,
+            abandonment=build_abandonment_summary(assembly),
+            abandonment_is_scoped=True,
+            quarantine_revision=quarantine_revision,
+            fate_result=fate,
+        )
+        result = with_model_assembly_diagnostics(result, assembly)
+        skipped = dict(result.repository_skipped)
+        if push_skips:
+            skipped["push_sources"] = dict(sorted(push_skips.items()))
+        if cohort.bindings.skipped:
+            skipped["preload_session_observations"] = dict(cohort.bindings.skipped)
+        result = replace(result, repository_skipped=skipped)
+
+    return OperationalModelReport(
+        result,
+        cohort.summaries,
+        assembly.rows,
+        repository_context,
+        tuple(cohort.ci_population),
+    )

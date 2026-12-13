@@ -117,9 +117,7 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
     scope = OperationalReportScope(
         AT - timedelta(hours=1), AT + timedelta(minutes=1), BOUNDARY
     )
-    report = generate_operational_model_report(
-        postgres_store, mirrors, ORG, scope, include_trends=True
-    )
+    report = generate_operational_model_report(postgres_store, mirrors, ORG, scope)
     assert (
         report.result.rows[0].completions
         == report.result.rows[0].attributed_inference_calls
@@ -131,22 +129,11 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
     )
     assert report.attributed_completions[0].ci_outcomes == [ci]
     assert report.result.attribution_share[0].git_notes_attributed == 1
-    from sediment_export import generate_model_report_result, CIGrain
-    from sediment_api.reports.model_report import _ci_outcomes_by_model
+    from sediment_export import generate_model_report_result
 
-    direct = generate_model_report_result(
-        postgres_store, mirrors, ORG, now=BOUNDARY, include_trends=True
-    )
+    direct = generate_model_report_result(postgres_store, mirrors, ORG, now=BOUNDARY)
     assert direct.rows[0].ci_linked == direct.rows[0].ci_passed == 1
     assert direct.attribution_share[0].git_notes_attributed == 1
-    assert _ci_outcomes_by_model(
-        report.attributed_completions,
-        report.completions,
-        None,
-        BOUNDARY,
-        CIGrain.COMMIT,
-        repository_context=report.repository_context,
-    ) == {"model": [True]}
     # A sibling on another commit is outside the cohort read, but belongs to
     # the same provider/host run. It invalidates the otherwise passing trial.
     postgres_store.store_ci_outcome(
@@ -178,20 +165,8 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
         .ci_passed
         == 0
     )
-    assert (
-        _ci_outcomes_by_model(
-            contradicted.attributed_completions,
-            contradicted.completions,
-            None,
-            BOUNDARY,
-            CIGrain.COMMIT,
-            repository_context=contradicted.repository_context,
-            ci_population=contradicted.ci_population,
-        )
-        == {}
-    )
 
-    from sediment_api.reports import model_report as cli
+    from sediment_cli.reports import model_report as cli
 
     class FrozenDatetime(datetime):
         @classmethod
@@ -210,11 +185,9 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
                     "--mirror-path",
                     str(tmp_path / "mirrors"),
                     "--json",
-                    "--trend",
                     "--compare",
                     "model",
                     "absent",
-                    "--effect-decay",
                     *window,
                 ]
             )

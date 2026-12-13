@@ -32,7 +32,7 @@ Window anchoring (ADR 0001 — never wall-clock): each repo's row covers
 gets a trailing baseline row for the same repo by re-invoking with an
 earlier-scoped ``pushes`` slice and ``dataclasses.replace(policy,
 window_days=policy.baseline_window_days)`` — matching the 7-day-current /
-28-day-baseline default and ``--trend``'s 7-day bucket convention.
+28-day-baseline default.
 
 Decline materiality follows ``threshold_drift_report()``'s Wilson-CI-overlap
 pattern, not a fixed percentage-point drop: ``sustained_decline`` fires only

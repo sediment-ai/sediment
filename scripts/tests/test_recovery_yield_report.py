@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from sediment_api.reports import recovery_yield_report
+from sediment_cli.reports import recovery_yield_report
 from sediment_core import CIOutcome, CIProvider, CIResult
 
 ORG = "acme-corp"

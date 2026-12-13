@@ -1,26 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Attribution-share metric + decline-alert operator report.
+"""Attribution-share metric and decline-alert operator report.
 
-Derives one org's per-repo notes-attribution share for the current
-``--window-days`` window, derives the same metric again for the trailing
-``--baseline-window-days`` window immediately preceding it, and reports any
-``check_attribution_share_alerts`` verdict between them.
-
-``--target-margin`` plans ``min_cases_for_decline_verdict`` via
-``scripts/corpus_sizing.py``'s worst-case-p=0.5 planner
-(``required_labelled_examples_for_proportion_margin``) -- the same derivation
-``MIN_DRIFT_CASES`` uses for ``threshold_drift_report``, so the gate is a
-computed corpus-size floor, never a hand-picked literal.
-
-Like ``threshold_drift_report.py``, this script is deliberately
-operator-facing only: every outcome -- an alert, or none -- exits 0. Only a
-bad org id or an invalid ``--target-margin``/``--window-days`` exits 2. It is
-not wired into any CI gate.
-
-    sediment report attribution-share --org acme-corp \
-        --target-margin 0.1
-    sediment report attribution-share --org acme-corp \
-        --target-margin 0.1 --json
+sediment report attribution-share --org acme-corp --target-margin 0.1
+sediment report attribution-share --org acme-corp --target-margin 0.1 --json
 """
 
 from __future__ import annotations
@@ -28,30 +10,33 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from sediment_core import FactStore, Push, normalize_org_id
 from sediment_derive import (
-    AttributionShareAlert,
     AttributionSharePolicy,
     MirrorManager,
     RepoAttributionShare,
+    RepositoryContext,
+    RepositoryIdentity,
     check_attribution_share_alerts,
     derive_attribution_share,
     read_repository_context,
-    RepositoryContext,
-    RepositoryIdentity,
 )
 from sediment_derive.precision_harness import (
     required_labelled_examples_for_proportion_margin,
 )
 from sediment_derive.repository_identity import declared_repository_key
+from sediment_export import (
+    attribution_share_alert_payload,
+    attribution_share_row_payload,
+)
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
@@ -67,20 +52,7 @@ def _baseline_rows(
     *,
     repository_context: RepositoryContext | None = None,
 ) -> list[RepoAttributionShare]:
-    """The trailing baseline window per repo in ``current``: the
-    ``baseline_window_days`` immediately preceding that repo's current
-    ``window_start``. Bounds are enforced here (not left to the derive
-    function's latest-push anchor) so a cadence gap before the current
-    window cannot re-anchor the baseline at a stale pre-current push --
-    matching the contiguous-bounds discipline the model-report path
-    (``derive_model_report_attribution_share``) already follows. The
-    ``_window`` reuse lives in ``derive_attribution_share`` itself; this is
-    only the bounded-selection + bounds-forcing wiring the interim CLI owns.
-
-    Both bounds stay data-driven (ADR 0001 -- never wall-clock):
-    ``current.window_start`` is ``latest_push.captured_at - window_days``
-    (derived from push facts by ``derive_attribution_share``), and the
-    baseline lower bound is arithmetic on that value, never ``now()``."""
+    """Return the contiguous trailing baseline window preceding each repo's window."""
     if repository_context is None:
         with store.read_snapshot() as snapshot:
             context = read_repository_context(snapshot, org_id, as_of=datetime.now(UTC))
@@ -125,33 +97,6 @@ def _baseline_rows(
     ]
 
 
-def attribution_share_row_payload(row: RepoAttributionShare) -> dict[str, object]:
-    payload = asdict(row)
-    payload["window_start"] = row.window_start.isoformat()
-    payload["window_end"] = row.window_end.isoformat()
-    return payload
-
-
-def attribution_share_alert_payload(
-    alert: AttributionShareAlert,
-) -> dict[str, object]:
-    return {
-        "org_id": alert.org_id,
-        "repo": alert.repo,
-        "repository_identity": asdict(alert.repository_identity)
-        if alert.repository_identity
-        else None,
-        "kind": alert.kind.value,
-        "current": attribution_share_row_payload(alert.current),
-        "baseline": (
-            attribution_share_row_payload(alert.baseline)
-            if alert.baseline is not None
-            else None
-        ),
-        "reason": alert.reason,
-    }
-
-
 def format_repository_label(repo: str, identity: RepositoryIdentity | None) -> str:
     """Show the repository lifetime beside its representative display label."""
     return (
@@ -173,8 +118,7 @@ def _print_row(row: RepoAttributionShare) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The argv contract for this report, extracted so the generated
-    CLI reference can walk it."""
+    """Return the argv contract consumed by the generated CLI reference."""
     parser = argparse.ArgumentParser(
         prog="attribution_share_report",
         description=(
@@ -205,11 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=28,
         help="trailing baseline window width in days (default: 28)",
     )
-    parser.add_argument(
-        "--json", action="store_true", help="emit JSON instead of a text report"
-    )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_json_argument(parser)
+    add_storage_arguments(parser)
     return parser
 
 

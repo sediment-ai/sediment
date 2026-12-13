@@ -534,10 +534,10 @@ it is a deliberate drop, not a heuristic pick.
 ### Outcome report
 The per-model descriptive-plus-inferential artifact
 `sediment_export.outcome_report`/`sediment report model` builds over
-Attributed completions: rates (Attribution, CI pass, acceptance), confidence intervals,
-per-repo stratification, temporal trends, and the `--compare`/
-`--compare-all` significance machinery. A projection
-like a training row, but reporting-shaped rather than training-shaped.
+Attributed completions: rates (Attribution, CI pass, acceptance), Wilson
+confidence intervals, per-repo stratification, and two-arm `--compare`
+significance. A projection like a training row, but reporting-shaped rather
+than training-shaped.
 _Avoid:_ "dashboard" — there is no persisted or served dashboard, only a
 report over a fresh read.
 

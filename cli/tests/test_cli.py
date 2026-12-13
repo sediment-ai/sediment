@@ -262,7 +262,7 @@ def test_bulk_rejects_mixed_timezone_between_bounds(cli_db, capsys, bounds) -> N
             "--reason",
             "r",
         ),
-        ("report", "model", "--bootstrap-iterations", "200"),
+        ("report", "model", "--since-days", "0"),
         (
             "report",
             "label-confidence-inspection",

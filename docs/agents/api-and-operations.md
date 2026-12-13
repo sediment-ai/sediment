@@ -98,13 +98,13 @@ live in tests and OpenAPI; do not duplicate the module purpose table here.
 - `sediment server` manages PostgreSQL 17 under `~/.sediment/server` or `--root`: `postgres/` holds data, a versioned `postgresql-*` directory holds binaries, `postgres.log` holds database logs, and `mirror/` holds repositories. First use downloads a checksum-pinned archive from theseus-rs; macOS uses maintained Homebrew OpenSSL libraries. `server.lock` confines ownership to one process per root. The command waits for database readiness, provisions roles, and derives the runtime URL before starting the foreground API. Ctrl+C stops the API and its owned database; restart preserves data. `SEDIMENT_MIGRATOR_DATABASE_URL` with `SEDIMENT_DATABASE_URL` selects an external, provisioned database without managed startup or shutdown: each start migrates it as the migrator, then serves as the runtime role. The server refuses `SEDIMENT_BOOTSTRAP_DATABASE_URL`.
   Mode-`0600` `server.env` preserves database/API secrets without printing them. Bootstrap, migrator, and operator database credentials never reach the API. Bare loopback login enrolls both local API authorities; explicit `--with-token` enrolls only the selected authority.
 - `guide` prints the bundled operator and developer guide without settings, network access, or writes. It resolves procedure links against the installed release tag, or `main` from a source checkout, whose docs run ahead of that tag. Server startup and the shell installer advertise it; the installer checks command support for older releases.
-- `report <name>` (eight read-only reports) and `mirror-gc` dispatch before argparse; neither constructs `Settings`. The CLI forwards argv verbatim to
-  the module in `sediment_api/reports/` or `sediment_api/mirror_gc.py`. `--org`
+- `report <name>` (ten read-only reports) and `mirror-gc` dispatch before argparse; neither constructs `Settings`. The CLI forwards argv verbatim to
+  the module in `cli/sediment_cli/reports/` or `sediment_api/mirror_gc.py`. `--org`
   runs through `normalize_org_id` and defaults from `SEDIMENT_ORG_ID`. Storage
-  defaults from `SEDIMENT_DATABASE_URL` and `SEDIMENT_MIRROR_PATH`. Each one-shot command owns and disposes one engine. **An empty
+  defaults from `SEDIMENT_DATABASE_URL` and `SEDIMENT_MIRROR_PATH` via `cli/sediment_cli/reports/_common.py`. Each one-shot command owns and disposes one engine via `sediment_core.one_shot_fact_store`. **An empty
   result prints "no data" and exits 0. It is not an error.** Every report takes
   `--json`; the model report renders Attribution share and alerts before its per-model rows.
-  Its `--since-days` path uses `services/operational_reports.py` for bounded assembly; omitting the flag retains the explicit offline all-history path. `report compute --since-days` builds the same `OperationalReportScope.trailing_days` cohort and pushes `captured_between` into the Compute allocation read; omitting the flag keeps the all-history path. The lifecycle CLI calls the service without an `OperationalReportScope`; other delivery boundaries can pass an explicit scope.
+  Its `--since-days` path calls `sediment_export.generate_operational_model_report` for bounded assembly; omitting the flag retains the explicit offline all-history path (`generate_model_report_result`). `report compute --since-days` builds the same `OperationalReportScope.trailing_days` cohort and pushes `captured_between` into the Compute allocation read; omitting the flag keeps the all-history path. The lifecycle CLI calls `sediment_export.generate_accepted_work_lifecycle_report` without an `OperationalReportScope`; the HTTP service passes an explicit scope.
 - Label-confidence inspection accepts `--recipe`; dataset diagnostics accepts
   `--dpo-recipe` and `--sft-recipe`. Reports stratify by recipe version and
   label or eligibility source, never pooling heterogeneous recipe evidence.
@@ -117,7 +117,7 @@ live in tests and OpenAPI; do not duplicate the module purpose table here.
 
 ## Scripts (`scripts/`)
 
-- The read-only reports and `mirror_gc.py` live in `sediment_api`, behind the CLI. Their `scripts/*.py` paths are import shims.
+- The read-only reports live in `cli/sediment_cli/reports/` behind `sediment report <name>`, and `mirror_gc.py` stays in `sediment_api` with its `scripts/mirror_gc.py` import shim.
 - Three stay script-only by design, because each takes a positional input
   rather than the store. `calibration_check.py` requires recipe and source
   metadata on each human label and reports Brier, ECE, AUROC, and bucket

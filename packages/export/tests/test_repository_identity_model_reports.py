@@ -132,9 +132,7 @@ def test_model_panels_count_renamed_lifetime_once_and_keep_permutation():
     context = _context(push, observation, ci)
     second = replace(row, repo=NEW, file_path="another.py")
     reports = [
-        build_model_report_result(
-            [call], rows, now=LATER, repository_context=context, include_trends=True
-        )
+        build_model_report_result([call], rows, now=LATER, repository_context=context)
         for rows in ([row, second], [second, row])
     ]
     assert reports[0] == reports[1]
@@ -171,11 +169,6 @@ def test_model_strata_separate_reused_slug_lifetimes():
         check for check in result.stratification if check.metric == "ci_pass_rate"
     )
     assert check.checked_repos == 2
-    assert len(check.shrunk_rates) == 2
-    assert {
-        entry.repository_identity.repository_id for entry in check.shrunk_rates
-    } == {"101", "202"}
-    assert all(entry.repo == OLD for entry in check.shrunk_rates)
 
 
 def test_identified_report_without_context_keeps_direct_population_and_counts_loss():
@@ -284,20 +277,10 @@ def test_complete_ci_population_precedes_commit_and_model_narrowing():
             [row],
             repository_context=context,
             ci_population=population,
-            include_trends=True,
         )
         assert report.rows[0].attributed_inference_calls == 1
         assert report.rows[0].ci_linked == report.signal_funnel[0].ci_linked == 0
         assert report.ci_skipped == {"runs": {"conflicting_run_identity": 1}}
-        assert (
-            sum(
-                window.denominator
-                for trend in report.trends
-                if trend.metric == "ci_pass_rate"
-                for window in trend.windows
-            )
-            == 0
-        )
 
 
 def test_one_commit_cannot_gain_different_verdicts_from_model_local_artifacts():
@@ -331,7 +314,6 @@ def test_nested_model_panels_resolve_declared_ci_generator_once(monkeypatch):
         [row, replace(row, file_path="other.py")],
         repository_context=context,
         ci_population=(fact for fact in [ci]),
-        include_trends=True,
     )
     assert report.rows[0].ci_linked == 1
     assert evaluations == [(ci,)]

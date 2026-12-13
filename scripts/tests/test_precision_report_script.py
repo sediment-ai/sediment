@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from sediment_api.reports import precision_report
+from sediment_cli.reports import precision_report
 
 ORG = "acme-corp"
 

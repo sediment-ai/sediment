@@ -234,6 +234,7 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
     from types import SimpleNamespace
 
     from sediment_api.services import operational_reports
+    from sediment_export import outcome_report
 
     end = datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
     old_head = "a" * 40
@@ -287,7 +288,7 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
     mirrors = Mirrors()
     captured = {}
     monkeypatch.setattr(
-        operational_reports,
+        outcome_report,
         "derive_attribution_result",
         lambda *args, **kwargs: SimpleNamespace(attributions=[]),
     )
@@ -322,6 +323,7 @@ def test_operational_model_report_rejects_oversized_derived_keys_before_read(
     from types import SimpleNamespace
 
     from sediment_api.services import operational_reports
+    from sediment_export import outcome_report
     from sediment_core import store as store_module
 
     scope = OperationalReportScope.trailing_days(
@@ -343,7 +345,7 @@ def test_operational_model_report_rejects_oversized_derived_keys_before_read(
     ]
     monkeypatch.setattr(store_module, "REPOSITORY_FILTER_KEY_LIMIT", 1)
     monkeypatch.setattr(
-        operational_reports,
+        outcome_report,
         "derive_attribution_result",
         lambda *a, **k: SimpleNamespace(attributions=attributions),
     )
@@ -392,16 +394,11 @@ def test_scoped_model_service_keeps_cohort_when_evidence_cutoff_advances(
         MirrorManager(tmp_path / "mirrors"),
         "acme",
         scope,
-        include_trends=True,
     ).result
     [row], [funnel] = report.rows, report.signal_funnel
     assert row.completions == funnel.completions_total == 2
     assert row.session_commit_unobserved == funnel.session_commit_unobserved == 0
     assert report.stratification[0].session_commit_unobserved == 0
-    [trend] = [item for item in report.trends if item.metric == "attribution_rate"]
-    [window] = trend.windows
-    assert window.denominator == 2
-    assert window.window_start == scope.cohort_start
 
 
 @pytest.mark.parametrize(
