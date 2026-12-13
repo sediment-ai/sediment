@@ -3,12 +3,12 @@
 RLVR projection tests — end to end over REAL rollouts (per AGENTS.md: never
 mocked; real git for the mirror-backed cases).
 
-Every test builds an actual git repository, stamps a real
-``refs/notes/sediment`` note, mirrors it through ``MirrorManager``, writes real
-completion/decision/CI facts to a real ``FactStore``, runs ``derive_rollouts``,
-and then projects. The task rows' ``base_commit``/``reference_patch`` are checked
-against what ``git diff`` actually produces, so a projection bug can't hide
-behind a hand-written expectation.
+Every test builds an actual git repository, records a real
+``SessionCommitObservation`` fact, mirrors the repo through ``MirrorManager``,
+writes real completion/decision/CI facts to a real ``FactStore``, runs
+``derive_rollouts``, and then projects. The task rows' ``base_commit``/``reference_patch``
+are checked against what ``git diff`` actually produces, so a projection bug
+can't hide behind a hand-written expectation.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from sediment_core import (
     InferenceCall,
     InferenceMessage,
     Push,
+    SessionCommitObservation,
     CommitSha,
     NonEmptyId,
     OrgId,
@@ -121,22 +122,28 @@ def _make_remote(tmp_path: Path, work: Path) -> Path:
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    _git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     return remote
 
 
-def _note(session_id: str) -> str:
-    return json.dumps(
-        {
-            "v": 1,
-            "sessions": [
-                {
-                    "tool": "claude-code",
-                    "session_id": session_id,
-                    "stamped_at": "2026-07-15T00:00:00+00:00",
-                }
-            ],
-        }
+def _observation(
+    session_id: str,
+    commit_sha: str,
+    *,
+    repo: str = REPO,
+    source_push_id: str | None = None,
+    observation_id: str | None = None,
+) -> SessionCommitObservation:
+    kwargs: dict[str, object] = {}
+    if observation_id is not None:
+        kwargs["observation_id"] = observation_id
+    return SessionCommitObservation(
+        org_id=ORG,
+        repo=repo,
+        commit_sha=commit_sha,
+        session_id=session_id,
+        source_push_id=source_push_id or f"local-post-commit:{commit_sha}",
+        captured_at=_recent(),
+        **kwargs,
     )
 
 
@@ -230,11 +237,13 @@ def _scenario(
     scaffold = _commit(work, "scaffold")
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    if stamp:
-        _git(work, "notes", "--ref=sediment", "add", "-m", _note(session_id), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    if stamp:
+        store.store_session_commit_observation(
+            _observation(session_id, head, observation_id=f"obs-{head[:12]}")
+        )
     store.store_inference_call(
         _completion(session_id, [message(role="user", content=prompt)], FIB)
     )
@@ -280,7 +289,9 @@ def test_task_row_shape_and_reference_patch_match_real_git(
     assert body["split"] == "train"
     assert body["provenance"]["policy_version"] == "4"
 
-    assert result.rows[0].body["session_commit_observation_ids"] == ()
+    assert result.rows[0].body["session_commit_observation_ids"] == (
+        f"obs-{head[:12]}",
+    )
 
 
 def test_failed_task_verifier_result_has_no_failure_bucket_field(
@@ -417,11 +428,11 @@ def test_reference_patch_spans_multiple_attributed_commits(
     c1 = _commit(work, "add fibonacci", when="2026-07-15T12:01:00")
     (work / "cart.py").write_text(CART)
     c2 = _commit(work, "add cart", when="2026-07-15T12:02:00")
-    for sha in (c1, c2):
-        _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-1"), sha)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, c2)
+    for sha in (c1, c2):
+        store.store_session_commit_observation(_observation("sess-1", sha))
     store.store_inference_call(
         _completion("sess-1", [message(role="user", content="build")], FIB)
     )
@@ -448,11 +459,11 @@ def test_task_patch_stops_at_the_commit_with_verifier_evidence(
     passed = _commit(work, "add fibonacci", when="2026-07-15T12:01:00")
     (work / "later.py").write_text("unverified = True\n")
     unverified = _commit(work, "add unverified work", when="2026-07-15T12:02:00")
-    for sha in (passed, unverified):
-        _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-1"), sha)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, unverified)
+    for sha in (passed, unverified):
+        store.store_session_commit_observation(_observation("sess-1", sha))
     store.store_inference_call(
         _completion("sess-1", [message(role="user", content="build")], FIB)
     )
@@ -621,10 +632,10 @@ def test_rollout_row_shape_turns_decisions_and_verifier_results(
     _commit(work, "scaffold")
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
-    _git(work, "notes", "--ref=sediment", "add", "-m", _note("sess-1"), head)
 
     _, store = postgres_store_factory()
     mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    store.store_session_commit_observation(_observation("sess-1", head))
     m1 = [message(role="user", content="write fib")]
     m2 = m1 + [
         message(role="assistant", content=FIB),
@@ -1542,7 +1553,7 @@ def test_rollout_and_all_rlvr_targets_preserve_only_emitted_commit_observations(
     from sediment_core import SessionCommitObservation, FactTable
 
     rollouts, mirrors, _work, scaffold, head, store = _scenario(
-        postgres_store_factory, tmp_path
+        postgres_store_factory, tmp_path, stamp=False
     )
     boundary = datetime.now(UTC)
     observed = SessionCommitObservation(
@@ -1555,7 +1566,11 @@ def test_rollout_and_all_rlvr_targets_preserve_only_emitted_commit_observations(
         captured_at=boundary,
     )
     unrelated = observed.model_copy(
-        update={"observation_id": "base-observed", "commit_sha": scaffold}
+        update={
+            "observation_id": "base-observed",
+            "commit_sha": scaffold,
+            "session_id": "other-base",
+        }
     )
     wrong_session = observed.model_copy(
         update={"observation_id": "wrong-session", "session_id": "other"}

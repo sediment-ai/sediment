@@ -72,23 +72,7 @@ All on `attribution.py::AttributionPolicy` (implementation version 3) unless not
   Notes and jaccard confusion matrices stay separate. A threshold-passing Attribution to a negative call is a false positive.
   [Validate a training-data pilot](../../CONTRIBUTING.md#validate-a-training-data-pilot)
   defines permitted empirical inputs, independent labels, and reporting limits.
-- Historical callers supply `note_sessions_by_commit` from bounded `SessionCommitObservation` Facts. An explicit empty mapping is authoritative: Attribution doesn't read mutable Git notes and may still use Jaccard.
-
-## Notes wire contract (`notes.py`)
-
-- `extra="forbid"` on the note models **is** the privacy gate. Any extra field
-  fails validation, which drops the whole note and falls back to jaccard.
-  Loosening it is a privacy decision, not a convenience.
-- The schema holds the version gate (`v: Literal[1]`). The 64 KiB cap counts
-  UTF-8 **bytes**, not `len()`.
-- A note body may hold several concatenated JSON payloads, because
-  `notes.rewriteMode=concatenate`. The reader loops `raw_decode`, unions the
-  Sessions, and keeps the first `(tool, session_id)`. One bad payload drops
-  the whole note.
-- Fail-soft is absolute. A missing, oversized, malformed, or unknown-version
-  note returns `None` and never raises. An absent note logs at *debug*.
-- The ref name `refs/notes/sediment` is a hard constant on both the reader and
-  the stamper (`scripts/sediment_attribution.py`). It is never a knob.
+- Callers supply `note_sessions_by_commit` from bounded `SessionCommitObservation` Facts (`captured_at <= as_of`). Attribution never reads Git notes from mirrors; absent or empty maps fall back to Jaccard.
 
 ## Mirror rules (`mirror.py`)
 
@@ -102,13 +86,12 @@ All on `attribution.py::AttributionPolicy` (implementation version 3) unless not
   remote name reuse; [ADR 0019](../adr/0019-repository-identity-and-renames.md) states that limit.
 - `commit_sha` arrives from the webhook and stays **unvalidated** here.
   `--end-of-options` on every git call is the load-bearing defense against
-  option injection. Only `notes.py` also regex-validates a SHA.
+  option injection.
 - `_git` decodes with `errors="replace"`, because a repo may legally hold a
   non-UTF-8 blob. It maps `TimeoutExpired` and `OSError` into `MirrorError`, so
   fail-soft handlers catch them. `is_ancestor` bypasses `_git`, because its
   answer is the exit code.
-- The notes fetch refspec is a **glob**, `refs/notes/sediment*`. An exact refspec for a ref the remote lacks fails the entire fetch.
-- `MirrorManager.refresh_snapshot()` holds the mirror lock through its caller's in-memory observation pass. `ensure()` releases the lock before it returns. `observation_capture()` uses a separate repository lock to serialize Push capture through persistence without holding the mirror lock during PostgreSQL writes.
+- `MirrorManager.refresh_snapshot()` holds the mirror lock through its caller's read pass. `ensure()` releases the lock before it returns.
 - `MirrorPolicy` carries the SSRF confinement, and defaults to
   `enforce=False` for dev: `GIT_ALLOW_PROTOCOL`, no HTTP redirects, and a
   DNS-resolving internal-host check. The router injects it from API settings.
@@ -158,13 +141,12 @@ All on `attribution.py::AttributionPolicy` (implementation version 3) unless not
   `ROLLOUT_IMPLEMENTATION_VERSION`; bundle diagnostics copy the reasons.
 - Bundle assembly supplies explicit observation Facts and `as_of` to both artifact owners before binding. Standalone Rollout derives its boundary from the latest visible observation instant in UTC; an explicitly supplied empty population remains authoritative.
 - Pure `rollout.py::project_session_turns` orders calls by UTC instant and Fact ID and owns Segments, message suffixes, completion text, typed tool calls, and Session-scoped Decision attachment. Bundle v4 validation reuses it against the complete declared Session call population; finite numeric replay semantics remain unchanged.
-- Identified repositories bind captured observation Facts through the complete
-  context. Legacy-only calls may read notes from legacy mirrors. Jaccard runs
-  lazily when a Session has no qualified notes binding.
-- `attribution_note_unreadable` counts a listed note that can't be decoded
-  before jaccard fallback; a missing notes ref doesn't count.
-- Git notes bind one Session as `GIT_NOTES`; fallback binding is `JACCARD`.
-  A Session with no attributable commit emits an unlabeled Rollout with empty
+- Repositories bind captured `SessionCommitObservation` Facts through the
+  complete context (both identified and legacy keys). Jaccard runs lazily when
+  a Session has no qualified observation binding.
+- `SessionCommitObservation` Facts bind one Session as `GIT_NOTES` (preserving
+  the published schema enum); fallback binding is `JACCARD`. A Session with no
+  attributable commit emits an unlabeled Rollout with empty
   `terminal_outcomes`; the selected export recipe decides eligibility.
 - Ordering. Inference calls order by `(observed_at, inference_call_id)`. Commits order
   by `(committer_time, qualified repository, sha)`, with an unreadable time first. Outcome id

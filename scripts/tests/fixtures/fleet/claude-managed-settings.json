@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"/opt/sediment/sediment_attribution.py\" mark --tool claude-code || true"
+            "command": "python3 \"/opt/sediment/sediment-hooks.pyz\" mark --tool claude-code || true"
           }
         ]
       }

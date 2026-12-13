@@ -121,23 +121,23 @@ doctor exit 0
 
 Rows depend on the installed agents. Resolve any `FAIL` result before continuing.
 
-## 5. Verify the Git hooks
+## 5. Verify the Git hook
 
-Create a synthetic Session marker and commit it to verify the Git hooks:
+Create a synthetic Session marker, set a repository slug for the scratch repo,
+and commit to verify the `post-commit` hook:
 
 ```bash
+git config sediment.repo acme/quickstart
 printf '{"session_id":"quickstart","cwd":"%s"}\n' "$PWD" | sediment mark --tool claude-code
 git -c user.name=sediment -c user.email=quickstart@example.com \
   commit -q --allow-empty -m "sediment quickstart"
-git notes --ref=refs/notes/sediment show HEAD
+tail -n 5 ~/.sediment/attribution.log
 ```
 
-```text
-{"v": 1, "sessions": [{"tool": "claude-code", "session_id": "quickstart", "stamped_at": "2026-08-14T00:33:32+00:00"}]}
-```
-
-Require `session_id` to be `quickstart`; your timestamp differs. This local note
-doesn't add a server Fact.
+Require an `observation-delivered` entry with `delivery_status=acknowledged`
+(or `delivery_status=queued` when `SEDIMENT_DELIVERY_DIR` is enabled). That
+proves the `post-commit` hook submitted a `session_commit_observation` event
+for `quickstart` to `POST /v1/events`.
 
 ## 6. Verify server capture
 

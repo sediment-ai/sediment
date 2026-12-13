@@ -660,3 +660,144 @@ def test_installed_wheel_prints_the_agent_guide(installed_wheels) -> None:
         f"https://raw.githubusercontent.com/sediment-ai/sediment/v{__version__}/"
         "docs/operate/deploy.md"
     ) in guide.stdout
+
+
+def test_installed_wheel_zipapp_post_commit_delivers_via_wal_outside_checkout(
+    tmp_path: Path,
+    installed_wheels,
+) -> None:
+    """Fleet zipapp built from the installed wheel runs outside the checkout
+    and delivers post-commit session_commit_observation events through WAL."""
+    import socket
+    import sys
+
+    _, venv = installed_wheels
+    sediment = venv / "bin" / "sediment"
+    fleet = tmp_path / "fleet"
+    home = tmp_path / "home"
+    home.mkdir()
+    base_env = {
+        "HOME": str(home),
+        "PATH": "/usr/bin:/bin",
+        "NO_COLOR": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    build = subprocess.run(
+        [str(sediment), "install", "--fleet", "--out", str(fleet)],
+        cwd=tmp_path,
+        env=base_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build.returncode == 0, build.stderr
+    archive = fleet / "sediment-hooks.pyz"
+    assert archive.is_file()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.email", "dev@example.com"],
+        ["git", "config", "user.name", "Dev"],
+        ["git", "remote", "add", "origin", "https://github.com/acme/widget.git"],
+    ):
+        subprocess.run(args, cwd=repo, env=base_env, check=True, capture_output=True)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    delivery_dir = tmp_path / "wal"
+    hook_env = {
+        **base_env,
+        "SEDIMENT_DELIVERY_DIR": str(delivery_dir),
+        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{port}",
+        "SEDIMENT_INGEST_TOKEN": "wheel-zipapp-token",
+    }
+    mark = subprocess.run(
+        [sys.executable, "-I", str(archive), "mark", "--tool", "claude-code"],
+        cwd=tmp_path,
+        input=json.dumps({"session_id": "sess-zipapp", "cwd": str(repo)}),
+        env=hook_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert mark.returncode == 0, mark.stderr
+
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "app.py"],
+        cwd=repo,
+        env=base_env,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "add app"],
+        cwd=repo,
+        env=base_env,
+        check=True,
+        capture_output=True,
+    )
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        env=base_env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    # Offline post-commit stamp enqueues cleanly and exits 0 without blocking commit.
+    stamp = subprocess.run(
+        [sys.executable, "-I", str(archive), "stamp"],
+        cwd=repo,
+        env=hook_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert stamp.returncode == 0, stamp.stderr
+    assert not (repo / ".git" / "sediment-sessions").exists()
+
+    # Start receiver on the same port and replay the queued WAL record.
+    _TranscriptCapture.requests.clear()
+    server = HTTPServer(("127.0.0.1", port), _TranscriptCapture)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        replay = subprocess.run(
+            [sys.executable, "-I", str(archive), "delivery", "replay"],
+            cwd=tmp_path,
+            env=hook_env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert replay.returncode == 0, replay.stderr
+    assert json.loads(replay.stdout)["pending"] == 0
+    [(path, payload)] = _TranscriptCapture.requests
+    assert path == "/v1/events"
+    assert payload == {
+        "schema_version": 1,
+        "events": [
+            {
+                "kind": "session_commit_observation",
+                "repo": "acme/widget",
+                "commit_sha": head,
+                "session_id": "sess-zipapp",
+                "source_push_id": f"local-post-commit:{head}",
+            }
+        ],
+    }

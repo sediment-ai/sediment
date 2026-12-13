@@ -187,9 +187,7 @@ def test_legacy_mirror_is_not_promoted_when_identity_appears(tmp_path, remote):
         manager.ensure(legacy, repository_context=_context(legacy, identified))
 
 
-@pytest.mark.parametrize(
-    "operation", ["ensure", "refresh_snapshot", "observation_capture"]
-)
+@pytest.mark.parametrize("operation", ["ensure", "refresh_snapshot"])
 def test_substituted_source_fact_declines_before_creating_locks(
     tmp_path, remote, operation
 ):

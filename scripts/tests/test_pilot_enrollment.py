@@ -69,8 +69,9 @@ def git(repo, *args):
 
 
 def run(repo, *args, env=None):
+    entrypoint = Path(__file__).parents[2] / "scripts" / "sediment_attribution.py"
     return subprocess.run(
-        [sys.executable, str(Path(attribution.__file__)), *args],
+        [sys.executable, str(entrypoint), *args],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -394,31 +395,38 @@ def test_uninstall_agents_reports_unreadable_codex_profiles(enrollment, kind):
 
 @pytest.mark.parametrize("entry", ["standalone", "installed"])
 @pytest.mark.parametrize("args", [["install"], ["install", "--fleet"]])
-def test_windows_install_refuses_before_posix_imports(enrollment, entry, args):
+def test_windows_install_refuses_before_posix_imports(
+    enrollment, tmp_path, entry, args
+):
     repo, home = enrollment
     before = {
         str(path.relative_to(home)): path.read_bytes()
         for path in home.rglob("*")
         if path.is_file()
     }
+    archive = attribution.build_hooks_zipapp(
+        tmp_path / attribution.HOOK_BUNDLE_FILENAME
+    )
     probe = """
-import importlib.metadata, importlib.util, os, sys
-from pathlib import Path
-entry, source, *args = sys.argv[1:]
+import importlib.metadata, os, sys
+entry, archive, *args = sys.argv[1:]
 console = next(iter(importlib.metadata.entry_points(group="console_scripts", name="sediment")))
 sys.modules["fcntl"] = None
 if entry == "standalone":
-    spec = importlib.util.spec_from_file_location("capture_entry", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    main = module.main
+    sys.path.insert(0, archive)
+    from sediment_cli._hook_main import main
 else:
     main = console.load()
 os.name = "nt"
 raise SystemExit(main(args))
 """
+    cmd = (
+        [sys.executable, "-I", "-c", probe, entry, str(archive), *args]
+        if entry == "standalone"
+        else [sys.executable, "-c", probe, entry, str(archive), *args]
+    )
     result = subprocess.run(
-        [sys.executable, "-c", probe, entry, attribution.__file__, *args],
+        cmd,
         cwd=repo,
         capture_output=True,
         text=True,
@@ -436,18 +444,20 @@ raise SystemExit(main(args))
     }
 
 
-def test_marker_missing_posix_locks_logs_and_degrades(enrollment):
+def test_marker_missing_posix_locks_logs_and_degrades(enrollment, tmp_path):
     repo, home = enrollment
+    archive = attribution.build_hooks_zipapp(
+        tmp_path / attribution.HOOK_BUNDLE_FILENAME
+    )
     probe = """
-import importlib.util, sys
+import sys
 sys.modules["fcntl"] = None
-spec = importlib.util.spec_from_file_location("capture_entry", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-raise SystemExit(module.main(["mark", "--tool", "codex"]))
+sys.path.insert(0, sys.argv[1])
+from sediment_cli._hook_main import main
+raise SystemExit(main(["mark", "--tool", "codex"]))
 """
     result = subprocess.run(
-        [sys.executable, "-c", probe, attribution.__file__],
+        [sys.executable, "-I", "-c", probe, str(archive)],
         input=json.dumps({"session_id": "pilot-session", "cwd": str(repo)}),
         cwd=repo,
         capture_output=True,
@@ -537,28 +547,16 @@ def capture_server():
         thread.join()
 
 
-def note(repo, agent="codex", session_id="pilot-session"):
-    git(
-        repo,
-        "notes",
-        "--ref=refs/notes/sediment",
-        "add",
-        "-f",
-        "-m",
-        json.dumps(
-            {
-                "v": 1,
-                "sessions": [
-                    {
-                        "tool": agent,
-                        "session_id": session_id,
-                        "stamped_at": "2026-09-15T00:00:00+00:00",
-                    }
-                ],
-            }
-        ),
-        "HEAD",
+def observe_head(repo, state, *, commit_sha=None):
+    sha = (
+        commit_sha if commit_sha is not None else git(repo, "rev-parse", "HEAD").strip()
     )
+    state["body"]["attributed_commits"] = [
+        {
+            "commit_sha": sha,
+            "session_commit_observation_ids": ["obs-head-1"],
+        }
+    ]
 
 
 def verify(repo, endpoint, *flags, agent="codex"):
@@ -576,13 +574,13 @@ def verify(repo, endpoint, *flags, agent="codex"):
 
 
 @pytest.mark.parametrize("agent", ["cursor", "codex", "pi"])
-def test_enrollment_requires_selected_harness_fact_and_exact_head_note(
+def test_enrollment_requires_selected_harness_fact_and_exact_head_observation(
     enrollment, capture_server, agent
 ):
     repo, home = enrollment
     endpoint, state = capture_server
     login(home, endpoint)
-    note(repo, agent)
+    observe_head(repo, state)
     state["body"]["timeline"] = [event(agent=agent)]
     # An unrelated harness config cannot make this harness's verification fail.
     (home / ".claude/settings.json").write_text("invalid unrelated config")
@@ -591,7 +589,7 @@ def test_enrollment_requires_selected_harness_fact_and_exact_head_note(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Developer decision: observed" in result.stdout
-    assert "commit Session note: observed" in result.stdout
+    assert "commit Session observation: observed" in result.stdout
     assert "claude-code" not in result.stdout
     assert state["requests"] == [
         ("/query/session/pilot-session", "Bearer operator-secret-enrollment")
@@ -599,18 +597,18 @@ def test_enrollment_requires_selected_harness_fact_and_exact_head_note(
     assert "secret-enrollment" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("mismatch", ["harness", "session", "missing-note"])
-def test_enrollment_cannot_use_another_harness_or_session_note(
+@pytest.mark.parametrize("mismatch", ["harness", "commit", "missing-observation"])
+def test_enrollment_cannot_use_another_harness_or_commit_observation(
     enrollment, capture_server, mismatch
 ):
     repo, home = enrollment
     endpoint, state = capture_server
     login(home, endpoint)
     if mismatch == "harness":
-        note(repo)
+        observe_head(repo, state)
         state["body"]["timeline"] = [event(agent="pi")]
-    elif mismatch == "session":
-        note(repo, session_id="another-session")
+    elif mismatch == "commit":
+        observe_head(repo, state, commit_sha="0" * 40)
     result = verify(repo, endpoint)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "missing" in result.stdout
@@ -633,7 +631,7 @@ def test_enrollment_declines_absent_incomplete_or_malformed_evidence(
     repo, home = enrollment
     endpoint, state = capture_server
     login(home, endpoint)
-    note(repo)
+    observe_head(repo, state)
     state["body"].update(changes)
     result = verify(repo, endpoint)
     assert result.returncode == 1, result.stdout + result.stderr
@@ -647,7 +645,7 @@ def test_enrollment_http_failure_is_bounded_and_rejects_redirects(
     repo, home = enrollment
     endpoint, state = capture_server
     login(home, endpoint)
-    note(repo)
+    observe_head(repo, state)
     state["status"] = status
     state["body"] = {"detail": "private-server-text"}
     result = verify(repo, endpoint)
@@ -668,7 +666,7 @@ def test_enrollment_rejects_unreadable_or_oversized_response(
     repo, home = enrollment
     endpoint, state = capture_server
     login(home, endpoint)
-    note(repo)
+    observe_head(repo, state)
     state["raw"] = raw
     result = verify(repo, endpoint)
     assert result.returncode == 1
@@ -683,7 +681,7 @@ def test_enrollment_optional_content_and_calls_must_be_observed(
     repo, home = enrollment
     endpoint, state = capture_server
     login(home, endpoint)
-    note(repo, agent)
+    observe_head(repo, state)
     assert run(repo, "install", "--transcripts", "--no-env").returncode == 0
     state["body"]["timeline"] = [event(agent=agent)]
     missing = verify(repo, endpoint, "--transcripts", "--inference-calls", agent=agent)
@@ -704,7 +702,7 @@ def test_cursor_enrollment_reports_content_and_calls_as_unsupported(
     repo, home = enrollment
     endpoint, state = capture_server
     login(home, endpoint)
-    note(repo, "cursor")
+    observe_head(repo, state)
     state["body"]["timeline"] = [event(agent="cursor")]
     result = verify(
         repo, endpoint, "--transcripts", "--inference-calls", agent="cursor"
@@ -858,15 +856,10 @@ def test_fleet_bundle_ships_standalone_transport_implementation(enrollment, tmp_
     bundle = tmp_path / "fleet"
     result = run(repo, "install", "--fleet", "--out", str(bundle))
     assert result.returncode == 0, result.stderr
-    helper = bundle / "sediment_delivery.py"
-    transcript = bundle / "sediment_transcript.py"
-    assert helper.exists(), "fleet bundle omitted replay ownership"
-    assert transcript.exists(), "fleet bundle omitted the shared sender"
-    assert "runpy" not in helper.read_text(), (
-        "distributed helper must not require a checkout"
-    )
+    archive = bundle / attribution.HOOK_BUNDLE_FILENAME
+    assert archive.exists(), "fleet bundle omitted zipapp hook archive"
     result = subprocess.run(
-        [sys.executable, "-I", str(helper), "status"],
+        [sys.executable, "-I", str(archive), "delivery", "status"],
         env={**os.environ, "SEDIMENT_DELIVERY_DIR": str(tmp_path / "absent")},
         capture_output=True,
         text=True,
@@ -1018,23 +1011,24 @@ def test_delivery_install_preserves_literal_consent_and_explicit_disable(
     assert "SEDIMENT_DELIVERY_DIR" not in (home / ".sediment/env.sh").read_text()
 
 
-def test_fleet_standalone_resolves_copied_clients_and_hook_paths(enrollment, tmp_path):
+def test_fleet_zipapp_runs_standalone_and_regenerates_cleanly(enrollment, tmp_path):
     repo, _ = enrollment
     bundle = tmp_path / "fleet"
     assert run(repo, "install", "--fleet", "--out", str(bundle)).returncode == 0
-    entry = bundle / "sediment_attribution.py"
+    archive = bundle / attribution.HOOK_BUNDLE_FILENAME
+    assert archive.is_file()
     probe = """
-import json, runpy, sys
-from pathlib import Path
-namespace = runpy.run_path(sys.argv[1])
+import json, sys, zipimport
+sys.path.insert(0, sys.argv[1])
+from sediment_cli import attribution, delivery, transcript
 print(json.dumps({
-    'transcript': Path(namespace['_transcript_client']().__file__).name,
-    'delivery': Path(namespace['_capture_client']('delivery').__file__).name,
-    'invocation': namespace['_transcript_invocation'](),
+    'has_delivery': callable(delivery.deliver),
+    'has_transcript': callable(transcript.main),
+    'invocation': attribution._transcript_invocation(),
 }))
 """
     result = subprocess.run(
-        [sys.executable, "-I", "-c", probe, str(entry)],
+        [sys.executable, "-I", "-c", probe, str(archive)],
         cwd=bundle,
         capture_output=True,
         text=True,
@@ -1043,16 +1037,16 @@ print(json.dumps({
     )
     assert result.returncode == 0, result.stderr
     observed = json.loads(result.stdout)
-    assert observed["transcript"] == "sediment_transcript.py"
-    assert observed["delivery"] == "sediment_delivery.py"
-    assert str(bundle / "sediment_transcript.py") in observed["invocation"]
-    # A second fleet generation also copies complete source implementations.
+    assert observed["has_delivery"] is True
+    assert observed["has_transcript"] is True
+    assert str(archive) in observed["invocation"]
+    assert "transcript" in observed["invocation"]
     regenerated = tmp_path / "regenerated"
     result = subprocess.run(
         [
             sys.executable,
             "-I",
-            str(entry),
+            str(archive),
             "install",
             "--fleet",
             "--out",
@@ -1064,43 +1058,10 @@ print(json.dumps({
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
-    for name in (
-        "sediment_attribution.py",
-        "sediment_transcript.py",
-        "sediment_delivery.py",
-    ):
-        assert (regenerated / name).read_bytes() == (bundle / name).read_bytes()
-
-
-@pytest.mark.parametrize("endpoint", ["", "http://127.0.0.1:8000/v1/logs/"])
-@pytest.mark.parametrize("has_transcript", [False, True])
-def test_standalone_doctor_reports_missing_helper_without_traceback(
-    enrollment, tmp_path, endpoint, has_transcript
-):
-    repo, _ = enrollment
-    directory = tmp_path / "isolated"
-    directory.mkdir()
-    script = directory / "sediment_attribution.py"
-    script.write_bytes(Path(attribution.__file__).read_bytes())
-    if has_transcript:
-        (directory / "sediment_transcript.py").write_bytes(
-            Path(attribution.__file__).with_name("transcript.py").read_bytes()
-        )
-    result = subprocess.run(
-        [sys.executable, "-I", str(script), "doctor"],
-        cwd=repo,
-        env={
-            **os.environ,
-            "SEDIMENT_DELIVERY_DIR": str(tmp_path / "private"),
-            "SEDIMENT_OTLP_ENDPOINT": endpoint,
-        },
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert result.returncode == 1
-    assert "delivery: helper unavailable" in result.stdout
-    assert "Traceback" not in result.stderr
+    assert (regenerated / attribution.HOOK_BUNDLE_FILENAME).is_file()
+    assert (regenerated / "git-template" / "hooks" / "post-commit").read_text() == (
+        bundle / "git-template" / "hooks" / "post-commit"
+    ).read_text()
 
 
 def test_whitespace_buffer_setting_is_disabled_in_enrollment_and_doctor(monkeypatch):

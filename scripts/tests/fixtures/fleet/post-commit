@@ -2,7 +2,7 @@
 # >>> sediment-attribution >>>
 (
     __sediment_status=$?
-    python3 "/opt/sediment/sediment_attribution.py" stamp || true
+    python3 "/opt/sediment/sediment-hooks.pyz" stamp || true
     exit "$__sediment_status"
 ) && :
 # <<< sediment-attribution <<<

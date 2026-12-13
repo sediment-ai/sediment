@@ -109,16 +109,19 @@ Remote checks need a separate [operator login](../local-capture.md#verify-captur
 1. Check the configuration, and note the current counts:
 
    ```bash
-   sediment doctor --fetch /path/to/repo
+   sediment doctor /path/to/repo
    sediment facts
    ```
 
 2. Ask Claude Code to edit a file, and commit the change.
-3. Read the commit's Session note:
+3. Check the attribution log for the submitted observation:
 
    ```bash
-   git notes --ref=refs/notes/sediment show HEAD
+   tail -n 10 ~/.sediment/attribution.log
    ```
+
+   Look for an `observation-delivered` entry with `delivery_status=acknowledged`
+   or `delivery_status=queued`.
 
 4. After telemetry flushes, run `sediment facts` again. `developer_decisions`
    grows. With transcript capture, `edit_observations` can also grow after the
@@ -143,8 +146,8 @@ instead.
   the file.
 - If a saved Session missed extraction, follow
   [Recover transcript pairs](../local-capture.md#recover-transcript-pairs).
-- If `doctor --fetch` reports a notes-ref failure, follow
-  [Repair a notes ref](../local-capture.md#repair-a-notes-ref).
+- If `~/.sediment/attribution.log` reports a failed commit observation, follow
+  [Recover a pending stamp](../local-capture.md#recover-a-pending-stamp).
 
 [Privacy boundaries and ceilings](../../explanation/how-capture-works.md#privacy-boundaries-and-ceilings)
 lists the fields that each capture path sends.

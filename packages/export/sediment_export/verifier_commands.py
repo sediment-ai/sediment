@@ -55,7 +55,7 @@ class VerifierCommands:
     def load(cls, path: str | Path) -> VerifierCommands:
         """Parse the verifier-commands TOML at ``path``.
 
-        Fail-soft, like the notes reader (``sediment_derive.notes``): every
+        Fail-soft: every
         degenerate case yields an **empty** mapping rather than raising, so a
         config typo degrades every row to recorded-result-as-label (visible in
         the output) and never aborts an export. The log level distinguishes the

@@ -114,8 +114,9 @@ The Facts stay on disk for audit.
 Joining an inference call to a commit is the hardest relationship to recover.
 Sediment uses two Attribution sources.
 
-The deterministic path uses a git hook to stamp each commit with the Sessions
-that contributed to it in `refs/notes/sediment`. When that stamp exists,
+The deterministic path uses a local `post-commit` hook to submit
+`session_commit_observation` events to `POST /v1/events` naming the Sessions
+that touched the working tree before the commit. When those stored Facts exist,
 Sediment reads a recorded relationship rather than estimating one.
 
 Sediment uses similarity only to rank which inference call inside the Session

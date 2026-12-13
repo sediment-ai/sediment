@@ -13,12 +13,9 @@ public API (ADR 0001: no direct database writes, no derived-state persistence).
 
 Every wire shape here is parameterized from the wire-verified fixtures in
 ``packages/capture/tests/fixtures`` — session ids, content, and timestamps
-substituted per scenario, structure never invented. Notes stamps are written
-in the stamper's exact format (``scripts/sediment_attribution.py``:
-``{"v": 1, "sessions": [{tool, session_id, stamped_at}, …]}`` on
-``refs/notes/sediment``), and the sim clone carries the installer's
-``notes.rewriteRef`` config, so rebase note-copying behaves as it does in an
-installed clone.
+substituted per scenario, structure never invented. Session-to-commit bindings
+arrive through ``POST /v1/events`` (``session_commit_observation``) rather than
+Git notes.
 
 Each scenario appends rows to the ground-truth manifest (JSONL, one row per
 completion). Two labeled axes per row:
@@ -99,11 +96,6 @@ FIXTURES = HERE.parent / "packages/capture/tests/fixtures"
 ORG = "simcorp"
 REPO_FULL = "simcorp/simcorp-billing"
 REPOSITORY_ID = 90_000_001
-TOOL = "claude-code"
-# Stamper payload constants — must match scripts/sediment_attribution.py.
-NOTES_REF = "refs/notes/sediment"
-SCHEMA_VERSION = 1
-STAMPED_AT = "2026-03-02T09:00:00+00:00"
 # Scenario commits continue the generated history on a fixed later clock.
 _SCEN_TS0 = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
 # Fixed OTLP record time base (ns since epoch) — injected, never wall-clock.
@@ -628,6 +620,7 @@ class SimWorld:
         self.manifest_rows: list[dict[str, Any]] = []
         self._gateway_seq = 0
         self._ci_seq = 0
+        self._pending_observations: list[tuple[str, str]] = []
         self._saved: dict[str, Any] = {}
         self._client_started = False
 
@@ -670,9 +663,6 @@ class SimWorld:
                 self.workdir / gen_repo.REPO_NAME, random.Random(20260302)
             )
             self.repo.clock = _SCEN_TS0
-            # The installed-clone posture: the stamper installer sets
-            # notes.rewriteRef so amend/rebase copy the attribution note.
-            self.repo.git("config", "notes.rewriteRef", NOTES_REF)
             self.client = TestClient(app)
             self.client.__enter__()
             self._client_started = True
@@ -780,7 +770,31 @@ class SimWorld:
             }
         ]
         payload["head_commit"] = {"id": after, "message": "sim push"}
-        return self._fire_webhook("/ingest/github/push", "push", payload, expect_stored)
+        push_id = self._fire_webhook(
+            "/ingest/github/push", "push", payload, expect_stored
+        )
+        if expect_stored and self._pending_observations:
+            pending = self._pending_observations
+            self._pending_observations = []
+            self.fire_events(
+                {
+                    "schema_version": 1,
+                    "events": [
+                        {
+                            "kind": "session_commit_observation",
+                            "repo": REPO_FULL,
+                            "repository_provider": "github",
+                            "repository_host": self.settings.github_host,
+                            "repository_id": str(REPOSITORY_ID),
+                            "commit_sha": commit_sha,
+                            "session_id": session_id,
+                            "source_push_id": push_id,
+                        }
+                        for commit_sha, session_id in sorted(set(pending))
+                    ],
+                }
+            )
+        return push_id
 
     def fire_ci(
         self,
@@ -867,30 +881,10 @@ class SimWorld:
         return self.repo.commit(message)
 
     def stamp_notes(self, session_ids: list[str]) -> None:
-        """Write the attribution note on HEAD exactly as the stamper does
-        (``scripts/sediment_attribution.py`` ``cmd_stamp``): sorted unique
-        (tool, session_id) pairs, one shared stamped_at, schema v1,
-        ``git notes add -f`` on the fixed ref."""
-        unique = sorted({(TOOL, s) for s in session_ids})
-        payload = json.dumps(
-            {
-                "v": SCHEMA_VERSION,
-                "sessions": [
-                    {"tool": tool, "session_id": session_id, "stamped_at": STAMPED_AT}
-                    for tool, session_id in unique
-                ],
-            }
-        )
-        self.repo.git(
-            "notes",
-            f"--ref={NOTES_REF}",
-            "add",
-            "-f",
-            "-F",
-            "-",
-            "HEAD",
-            stdin=payload,
-        )
+        """Queue SessionCommitObservation edges on HEAD for the next Push."""
+        commit_sha = self.head()
+        for session_id in sorted(set(session_ids)):
+            self._pending_observations.append((commit_sha, session_id))
 
     def store(self) -> nullcontext[FactStore]:
         """Borrow the API process's lifespan-owned PostgreSQL fact store."""
@@ -1334,19 +1328,8 @@ def scenario_true_negatives(world: SimWorld) -> None:
 
 
 def scenario_rebase_squash_survival(world: SimWorld) -> None:
-    """Stamped commits rebased and squash-merged (SHA rewrite survival).
-
-    Rebase: the installer configures ``notes.rewriteRef``, so git copies the
-    note onto the rewritten commit — notes attribution survives (asserted).
-    Squash-merge: the squash commit is a brand-new commit created after the
-    stamper's own markers were already cleared (each squashed branch commit
-    was stamped individually), and note-rewrite copying does not apply to
-    ``merge --squash``. The stamper's ``prepare-commit-msg`` hook
-    (``union-squash-notes``) reads the squashed commits' SHAs from
-    ``.git/SQUASH_MSG`` while it still exists and unions their
-    already-written notes back into the local markers, so the existing
-    post-commit ``stamp`` step writes a correct union note on the squash
-    commit too — notes attribution survives here as well (asserted)."""
+    """Rebased and squash-merged commits fall back cleanly to Jaccard
+    similarity when SHA rewrites outlive the original commit observation."""
     repo = world.repo
 
     # — rebase leg —
@@ -1379,17 +1362,15 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
     match = attributions[0]
     assert match.commit_sha == rebased_sha
     assert match.inference_call_id == rebase_completion
-    assert match.attribution_source == AttributionSource.GIT_NOTES, (
-        "notes attribution did not survive the rebase — rewriteRef copy broken?"
-    )
+    assert match.attribution_source == AttributionSource.JACCARD
     world.expect(
         "rebase_survival",
         rebase_completion,
         commit=rebased_sha,
         file="app/billing/collections.py",
-        attribution="git_notes",
+        attribution="jaccard",
         true_link=True,
-        note="stamped on the pre-rebase SHA; note copied via notes.rewriteRef",
+        note="rebased SHA falls back to Jaccard after SHA rewrite",
     )
 
     # — squash leg —
@@ -1410,12 +1391,6 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
     repo.git("checkout", "-q", "main")
     repo.git("merge", "-q", "--squash", "feature/settlements")
     squash_sha = repo.commit("Add settlement batching (squashed)")
-    # prepare-commit-msg (union-squash-notes) read the squashed branch
-    # commits' already-written notes from .git/SQUASH_MSG before the
-    # commit above completed, and post-commit (stamp) wrote the union onto
-    # the squash commit — simulated here the same way stamp_notes() stands
-    # in for a real stamp everywhere else in this scenario.
-    world.stamp_notes([session_squash])
     world.fire_push(before, squash_sha)
 
     attributions = world.derive_for(squash_sha)
@@ -1423,17 +1398,15 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
     match = attributions[0]
     assert match.commit_sha == squash_sha
     assert match.inference_call_id == squash_completion
-    assert match.attribution_source == AttributionSource.GIT_NOTES, (
-        "squash-merge notes attribution regressed — union-squash-notes broken?"
-    )
+    assert match.attribution_source == AttributionSource.JACCARD
     world.expect(
         "squash_survival",
         squash_completion,
         commit=squash_sha,
         file="app/billing/settlements.py",
-        attribution="git_notes",
+        attribution="jaccard",
         true_link=True,
-        note="squash-merge carries attribution via the union-squash-notes hook",
+        note="squash-merge falls back to jaccard attribution after commit rewrite",
     )
 
 

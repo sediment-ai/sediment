@@ -34,11 +34,9 @@ from sediment_core import (
     REPOSITORY_IDENTITY_LIMIT,
     OperationalReportLimitExceeded,
     Push,
-    SessionCommitObservation,
 )
 from sediment_derive import (
     AttributionSource,
-    AttributionPolicy,
     MirrorError,
     MirrorManager,
     MirrorPolicy,
@@ -47,7 +45,6 @@ from sediment_derive import (
     read_repository_context,
     build_repository_context,
 )
-from sediment_derive.notes import read_commit_note
 from sediment_derive.repository_identity import REPOSITORY_IDENTITY_SKIP_REASONS
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -161,21 +158,7 @@ def _refresh_mirror(
         fetch_clone_url=fetch_clone_url,
     )
     try:
-        with mirrors.observation_capture(push, **location):
-            with mirrors.refresh_snapshot(push, **location) as mirror:
-                try:
-                    observations = _capture_session_commit_observations(
-                        push,
-                        mirror,
-                        push.push_id,
-                        max_commits=AttributionPolicy().max_commits_per_push,
-                    )
-                except Exception as exc:
-                    _log_closed_error(
-                        "session_commit_observation_error", push.repo, exc
-                    )
-                    observations = []
-            _store_session_commit_observations(push, observations, store)
+        mirrors.ensure(push, **location)
     except MirrorPolicyError as exc:
         # A source/target identity or clone policy decline leaves refs intact.
         reason = str(exc)
@@ -205,113 +188,6 @@ def _refresh_mirror(
             push.after_sha,
         )
     _derive_push_attributions(push, mirrors, store)
-
-
-def _capture_session_commit_observations(
-    push: Push,
-    mirror,
-    source_push_id: str,
-    *,
-    max_commits: int,
-) -> list[SessionCommitObservation]:
-    """Collect Git-note edges exposed by one stable bounded refresh."""
-    captured_at = datetime.now(UTC)
-    observations: list[SessionCommitObservation] = []
-    for commit_sha in mirror.list_push_commits(push, max_commits):
-        note = read_commit_note(mirror.path, commit_sha)
-        if note is None:
-            continue
-        for session_id in sorted({session.session_id for session in note.sessions}):
-            try:
-                observation = SessionCommitObservation(
-                    org_id=push.org_id,
-                    repo=push.repo,
-                    repository_provider=push.repository_provider,
-                    repository_host=push.repository_host,
-                    repository_id=push.repository_id,
-                    commit_sha=commit_sha,
-                    session_id=session_id,
-                    source_push_id=source_push_id,
-                    captured_at=captured_at,
-                )
-            except ValueError:
-                logger.warning(
-                    "session_commit_observation_invalid repo=%s commit_sha=%s",
-                    push.repo,
-                    commit_sha,
-                )
-                continue
-            observations.append(observation)
-    return observations
-
-
-def _store_session_commit_observations_per_edge(
-    push: Push,
-    observations: list[SessionCommitObservation],
-    store: FactStore,
-) -> tuple[int, int]:
-    """Store edges one at a time after a batch failure; stop on DB outage."""
-    stored_count = 0
-    duplicate_count = 0
-    for observation in observations:
-        try:
-            stored = store.store_session_commit_observation(observation)
-        except SQLAlchemyError as exc:
-            _reraise_statement_timeout(exc)
-            logger.error(
-                "session_commit_observation_database_unavailable repo=%s",
-                push.repo,
-            )
-            return stored_count, duplicate_count
-        except Exception as exc:
-            _log_closed_error("session_commit_observation_error", push.repo, exc)
-            continue
-        stored_count += int(stored)
-        duplicate_count += int(not stored)
-    return stored_count, duplicate_count
-
-
-def _store_session_commit_observations(
-    push: Push,
-    observations: list[SessionCommitObservation],
-    store: FactStore,
-) -> None:
-    """Persist collected observations after releasing the mirror lock."""
-    stored_count = 0
-    duplicate_count = 0
-    try:
-        stored_flags = store.store_session_commit_observations(observations)
-    except SQLAlchemyError as exc:
-        _reraise_statement_timeout(exc)
-        # SQLAlchemy exception text can contain statements, parameters, and
-        # driver diagnostics. Fall back per edge without putting any of that
-        # secret-bearing context in the log (same posture as
-        # `_derive_push_attributions`).
-        logger.error(
-            "session_commit_observation_batch_database_unavailable "
-            "repo=%s; falling back per edge",
-            push.repo,
-        )
-        stored_count, duplicate_count = _store_session_commit_observations_per_edge(
-            push, observations, store
-        )
-    except Exception as exc:
-        # Batch insert is one transaction. A contradictory edge rolls the
-        # whole delivery back; fall back per edge so a committed prefix
-        # still survives (same fail-soft as the pre-batch loop).
-        _log_closed_error("session_commit_observation_batch_error", push.repo, exc)
-        stored_count, duplicate_count = _store_session_commit_observations_per_edge(
-            push, observations, store
-        )
-    else:
-        stored_count = sum(stored_flags)
-        duplicate_count = len(stored_flags) - stored_count
-    logger.info(
-        "session_commit_observations_captured repo=%s stored=%d duplicates=%d",
-        push.repo,
-        stored_count,
-        duplicate_count,
-    )
 
 
 def _derive_push_attributions(

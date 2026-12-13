@@ -646,7 +646,6 @@ def _build_derived_bundle(store, mirrors, org_id, policy, scope, stage):
                     eval_fraction=policy.eval_fraction,
                 ),
                 policy_digest=policy.digest,
-                mirror_repositories=disk_repositories,
                 session_commit_observations=session_observations,
                 as_of=context.as_of,
                 repository_context=context,

@@ -47,13 +47,13 @@ sediment mark --tool <agent>
 ```
 
 Send JSON on standard input with `session_id` (or `thread_id`) and `cwd` inside the edited repository.
-For a workspace-root Session, locate the repository from an absolute edit path; otherwise use Session `cwd`. `cmd_mark` ignores `tool_name`, so the hook matcher alone decides which calls mark: `CLAUDE_MATCHER` includes `Bash` and the Codex block has no matcher, so read-only calls mark too. `cmd_stamp` writes every pending marker into the next commit's note in that working tree, whoever commits; a note names candidate Sessions, not editors.
+For a workspace-root Session, locate the repository from an absolute edit path; otherwise use Session `cwd`. `cmd_mark` ignores `tool_name`, so the hook matcher alone decides which calls mark: `CLAUDE_MATCHER` includes `Bash` and the Codex block has no matcher, so read-only calls mark too. `cmd_stamp` submits every pending marker for `HEAD` as `session_commit_observation` events to `POST /v1/events` via `delivery.py`, whoever commits; an observation names candidate Sessions, not editors.
 
-A shim without `sediment` on PATH runs `python3 <dir>/sediment_attribution.py mark --tool <agent>`; fleet hooks use the MDM `--prefix` and pi uses `SEDIMENT_SCRIPT_DIR`.
+A shim without `sediment` on PATH runs `python3 <dir>/sediment-hooks.pyz mark --tool <agent>` (or `sediment_attribution.py` in a source checkout); fleet hooks use the MDM `--prefix` and pi uses `SEDIMENT_SCRIPT_DIR`.
 
-All marker writers use short generation transactions; local notes writers share a mutex in the common Git directory.
+All marker writers use short generation transactions under a worktree-local marker lock.
 [Concurrent marker capture](../explanation/attribution.md#concurrent-marker-capture) defines locks, cleanup, and interruption limits.
-`_CAPTURE_FAILURE_REASONS` in `cli/sediment_cli/attribution.py` owns closed content-free diagnostics; doctor treats their historical log entries as informational. `notes-push-failed` carries the remote and Git's error line; `_strip_userinfo` removes URL userinfo from both, and from every printed remote. Notes sync only with `origin` (`_is_notes_remote`); `push-notes` to another remote logs `notes-push-skipped`, and `repair-notes` refuses it.
+`_CAPTURE_FAILURE_REASONS` in `cli/sediment_cli/attribution.py` owns closed content-free diagnostics; doctor treats their historical log entries as informational.
 
 ## 3. Edit observations — `edit_observation` (opt-in)
 
@@ -172,9 +172,7 @@ request metadata persist in `InferenceCall.raw`.
 
 **Upgrade order: server before callback.** A server that predates `capture` rejects
 the envelope with 422. Buffered requests remain blocked until an explicit retry.
-The callback and transcript client share `cli/sediment_cli/delivery.py`; pi invokes
-`enqueue --fallback-direct`. Copy the implementation as `sediment_delivery.py` beside
-standalone clients. See [Sender replay operations](../capture/local-capture.md#preserve-prepared-payloads-through-outages)
+The callback, `post-commit` stamper, and transcript client share `cli/sediment_cli/delivery.py`; pi invokes `enqueue --fallback-direct`. Fleet bundles package `cli/sediment_cli` as `sediment-hooks.pyz`, while standalone gateway proxies mount `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. See [Sender replay operations](../capture/local-capture.md#preserve-prepared-payloads-through-outages)
 for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 ## Environment contract

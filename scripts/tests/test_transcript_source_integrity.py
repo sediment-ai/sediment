@@ -7,7 +7,6 @@ import copy
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -139,14 +138,14 @@ def extract(tmp_path, monkeypatch):
                     "transcript",
                 ]
             else:
-                from sediment_cli import delivery
+                from sediment_cli import attribution
 
                 fleet = tmp_path / "standalone"
                 fleet.mkdir()
-                entry = fleet / "sediment_transcript.py"
-                shutil.copyfile(transcript.__file__, entry)
-                shutil.copyfile(delivery.__file__, fleet / "sediment_delivery.py")
-                command = [sys.executable, "-I", str(entry)]
+                bundle = attribution.build_hooks_zipapp(
+                    fleet / attribution.HOOK_BUNDLE_FILENAME
+                )
+                command = [sys.executable, "-I", str(bundle), "transcript"]
             result = subprocess.run(
                 [*command, "--agent", agent],
                 input=hook,

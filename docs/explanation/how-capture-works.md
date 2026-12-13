@@ -29,13 +29,11 @@ code caused it.
 ## Data flow
 
 ```text
-coding agent ── first-party Facts ──────────────► POST /v1/events ─┐
+coding agent & git hooks ── first-party Facts ──► POST /v1/events ─┐
 vendor OTLP ─── Claude Code, Codex, Copilot ──► POST /v1/logs ─────│
 LLM gateway ── successful inference calls ─────► /ingest/gateway ──│
 platform ──── Compute allocations ─────────────► /ingest/compute ──┤
 forge ──────── Pushes, pull requests, CI outcomes ► webhooks ─────┼─► immutable Facts
-                                                                   │
-git hooks ──── Session markers and notes ─────► pushed notes ──────┤
                                                                    │
                                   Facts + mirror + policy ─────────┴─► Derivations
 ```
@@ -103,7 +101,7 @@ capture, not a general-purpose Sediment gateway product.
 | Developer decision | Agent hook or shim | `DeveloperDecision` | Whether an edit-tool call was accepted |
 | Edit observation | Session-end hook | `EditObservation` | The applied text and later observed file text |
 | Push | Forge webhook | `Push` | Which commits reached a branch |
-| Session-to-commit observation | Successful mirror refresh | `SessionCommitObservation` | When Sediment first observed a valid Git-note relationship |
+| Session-to-commit observation | Local `post-commit` hook | `SessionCommitObservation` | When Sediment observed a Session-to-commit relationship |
 | Pull request revision | Forge webhook | `PullRequestRevision` | A head and optional preceding head observed before merge |
 | Pull request merge | Forge webhook | `PullRequestMerge` | The final head and merged commit boundaries |
 | CI outcome | Forge webhook or CI API | `CIOutcome` | One provider run attempt's exact and normalized terminal result |
@@ -227,32 +225,26 @@ has no matcher. In both agents, a read-only command marks the Session.
 each agent. The marker contains the agent name, Session identifier, and
 timestamp. It contains no prompt, output, diff, or file content.
 
-At commit time, a git hook unions the markers into a JSON note under
-`refs/notes/sediment`. The hook consumes every pending marker in that working
-tree, whoever makes the commit and whatever it changes. A note therefore
-names the Sessions that ran a hooked tool call in the tree before the commit.
-It doesn't prove that a named Session changed the committed files. Git carries
-the note through amend and rebase. A pre-push hook reconciles and pushes the
-notes ref when the push goes to
-`origin`. The hook syncs no notes with any other remote, so a fork can't add
-notes to the ref that the server reads.
+At commit time, the `post-commit` hook (`sediment stamp`) reads pending markers
+for `HEAD`, resolves the repository slug (`git config sediment.repo` or the
+`origin` remote URL), and submits `session_commit_observation` events to
+`POST /v1/events` through the delivery buffer (buffered when
+`SEDIMENT_DELIVERY_DIR` is set, or a bounded direct send otherwise). The hook
+consumes every pending marker in that working tree after delivery succeeds,
+whoever makes the commit and whatever it changes. A `SessionCommitObservation`
+therefore names the Sessions that ran a hooked tool call in the tree before the
+commit. It doesn't prove that a named Session changed the committed files.
 
-When the forge reports a Push, the mirror reads the note and joins the commit
-to the named Sessions. Notes Attribution is deterministic because the client
-recorded the relationship when it happened. The Attribution Derivation still
-selects a call within the named Sessions only when one meets the similarity
-threshold.
+When the forge reports a Push, the Attribution Derivation reads stored
+`SessionCommitObservation` Facts (`captured_at <= as_of` for historical reads)
+alongside commit diffs from the bare mirror. Observed Attribution is
+deterministic because the client recorded the relationship when the commit
+happened. The Attribution Derivation still selects a call within the observed
+Sessions only when one meets the similarity threshold.
 
-After a successful mirror refresh, Sediment stores the first
-`SessionCommitObservation` for each Git-note Session-to-commit relationship in
-the Push's bounded commit range. The Fact preserves when Sediment learned the
-relationship. A historical Derivation can exclude observations captured after
-its `as_of` boundary without reading a later mutable note. Sediment doesn't
-fabricate observation times for notes that predate this capture path.
-
-If a note is missing or invalid, the Attribution deriver can fall back to
-jaccard similarity between completion paths and commit paths. The fallback is
-visible as a different Attribution source.
+If no `SessionCommitObservation` exists for a commit, the Attribution deriver
+can fall back to jaccard similarity between completion paths and commit paths.
+The fallback is visible as a different Attribution source.
 
 [Attribution](attribution.md) defines the scoring and fallback semantics.
 
@@ -352,7 +344,7 @@ explains how to exclude affected diagnostics from interpretation.
 ## Delivery guarantees
 
 Client hooks favor developer workflow availability over guaranteed delivery.
-An Attribution hook can't fail a commit or push.
+An Attribution hook can't fail a commit.
 
 A transcript hook logs and drops an invalid or oversized pair. A gateway
 callback logs and swallows an API failure.
@@ -414,7 +406,8 @@ scanner. It doesn't support per-org redaction policies.
 Existing Facts remain immutable. Quarantine excludes a Fact captured before
 redaction without rewriting it.
 
-Attribution notes contain only Session ids, agent names, and timestamps.
+Session-to-commit observations contain only repository slugs, commit SHAs, and
+Session IDs.
 Transcript capture contains model-written edit text, Session-end content for
 files that the agent edited, and external line counts.
 pi requires the separate `SEDIMENT_PI_TRANSCRIPTS=1` opt-in for content at

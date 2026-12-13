@@ -196,8 +196,6 @@ from .split import (
 )
 from .survival_scoring import four_gram_containment, four_gram_survival
 
-# The notes wire-contract models (notes.py) are deliberately not re-exported:
-# they are internal to the derivation, not package API.
 __all__ = [
     "ACCEPTED_SESSION_STATUSES",
     "ATTRIBUTION_IMPLEMENTATION_VERSION",

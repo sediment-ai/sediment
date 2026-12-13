@@ -6,9 +6,10 @@ credentials private, and to verify a release before you install it.
 ## Review what Sediment stores
 
 Facts can contain model inputs and outputs, patch arguments, applied edit
-text, and observed file content. Mirrors contain pushed Git history. Git notes
-contain Session identifiers and timestamps. Before you enroll your team, agree
-which capture paths to enable. [Privacy boundaries](../explanation/how-capture-works.md#privacy-boundaries-and-ceilings)
+text, observed file content, and `SessionCommitObservation` records (repository
+slugs, commit SHAs, and Session IDs). Mirrors contain pushed Git history.
+Before you enroll your team, agree which capture paths to enable.
+[Privacy boundaries](../explanation/how-capture-works.md#privacy-boundaries-and-ceilings)
 lists the fields that each path sends.
 
 Basic redaction replaces common credential shapes before Sediment stores a

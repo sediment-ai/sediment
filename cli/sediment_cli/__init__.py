@@ -8,7 +8,10 @@ and ``/health`` report)."""
 
 import re
 
-from sediment_api import __version__ as __version__
+try:
+    from sediment_api import __version__ as __version__
+except ImportError:  # pragma: no cover
+    __version__ = "0.0.0+local"
 
 # The release policy's two shapes, X.Y.Z and X.Y.ZrcN, in ASCII digits.
 _RELEASE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?")

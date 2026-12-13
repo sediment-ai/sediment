@@ -178,7 +178,7 @@ export function register(pi: PiLike, deps: Deps): void {
         const buffered = Boolean(deps.env.SEDIMENT_DELIVERY_DIR?.trim());
         // Own try: channels degrade independently. A failed enqueue/post must not
         // skip the attribution mark below — the mark is local and feeds the
-        // notes/jaccard backstop, the very path that covers an ingest outage.
+        // post-commit observation/jaccard backstop, covering an ingest outage.
         try {
           const observedMs = deps.now();
           const occurredAt = new Date(observedMs).toISOString();

@@ -210,6 +210,77 @@ test("installed sediment command drives attribution and transcripts", async () =
   }
 });
 
+test("zipapp bundle drives attribution and transcripts when sediment is not on PATH", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sediment-pi-zipapp-"));
+  const scripts = join(root, "scripts");
+  const calls = join(root, "calls.txt");
+  mkdirSync(scripts);
+  const bundle = join(scripts, "sediment-hooks.pyz");
+  writeFileSync(bundle, "");
+  const fakePython = join(root, "python3");
+  writeFileSync(
+    fakePython,
+    '#!/bin/sh\nprintf "%s\\n" "$@" >> "$SEDIMENT_TEST_CALLS"\n/bin/cat >/dev/null\n',
+  );
+  chmodSync(fakePython, 0o755);
+
+  const previous = {
+    PATH: process.env.PATH,
+    SEDIMENT_PYTHON: process.env.SEDIMENT_PYTHON,
+    SEDIMENT_SCRIPT_DIR: process.env.SEDIMENT_SCRIPT_DIR,
+    SEDIMENT_TEST_CALLS: process.env.SEDIMENT_TEST_CALLS,
+    SEDIMENT_OTLP_ENDPOINT: process.env.SEDIMENT_OTLP_ENDPOINT,
+    SEDIMENT_PI_TRANSCRIPTS: process.env.SEDIMENT_PI_TRANSCRIPTS,
+  };
+  process.env.PATH = join(root, "empty-bin");
+  process.env.SEDIMENT_PYTHON = fakePython;
+  process.env.SEDIMENT_SCRIPT_DIR = scripts;
+  process.env.SEDIMENT_TEST_CALLS = calls;
+  process.env.SEDIMENT_OTLP_ENDPOINT = "";
+  process.env.SEDIMENT_PI_TRANSCRIPTS = "1";
+  try {
+    const handlers = new Map<string, (event: any, ctx: any) => unknown>();
+    sedimentPi({
+      on(event: string, handler: (event: any, ctx: any) => unknown) {
+        handlers.set(event, handler);
+      },
+    } as never);
+    const ctx = {
+      cwd: root,
+      sessionManager: {
+        getSessionId: () => "sess-zipapp",
+        getSessionFile: () => join(root, "session.jsonl"),
+      },
+    };
+    const event = {
+      toolCallId: "call-zipapp",
+      toolName: "write",
+      args: { path: join(root, "app.py") },
+      isError: false,
+    };
+    await handlers.get("tool_execution_start")!(event, ctx);
+    await handlers.get("tool_execution_end")!(event, ctx);
+    await handlers.get("session_shutdown")!({ reason: "quit" }, ctx);
+
+    assert.deepEqual(readFileSync(calls, "utf-8").split(/\n/).filter(Boolean), [
+      bundle,
+      "mark",
+      "--tool",
+      "pi",
+      bundle,
+      "transcript",
+      "--agent",
+      "pi",
+    ]);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("source-installed retrieval registers without node_modules and preserves capture handlers", () => {
   const root = mkdtempSync(join(tmpdir(), "sediment-pi-retrieval-source-"));
   try {

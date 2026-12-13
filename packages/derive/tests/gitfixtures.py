@@ -50,13 +50,10 @@ def make_work_repo(tmp_path: Path) -> Path:
 
 
 def make_remote(tmp_path: Path, work: Path) -> Path:
-    """A bare remote holding everything the work repo has — branches, notes
-    (when stamped; the glob push refspec is a no-op otherwise), and a
-    synthetic PR head ref, like a forge would serve."""
+    """A bare remote holding branches and a synthetic PR head ref."""
     remote = tmp_path / "remote.git"
     run_git(tmp_path, "init", "-q", "--bare", str(remote))
     run_git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
-    run_git(work, "push", "-q", str(remote), "refs/notes/*:refs/notes/*")
     head = run_git(work, "rev-parse", "HEAD").strip()
     run_git(remote, "update-ref", "refs/pull/1/head", head)
     return remote

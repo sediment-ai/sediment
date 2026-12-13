@@ -1699,6 +1699,16 @@ def test_events_channel_normalizes_origin_and_legacy_logs_path(
             "acknowledged",
             "events_delivered",
         ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":1}',
+            "pending",
+            "events_skipped",
+        ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1}}',
+            "pending",
+            "events_skipped",
+        ),
         (b"{}", "pending", "invalid_acknowledgment"),
         (
             b'{"stored":true,"duplicates":0,"skipped":{}}',

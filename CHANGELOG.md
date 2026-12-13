@@ -12,13 +12,31 @@
   holds first-party OTLP batches, drain it with `sediment delivery replay`
   before you upgrade the server.
 - The delivery buffer format is version 2. Stop `sediment delivery replay
-  --watch` before you upgrade the CLI. The new CLI upgrades a version-1
-  buffer when it opens the file. A worker that is still running the previous
-  CLI refuses a version-2 buffer. Update a standalone `sediment_delivery.py`
-  copy in the same upgrade. The pi shim accepts delivery receipts at format
-  version 2.
+  --watch` before you upgrade the CLI. The CLI upgrades a version-1 buffer when
+  it opens the file. A worker that is still running the previous CLI refuses a
+  version-2 buffer. Update a standalone `sediment-hooks.pyz` bundle or
+  `sediment_delivery.py` copy in the same upgrade. The pi shim accepts delivery
+  receipts at format version 2.
+- Retire `refs/notes/sediment` Git-notes stamping, pushing, and server-side
+  mirror note reading (#425). Remove the `sediment repair-notes`,
+  `push-notes`, and `union-squash-notes` commands, the `sediment doctor
+  --fetch` flag, the `auto_install_remotes` config key, and the
+  `prepare-commit-msg` and `pre-push` hooks (`sediment install` and `sediment
+  uninstall` clean up legacy hook blocks). `sediment install --fleet` emits a
+  single stdlib `zipapp` archive (`sediment-hooks.pyz`) instead of standalone
+  copies of `sediment_attribution.py`, `sediment_transcript.py`, and
+  `sediment_delivery.py`.
 
 ### Ingest & capture
+
+- Submit `session_commit_observation` events directly from the `post-commit`
+  hook (`sediment stamp`) to `POST /v1/events` through the SQLite WAL delivery
+  buffer (ADR 0013, #425), removing Git-notes transport from local capture,
+  bare mirrors, forge webhooks, and Attribution Derivations while preserving
+  canonical `attribution_source = "git_notes"` schema compatibility.
+- Package local and fleet hooks from `cli/sediment_cli/` into a single stdlib
+  `zipapp` (`sediment-hooks.pyz`) so hook entrypoints share one source of truth
+  with the installed `sediment` CLI (#425).
 
 - Add native `POST /v1/events` batch ingest accepting a strict version-1
   discriminated union (`developer_decision`, `edit_observation`,

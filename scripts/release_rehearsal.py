@@ -268,6 +268,25 @@ def validate_pipeline_receipts(receipts: list[dict]) -> bool:
                 },
             }
         )
+        expected.append(
+            {
+                "events_received": 2,
+                "facts": {
+                    name: {
+                        "candidates": count,
+                        "stored": count if stored else 0,
+                        "duplicates": 0 if stored else count,
+                    }
+                    for name, count in (
+                        ("developer_decisions", 0),
+                        ("edit_observations", 0),
+                        ("rejected_edits", 0),
+                        ("retry_linkages", 0),
+                        ("session_commit_observations", 2),
+                    )
+                },
+            }
+        )
     return sorted(json.dumps(item, sort_keys=True) for item in receipts) == sorted(
         json.dumps(item, sort_keys=True) for item in expected
     )
@@ -533,18 +552,6 @@ def exercise_installed_pipeline(
     git(work, "add", "a.py", "b.py")
     git(work, "commit", "-q", "-m", "synthetic patch")
     head = git(work, "rev-parse", "HEAD")
-    note = {
-        "v": 1,
-        "sessions": [
-            {
-                "tool": "claude-code",
-                "session_id": sid,
-                "stamped_at": datetime.now(UTC).isoformat(),
-            }
-            for sid in (session, outside_session)
-        ],
-    }
-    git(work, "notes", "--ref=sediment", "add", "-m", json.dumps(note), head)
     remote = workspace / "remote.git"
     git(workspace, "init", "-q", "--bare", str(remote))
     git(
@@ -553,7 +560,6 @@ def exercise_installed_pipeline(
         "-q",
         str(remote),
         "refs/heads/*:refs/heads/*",
-        "refs/notes/*:refs/notes/*",
     )
     # Serve only the owned bare fixture; production clone policy remains enabled.
     git(remote, "update-server-info")
@@ -1126,6 +1132,25 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 }
             ).encode()
             push_receipt = post("/ingest/github/push", push_body, forge=True)
+            observation_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "events": [
+                        {
+                            "kind": "session_commit_observation",
+                            "repo": repo_slug,
+                            "repository_provider": "github",
+                            "repository_host": "github.com",
+                            "repository_id": "770001",
+                            "commit_sha": head,
+                            "session_id": sid,
+                            "source_push_id": push_receipt["fact_id"],
+                        }
+                        for sid in (session, outside_session)
+                    ],
+                }
+            ).encode()
+            post("/v1/events", observation_payload)
             rename_receipt = post(
                 "/ingest/github/repository",
                 json.dumps(
@@ -1157,10 +1182,20 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 ).encode(),
             )
             deadline = time.monotonic() + 30
-            while len(store.read_session_commit_observations(org)) != 2:
+            while True:
+                commit_query = httpx.get(
+                    f"{url}/query/commit/{head}",
+                    headers={"Authorization": f"Bearer {operator_token}"},
+                    timeout=10,
+                )
+                if (
+                    commit_query.status_code == 200
+                    and commit_query.json().get("attributed") is True
+                ):
+                    break
                 require(
                     time.monotonic() < deadline,
-                    "Push background observation stage absent",
+                    "Push mirror refresh stage absent",
                 )
                 time.sleep(0.05)
             session_observations = store.read_session_commit_observations(org)
@@ -1173,7 +1208,7 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                     (sid, repo_slug, head, push_receipt["fact_id"])
                     for sid in (session, outside_session)
                 },
-                "Git-note observation relationship mismatch",
+                "Session commit observation relationship mismatch",
             )
             report_end = max(call.observed_at for call in calls) + timedelta(
                 microseconds=1
@@ -1272,6 +1307,7 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 )
             post("/v1/logs", decision_payload)
             post("/v1/events", transcript_request.body)
+            post("/v1/events", observation_payload)
             for method, expected in (
                 ("read_inference_calls", calls),
                 ("read_decisions", decisions),
@@ -1859,7 +1895,7 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 if "events_received " in line
             ]
             require(
-                len(otlp_lines) == 2 and len(event_lines) == 2,
+                len(otlp_lines) == 2 and len(event_lines) == 4,
                 "completed OTLP/events receipt stage absent",
             )
             receipts = []

@@ -68,7 +68,6 @@ from .attribution import (
 )
 from .mirror import MirrorManager
 from .inference_call import inference_observed_at
-from .notes import read_commit_note
 from .precision_harness import MIN_DRIFT_CASES, wilson_score_interval
 from .provenance import Provenance
 from .repository_context import read_repository_context
@@ -304,11 +303,10 @@ def _derive_attribution_share_result(
             if inference_observed_at(call).astimezone(UTC) <= as_of.astimezone(UTC)
         ]
 
-    explicit_notes, captured_notes = _resolve_note_bindings(
+    notes = _resolve_note_bindings(
         store,
         org_id,
         repository_context,
-        by_repo,
         note_sessions_by_commit,
         note_session_ids_by_commit,
         result.skipped,
@@ -331,13 +329,6 @@ def _derive_attribution_share_result(
             result.skipped["mirror_absent"] += len(repo_pushes)
             logger.debug("mirror_absent", extra={"repo": repo})
             continue
-        notes = (
-            explicit_notes
-            if explicit_notes is not None
-            else captured_notes
-            if isinstance(key, IdentifiedRepositoryKey)
-            else None
-        )
 
         attributions_by_commit: dict[str, set[AttributionSource]] = defaultdict(set)
         attribution_result = derive_attribution_result(
@@ -382,15 +373,7 @@ def _derive_attribution_share_result(
 
                 plausible = org_window_has_activity
                 if not plausible:
-                    if notes is None:
-                        note = read_commit_note(mirror.path, sha)  # fail-soft: None
-                        session_ids = (
-                            {session.session_id for session in note.sessions}
-                            if note is not None
-                            else frozenset()
-                        )
-                    else:
-                        session_ids = notes.get(CommitKey(key, sha), frozenset())
+                    session_ids = notes.get(CommitKey(key, sha), frozenset())
                     plausible = any(
                         completion.session_id in session_ids
                         for completion, _ in git_notes_candidates
