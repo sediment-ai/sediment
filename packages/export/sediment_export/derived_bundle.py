@@ -9,76 +9,80 @@ import json
 import math
 import os
 import re
+import tempfile
 import tomllib
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any, Literal, TypeVar, get_args
+from typing import Annotated, Literal, TypeVar, cast
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    WithJsonSchema,
+)
 from sediment_core import (
-    SessionCommitObservation,
-    RepositoryIdentityEvidence,
-    RepositoryRename,
-    REPOSITORY_IDENTITY_LIMIT,
-    INFERENCE_SESSION_BYTES_LIMIT,
-    FactTable,
     CIOutcome,
+    CommitSha,
     DeveloperDecision,
     FactStore,
+    FactTable,
+    INFERENCE_SESSION_BYTES_LIMIT,
     InferenceCall,
     InferenceMessage,
     OrgId,
+    REPOSITORY_IDENTITY_LIMIT,
+    RepositoryIdentityEvidence,
+    RepositoryRename,
     ToolCallPart,
-)
-from sediment_derive.repository_identity import (
-    CommitKey,
-    RepositoryContext,
-    RepositoryIdentity,
-    LegacyRepositoryKey,
-    build_repository_context,
-    repository_sort_key,
 )
 from sediment_core.models import ScalarIdentity
 from sediment_core.store import (
+    CIOutcomeProjection,
+    DeveloperDecisionProjection,
     InferenceCallIdentity,
     RolloutInferenceCall,
-    DeveloperDecisionProjection,
-    CIOutcomeProjection,
 )
 from sediment_derive import (
     AbandonmentPolicy,
-    Provenance,
-    AttributionSource,
     AttributionPolicy,
-    SimilarityPolicy,
-    CommitRef,
     MirrorManager,
+    Provenance,
     Rollout,
     RolloutPolicy,
-    SessionAbandonment,
+    SimilarityPolicy,
     Turn,
-    derive_rollout_result,
     derive_ci_resolution_result,
+    derive_rollout_result,
     inference_fact_id,
     inference_observed_at,
     split_of,
 )
-
+from sediment_derive.attachment import join_decisions_by_call_id_result
+from sediment_derive.inference_call import model_call_ids
+from sediment_derive.repository_identity import (
+    CommitKey,
+    LegacyRepositoryKey,
+    RepositoryContext,
+    build_repository_context,
+    repository_sort_key,
+)
 from sediment_derive.rollout import (
     ROLLOUT_IMPLEMENTATION_VERSION,
     RolloutFragmentReason,
     project_session_turns,
 )
-from sediment_derive.attachment import join_decisions_by_call_id_result
-from sediment_derive.inference_call import model_call_ids
 
-from ._record_storage import RecordStore, FileRecords as BundleRecords, _write_private
-
+from . import _record_storage
+from ._record_storage import RecordStore, StagedRecords, _fsync_directory
 from .attributed_completions import (
     ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
     AttributedCompletion,
@@ -86,17 +90,6 @@ from .attributed_completions import (
     assemble_attributed_completion_result,
 )
 
-_ATTRIBUTION_FIELDS = frozenset(
-    {
-        "post_push_grace_period_minutes",
-        "max_commits_per_push",
-        "git_notes",
-        "jaccard",
-    }
-)
-_SIMILARITY_FIELDS = frozenset({"min_similarity", "lookback_window_minutes"})
-_ROOT_FIELDS = frozenset({"schema_version", "attribution", "split"})
-_SPLIT_FIELDS = frozenset({"eval_fraction"})
 _ARTIFACT_FILES = {
     "attributed_completions": "attributed_completions.jsonl",
     "rollouts": "rollouts.jsonl",
@@ -112,10 +105,21 @@ _RECORD_ENCODING = "sediment-record-json-v1"
 _TIMESTAMP_PATTERN = (
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
 )
-_ORG_ID = TypeAdapter(OrgId)
-_SCALAR_IDENTITY = TypeAdapter(ScalarIdentity)
-_IDENTITY_ADAPTER = TypeAdapter(InferenceCallIdentity)
-_REPOSITORY_EVIDENCE_ADAPTER = TypeAdapter(RepositoryIdentityEvidence)
+_EXTENDED_CONSTANTS = {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}
+
+
+def _strict_rfc3339(value: object) -> object:
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timestamp must be timezone-aware")
+        return value
+    if not isinstance(value, str) or not re.fullmatch(_TIMESTAMP_PATTERN, value):
+        raise ValueError("timestamp must be an RFC 3339 string")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return parsed
+
 
 NonNegativeInt = Annotated[int, Field(ge=0)]
 PositiveInt = Annotated[int, Field(gt=0)]
@@ -124,7 +128,14 @@ EvalFraction = Annotated[float, Field(ge=0.0, le=0.5)]
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 ManifestTimestamp = Annotated[
     datetime,
-    Field(pattern=_TIMESTAMP_PATTERN),
+    BeforeValidator(_strict_rfc3339),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "format": "date-time",
+            "pattern": _TIMESTAMP_PATTERN,
+        }
+    ),
 ]
 ManifestUserId = Annotated[str, Field(pattern=r"\S")]
 ManifestUsers = Annotated[list[ManifestUserId], Field(min_length=1)]
@@ -145,63 +156,45 @@ class BundleFileMetadata:
 
 
 @dataclass(frozen=True)
-class BundleAttributedCompletionsFile:
+class BundleAttributedCompletionsFile(BundleFileMetadata):
     """Integrity metadata for ``attributed_completions.jsonl``."""
 
     path: Literal["attributed_completions.jsonl"]
-    rows: NonNegativeInt
-    bytes: NonNegativeInt
-    sha256: Sha256
 
 
 @dataclass(frozen=True)
-class BundleRolloutsFile:
+class BundleRolloutsFile(BundleFileMetadata):
     """Integrity metadata for ``rollouts.jsonl``."""
 
     path: Literal["rollouts.jsonl"]
-    rows: NonNegativeInt
-    bytes: NonNegativeInt
-    sha256: Sha256
 
 
 @dataclass(frozen=True)
-class BundleInferenceCallsFile:
+class BundleInferenceCallsFile(BundleFileMetadata):
     """Integrity metadata for ``inference_calls.jsonl``."""
 
     path: Literal["inference_calls.jsonl"]
-    rows: NonNegativeInt
-    bytes: NonNegativeInt
-    sha256: Sha256
 
 
 @dataclass(frozen=True)
-class BundleInferenceCallIdentitiesFile:
+class BundleInferenceCallIdentitiesFile(BundleFileMetadata):
     """Integrity metadata for the complete declared identity population."""
 
     path: Literal["inference_call_identities.jsonl"]
-    rows: NonNegativeInt
-    bytes: NonNegativeInt
-    sha256: Sha256
 
 
 @dataclass(frozen=True)
-class BundleRepositoryIdentitiesFile:
+class BundleRepositoryIdentitiesFile(BundleFileMetadata):
     """Integrity metadata for the complete repository projection population."""
 
     path: Literal["repository_identities.jsonl"]
-    rows: NonNegativeInt
-    bytes: NonNegativeInt
-    sha256: Sha256
 
 
 @dataclass(frozen=True)
-class BundleRepositoryRenamesFile:
+class BundleRepositoryRenamesFile(BundleFileMetadata):
     """Integrity metadata for the complete RepositoryRename population."""
 
     path: Literal["repository_renames.jsonl"]
-    rows: NonNegativeInt
-    bytes: NonNegativeInt
-    sha256: Sha256
 
 
 @dataclass(frozen=True)
@@ -312,6 +305,58 @@ class BundleRecord:
     record_json: str
 
 
+class _BundleMetadataContract(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    org_id: Annotated[OrgId, Field(min_length=1)]
+    quarantine_revision: NonNegativeInt
+    as_of: ManifestTimestamp | None
+    policy: BundlePolicy
+    scope: BundleScope
+    skipped: Mapping[str, NonNegativeInt]
+    excluded: Mapping[str, NonNegativeInt]
+    fragmented: Mapping[RolloutFragmentReason, NonNegativeInt]
+    mirror_revisions: Mapping[str, Mapping[str, str]]
+
+
+type _ProtocolValue = (
+    bool | int | float | str | list[_ProtocolValue] | dict[str, _ProtocolValue] | None
+)
+_PROTOCOL_DICT: TypeAdapter[dict[str, _ProtocolValue]] = TypeAdapter(
+    dict[str, _ProtocolValue], config=ConfigDict(strict=True, allow_inf_nan=True)
+)
+_SCALAR_IDENTITY: TypeAdapter[ScalarIdentity] = TypeAdapter(ScalarIdentity)
+_COMMIT_SHA: TypeAdapter[CommitSha] = TypeAdapter(CommitSha)
+_MANIFEST_ADAPTER: TypeAdapter[BundleManifest] = TypeAdapter(BundleManifest)
+_METADATA_ADAPTER: TypeAdapter[_BundleMetadataContract] = TypeAdapter(
+    _BundleMetadataContract
+)
+_RECORD_ENVELOPE_ADAPTER: TypeAdapter[BundleRecord] = TypeAdapter(BundleRecord)
+_ATTRIBUTED_ADAPTER: TypeAdapter[AttributedCompletion] = TypeAdapter(
+    AttributedCompletion
+)
+_ROLLOUT_ADAPTER: TypeAdapter[Rollout] = TypeAdapter(Rollout)
+_TURN_ADAPTER: TypeAdapter[Turn] = TypeAdapter(Turn)
+_INFERENCE_CALL_ADAPTER: TypeAdapter[InferenceCall] = TypeAdapter(InferenceCall)
+_IDENTITY_ADAPTER: TypeAdapter[InferenceCallIdentity] = TypeAdapter(
+    InferenceCallIdentity
+)
+_REPOSITORY_EVIDENCE_ADAPTER: TypeAdapter[RepositoryIdentityEvidence] = TypeAdapter(
+    RepositoryIdentityEvidence
+)
+_REPOSITORY_RENAME_ADAPTER: TypeAdapter[RepositoryRename] = TypeAdapter(
+    RepositoryRename
+)
+_RECORD_ADAPTERS: dict[str, tuple[TypeAdapter[object], str]] = {
+    "attributed_completions": (_ATTRIBUTED_ADAPTER, "attributed completion"),
+    "rollouts": (_ROLLOUT_ADAPTER, "rollout"),
+    "inference_calls": (_INFERENCE_CALL_ADAPTER, "inference-call fact"),
+    "inference_call_identities": (_IDENTITY_ADAPTER, "Inference call identity"),
+    "repository_identities": (_REPOSITORY_EVIDENCE_ADAPTER, "repository evidence"),
+    "repository_renames": (_REPOSITORY_RENAME_ADAPTER, "RepositoryRename"),
+}
+
+
 @dataclass(frozen=True)
 class DerivationPolicy:
     """The fully resolved policy shared by both canonical artifacts."""
@@ -337,7 +382,6 @@ class DerivationPolicy:
     @property
     def digest(self) -> str:
         """Return the stable SHA-256 digest of every resolved policy value."""
-
         encoded = json.dumps(
             self.to_dict(),
             ensure_ascii=True,
@@ -349,30 +393,7 @@ class DerivationPolicy:
 
     def to_dict(self) -> dict[str, object]:
         """Return the manifest-ready resolved policy."""
-
-        attribution = {
-            "post_push_grace_period_minutes": (
-                self.attribution.post_push_grace_period_minutes
-            ),
-            "max_commits_per_push": self.attribution.max_commits_per_push,
-            "git_notes": {
-                "min_similarity": self.attribution.git_notes.min_similarity,
-                "lookback_window_minutes": (
-                    self.attribution.git_notes.lookback_window_minutes
-                ),
-            },
-            "jaccard": {
-                "min_similarity": self.attribution.jaccard.min_similarity,
-                "lookback_window_minutes": (
-                    self.attribution.jaccard.lookback_window_minutes
-                ),
-            },
-        }
-        return {
-            "schema_version": self.schema_version,
-            "attribution": attribution,
-            "split": {"eval_fraction": self.eval_fraction},
-        }
+        return asdict(_bundle_policy(self))
 
 
 @dataclass(frozen=True)
@@ -403,7 +424,6 @@ class DerivationScope:
 
     def includes(self, *, user_id: str, occurred_at: datetime) -> bool:
         """Return whether a completion belongs to this cohort."""
-
         if occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
             raise ValueError("occurred_at must be timezone-aware")
         if self.users is not None and user_id not in self.users:
@@ -440,17 +460,13 @@ class BundleCapacityError(BundleValidationError):
 
 @dataclass(frozen=True)
 class BundleLimits:
-    """Byte ceilings for one encoded record, private stage, and materialization.
-
-    The record ceiling admits complete large Rollouts; it is not a promise
-    that arbitrary records fit a particular process memory allowance.
-    """
+    """Byte ceilings for one encoded record, private stage, and materialization."""
 
     max_record_bytes: int = 512 * 1024 * 1024
     max_staging_bytes: int = 8 * 1024 * 1024 * 1024
     max_materialized_bytes: int = 64 * 1024 * 1024
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for item in fields(self):
             value = getattr(self, item.name)
             if type(value) is not int or value <= 0:
@@ -458,7 +474,7 @@ class BundleLimits:
 
 
 class BundleRecordStore(RecordStore):
-    """Own six canonical populations with private quota-limited record storage."""
+    """Own six canonical populations with private quota-limited JSONL staging."""
 
     def __init__(
         self,
@@ -467,7 +483,7 @@ class BundleRecordStore(RecordStore):
         temporary_parent: Path | None = None,
         _prefix: str = ".sediment-bundle-",
         private: bool = False,
-    ):
+    ) -> None:
         self._private = private
         super().__init__(
             limits=limits or BundleLimits(),
@@ -477,15 +493,24 @@ class BundleRecordStore(RecordStore):
             _prefix=_prefix,
         )
 
-    def records(self, name: str) -> BundleRecords:
+    def records(self, name: str) -> StagedRecords[object]:
         if name not in _ARTIFACT_FILES:
             raise ValueError("unknown canonical artifact population")
-        return super().records(
-            name,
-            encoder=_private_record_chunks if self._private else _record_chunks,
-            decoder=_decode_private_record if self._private else _decode_record,
-            restore=_record_loader(name),
-        )
+        adapter, label = _RECORD_ADAPTERS[name]
+        if self._private:
+
+            def decode(data: bytes, row_name: str) -> object:
+                raw = parse_strict_json(
+                    data.decode("utf-8", "surrogatepass"), row_name, extended=True
+                )
+                return _strict_load(adapter, raw, label)
+
+            return super().records(name, encode=_encode_private_record, decode=decode)
+
+        def decode_public(data: bytes, row_name: str) -> object:
+            return _strict_load(adapter, _decode_envelope(data, row_name), label)
+
+        return super().records(name, encode=encode_bundle_record, decode=decode_public)
 
 
 def build_derived_bundle(
@@ -523,18 +548,21 @@ def build_derived_bundle_context(
     limits: BundleLimits | None = None,
     temporary_parent: Path | None = None,
 ) -> Iterator[DerivedBundle]:
-    """Build and validate a canonical run backed by private disposable records.
-
-    Fact and mirror snapshots cover construction and validation. Their locks end
-    before yielding; the private records remain readable until context exit.
-    """
+    """Build and validate a canonical run backed by private disposable records."""
     with BundleRecordStore(
         limits=limits, temporary_parent=temporary_parent, private=True
     ) as stage:
         yield _build_derived_bundle(store, mirrors, org_id, policy, scope, stage)
 
 
-def _build_derived_bundle(store, mirrors, org_id, policy, scope, stage):
+def _build_derived_bundle(
+    store: FactStore,
+    mirrors: MirrorManager,
+    org_id: str,
+    policy: DerivationPolicy | None,
+    scope: DerivationScope | None,
+    stage: BundleRecordStore,
+) -> DerivedBundle:
     policy = policy or DerivationPolicy()
     scope = scope or DerivationScope()
     with store.read_snapshot() as snapshot:
@@ -606,9 +634,7 @@ def _build_derived_bundle(store, mirrors, org_id, policy, scope, stage):
                 org_id,
                 AttributedCompletionPolicy(
                     attribution=policy.attribution,
-                    abandonment=AbandonmentPolicy(
-                        attribution=policy.attribution,
-                    ),
+                    abandonment=AbandonmentPolicy(attribution=policy.attribution),
                     policy_version=ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
                     eval_fraction=policy.eval_fraction,
                 ),
@@ -627,7 +653,7 @@ def _build_derived_bundle(store, mirrors, org_id, policy, scope, stage):
             del attributed_result
             selected_rollouts = stage.records("rollouts")
 
-            def collect_rollout(rollout):
+            def collect_rollout(rollout: Rollout) -> None:
                 if _select_rollout(rollout, by_id, scope, skipped, excluded):
                     selected_rollouts.append(rollout)
                     referenced_ids.update(
@@ -660,35 +686,50 @@ def _build_derived_bundle(store, mirrors, org_id, policy, scope, stage):
                 }
             )
             quarantine_revision = snapshot.quarantine_revision(org_id)
-            bundle = _finish_derived_bundle(
-                snapshot,
+            referenced = stage.records("inference_calls")
+            with contextlib.closing(
+                snapshot.iter_inference_calls_by_ids(org_id, referenced_ids)
+            ) as calls:
+                referenced.extend(calls)
+            referenced.seal()
+            bundle = DerivedBundle(
                 org_id=org_id,
                 policy=policy,
                 scope=scope,
-                mirror_revisions=mirror_revisions,
-                stage=stage,
-                referenced_ids=referenced_ids,
-                skipped=skipped,
-                excluded=excluded,
-                fragmented=rollout_result.fragmented,
-                identity_evidence=identity_evidence,
-                repository_identities=repository_identities,
-                repository_renames=repository_renames,
                 as_of=as_of,
                 quarantine_revision=quarantine_revision,
+                mirror_revisions=mirror_revisions,
+                attributed_completions=cast(
+                    Sequence[AttributedCompletion], selected_attributed
+                ),
+                rollouts=cast(Sequence[Rollout], selected_rollouts),
+                inference_calls=cast(Sequence[InferenceCall], referenced),
+                inference_call_identities=identity_evidence,
+                repository_identities=repository_identities,
+                repository_renames=repository_renames,
+                skipped=dict(sorted(skipped.items())),
+                excluded=dict(sorted(excluded.items())),
+                fragmented=dict(sorted(rollout_result.fragmented.items())),
             )
             validate_derived_bundle(bundle)
             return bundle
 
 
-def _stage_attributed_completions(result, by_id, scope, rows, skipped, excluded):
+def _stage_attributed_completions(
+    result: object,
+    by_id: Mapping[str, object],
+    scope: DerivationScope,
+    rows: StagedRecords[object],
+    skipped: Counter[str],
+    excluded: Counter[str],
+) -> set[str]:
     for counts, prefix in (
         (result.skipped, "attributed_completion"),
         (result.abandonment.skipped, "attributed_completion.abandonment"),
         (result.abandonment_skipped, "attributed_completion"),
     ):
         skipped.update({f"{prefix}.{key}": value for key, value in counts.items()})
-    referenced_ids = set()
+    referenced_ids: set[str] = set()
     for row in result.attributed_completions:
         completion = by_id.get(row.inference_call_id)
         if completion is None:
@@ -706,7 +747,13 @@ def _stage_attributed_completions(result, by_id, scope, rows, skipped, excluded)
     return referenced_ids
 
 
-def _select_rollout(rollout, by_id, scope, skipped, excluded):
+def _select_rollout(
+    rollout: Rollout,
+    by_id: Mapping[str, object],
+    scope: DerivationScope,
+    skipped: Counter[str],
+    excluded: Counter[str],
+) -> bool:
     completions = [
         by_id.get(turn.inference_call_id)
         for segment in rollout.segments
@@ -730,61 +777,46 @@ def _select_rollout(rollout, by_id, scope, skipped, excluded):
     return True
 
 
-def _finish_derived_bundle(
-    snapshot: FactStore,
-    *,
-    org_id: str,
-    policy: DerivationPolicy,
-    scope: DerivationScope,
-    mirror_revisions: Mapping[str, Mapping[str, str]],
-    stage: BundleRecordStore,
-    referenced_ids: set[str],
-    skipped: Counter[str],
-    excluded: Counter[str],
-    fragmented: Mapping[RolloutFragmentReason, int],
-    identity_evidence: tuple[InferenceCallIdentity, ...],
-    repository_identities: tuple[RepositoryIdentityEvidence, ...],
-    repository_renames: tuple[RepositoryRename, ...],
-    as_of: datetime | None,
-    quarantine_revision: int,
-) -> DerivedBundle:
-    """Stage referenced Facts in the snapshot's canonical deterministic order."""
-    referenced = stage.records("inference_calls")
-    with contextlib.closing(
-        snapshot.iter_inference_calls_by_ids(org_id, referenced_ids)
-    ) as calls:
-        referenced.extend(calls)
-    referenced.seal()
-    return DerivedBundle(
-        org_id=org_id,
-        policy=policy,
-        scope=scope,
-        as_of=as_of,
-        quarantine_revision=quarantine_revision,
-        mirror_revisions=mirror_revisions,
-        attributed_completions=stage.records("attributed_completions"),
-        rollouts=stage.records("rollouts"),
-        inference_calls=referenced,
-        inference_call_identities=identity_evidence,
-        repository_identities=repository_identities,
-        repository_renames=repository_renames,
-        skipped=dict(sorted(skipped.items())),
-        excluded=dict(sorted(excluded.items())),
-        fragmented=dict(sorted(fragmented.items())),
-    )
-
-
 def _in_time_scope(scope: DerivationScope, occurred_at: datetime) -> bool:
     if scope.since is not None and occurred_at < scope.since:
         return False
     return scope.until is None or occurred_at < scope.until
 
 
+def _write_jsonl_member(
+    path: Path,
+    rows: Iterable[object],
+    *,
+    limits: BundleLimits,
+    budget: list[int],
+) -> tuple[int, int, str]:
+    """Stream canonical BundleRecord JSONL lines directly to a 0600 file."""
+    _record_storage._write_private(path, b"")
+    digest = hashlib.sha256()
+    row_count = 0
+    byte_count = 0
+    with path.open("wb") as handle:
+        for row in rows:
+            line = encode_bundle_record(row)
+            size = len(line)
+            if size > limits.max_record_bytes:
+                raise BundleCapacityError("bundle record exceeds byte budget")
+            if budget[0] + size > limits.max_staging_bytes:
+                raise BundleCapacityError("bundle staging exceeds byte budget")
+            handle.write(line)
+            digest.update(line)
+            budget[0] += size
+            byte_count += size
+            row_count += 1
+        handle.flush()
+        os.fsync(handle.fileno())
+    return row_count, byte_count, digest.hexdigest()
+
+
 def write_derived_bundle(
     bundle: DerivedBundle, destination: Path, *, limits: BundleLimits | None = None
 ) -> Path:
     """Write a private bundle atomically without replacing a destination."""
-
     if destination.exists():
         raise FileExistsError(
             f"derived bundle destination already exists: {destination}"
@@ -793,8 +825,9 @@ def write_derived_bundle(
     if not parent.is_dir():
         raise FileNotFoundError(f"derived bundle parent does not exist: {parent}")
 
+    limits = limits or BundleLimits()
     validate_derived_bundle(bundle)
-    rows = {
+    populations: dict[str, Iterable[object]] = {
         "attributed_completions": bundle.attributed_completions,
         "rollouts": bundle.rollouts,
         "inference_calls": bundle.inference_calls,
@@ -817,83 +850,57 @@ def write_derived_bundle(
             )
         ),
     }
-    with BundleRecordStore(
-        limits=limits, temporary_parent=parent, _prefix=f".{destination.name}."
-    ) as stage:
-        for name, values in rows.items():
-            stage.records(name).extend(values)
-            stage.records(name).seal()
-        return _publish_bundle(bundle, destination, rows, stage)
-
-
-def _publish_bundle(bundle, destination, rows, stage):
-    metadata = {
-        name: {
-            "path": _ARTIFACT_FILES[name],
-            "rows": len(records),
-            "bytes": records._bytes,
-            "sha256": records._digest.hexdigest(),
-        }
-        for name, records in stage._records.items()
-    }
-    file_metadata = BundleFiles(
-        attributed_completions=BundleAttributedCompletionsFile(
-            **metadata["attributed_completions"]
-        ),
-        rollouts=BundleRolloutsFile(**metadata["rollouts"]),
-        inference_calls=BundleInferenceCallsFile(**metadata["inference_calls"]),
-        inference_call_identities=BundleInferenceCallIdentitiesFile(
-            **metadata["inference_call_identities"]
-        ),
-        repository_identities=BundleRepositoryIdentitiesFile(
-            **metadata["repository_identities"]
-        ),
-        repository_renames=BundleRepositoryRenamesFile(
-            **metadata["repository_renames"]
-        ),
-    )
-    manifest = BundleManifest(
-        bundle_schema_version=_BUNDLE_SCHEMA_VERSION,
-        record_encoding=_RECORD_ENCODING,
-        identity_population=_IDENTITY_POPULATION,
-        repository_population=_IDENTITY_POPULATION,
-        org_id=bundle.org_id,
-        scope=BundleScope(
-            since=bundle.scope.since,
-            until=bundle.scope.until,
-            users=list(bundle.scope.users) if bundle.scope.users is not None else None,
-        ),
-        policy=_bundle_policy(bundle.policy),
-        policy_digest=bundle.policy.digest,
-        implementation_versions=_implementation_versions(),
-        quarantine_revision=bundle.quarantine_revision,
-        as_of=bundle.as_of,
-        mirror_revisions=bundle.mirror_revisions,
-        counts=BundleArtifactCounts(
-            attributed_completions=len(rows["attributed_completions"]),
-            rollouts=len(rows["rollouts"]),
-            inference_calls=len(rows["inference_calls"]),
-            inference_call_identities=len(rows["inference_call_identities"]),
-            repository_identities=len(rows["repository_identities"]),
-            repository_renames=len(rows["repository_renames"]),
-        ),
-        skipped=bundle.skipped,
-        excluded=bundle.excluded,
-        files=file_metadata,
-        fragmented=bundle.fragmented,
-    )
-    manifest_bytes = _json_bytes(manifest) + b"\n"
-
-    temporary = stage.directory
-    stage._reserve(len(manifest_bytes))
-    _write_private(temporary / "manifest.json", manifest_bytes)
-    _fsync_directory(temporary)
-    if destination.exists():
-        raise FileExistsError(
-            f"derived bundle destination already exists: {destination}"
+    budget = [0]
+    with tempfile.TemporaryDirectory(
+        prefix=f".{destination.name}.", dir=parent
+    ) as tmp_name:
+        temporary = Path(tmp_name)
+        os.chmod(temporary, 0o700)
+        file_meta: dict[str, tuple[int, int, str]] = {}
+        for name, values in populations.items():
+            file_meta[name] = _write_jsonl_member(
+                temporary / _ARTIFACT_FILES[name],
+                values,
+                limits=limits,
+                budget=budget,
+            )
+        manifest = BundleManifest(
+            bundle_schema_version=_BUNDLE_SCHEMA_VERSION,
+            record_encoding=_RECORD_ENCODING,
+            identity_population=_IDENTITY_POPULATION,
+            repository_population=_IDENTITY_POPULATION,
+            org_id=bundle.org_id,
+            scope=_bundle_scope(bundle.scope),
+            policy=_bundle_policy(bundle.policy),
+            policy_digest=bundle.policy.digest,
+            implementation_versions=_implementation_versions(),
+            quarantine_revision=bundle.quarantine_revision,
+            as_of=bundle.as_of,
+            mirror_revisions=bundle.mirror_revisions,
+            counts=BundleArtifactCounts(
+                **{name: file_meta[name][0] for name in _ARTIFACT_FILES}
+            ),
+            skipped=bundle.skipped,
+            excluded=bundle.excluded,
+            files=BundleFiles(
+                **{
+                    name: cls(_ARTIFACT_FILES[name], *file_meta[name])
+                    for name, cls in _FILE_METADATA_CLASSES.items()
+                }
+            ),
+            fragmented=bundle.fragmented,
         )
-    temporary.rename(destination)
-    _fsync_directory(destination.parent)
+        manifest_bytes = canonical_json_bytes(manifest, extended=False) + b"\n"
+        if budget[0] + len(manifest_bytes) > limits.max_staging_bytes:
+            raise BundleCapacityError("bundle staging exceeds byte budget")
+        _record_storage._write_private(temporary / "manifest.json", manifest_bytes)
+        _fsync_directory(temporary)
+        if destination.exists():
+            raise FileExistsError(
+                f"derived bundle destination already exists: {destination}"
+            )
+        temporary.rename(destination)
+        _fsync_directory(destination.parent)
     return destination
 
 
@@ -931,18 +938,12 @@ def open_derived_bundle(
     limits: BundleLimits | None = None,
     temporary_parent: Path | None = None,
 ) -> Iterator[DerivedBundle]:
-    """Yield validated file-backed records from a private immutable snapshot.
-
-    Validation completes before yielding. Access expires when the context exits.
-    Set temporary_parent to a private disk-backed location for large workloads.
-    """
+    """Yield validated staged records from a private immutable snapshot."""
     with BundleRecordStore(limits=limits, temporary_parent=temporary_parent) as stage:
         yield _read_derived_bundle(source, stage)
 
 
 def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundle:
-    """Validate and reconstruct a canonical derived bundle from disk."""
-
     manifest_path = source / "manifest.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise BundleValidationError("manifest.json is missing or not a regular file")
@@ -955,323 +956,452 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
         if len(data) != size:
             raise BundleValidationError("bundle manifest changed while reading")
         stage._reserve(len(data))
-        manifest = _load_json(data.decode("utf-8"), "manifest.json")
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raw = parse_strict_json(data.decode("utf-8"), "manifest.json")
+    except (OSError, UnicodeError) as exc:
         raise BundleValidationError(f"manifest.json is invalid: {exc}") from exc
-    if not isinstance(manifest, dict):
+    if not isinstance(raw, dict):
         raise BundleValidationError("manifest.json must contain an object")
-    if (
-        type(manifest.get("bundle_schema_version")) is not int
-        or manifest.get("bundle_schema_version") != _BUNDLE_SCHEMA_VERSION
-    ):
+    version = raw.get("bundle_schema_version")
+    if type(version) is not int or version != _BUNDLE_SCHEMA_VERSION:
         raise BundleValidationError(
-            f"unsupported bundle_schema_version {manifest.get('bundle_schema_version')!r}; recompute the bundle from Facts"
+            f"unsupported bundle_schema_version {version!r}; recompute the bundle from Facts"
         )
-
-    _require_keys(
-        manifest,
-        {
-            "bundle_schema_version",
-            "record_encoding",
-            "identity_population",
-            "repository_population",
-            "fragmented",
-            "org_id",
-            "scope",
-            "policy",
-            "policy_digest",
-            "implementation_versions",
-            "quarantine_revision",
-            "as_of",
-            "mirror_revisions",
-            "counts",
-            "skipped",
-            "excluded",
-            "files",
-        },
-        "manifest",
-    )
-    if manifest["record_encoding"] != _RECORD_ENCODING:
-        raise BundleValidationError("unsupported record_encoding; recompute the bundle")
-    if manifest["identity_population"] != _IDENTITY_POPULATION:
-        raise BundleValidationError(
-            "unsupported identity_population; recompute the bundle"
-        )
-
-    if manifest["repository_population"] != _IDENTITY_POPULATION:
-        raise BundleValidationError(
-            "unsupported repository_population; recompute the bundle"
-        )
-
-    policy = _policy_from_manifest(manifest["policy"])
-    if manifest["policy_digest"] != policy.digest:
+    try:
+        manifest = _MANIFEST_ADAPTER.validate_json(data, strict=True, extra="forbid")
+    except (ValidationError, ValueError) as exc:
+        raise BundleValidationError(f"manifest.json is invalid: {exc}") from exc
+    if manifest.org_id != raw.get("org_id"):
+        raise BundleValidationError("org_id must already be canonical")
+    policy = _derivation_policy_from_manifest(manifest.policy)
+    if manifest.policy_digest != policy.digest:
         raise BundleValidationError("policy_digest does not match the resolved policy")
-    if manifest["implementation_versions"] != _json_value(_implementation_versions()):
-        raise BundleValidationError(
-            "implementation_versions do not match the bundle implementation"
+    try:
+        scope = DerivationScope(
+            since=manifest.scope.since,
+            until=manifest.scope.until,
+            users=(
+                tuple(manifest.scope.users)
+                if manifest.scope.users is not None
+                else None
+            ),
         )
-    scope = _scope_from_manifest(manifest["scope"])
-    files = manifest["files"]
-    if not isinstance(files, dict) or set(files) != set(_ARTIFACT_FILES):
-        raise BundleValidationError("manifest files must name the six artifacts")
+    except ValueError as exc:
+        raise BundleValidationError(f"scope is invalid: {exc}") from exc
+    if manifest.scope.users is not None and list(scope.users) != manifest.scope.users:
+        raise BundleValidationError("scope.users must be normalized, sorted and unique")
 
-    decoded = {}
+    decoded: dict[str, StagedRecords[object]] = {}
     for name, expected_path in _ARTIFACT_FILES.items():
-        metadata = files[name]
-        if not isinstance(metadata, dict):
-            raise BundleValidationError(f"files.{name} must be an object")
-        _require_keys(metadata, {"path", "rows", "bytes", "sha256"}, f"files.{name}")
-        if metadata["path"] != expected_path:
-            raise BundleValidationError(f"files.{name}.path must be {expected_path!r}")
-        _non_negative_integer(metadata["rows"], f"files.{name}.rows")
-        if name == "inference_call_identities" and metadata["rows"] > _IDENTITY_LIMIT:
+        meta = getattr(manifest.files, name)
+        if name == "inference_call_identities" and meta.rows > _IDENTITY_LIMIT:
             raise BundleValidationError("identity population exceeds row limit")
         if (
             name in {"repository_identities", "repository_renames"}
-            and metadata["rows"] > REPOSITORY_IDENTITY_LIMIT
+            and meta.rows > REPOSITORY_IDENTITY_LIMIT
         ):
             raise BundleValidationError("repository population exceeds row limit")
-        _non_negative_integer(metadata["bytes"], f"files.{name}.bytes")
-        _sha256(metadata["sha256"], f"files.{name}.sha256")
-        records = stage.records(name)
-        records._capture(source / expected_path, metadata)
-        decoded[name] = records
+        decoded[name] = stage.records(name).capture_jsonl(source / expected_path, meta)
 
-    attributed = decoded["attributed_completions"]
-    rollouts = decoded["rollouts"]
-    inference_calls = decoded["inference_calls"]
-    identities = tuple(decoded["inference_call_identities"])
-    repository_identities = tuple(decoded["repository_identities"])
-    repository_renames = tuple(decoded["repository_renames"])
-    counts = manifest["counts"]
-    expected_counts = {
-        "attributed_completions": len(attributed),
-        "rollouts": len(rollouts),
-        "inference_calls": len(inference_calls),
-        "inference_call_identities": len(identities),
-        "repository_identities": len(repository_identities),
-        "repository_renames": len(repository_renames),
-    }
-    if counts != expected_counts:
+    expected_counts = BundleArtifactCounts(
+        **{name: len(decoded[name]) for name in _ARTIFACT_FILES}
+    )
+    if manifest.counts != expected_counts:
         raise BundleValidationError("manifest counts do not match artifact rows")
-    _counter_mapping(counts, "counts")
     bundle = DerivedBundle(
-        org_id=manifest["org_id"],
+        org_id=manifest.org_id,
         policy=policy,
         scope=scope,
-        as_of=_datetime_or_none(manifest["as_of"], "as_of"),
-        quarantine_revision=_non_negative_integer(
-            manifest["quarantine_revision"], "quarantine_revision"
+        as_of=manifest.as_of,
+        quarantine_revision=manifest.quarantine_revision,
+        mirror_revisions={
+            key: dict(sorted(nested.items()))
+            for key, nested in sorted(manifest.mirror_revisions.items())
+        },
+        attributed_completions=cast(
+            Sequence[AttributedCompletion], decoded["attributed_completions"]
         ),
-        mirror_revisions=_string_mapping_of_mappings(
-            manifest["mirror_revisions"], "mirror_revisions"
+        rollouts=cast(Sequence[Rollout], decoded["rollouts"]),
+        inference_calls=cast(Sequence[InferenceCall], decoded["inference_calls"]),
+        inference_call_identities=cast(
+            tuple[InferenceCallIdentity, ...],
+            tuple(decoded["inference_call_identities"]),
         ),
-        attributed_completions=attributed,
-        rollouts=rollouts,
-        inference_calls=inference_calls,
-        inference_call_identities=identities,
-        repository_identities=repository_identities,
-        repository_renames=repository_renames,
-        skipped=_counter_mapping(manifest["skipped"], "skipped"),
-        excluded=_counter_mapping(manifest["excluded"], "excluded"),
-        fragmented=_fragmentation(manifest["fragmented"]),
+        repository_identities=cast(
+            tuple[RepositoryIdentityEvidence, ...],
+            tuple(decoded["repository_identities"]),
+        ),
+        repository_renames=cast(
+            tuple[RepositoryRename, ...], tuple(decoded["repository_renames"])
+        ),
+        skipped=dict(sorted(manifest.skipped.items())),
+        excluded=dict(sorted(manifest.excluded.items())),
+        fragmented=dict(sorted(manifest.fragmented.items())),
     )
     validate_derived_bundle(bundle)
     return bundle
 
 
-def _inference_call_from_dict(value: dict[str, object]) -> InferenceCall:
-    return _fact_from_dict(InferenceCall, value, "inference-call fact")
-
-
-def _identity_from_dict(value: dict[str, object]) -> InferenceCallIdentity:
-    name = "Inference call identity"
-    _require_keys(value, {item.name for item in fields(InferenceCallIdentity)}, name)
-    try:
-        identity = _IDENTITY_ADAPTER.validate_python(value)
-    except ValueError as exc:
-        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
-    _check_unchanged(
-        value,
-        {item.name: getattr(identity, item.name) for item in fields(identity)},
-        name,
+def _json_default(value: object) -> object:
+    if isinstance(value, BaseModel):
+        return {name: getattr(value, name) for name in type(value).model_fields}
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise BundleValidationError("canonical timestamp must be timezone-aware")
+        return value.astimezone(UTC).isoformat()
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value) and not isinstance(value, type):
+        return {item.name: getattr(value, item.name) for item in fields(value)}
+    if isinstance(value, Mapping):
+        if any(not isinstance(key, str) for key in value):
+            raise BundleValidationError("canonical record object keys must be strings")
+        return dict(value)
+    raise BundleValidationError(
+        f"unsupported canonical value type {type(value).__name__}"
     )
-    if tuple(sorted(set(identity.call_ids))) != identity.call_ids:
-        raise BundleValidationError(f"{name} aliases must be sorted and distinct")
-    return identity
 
 
-def _private_json_chunks(value):
-    # Escaped surrogate pairs and astral characters share public JSON spelling.
-    # Private execution files preserve their distinct code points until the
-    # trainer's representation checks run. They are never published as bundles.
-    for chunk in json.JSONEncoder(
-        ensure_ascii=False, allow_nan=True, separators=(",", ":")
-    ).iterencode(value):
-        yield chunk.encode("utf-8", "surrogatepass")
-    yield b"\n"
-
-
-def _private_record_chunks(row):
-    yield from _private_json_chunks(_json_value(row))
-
-
-def _decode_private_record(data, name):
-    return _load_json(data.decode("utf-8", "surrogatepass"), name, extended=True)
-
-
-def _record_loader(name):
-    return {
-        "attributed_completions": _attributed_from_dict,
-        "rollouts": _rollout_from_dict,
-        "inference_calls": _inference_call_from_dict,
-        "inference_call_identities": _identity_from_dict,
-        "repository_identities": _repository_evidence_from_dict,
-        "repository_renames": lambda row: _fact_from_dict(
-            RepositoryRename, row, "RepositoryRename"
-        ),
-    }[name]
-
-
-def _decode_record(data: bytes, name: str) -> dict:
+def canonical_json_bytes(value: object, *, extended: bool = True) -> bytes:
+    """Serialize a canonical value to deterministic sorted ASCII JSON bytes."""
     try:
-        envelope = _load_json(data.decode("utf-8"), name)
-    except UnicodeError as exc:
-        raise BundleValidationError(f"{name} is invalid UTF-8") from exc
-    _require_keys(envelope, {"record_json"}, name)
-    if not isinstance(envelope["record_json"], str):
-        raise BundleValidationError(f"{name} record_json must be a string")
-    record = _load_json(envelope["record_json"], name + " record_json", extended=True)
+        return json.dumps(
+            value,
+            default=_json_default,
+            ensure_ascii=True,
+            allow_nan=extended,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("ascii")
+    except (TypeError, ValueError) as exc:
+        if isinstance(exc, BundleValidationError):
+            raise
+        raise BundleValidationError(
+            f"canonical value is not serializable: {exc}"
+        ) from exc
+
+
+def encode_bundle_record(row: object) -> bytes:
+    """Encode one canonical record into its strict outer BundleRecord JSONL line."""
+    inner = canonical_json_bytes(row, extended=True).decode("ascii")
+    return _RECORD_ENVELOPE_ADAPTER.dump_json(BundleRecord(inner)) + b"\n"
+
+
+def _encode_private_record(row: object) -> bytes:
+    # Private execution staging preserves source key order and surrogate pairs.
+    return (
+        json.dumps(
+            row,
+            default=_json_default,
+            ensure_ascii=False,
+            allow_nan=True,
+            separators=(",", ":"),
+        ).encode("utf-8", "surrogatepass")
+        + b"\n"
+    )
+
+
+def _canonical_digest(value: object) -> bytes:
+    return hashlib.sha256(canonical_json_bytes(value, extended=True)).digest()
+
+
+def _parse_extended_constant(token: str) -> float:
+    return _EXTENDED_CONSTANTS[token]
+
+
+def parse_strict_json(text: str, name: str, *, extended: bool = False) -> object:
+    """Parse JSON rejecting duplicate keys, trailing data, and optional non-finite tokens."""
+
+    def reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for key, value in pairs:
+            if key in out:
+                raise BundleValidationError(
+                    f"{name} contains duplicate object key {key!r}"
+                )
+            out[key] = value
+        return out
+
+    def handle_constant(token: str) -> float:
+        if not extended:
+            raise BundleValidationError(
+                f"{name} contains non-finite numeric token {token}"
+            )
+        return _EXTENDED_CONSTANTS[token]
+
+    try:
+        return json.loads(
+            text, object_pairs_hook=reject_duplicates, parse_constant=handle_constant
+        )
+    except (ValueError, TypeError) as exc:
+        if isinstance(exc, BundleValidationError):
+            raise
+        raise BundleValidationError(f"{name} is invalid JSON: {exc}") from exc
+
+
+def _decode_envelope(data: bytes, name: str) -> dict[str, object]:
+    try:
+        parse_strict_json(data.decode("utf-8"), name)
+        envelope = _RECORD_ENVELOPE_ADAPTER.validate_json(
+            data, strict=True, extra="forbid"
+        )
+    except (UnicodeError, ValidationError) as exc:
+        raise BundleValidationError(f"{name} envelope is invalid: {exc}") from exc
+    record = parse_strict_json(
+        envelope.record_json, f"{name} record_json", extended=True
+    )
     if not isinstance(record, dict):
         raise BundleValidationError(f"{name} record_json must contain an object")
     return record
 
 
-def _json_chunks(value: object, *, protocol: bool = False) -> Iterator[str]:
-    """Encode canonical values without constructing a recursive JSON copy.
-
-    Splitting string escaping at Unicode code-point boundaries preserves the
-    exact ASCII JSON spelling, including lone surrogates and exceptional floats.
-    """
-    if not protocol and isinstance(value, BaseModel):
-        yield "{"
-        for index, name in enumerate(sorted(type(value).model_fields)):
-            if index:
-                yield ","
-            yield json.dumps(name) + ":"
-            annotation = type(value).model_fields[name].annotation
-            yield from _json_chunks(
-                getattr(value, name),
-                protocol=annotation is Any or Any in get_args(annotation),
-            )
-        yield "}"
-    elif not protocol and isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise BundleValidationError("canonical timestamp must be timezone-aware")
-        yield json.dumps(value.astimezone(UTC).isoformat())
-    elif not protocol and isinstance(value, Enum):
-        yield from _json_chunks(value.value)
-    elif not protocol and is_dataclass(value):
-        yield "{"
-        for index, item in enumerate(sorted(fields(value), key=lambda item: item.name)):
-            if index:
-                yield ","
-            yield json.dumps(item.name) + ":"
-            yield from _json_chunks(getattr(value, item.name))
-        yield "}"
-    elif isinstance(value, dict) or (not protocol and isinstance(value, Mapping)):
-        if any(not isinstance(key, str) for key in value):
-            raise BundleValidationError("canonical record object keys must be strings")
-        yield "{"
-        for index, key in enumerate(sorted(value)):
-            if index:
-                yield ","
-            yield from _json_chunks(str(key))
-            yield ":"
-            yield from _json_chunks(value[key], protocol=protocol)
-        yield "}"
-    elif isinstance(value, list) or (not protocol and isinstance(value, tuple)):
-        yield "["
-        for index, item in enumerate(value):
-            if index:
-                yield ","
-            yield from _json_chunks(item, protocol=protocol)
-        yield "]"
-    elif type(value) is str:
-        yield '"'
-        for offset in range(0, len(value), 16 * 1024):
-            yield json.dumps(value[offset : offset + 16 * 1024], ensure_ascii=True)[
-                1:-1
-            ]
-        yield '"'
-    elif value is None or type(value) in (int, float, bool):
-        yield json.dumps(value, allow_nan=True, separators=(",", ":"))
-    else:
+def _check_protocol_dict(value: object, name: str) -> None:
+    try:
+        _PROTOCOL_DICT.validate_python(value)
+    except ValidationError as exc:
         raise BundleValidationError(
-            f"unsupported canonical value type {type(value).__name__}"
+            f"{name}: canonical protocol value is invalid: {exc}"
+        ) from exc
+
+
+def _check_non_empty_scalars(
+    obj: object, field_names: tuple[str, ...], prefix: str
+) -> None:
+    for field_name in field_names:
+        value = getattr(obj, field_name)
+        if not isinstance(value, str) or not value.strip():
+            raise BundleValidationError(
+                f"{prefix}.{field_name} must be a non-empty string"
+            )
+        try:
+            _SCALAR_IDENTITY.validate_python(value, strict=True)
+        except ValidationError as exc:
+            raise BundleValidationError(
+                f"{prefix}.{field_name} is invalid: {exc}"
+            ) from exc
+
+
+def _check_messages_protocol(messages: Sequence[InferenceMessage], name: str) -> None:
+    for msg in messages:
+        for part in msg.parts:
+            if isinstance(part, ToolCallPart):
+                _check_protocol_dict(part.arguments, f"{name}.arguments")
+
+
+def _validate_domain_record(row: object, name: str) -> None:
+    if isinstance(row, InferenceCall):
+        _check_protocol_dict(row.raw, f"{name}.raw")
+        _check_messages_protocol(row.input_messages, f"{name}.input_messages")
+        _check_messages_protocol(row.output_messages, f"{name}.output_messages")
+    elif isinstance(row, DeveloperDecision | CIOutcome):
+        _check_protocol_dict(row.raw, f"{name}.raw")
+    elif isinstance(row, InferenceCallIdentity):
+        if tuple(sorted(set(row.call_ids))) != row.call_ids:
+            raise BundleValidationError(f"{name} aliases must be sorted and distinct")
+    elif isinstance(row, Turn):
+        _check_non_empty_scalars(row, ("inference_call_id",), name)
+        _check_messages_protocol(row.new_messages, f"{name}.new_messages")
+        for tool in row.tool_calls:
+            _check_protocol_dict(tool.arguments, f"{name}.tool_calls")
+        for decision in row.decisions:
+            _check_protocol_dict(decision.raw, f"{name}.decisions")
+    elif isinstance(row, AttributedCompletion):
+        _check_non_empty_scalars(
+            row, ("org_id", "session_id", "inference_call_id"), name
         )
+        if row.abandonment is None:
+            _check_non_empty_scalars(row, ("repo", "file_path"), name)
+            try:
+                _COMMIT_SHA.validate_python(row.commit_sha, strict=True)
+            except ValidationError as exc:
+                raise BundleValidationError(
+                    f"{name}.commit_sha must be a full lowercase commit SHA"
+                ) from exc
+            if (
+                not isinstance(row.similarity_score, int | float)
+                or isinstance(row.similarity_score, bool)
+                or not math.isfinite(row.similarity_score)
+                or not 0.0 <= row.similarity_score <= 1.0
+            ):
+                raise BundleValidationError(
+                    f"{name}.similarity_score must be a finite number between 0 and 1"
+                )
+        else:
+            ab = row.abandonment
+            _check_non_empty_scalars(
+                ab, ("org_id", "session_id"), f"{name}.abandonment"
+            )
+            if (
+                type(ab.accepted_decisions) is not int
+                or ab.accepted_decisions < 1
+                or type(ab.explicit_accepted_decisions) is not int
+                or not 0 <= ab.explicit_accepted_decisions <= ab.accepted_decisions
+                or ab.as_of < ab.last_decision_at
+            ):
+                raise BundleValidationError(f"{name}.abandonment is invalid")
+        for fact in (*row.decisions, *row.ci_outcomes):
+            _check_protocol_dict(fact.raw, f"{name}.raw")
+    elif isinstance(row, Rollout):
+        _check_non_empty_scalars(row, ("org_id", "session_id"), name)
+        for outcome in row.terminal_outcomes:
+            _check_protocol_dict(outcome.raw, f"{name}.terminal_outcomes")
+        for segment in row.segments:
+            for turn in segment:
+                _validate_domain_record(turn, f"{name}.turn")
 
 
-def _canonical_digest(value: object) -> bytes:
-    digest = hashlib.sha256()
-    for chunk in _json_chunks(value):
-        digest.update(chunk.encode("ascii"))
-    return digest.digest()
-
-
-def _record_chunks(row: object) -> Iterator[bytes]:
-    yield b'{"record_json":"'
-    buffer = bytearray()
-    for chunk in _json_chunks(row):
-        # The outer envelope escapes the inner canonical JSON string once more.
-        buffer.extend(json.dumps(chunk, ensure_ascii=True)[1:-1].encode("ascii"))
-        if len(buffer) >= 64 * 1024:
-            yield bytes(buffer)
-            buffer.clear()
-    if buffer:
-        yield bytes(buffer)
-    yield b'"}\n'
-
-
-def _validate_artifact_record(row, attributed):
-    if attributed:
-        _attributed_from_dict(_json_value(row))
+def _assert_uncoerced(raw: object, canonical: object, name: str) -> None:
+    if isinstance(canonical, BaseModel) or (
+        is_dataclass(canonical) and not isinstance(canonical, type)
+    ):
+        label = "CI outcome" if isinstance(canonical, CIOutcome) else name
+        expected = (
+            set(type(canonical).model_fields)
+            if isinstance(canonical, BaseModel)
+            else {item.name for item in fields(canonical)}
+        )
+        if not isinstance(raw, dict) or set(raw) != expected:
+            raise BundleValidationError(
+                f"{label} fields do not match the bundle schema"
+            )
+        for key in expected:
+            _assert_uncoerced(raw[key], getattr(canonical, key), f"{label}.{key}")
         return
-    # Validate one Turn at a time through the same wire schema owner. Keeping a
-    # second complete reconstructed Rollout provides no additional evidence.
-    _rollout_from_dict(_json_value(replace(row, segments=[])))
+    if isinstance(canonical, datetime):
+        try:
+            parsed = _strict_rfc3339(raw)
+        except ValueError as exc:
+            raise BundleValidationError(f"{name} timestamp was coerced") from exc
+        if parsed != canonical:
+            raise BundleValidationError(f"{name} timestamp was coerced")
+        return
+    if isinstance(canonical, Enum):
+        canonical = canonical.value
+    if isinstance(canonical, dict):
+        if not isinstance(raw, dict) or raw.keys() != canonical.keys():
+            raise BundleValidationError(f"{name} object was coerced")
+        for key in canonical:
+            _assert_uncoerced(raw[key], canonical[key], f"{name}.{key}")
+        return
+    if isinstance(canonical, list | tuple):
+        if not isinstance(raw, list) or len(raw) != len(canonical):
+            raise BundleValidationError(f"{name} array was coerced")
+        for index, (orig, item) in enumerate(zip(raw, canonical, strict=True)):
+            _assert_uncoerced(orig, item, f"{name}[{index}]")
+        return
+    if (
+        type(canonical) is float
+        and type(raw) in (int, float)
+        and (raw == canonical or (math.isnan(raw) and math.isnan(canonical)))
+    ):
+        return
+    if type(raw) is not type(canonical) or raw != canonical:
+        raise BundleValidationError(f"{name} value was coerced or normalized")
+
+
+_T = TypeVar("_T")
+
+
+def _strict_load(adapter: TypeAdapter[_T], raw: object, name: str) -> _T:
+    if not isinstance(raw, dict):
+        raise BundleValidationError(f"{name} must be an object")
+    try:
+        obj = adapter.validate_python(raw, extra="forbid")
+    except (ValidationError, TypeError, ValueError) as exc:
+        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
+    _assert_uncoerced(raw, obj, name)
+    _validate_domain_record(obj, name)
+    return obj
+
+
+def _validate_in_memory(row: object, adapter: TypeAdapter[_T], name: str) -> _T:
+    _validate_domain_record(row, name)
+    try:
+        encoded = json.dumps(
+            row,
+            default=_json_default,
+            ensure_ascii=False,
+            allow_nan=True,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as exc:
+        if isinstance(exc, BundleValidationError):
+            raise
+        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
+    raw = json.loads(encoded, parse_constant=_parse_extended_constant)
+    return _strict_load(adapter, raw, name)
+
+
+def _validate_artifact_record(
+    row: AttributedCompletion | Rollout, attributed: bool
+) -> None:
+    if attributed:
+        _validate_in_memory(row, _ATTRIBUTED_ADAPTER, "attributed completion")
+        return
+    if not isinstance(row, Rollout):
+        raise BundleValidationError("rollout must be a canonical Rollout")
     if not isinstance(row.segments, list | tuple):
         raise BundleValidationError("rollout segments must be an array")
+    _validate_in_memory(replace(row, segments=[]), _ROLLOUT_ADAPTER, "rollout")
     for segment in row.segments:
         if not isinstance(segment, list | tuple):
             raise BundleValidationError("every rollout segment must be an array")
         for turn in segment:
-            _turn_from_dict(_json_value(turn))
+            _validate_in_memory(turn, _TURN_ADAPTER, "rollout turn")
+
+
+def _bundle_scope(scope: DerivationScope) -> BundleScope:
+    return BundleScope(
+        since=scope.since,
+        until=scope.until,
+        users=list(scope.users) if scope.users is not None else None,
+    )
+
+
+def _project_fields(source: object, target_cls: type[_T]) -> _T:
+    return target_cls(
+        **{item.name: getattr(source, item.name) for item in fields(target_cls)}
+    )
+
+
+_FILE_METADATA_CLASSES: dict[str, type[BundleFileMetadata]] = {
+    "attributed_completions": BundleAttributedCompletionsFile,
+    "rollouts": BundleRolloutsFile,
+    "inference_calls": BundleInferenceCallsFile,
+    "inference_call_identities": BundleInferenceCallIdentitiesFile,
+    "repository_identities": BundleRepositoryIdentitiesFile,
+    "repository_renames": BundleRepositoryRenamesFile,
+}
 
 
 def _bundle_policy(policy: DerivationPolicy) -> BundlePolicy:
+    attr = policy.attribution
     return BundlePolicy(
         schema_version=1,
         attribution=BundleAttributionPolicy(
-            post_push_grace_period_minutes=(
-                policy.attribution.post_push_grace_period_minutes
-            ),
-            max_commits_per_push=policy.attribution.max_commits_per_push,
-            git_notes=BundleSimilarityPolicy(
-                min_similarity=policy.attribution.git_notes.min_similarity,
-                lookback_window_minutes=(
-                    policy.attribution.git_notes.lookback_window_minutes
-                ),
-            ),
-            jaccard=BundleSimilarityPolicy(
-                min_similarity=policy.attribution.jaccard.min_similarity,
-                lookback_window_minutes=(
-                    policy.attribution.jaccard.lookback_window_minutes
-                ),
-            ),
+            post_push_grace_period_minutes=attr.post_push_grace_period_minutes,
+            max_commits_per_push=attr.max_commits_per_push,
+            git_notes=_project_fields(attr.git_notes, BundleSimilarityPolicy),
+            jaccard=_project_fields(attr.jaccard, BundleSimilarityPolicy),
         ),
         split=BundleSplitPolicy(eval_fraction=policy.eval_fraction),
     )
+
+
+def _derivation_policy_from_manifest(policy: BundlePolicy) -> DerivationPolicy:
+    attr = policy.attribution
+    try:
+        return DerivationPolicy(
+            schema_version=policy.schema_version,
+            attribution=AttributionPolicy(
+                post_push_grace_period_minutes=attr.post_push_grace_period_minutes,
+                max_commits_per_push=attr.max_commits_per_push,
+                git_notes=_project_fields(attr.git_notes, SimilarityPolicy),
+                jaccard=_project_fields(attr.jaccard, SimilarityPolicy),
+            ),
+            eval_fraction=policy.split.eval_fraction,
+        )
+    except (TypeError, ValueError) as exc:
+        raise BundleValidationError(f"policy is invalid: {exc}") from exc
 
 
 def _implementation_versions() -> BundleImplementationVersions:
@@ -1284,599 +1414,15 @@ def _implementation_versions() -> BundleImplementationVersions:
     )
 
 
-def _json_bytes(value: object, *, extended: bool = False) -> bytes:
-    return json.dumps(
-        _json_value(value),
-        ensure_ascii=True,
-        allow_nan=extended,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-
-
-def _json_value(value: object) -> object:
-    if isinstance(value, BaseModel):
-        return {
-            name: (
-                _protocol_value(getattr(value, name))
-                if item.annotation is Any or Any in get_args(item.annotation)
-                else _json_value(getattr(value, name))
-            )
-            for name, item in type(value).model_fields.items()
-        }
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise BundleValidationError("canonical timestamp must be timezone-aware")
-        return value.astimezone(UTC).isoformat()
-    if isinstance(value, Enum):
-        return value.value
-    if is_dataclass(value):
-        return {
-            item.name: _json_value(getattr(value, item.name)) for item in fields(value)
-        }
-    if isinstance(value, Mapping):
-        if any(not isinstance(key, str) for key in value):
-            raise BundleValidationError("canonical record object keys must be strings")
-        return {key: _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    if value is None or type(value) in (str, int, float, bool):
-        return value
-    raise BundleValidationError(
-        f"unsupported canonical value type {type(value).__name__}"
-    )
-
-
-def _protocol_value(value: object) -> object:
-    if value is None or type(value) in (str, int, float, bool):
-        return value
-    if isinstance(value, dict) and all(isinstance(key, str) for key in value):
-        return {key: _protocol_value(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_protocol_value(item) for item in value]
-    raise BundleValidationError(
-        f"canonical protocol value has unsupported type {type(value).__name__}"
-    )
-
-
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _datetime_or_none(value: object, name: str) -> datetime | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not re.fullmatch(_TIMESTAMP_PATTERN, value):
-        raise BundleValidationError(f"{name} must be an RFC 3339 string or null")
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise BundleValidationError(f"{name} is not a valid timestamp") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise BundleValidationError(f"{name} must be timezone-aware")
-    return parsed
-
-
-def _load_json(text: str, name: str, *, extended: bool = False) -> object:
-    def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        out: dict[str, object] = {}
-        for key, value in pairs:
-            if key in out:
-                raise BundleValidationError(
-                    f"{name} contains duplicate object key {key!r}"
-                )
-            out[key] = value
-        return out
-
-    def constant(value: str) -> float:
-        if not extended:
-            raise BundleValidationError(
-                f"{name} contains non-finite numeric token {value}"
-            )
-        return {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}[value]
-
-    try:
-        return json.loads(text, object_pairs_hook=object_pairs, parse_constant=constant)
-    except (ValueError, TypeError) as exc:
-        raise BundleValidationError(f"{name} is invalid JSON: {exc}") from exc
-
-
-def _policy_from_manifest(value: object) -> DerivationPolicy:
-    if not isinstance(value, dict):
-        raise BundleValidationError("policy must be an object")
-    _require_keys(value, set(_ROOT_FIELDS), "policy")
-    attribution = value["attribution"]
-    split = value["split"]
-    if not isinstance(attribution, dict) or not isinstance(split, dict):
-        raise BundleValidationError("policy attribution and split must be objects")
-    _require_keys(attribution, set(_ATTRIBUTION_FIELDS), "policy.attribution")
-    git_notes = attribution["git_notes"]
-    jaccard = attribution["jaccard"]
-    if not isinstance(git_notes, dict) or not isinstance(jaccard, dict):
-        raise BundleValidationError(
-            "policy attribution.git_notes and attribution.jaccard must be objects"
-        )
-    _require_keys(git_notes, set(_SIMILARITY_FIELDS), "policy.attribution.git_notes")
-    _require_keys(jaccard, set(_SIMILARITY_FIELDS), "policy.attribution.jaccard")
-    _require_keys(split, set(_SPLIT_FIELDS), "policy.split")
-    try:
-        return DerivationPolicy(
-            schema_version=value["schema_version"],
-            attribution=AttributionPolicy(
-                post_push_grace_period_minutes=attribution[
-                    "post_push_grace_period_minutes"
-                ],
-                max_commits_per_push=attribution["max_commits_per_push"],
-                git_notes=SimilarityPolicy(**git_notes),
-                jaccard=SimilarityPolicy(**jaccard),
-            ),
-            eval_fraction=split["eval_fraction"],
-        )
-    except (TypeError, ValueError) as exc:
-        raise BundleValidationError(f"policy is invalid: {exc}") from exc
-
-
-def _scope_from_manifest(value: object) -> DerivationScope:
-    if not isinstance(value, dict):
-        raise BundleValidationError("scope must be an object")
-    _require_keys(value, {"since", "until", "users"}, "scope")
-    users = value["users"]
-    if users is not None and (
-        not isinstance(users, list) or any(not isinstance(user, str) for user in users)
-    ):
-        raise BundleValidationError("scope.users must be an array of strings or null")
-    try:
-        scope = DerivationScope(
-            since=_datetime_or_none(value["since"], "scope.since"),
-            until=_datetime_or_none(value["until"], "scope.until"),
-            users=tuple(users) if users is not None else None,
-        )
-        if users is not None and list(scope.users) != users:
-            raise BundleValidationError(
-                "scope.users must be normalized, sorted and unique"
-            )
-        return scope
-    except ValueError as exc:
-        raise BundleValidationError(f"scope is invalid: {exc}") from exc
-
-
-def _attributed_from_dict(value: dict[str, object]) -> AttributedCompletion:
-    _require_keys(
-        value,
-        {
-            "org_id",
-            "session_id",
-            "inference_call_id",
-            "repo",
-            "commit_sha",
-            "file_path",
-            "similarity_score",
-            "attribution_source",
-            "repository_identity",
-            "source_push_id",
-            "abandonment",
-            "decisions",
-            "ci_outcomes",
-            "provenance",
-            "split",
-            "session_commit_observations",
-        },
-        "attributed completion",
-    )
-    _validate_split(value["split"])
-    for name in ("org_id", "session_id", "inference_call_id"):
-        _non_empty_string(value[name], f"attributed completion {name}")
-    _list(value["decisions"], "attributed completion decisions")
-    _list(value["ci_outcomes"], "attributed completion ci_outcomes")
-    abandonment = _abandonment_from_dict(value["abandonment"])
-    if abandonment is None:
-        for name in ("repo", "file_path"):
-            _non_empty_string(value[name], f"attributed completion {name}")
-        _commit_sha(value["commit_sha"], "attributed completion commit_sha")
-        score = value["similarity_score"]
-        if (
-            not isinstance(score, int | float)
-            or isinstance(score, bool)
-            or not 0.0 <= score <= 1.0
-        ):
-            raise BundleValidationError(
-                "attributed completion similarity_score must be a number between 0 and 1"
-            )
-        try:
-            attribution_source = AttributionSource(value["attribution_source"])
-        except ValueError as exc:
-            raise BundleValidationError(
-                "attributed completion attribution_source is invalid"
-            ) from exc
-    else:
-        if any(
-            value[name] is not None
-            for name in (
-                "repo",
-                "commit_sha",
-                "file_path",
-                "similarity_score",
-                "attribution_source",
-                "repository_identity",
-                "source_push_id",
-            )
-        ):
-            raise BundleValidationError(
-                "abandonment attributed completion fields must be null"
-            )
-        attribution_source = None
-    try:
-        return AttributedCompletion(
-            org_id=value["org_id"],
-            session_id=value["session_id"],
-            inference_call_id=value["inference_call_id"],
-            repo=value["repo"],
-            commit_sha=value["commit_sha"],
-            file_path=value["file_path"],
-            similarity_score=value["similarity_score"],
-            attribution_source=attribution_source,
-            repository_identity=_repository_identity_from_dict(
-                value["repository_identity"]
-            ),
-            source_push_id=None
-            if value["source_push_id"] is None
-            else _non_empty_string(value["source_push_id"], "source_push_id"),
-            decisions=[
-                _fact_from_dict(DeveloperDecision, row, "Developer decision")
-                for row in value["decisions"]
-            ],
-            ci_outcomes=[_ci_outcome_from_dict(row) for row in value["ci_outcomes"]],
-            provenance=_provenance_from_dict(
-                value["provenance"], "attributed completion provenance"
-            ),
-            split=value["split"],
-            session_commit_observations=tuple(
-                _fact_from_dict(SessionCommitObservation, item, "Session observation")
-                for item in _list(
-                    value["session_commit_observations"], "session_commit_observations"
-                )
-            ),
-            abandonment=abandonment,
-        )
-    except (KeyError, TypeError, ValueError) as exc:
-        raise BundleValidationError(f"attributed completion is invalid: {exc}") from exc
-
-
-def _abandonment_from_dict(value: object) -> SessionAbandonment | None:
-    if value is None:
-        return None
-    if not isinstance(value, dict):
-        raise BundleValidationError(
-            "attributed completion abandonment must be an object"
-        )
-    _require_keys(
-        value,
-        {
-            "org_id",
-            "session_id",
-            "accepted_decisions",
-            "explicit_accepted_decisions",
-            "last_decision_at",
-            "as_of",
-            "provenance",
-        },
-        "attributed completion abandonment",
-    )
-    for name in ("org_id", "session_id"):
-        _non_empty_string(value[name], f"attributed completion abandonment {name}")
-    accepted = value["accepted_decisions"]
-    explicit = value["explicit_accepted_decisions"]
-    if type(accepted) is not int or accepted < 1:
-        raise BundleValidationError(
-            "attributed completion abandonment accepted_decisions must be positive"
-        )
-    if type(explicit) is not int or not 0 <= explicit <= accepted:
-        raise BundleValidationError(
-            "attributed completion abandonment explicit_accepted_decisions must be "
-            "between zero and accepted_decisions"
-        )
-    last_decision_at = _datetime_or_none(
-        value["last_decision_at"],
-        "attributed completion abandonment last_decision_at",
-    )
-    as_of = _datetime_or_none(value["as_of"], "attributed completion abandonment as_of")
-    if last_decision_at is None or as_of is None:
-        raise BundleValidationError(
-            "attributed completion abandonment timestamps cannot be null"
-        )
-    if as_of < last_decision_at:
-        raise BundleValidationError(
-            "attributed completion abandonment as_of cannot precede last_decision_at"
-        )
-    return SessionAbandonment(
-        org_id=value["org_id"],
-        session_id=value["session_id"],
-        accepted_decisions=accepted,
-        explicit_accepted_decisions=explicit,
-        last_decision_at=last_decision_at,
-        as_of=as_of,
-        provenance=_provenance_from_dict(
-            value["provenance"], "attributed completion abandonment provenance"
-        ),
-    )
-
-
-def _rollout_from_dict(value: dict[str, object]) -> Rollout:
-    _require_keys(
-        value,
-        {
-            "org_id",
-            "session_id",
-            "segments",
-            "commits",
-            "attribution_source",
-            "terminal_outcomes",
-            "provenance",
-            "split",
-            "session_commit_observations",
-        },
-        "rollout",
-    )
-    _validate_split(value["split"])
-    for name in ("org_id", "session_id"):
-        _non_empty_string(value[name], f"rollout {name}")
-    segments_value = _list(value["segments"], "rollout segments")
-    if any(not isinstance(segment, list) for segment in segments_value):
-        raise BundleValidationError("every rollout segment must be an array")
-    commits = [
-        _commit_ref_from_dict(item)
-        for item in _list(value["commits"], "rollout commits")
-    ]
-    _list(value["terminal_outcomes"], "rollout terminal_outcomes")
-    try:
-        segments = [
-            [_turn_from_dict(turn) for turn in segment] for segment in value["segments"]
-        ]
-        return Rollout(
-            org_id=value["org_id"],
-            session_id=value["session_id"],
-            segments=segments,
-            commits=commits,
-            attribution_source=AttributionSource(value["attribution_source"]),
-            terminal_outcomes=[
-                _ci_outcome_from_dict(row) for row in value["terminal_outcomes"]
-            ],
-            provenance=_provenance_from_dict(value["provenance"], "rollout provenance"),
-            split=value["split"],
-            session_commit_observations=tuple(
-                _fact_from_dict(SessionCommitObservation, item, "Session observation")
-                for item in _list(
-                    value["session_commit_observations"], "session_commit_observations"
-                )
-            ),
-        )
-    except (KeyError, TypeError, ValueError) as exc:
-        raise BundleValidationError(f"rollout is invalid: {exc}") from exc
-
-
-def _commit_ref_from_dict(value: object) -> CommitRef:
-    if not isinstance(value, dict):
-        raise BundleValidationError("rollout commit must be an object")
-    _require_keys(
-        value, {"repo", "commit_sha", "repository_identity"}, "rollout commit"
-    )
-    return CommitRef(
-        repo=_non_empty_string(value["repo"], "rollout commit repo"),
-        commit_sha=_commit_sha(value["commit_sha"], "rollout commit commit_sha"),
-        repository_identity=_repository_identity_from_dict(
-            value["repository_identity"]
-        ),
-    )
-
-
-def _ci_outcome_from_dict(value: object) -> CIOutcome:
-    if not isinstance(value, dict):
-        raise BundleValidationError("CI outcome must be an object")
-    _require_keys(value, set(CIOutcome.model_fields), "CI outcome")
-    try:
-        return _fact_from_dict(CIOutcome, value, "CI outcome")
-    except (TypeError, ValueError) as exc:
-        raise BundleValidationError(f"CI outcome is invalid: {exc}") from exc
-
-
-def _turn_from_dict(value: object) -> Turn:
-    if not isinstance(value, dict):
-        raise BundleValidationError("rollout turn must be an object")
-    _require_keys(
-        value,
-        {"new_messages", "completion", "decisions", "inference_call_id", "tool_calls"},
-        "rollout turn",
-    )
-    _list(value["new_messages"], "rollout turn new_messages")
-    _non_empty_string(value["inference_call_id"], "rollout turn inference_call_id")
-    if not isinstance(value["completion"], str):
-        raise BundleValidationError("rollout turn completion must be a string")
-    _list(value["decisions"], "rollout turn decisions")
-    _list(value["tool_calls"], "rollout turn tool_calls")
-    return Turn(
-        new_messages=[
-            _fact_from_dict(InferenceMessage, row, "Inference message")
-            for row in value["new_messages"]
-        ],
-        completion=value["completion"],
-        decisions=tuple(
-            _fact_from_dict(DeveloperDecision, row, "Developer decision")
-            for row in value["decisions"]
-        ),
-        inference_call_id=value["inference_call_id"],
-        tool_calls=tuple(
-            _fact_from_dict(ToolCallPart, row, "Tool call")
-            for row in value["tool_calls"]
-        ),
-    )
-
-
-def _validate_split(value: object) -> None:
-    if not isinstance(value, str) or value not in {"train", "eval"}:
-        raise BundleValidationError(f"invalid split {value!r}")
-
-
-def _non_empty_string(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise BundleValidationError(f"{name} must be a non-empty string")
-    try:
-        _SCALAR_IDENTITY.validate_python(value, strict=True)
-    except ValueError as exc:
-        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
-    return value
-
-
-def _non_negative_integer(value: object, name: str) -> int:
-    if type(value) is not int or value < 0:
-        raise BundleValidationError(f"{name} must be a non-negative integer")
-    return value
-
-
-def _provenance_from_dict(value: object, name: str) -> Provenance:
-    if not isinstance(value, dict):
-        raise BundleValidationError(f"{name} must be an object")
-    _require_keys(
-        value,
-        {"policy_version", "quarantine_revision", "policy_digest"},
-        name,
-    )
-    try:
-        return Provenance(
-            policy_version=value["policy_version"],
-            quarantine_revision=value["quarantine_revision"],
-            policy_digest=value["policy_digest"],
-        )
-    except (TypeError, ValueError) as exc:
-        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
-
-
-def _commit_sha(value: object, name: str) -> str:
-    value = _non_empty_string(value, name)
-    if len(value) not in {40, 64} or any(
-        char not in "0123456789abcdef" for char in value
-    ):
-        raise BundleValidationError(f"{name} must be a full lowercase commit SHA")
-    return value
-
-
-def _list(value: object, name: str) -> list[object]:
-    if not isinstance(value, list):
-        raise BundleValidationError(f"{name} must be an array")
-    return value
-
-
-def _require_keys(value: object, expected: set[str], name: str) -> None:
-    if not isinstance(value, dict) or set(value) != expected:
-        raise BundleValidationError(f"{name} fields do not match the bundle schema")
-
-
-def _counter_mapping(value: object, name: str) -> dict[str, int]:
-    if not isinstance(value, dict) or any(
-        not isinstance(key, str) or type(count) is not int or count < 0
-        for key, count in value.items()
-    ):
-        raise BundleValidationError(f"{name} must map strings to non-negative integers")
-    return dict(sorted(value.items()))
-
-
-def _string_mapping_of_mappings(value: object, name: str) -> dict[str, dict[str, str]]:
-    if not isinstance(value, dict):
-        raise BundleValidationError(f"{name} must be an object")
-    out: dict[str, dict[str, str]] = {}
-    for key, nested in value.items():
-        if (
-            not isinstance(key, str)
-            or not isinstance(nested, dict)
-            or any(
-                not isinstance(nested_key, str) or not isinstance(nested_value, str)
-                for nested_key, nested_value in nested.items()
-            )
-        ):
-            raise BundleValidationError(f"{name} must map strings to string mappings")
-        out[key] = dict(sorted(nested.items()))
-    return dict(sorted(out.items()))
-
-
-def _sha256(value: object, name: str) -> str:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or any(c not in "0123456789abcdef" for c in value)
-    ):
-        raise BundleValidationError(f"{name} must be a lowercase SHA-256 digest")
-    return value
-
-
-def _fragmentation(value: object) -> dict[str, int]:
-    counts = _counter_mapping(value, "fragmented")
-    if set(counts) - set(get_args(RolloutFragmentReason)):
-        raise BundleValidationError("fragmented contains an unknown boundary reason")
-    return counts
-
-
-_ModelT = TypeVar("_ModelT", bound=BaseModel)
-
-
-def _fact_from_dict(model: type[_ModelT], value: object, name: str) -> _ModelT:
-    """Validate canonical fields without repairing or coercing their values."""
-    _require_keys(value, set(model.model_fields), name)
-    try:
-        fact = model.model_validate(value)
-        _check_unchanged(value, fact, name)
-        return fact
-    except (TypeError, ValueError) as exc:
-        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
-
-
-def _check_unchanged(value: object, canonical: object, name: str) -> None:
-    # Pydantic accepts JSON timestamps and enum spellings, but also coerces
-    # strings and booleans to numbers. An imported canonical record is already
-    # normalized; the reader must not silently repair it through those rules.
-    if isinstance(canonical, BaseModel):
-        _require_keys(value, set(type(canonical).model_fields), name)
-        for key in type(canonical).model_fields:
-            _check_unchanged(value[key], getattr(canonical, key), f"{name}.{key}")
-        return
-    if isinstance(canonical, datetime):
-        if _datetime_or_none(value, name) != canonical:
-            raise BundleValidationError(f"{name} timestamp was coerced")
-        return
-    if isinstance(canonical, Enum):
-        canonical = canonical.value
-    if isinstance(canonical, dict):
-        if not isinstance(value, dict) or value.keys() != canonical.keys():
-            raise BundleValidationError(f"{name} object was coerced")
-        for key in canonical:
-            _check_unchanged(value[key], canonical[key], f"{name}.{key}")
-        return
-    if isinstance(canonical, list | tuple):
-        if not isinstance(value, list) or len(value) != len(canonical):
-            raise BundleValidationError(f"{name} array was coerced")
-        for index, (original, item) in enumerate(zip(value, canonical, strict=True)):
-            _check_unchanged(original, item, f"{name}[{index}]")
-        return
-    if (
-        type(canonical) is float
-        and type(value) in (int, float)
-        and (value == canonical or (math.isnan(value) and math.isnan(canonical)))
-    ):
-        return
-    if type(value) is not type(canonical) or value != canonical:
-        raise BundleValidationError(f"{name} value was coerced or normalized")
-
-
-def _mirror_revision_key(key) -> str:
-    # Legacy labels stay readable; JSON tuples encode identified keys losslessly.
+def _mirror_revision_key(key: object) -> str:
     if isinstance(key, LegacyRepositoryKey):
         return key.repo
     return json.dumps(repository_sort_key(key), separators=(",", ":"))
 
 
-def _repository_evidence_sort_key(row):
+def _repository_evidence_sort_key(
+    row: RepositoryIdentityEvidence,
+) -> tuple[datetime, str, str, str]:
     return (
         row.captured_at.astimezone(UTC),
         row.source_table,
@@ -1885,41 +1431,22 @@ def _repository_evidence_sort_key(row):
     )
 
 
-def _repository_identity_from_dict(value):
-    if value is None:
-        return None
-    _require_keys(value, {"provider", "host", "repository_id"}, "repository identity")
-    try:
-        identity = RepositoryIdentity(**value)
-    except (TypeError, ValueError) as exc:
-        raise BundleValidationError("repository identity is invalid") from exc
-    _check_unchanged(value, _json_value(identity), "repository identity")
-    return identity
-
-
-def _repository_evidence_from_dict(value):
-    _require_keys(
-        value,
-        {item.name for item in fields(RepositoryIdentityEvidence)},
-        "repository evidence",
-    )
-    try:
-        evidence = _REPOSITORY_EVIDENCE_ADAPTER.validate_python(value)
-    except (TypeError, ValueError) as exc:
-        raise BundleValidationError("repository evidence is invalid") from exc
-    _check_unchanged(
-        value,
-        {item.name: getattr(evidence, item.name) for item in fields(evidence)},
-        "repository evidence",
-    )
-    return evidence
-
-
 def _bundle_repository_context(bundle: DerivedBundle) -> RepositoryContext:
-    seen_sources, seen_renames = set(), set()
-    for population, expected_type in (
-        (bundle.repository_identities, RepositoryIdentityEvidence),
-        (bundle.repository_renames, RepositoryRename),
+    seen_sources: set[tuple[str, str, str]] = set()
+    seen_renames: set[str] = set()
+    for population, expected_type, adapter, label in (
+        (
+            bundle.repository_identities,
+            RepositoryIdentityEvidence,
+            _REPOSITORY_EVIDENCE_ADAPTER,
+            "repository evidence",
+        ),
+        (
+            bundle.repository_renames,
+            RepositoryRename,
+            _REPOSITORY_RENAME_ADAPTER,
+            "RepositoryRename",
+        ),
     ):
         if not isinstance(population, tuple):
             raise BundleValidationError(
@@ -1940,25 +1467,16 @@ def _bundle_repository_context(bundle: DerivedBundle) -> RepositoryContext:
                 raise BundleValidationError(
                     "repository population organization or capture boundary disagrees"
                 )
-    for row in bundle.repository_identities:
-        if not isinstance(row, RepositoryIdentityEvidence):
-            raise BundleValidationError(
-                "repository population requires canonical projections"
-            )
-        _repository_evidence_from_dict(_json_value(row))
-        source = (row.source_table, row.source_fact_id, row.role)
-        if source in seen_sources:
-            raise BundleValidationError("duplicate repository source role")
-        seen_sources.add(source)
-    for row in bundle.repository_renames:
-        if not isinstance(row, RepositoryRename):
-            raise BundleValidationError(
-                "repository population requires canonical rename Facts"
-            )
-        _fact_from_dict(RepositoryRename, _json_value(row), "RepositoryRename")
-        if row.rename_id in seen_renames:
-            raise BundleValidationError("duplicate repository rename")
-        seen_renames.add(row.rename_id)
+            _validate_in_memory(item, adapter, label)
+            if isinstance(item, RepositoryIdentityEvidence):
+                source = (item.source_table, item.source_fact_id, item.role)
+                if source in seen_sources:
+                    raise BundleValidationError("duplicate repository source role")
+                seen_sources.add(source)
+            else:
+                if item.rename_id in seen_renames:
+                    raise BundleValidationError("duplicate repository rename")
+                seen_renames.add(item.rename_id)
     try:
         return build_repository_context(
             bundle.repository_identities,
@@ -1970,32 +1488,27 @@ def _bundle_repository_context(bundle: DerivedBundle) -> RepositoryContext:
         raise BundleValidationError("repository population is invalid") from exc
 
 
+@dataclass
 class _BundleConsistencyState:
     """Tracks cross-artifact identity and Fact agreement during bundle validation."""
 
-    def __init__(
-        self,
-        bundle: DerivedBundle,
-        context: RepositoryContext,
-        revision: int,
-        identities: dict[str, InferenceCallIdentity],
-        identities_by_session: dict[str, list[InferenceCallIdentity]],
-        calls: dict[str, int],
-        call_content_bytes: dict[str, int],
-    ) -> None:
-        self.bundle = bundle
-        self.context = context
-        self.revision = revision
-        self.identities = identities
-        self.identities_by_session = identities_by_session
-        self.calls = calls
-        self.call_content_bytes = call_content_bytes
-        self.facts: dict[tuple[type, str], bytes] = {}
-        self.carried_outcomes: dict[str, CIOutcomeProjection] = {}
-        self.artifacts: dict[tuple[object, ...], bytes] = {}
-        self.decision_views: dict[tuple[bool, str], DeveloperDecisionProjection] = {}
-        self.decision_digests: dict[tuple[bool, str], tuple[bytes, bytes]] = {}
-        self.referenced: set[str] = set()
+    bundle: DerivedBundle
+    context: RepositoryContext
+    revision: int
+    identities: dict[str, InferenceCallIdentity]
+    identities_by_session: dict[str, list[InferenceCallIdentity]]
+    calls: dict[str, int]
+    call_content_bytes: dict[str, int]
+    facts: dict[tuple[type, str], bytes] = field(default_factory=dict)
+    carried_outcomes: dict[str, CIOutcomeProjection] = field(default_factory=dict)
+    artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
+    decision_views: dict[tuple[bool, str], DeveloperDecisionProjection] = field(
+        default_factory=dict
+    )
+    decision_digests: dict[tuple[bool, str], tuple[bytes, bytes]] = field(
+        default_factory=dict
+    )
+    referenced: set[str] = field(default_factory=set)
 
     def remember_decision(
         self, decision: DeveloperDecision, *, attributed: bool, identity: str
@@ -2027,11 +1540,8 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{identity}: conflicting captured fields for decision_id {decision.decision_id!r}"
                 )
-        self.decision_views[key] = DeveloperDecisionProjection(
-            **{
-                item.name: getattr(decision, item.name)
-                for item in fields(DeveloperDecisionProjection)
-            }
+        self.decision_views[key] = _project_fields(
+            decision, DeveloperDecisionProjection
         )
         self.decision_digests[key] = payload, captured_fields
 
@@ -2115,11 +1625,8 @@ class _BundleConsistencyState:
                     f"{identity}: CI outcome {outcome.outcome_id!r} org_id or repository-qualified commit does not match artifact"
                 )
             self.remember(outcome, "outcome_id", identity)
-            self.carried_outcomes[outcome.outcome_id] = CIOutcomeProjection(
-                **{
-                    item.name: getattr(outcome, item.name)
-                    for item in fields(CIOutcomeProjection)
-                }
+            self.carried_outcomes[outcome.outcome_id] = _project_fields(
+                outcome, CIOutcomeProjection
             )
         for observation in row.session_commit_observations:
             if self.bundle.as_of is None:
@@ -2291,13 +1798,8 @@ class _BundleConsistencyState:
                     f"{name}: input/output content exceeds Session byte budget"
                 )
             session_calls = [
-                RolloutInferenceCall(
-                    **{
-                        item.name: getattr(
-                            self.bundle.inference_calls[self.calls[cid]], item.name
-                        )
-                        for item in fields(RolloutInferenceCall)
-                    }
+                _project_fields(
+                    self.bundle.inference_calls[self.calls[cid]], RolloutInferenceCall
                 )
                 for cid in turn_ids
             ]
@@ -2306,7 +1808,6 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{name}: Turn projection or Decision attachment does not match captured calls"
                 )
-            del session_calls, segments, turns, rollout
 
 
 def _validate_bundle_identities(
@@ -2323,7 +1824,9 @@ def _validate_bundle_identities(
             raise BundleValidationError(
                 "identity population requires canonical identity records"
             )
-        witness = _identity_from_dict(_json_value(item))
+        witness = _validate_in_memory(
+            item, _IDENTITY_ADAPTER, "Inference call identity"
+        )
         name = f"Inference call identity {witness.inference_call_id!r}"
         if witness.inference_call_id in identities:
             raise BundleValidationError(f"{name}: duplicate identity")
@@ -2345,7 +1848,7 @@ def _validate_bundle_calls(
     call_content_bytes: dict[str, int] = {}
     for call_index, call in enumerate(bundle.inference_calls):
         identity = f"Inference call {call.inference_call_id!r}"
-        _inference_call_from_dict(_json_value(call))
+        _validate_in_memory(call, _INFERENCE_CALL_ADAPTER, "inference-call fact")
         if call.inference_call_id in calls:
             raise BundleValidationError(f"{identity}: duplicate inference-call ID")
         if call.org_id != bundle.org_id:
@@ -2367,36 +1870,46 @@ def _validate_bundle_calls(
                 f"{identity}: identity evidence is absent or disagrees"
             )
         calls[call.inference_call_id] = call_index
-        call_content_bytes[call.inference_call_id] = sum(
-            len(chunk)
-            for messages in (call.input_messages, call.output_messages)
-            for chunk in _json_chunks(messages)
-        )
+        call_content_bytes[call.inference_call_id] = len(
+            canonical_json_bytes(call.input_messages)
+        ) + len(canonical_json_bytes(call.output_messages))
     return calls, call_content_bytes
 
 
 def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
     """Reject inconsistent internal claims against declared complete identities."""
-    _non_empty_string(bundle.org_id, "org_id")
-    try:
-        normalized_org = _ORG_ID.validate_python(bundle.org_id, strict=True)
-    except ValueError as exc:
-        raise BundleValidationError(f"org_id is invalid: {exc}") from exc
-    if normalized_org != bundle.org_id:
-        raise BundleValidationError("org_id must already be canonical")
-    revision = _non_negative_integer(bundle.quarantine_revision, "quarantine_revision")
-    if bundle.as_of is not None and (
-        not isinstance(bundle.as_of, datetime)
-        or bundle.as_of.tzinfo is None
-        or bundle.as_of.utcoffset() is None
-    ):
+    if bundle.as_of is not None and not isinstance(bundle.as_of, datetime):
         raise BundleValidationError("as_of must be an aware datetime or null")
-    _policy_from_manifest(bundle.policy.to_dict())
-    _scope_from_manifest(_json_value(bundle.scope))
-    _counter_mapping(bundle.skipped, "skipped")
-    _counter_mapping(bundle.excluded, "excluded")
-    _fragmentation(bundle.fragmented)
-    _string_mapping_of_mappings(bundle.mirror_revisions, "mirror_revisions")
+    try:
+        meta = _METADATA_ADAPTER.validate_python(
+            {
+                "org_id": bundle.org_id,
+                "quarantine_revision": bundle.quarantine_revision,
+                "as_of": bundle.as_of,
+                "policy": _bundle_policy(bundle.policy),
+                "scope": _bundle_scope(bundle.scope),
+                "skipped": bundle.skipped,
+                "excluded": bundle.excluded,
+                "fragmented": bundle.fragmented,
+                "mirror_revisions": bundle.mirror_revisions,
+            },
+            strict=True,
+            extra="forbid",
+        )
+    except (ValidationError, AttributeError, TypeError, ValueError) as exc:
+        raise BundleValidationError(f"bundle metadata is invalid: {exc}") from exc
+    if meta.org_id != bundle.org_id:
+        raise BundleValidationError("org_id must already be canonical")
+    try:
+        scope = DerivationScope(
+            since=bundle.scope.since,
+            until=bundle.scope.until,
+            users=bundle.scope.users,
+        )
+    except ValueError as exc:
+        raise BundleValidationError(f"scope is invalid: {exc}") from exc
+    if bundle.scope.users is not None and scope.users != bundle.scope.users:
+        raise BundleValidationError("scope.users must be normalized, sorted and unique")
 
     context = _bundle_repository_context(bundle)
     identities, identities_by_session = _validate_bundle_identities(bundle)
@@ -2404,7 +1917,7 @@ def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
     state = _BundleConsistencyState(
         bundle,
         context,
-        revision,
+        meta.quarantine_revision,
         identities,
         identities_by_session,
         calls,
@@ -2418,76 +1931,73 @@ def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
 
 def load_derivation_policy(path: Path) -> DerivationPolicy:
     """Load and strictly validate a derivation policy TOML file."""
-
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise ValueError(f"cannot load derivation policy {path}: {exc}") from exc
-    if not isinstance(data, dict):  # pragma: no cover - tomllib guarantees a table
-        raise ValueError("derivation policy must be a TOML table")
-    _reject_unknown(data, _ROOT_FIELDS, "")
 
+    def _section(
+        parent: dict[str, object], key: str, allowed: set[str], prefix: str
+    ) -> dict[str, object]:
+        table = parent.get(key, {})
+        if not isinstance(table, dict):
+            raise ValueError(f"{key} must be a TOML table")
+        if extra := sorted(set(table) - allowed):
+            raise ValueError(
+                f"unknown derivation policy field: {', '.join(f'{prefix}{n}' for n in extra)}"
+            )
+        return table
+
+    if extra := sorted(set(data) - {"schema_version", "attribution", "split"}):
+        raise ValueError(f"unknown derivation policy field: {', '.join(extra)}")
     if "schema_version" not in data:
         raise ValueError("derivation policy requires schema_version = 1")
-    schema_version = data["schema_version"]
-    if type(schema_version) is not int:
+    if type(data["schema_version"]) is not int:
         raise ValueError("schema_version must be an integer")
-
-    attribution_data = _table(data, "attribution")
-    git_notes_data = _table(attribution_data, "git_notes")
-    jaccard_data = _table(attribution_data, "jaccard")
-    split_data = _table(data, "split")
-    _reject_unknown(attribution_data, _ATTRIBUTION_FIELDS, "attribution.")
-    _reject_unknown(git_notes_data, _SIMILARITY_FIELDS, "attribution.git_notes.")
-    _reject_unknown(jaccard_data, _SIMILARITY_FIELDS, "attribution.jaccard.")
-    _reject_unknown(split_data, _SPLIT_FIELDS, "split.")
-
-    defaults = AttributionPolicy()
-    attribution = AttributionPolicy(
-        post_push_grace_period_minutes=attribution_data.get(
+    attr = _section(
+        data,
+        "attribution",
+        {
             "post_push_grace_period_minutes",
-            defaults.post_push_grace_period_minutes,
-        ),
-        max_commits_per_push=attribution_data.get(
-            "max_commits_per_push", defaults.max_commits_per_push
-        ),
-        git_notes=SimilarityPolicy(
-            min_similarity=git_notes_data.get(
-                "min_similarity", defaults.git_notes.min_similarity
-            ),
-            lookback_window_minutes=git_notes_data.get(
-                "lookback_window_minutes",
-                defaults.git_notes.lookback_window_minutes,
-            ),
-        ),
-        jaccard=SimilarityPolicy(
-            min_similarity=jaccard_data.get(
-                "min_similarity", defaults.jaccard.min_similarity
-            ),
-            lookback_window_minutes=jaccard_data.get(
-                "lookback_window_minutes",
-                defaults.jaccard.lookback_window_minutes,
-            ),
-        ),
+            "max_commits_per_push",
+            "git_notes",
+            "jaccard",
+        },
+        "attribution.",
     )
+    sim_keys = {"min_similarity", "lookback_window_minutes"}
+    gn = _section(attr, "git_notes", sim_keys, "attribution.git_notes.")
+    jc = _section(attr, "jaccard", sim_keys, "attribution.jaccard.")
+    sp = _section(data, "split", {"eval_fraction"}, "split.")
+    defaults = AttributionPolicy()
     return DerivationPolicy(
-        schema_version=schema_version,
-        attribution=attribution,
-        eval_fraction=split_data.get("eval_fraction", 0.1),
+        schema_version=data["schema_version"],
+        attribution=AttributionPolicy(
+            post_push_grace_period_minutes=attr.get(
+                "post_push_grace_period_minutes",
+                defaults.post_push_grace_period_minutes,
+            ),
+            max_commits_per_push=attr.get(
+                "max_commits_per_push", defaults.max_commits_per_push
+            ),
+            git_notes=SimilarityPolicy(
+                min_similarity=gn.get(
+                    "min_similarity", defaults.git_notes.min_similarity
+                ),
+                lookback_window_minutes=gn.get(
+                    "lookback_window_minutes",
+                    defaults.git_notes.lookback_window_minutes,
+                ),
+            ),
+            jaccard=SimilarityPolicy(
+                min_similarity=jc.get(
+                    "min_similarity", defaults.jaccard.min_similarity
+                ),
+                lookback_window_minutes=jc.get(
+                    "lookback_window_minutes",
+                    defaults.jaccard.lookback_window_minutes,
+                ),
+            ),
+        ),
+        eval_fraction=sp.get("eval_fraction", 0.1),
     )
-
-
-def _table(data: dict[str, object], name: str) -> dict[str, object]:
-    value = data.get(name, {})
-    if not isinstance(value, dict):
-        raise ValueError(f"{name} must be a TOML table")
-    return value
-
-
-def _reject_unknown(
-    data: dict[str, object], allowed: frozenset[str], prefix: str
-) -> None:
-    unknown = sorted(set(data) - allowed)
-    if unknown:
-        names = ", ".join(f"{prefix}{name}" for name in unknown)
-        raise ValueError(f"unknown derivation policy field: {names}")

@@ -103,15 +103,7 @@ def test_record_and_staging_limits_clean_private_work(tmp_path):
 
 
 def _expected_jsonl_bytes(rows: tuple[object, ...]) -> bytes:
-    return b"".join(
-        implementation._json_bytes(
-            implementation.BundleRecord(
-                implementation._json_bytes(row, extended=True).decode("ascii")
-            )
-        )
-        + b"\n"
-        for row in rows
-    )
+    return b"".join(implementation.encode_bundle_record(row) for row in rows)
 
 
 def test_record_store_lifetime_and_exact_encoding(tmp_path):
