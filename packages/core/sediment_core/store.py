@@ -36,7 +36,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, array, insert
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from . import evidence
 from .evidence import (
@@ -93,7 +93,11 @@ from .models import (
     SessionCommitObservation,
     ToolCallPart,
 )
-from .postgres_engine import DatabaseOperationError
+from .postgres_engine import (
+    DatabaseOperationError,
+    create_postgres_engine,
+    database_operation_error,
+)
 from .postgres_schema import (
     ci_outcomes,
     compute_allocations,
@@ -4581,3 +4585,21 @@ def _session_upsert_values(values: dict[str, object]):
             ),
         },
     )
+
+
+@contextmanager
+def one_shot_fact_store(
+    database_url: str | None, *, operation: str
+) -> Iterator[FactStore]:
+    """Own and dispose one bounded engine for a one-shot process."""
+    if not database_url:
+        raise ValueError("set SEDIMENT_DATABASE_URL or pass --database-url")
+    engine = None
+    try:
+        engine = create_postgres_engine(database_url)
+        yield FactStore(engine)
+    except SQLAlchemyError:
+        raise database_operation_error(operation, database_url) from None
+    finally:
+        if engine is not None:
+            engine.dispose()

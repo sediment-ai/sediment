@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from sediment_api.reports import dataset_diagnostics as report_module
+from sediment_cli.reports import dataset_diagnostics as report_module
 from sediment_derive import Provenance
 from sediment_export import (
     AbandonmentSummary,

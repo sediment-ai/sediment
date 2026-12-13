@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from sediment_api.reports import compute_report as cli
+from sediment_cli.reports import compute_report as cli
 from sediment_core import (
     ComputeAllocation,
     ComputeAllocationSource,

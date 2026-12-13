@@ -13,17 +13,22 @@ import sys
 from dataclasses import asdict
 
 from sediment_core import normalize_org_id
-from sediment_derive import AbandonmentPolicy, MirrorManager, derive_abandonment
+from sediment_derive import (
+    AbandonmentPolicy,
+    AbandonmentResult,
+    MirrorManager,
+    derive_abandonment,
+)
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
 
-def _print_table(result, policy: AbandonmentPolicy) -> None:
+def _print_table(result: AbandonmentResult, policy: AbandonmentPolicy) -> None:
     print(f"grace_horizon_days: {policy.grace_horizon_days}")
     print(f"as_of: {result.as_of.isoformat() if result.as_of else 'none'}")
     print(f"abandoned_sessions: {len(result.sessions)}")
@@ -50,17 +55,13 @@ def _print_table(result, policy: AbandonmentPolicy) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The argv contract for this report, extracted so the generated CLI
-    reference can walk it; ``main`` is unchanged."""
+    """Return the argv contract consumed by the generated CLI reference."""
     parser = argparse.ArgumentParser(
         prog="abandonment_report", description=__doc__.splitlines()[0]
     )
     add_org_argument(parser)
-    parser.add_argument(
-        "--json", action="store_true", help="emit a JSON row instead of a table"
-    )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_json_argument(parser, help_text="emit a JSON row instead of a table")
+    add_storage_arguments(parser)
     parser.add_argument(
         "--grace-horizon-days",
         type=int,

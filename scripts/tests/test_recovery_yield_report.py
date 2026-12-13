@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for sediment_api/reports/recovery_yield_report.py: the CLI wraps
+"""Tests for cli/sediment_cli/reports/recovery_yield_report.py: the CLI wraps
 ``sediment_export.generate_recovery_yield_report`` and prints the recovery
 pair yield plus skip-reason breakdown.
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from sediment_api.reports import recovery_yield_report
+from sediment_cli.reports import recovery_yield_report
 from sediment_core import CIOutcome, CIProvider, CIResult
 
 ORG = "acme-corp"

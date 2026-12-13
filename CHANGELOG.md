@@ -4,6 +4,28 @@
 
 ### Breaking
 
+- Move the ten batch operator report CLI modules out of
+  `sediment_api.reports` into `cli/sediment_cli/reports/` with shared
+  argument parsing in `cli/sediment_cli/reports/_common.py`, and remove the six
+  redundant forwarding shims under `scripts/` (`model_report.py`,
+  `dataset_diagnostics.py`, `precision_report.py`,
+  `label_confidence_inspection.py`, `recovery_yield_report.py`, and
+  `attribution_share_report.py`) (#429). Run reports with `sediment report
+  <name>`. Without `--since-days`, `sediment report model` reads history
+  through the report time and refuses more than 50,000 Inference calls.
+- Prune unconsumed statistical flags and helpers from `sediment report model`,
+  `sediment_export.significance`, and `sediment_export.outcome_report` (#429):
+  remove `--trend`, `--target-mde`, `--completions-per-day`,
+  `--bootstrap-check`, `--bootstrap-iterations`, `--bootstrap-seed`,
+  `--non-inferiority-margin`, `--peek-fraction`, `--compare-all`,
+  `--effect-decay`, and `--regret`, along with Beta-Binomial posteriors,
+  O'Brien-Fleming sequential boundaries, TOST non-inferiority, MDE/power
+  simulators, effect decay, expected regret, empirical-Bayes shrinkage,
+  Mantel-Haenszel stratification, and Mann-Kendall trends. Core operational
+  metrics, Wilson confidence intervals, per-repo reversal detection, two-arm
+  `--compare`, and compute-report median difference intervals remain.
+- Share bounded cohort loading between `outcome_report.py` and
+  `accepted_work_lifecycle.py` via `sediment_export.operational_scope` (#429).
 - `POST /v1/logs` rejects a batch that contains a first-party
   `sediment.tool_decision`, `sediment.edit_observation`,
   `sediment.rejected_edit`, or `sediment.retry_linkage` record. The response

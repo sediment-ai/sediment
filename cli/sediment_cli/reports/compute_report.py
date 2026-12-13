@@ -19,17 +19,18 @@ from sediment_derive import ComputeArm
 from sediment_export import (
     ComputeReport,
     DurationDistribution,
+    MedianDifference,
     OperationalReportScope,
     compute_report_to_json,
     compute_timings_to_export_rows,
     generate_compute_report_result,
     write_jsonl,
 )
-from sediment_export.significance import MedianDifference
 
-from ..database import (
-    add_database_url_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
@@ -113,15 +114,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="window Compute allocations (and their Session timings) to the last N days by "
         "capture time; default: all history",
     )
-    parser.add_argument(
-        "--json", action="store_true", help="emit JSON instead of a text report"
-    )
+    add_json_argument(parser)
     parser.add_argument(
         "--rows-out",
         metavar="FILE",
         help="write one Session compute timing per line to FILE as JSONL",
     )
-    add_database_url_argument(parser)
+    add_storage_arguments(parser, include_mirror=False)
     return parser
 
 

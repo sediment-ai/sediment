@@ -53,7 +53,6 @@ from sediment_export import (
     CIGrain,
     DiffSizeStats,
     ModelOutcomeReport,
-    ModelTemporalTrend,
     OutcomeReportPolicy,
     OperationalReportScope,
     RecoveryDiffSizeDistribution,
@@ -61,9 +60,6 @@ from sediment_export import (
     SignalFunnelReport,
     StratificationMetric,
     StratificationStatus,
-    TrendMetric,
-    TrendStatus,
-    StratifiedRate,
     UNNAMED_WORKFLOW_LABEL,
     AttributedCompletion,
     build_model_report,
@@ -71,8 +67,6 @@ from sediment_export import (
     build_recovery_yield_report,
     build_signal_funnel_report,
     build_stratification_checks,
-    build_temporal_trend_report,
-    shrink_stratified_rates,
     scope_model_report_evidence,
     wilson_score_interval,
 )
@@ -86,8 +80,6 @@ WORKFLOW_TESTS = "Tests"
 
 
 def test_outcome_metrics_use_attribution_rate_vocabulary_only() -> None:
-    assert hasattr(TrendMetric, "ATTRIBUTION_RATE")
-    assert not hasattr(TrendMetric, "SURVIVAL_RATE")
     assert hasattr(StratificationMetric, "ATTRIBUTION_RATE")
     assert not hasattr(StratificationMetric, "SURVIVAL_RATE")
 
@@ -1570,17 +1562,6 @@ def test_ci_stratification_flags_real_simpsons_paradox() -> None:
     assert comparison.aggregate_right.numerator == 29
     assert comparison.aggregate_right.denominator == 110
     assert comparison.aggregate_delta > 0
-    [adjusted] = ci_check.adjusted_comparisons
-    assert adjusted.left_model == "model-a"
-    assert adjusted.right_model == "model-b"
-    assert math.isclose(adjusted.naive_delta, 52 / 110)
-    # Mantel-Haenszel pooled risk difference:
-    #   easy weight = 100*10/(100+10), delta = 0.80 - 0.90 = -0.10
-    #   hard weight = 10*100/(10+100), delta = 0.10 - 0.20 = -0.10
-    #   pooled = (w_easy*-0.10 + w_hard*-0.10) / (w_easy + w_hard)
-    assert math.isclose(adjusted.adjusted_delta, -0.10)
-    assert adjusted.compared_repos == 2
-    assert adjusted.skipped_repos == 0
     assert {reversal.repo for reversal in comparison.reversals} == {
         "acme/easy",
         "acme/hard",
@@ -1606,13 +1587,9 @@ def test_ci_stratification_clean_case_reports_no_reversal() -> None:
     [comparison] = ci_check.comparisons
     assert comparison.aggregate_delta > 0
     assert comparison.reversals == []
-    [adjusted] = ci_check.adjusted_comparisons
-    assert math.isclose(adjusted.naive_delta, 0.10)
-    assert math.isclose(adjusted.adjusted_delta, 0.10)
-    assert adjusted.compared_repos == 2
 
 
-def test_ci_stratification_adjusted_estimate_is_deterministic() -> None:
+def test_ci_stratification_is_deterministic() -> None:
     cases = [
         ("model-a", "acme/easy", 80, 20, "det-a-easy"),
         ("model-a", "acme/hard", 1, 9, "det-a-hard"),
@@ -1642,99 +1619,6 @@ def test_ci_stratification_adjusted_estimate_is_deterministic() -> None:
     assert shuffled_checks == checks
 
 
-def test_shrink_stratified_rates_pulls_tiny_extreme_cell_toward_grand_mean() -> None:
-    rates = [
-        StratifiedRate("tiny", numerator=3, denominator=3, rate=1.0),
-        StratifiedRate("large", numerator=250, denominator=500, rate=0.5),
-        StratifiedRate("anchor", numerator=50, denominator=100, rate=0.5),
-    ]
-
-    tiny, large, _ = shrink_stratified_rates(rates)
-
-    assert tiny.grand_mean == 303 / 603
-    assert tiny.shrunk_rate < 0.55
-    assert abs(tiny.shrunk_rate - tiny.raw_rate) > 0.45
-    assert math.isclose(large.shrunk_rate, large.raw_rate, abs_tol=0.002)
-
-
-def test_shrink_stratified_rates_uses_hand_computable_moments() -> None:
-    rates = [
-        StratifiedRate("small", numerator=0, denominator=10, rate=0.0),
-        StratifiedRate("large", numerator=80, denominator=100, rate=0.8),
-    ]
-
-    small, large = shrink_stratified_rates(rates)
-
-    grand_mean = 80 / 110
-    binomial_variance = grand_mean * (1 - grand_mean)
-    observed_variance = (
-        (10 * ((0.0 - grand_mean) ** 2)) + (100 * ((0.8 - grand_mean) ** 2))
-    ) / 110
-    expected_sampling_variance = (2 * binomial_variance) / 110
-    between_variance = observed_variance - expected_sampling_variance
-    expected_pooling_strength = (binomial_variance / between_variance) - 1
-    expected_small_weight = 10 / (10 + expected_pooling_strength)
-    expected_large_weight = 100 / (100 + expected_pooling_strength)
-
-    assert math.isclose(small.pooling_strength, expected_pooling_strength)
-    assert math.isclose(
-        small.shrunk_rate,
-        (expected_small_weight * 0.0) + ((1 - expected_small_weight) * grand_mean),
-    )
-    assert math.isclose(
-        large.shrunk_rate,
-        (expected_large_weight * 0.8) + ((1 - expected_large_weight) * grand_mean),
-    )
-
-
-def test_shrink_stratified_rates_equal_denominators_have_uniform_shrinkage() -> None:
-    shrunk = shrink_stratified_rates(
-        [
-            StratifiedRate("low", numerator=1, denominator=10, rate=0.1),
-            StratifiedRate("mid", numerator=5, denominator=10, rate=0.5),
-            StratifiedRate("high", numerator=9, denominator=10, rate=0.9),
-        ]
-    )
-
-    weights = {rate.shrinkage_weight for rate in shrunk}
-    assert len(weights) == 1
-
-
-def test_ci_stratification_includes_deterministic_shrunk_repo_rates() -> None:
-    cases = [
-        ("model-a", "acme/easy", 9, 1, "shrunk-a-easy"),
-        ("model-a", "acme/hard", 3, 7, "shrunk-a-hard"),
-        ("model-b", "acme/easy", 8, 2, "shrunk-b-easy"),
-        ("model-b", "acme/hard", 2, 8, "shrunk-b-hard"),
-    ]
-    completions, attributed_completions = _ci_trials(cases)
-
-    rows = build_model_report(completions, attributed_completions, now=NOW)
-    shuffled_rows = build_model_report(
-        list(reversed(completions)),
-        attributed_completions[::2] + attributed_completions[1::2],
-        now=NOW,
-    )
-
-    ci_check = build_stratification_checks(
-        completions, attributed_completions, rows, now=NOW
-    )[0]
-    shuffled_ci_check = build_stratification_checks(
-        list(reversed(completions)),
-        attributed_completions[::2] + attributed_completions[1::2],
-        shuffled_rows,
-        now=NOW,
-    )[0]
-
-    assert ci_check == shuffled_ci_check
-    model_a_easy = next(
-        entry for entry in ci_check.shrunk_rates if entry.repo == "acme/easy"
-    ).model_rates["model-a"]
-    assert model_a_easy.raw_rate == 0.9
-    assert model_a_easy.shrunk_rate < model_a_easy.raw_rate
-    assert model_a_easy.grand_mean == 22 / 40
-
-
 def test_ci_stratification_single_repo_degrades_gracefully() -> None:
     completions, attributed_completions = _ci_trials(
         [
@@ -1751,10 +1635,6 @@ def test_ci_stratification_single_repo_degrades_gracefully() -> None:
     assert ci_check.status == StratificationStatus.NOT_ENOUGH_REPOS
     assert ci_check.checked_repos == 1
     assert ci_check.comparisons == []
-    [adjusted] = ci_check.adjusted_comparisons
-    assert math.isclose(adjusted.naive_delta, 0.10)
-    assert math.isclose(adjusted.adjusted_delta, 0.10)
-    assert adjusted.compared_repos == 1
 
 
 def test_attribution_rate_stratification_is_explicitly_not_checkable_by_repo() -> None:
@@ -1763,116 +1643,6 @@ def test_attribution_rate_stratification_is_explicitly_not_checkable_by_repo() -
     assert attribution_check.metric == StratificationMetric.ATTRIBUTION_RATE
     assert attribution_check.status == StratificationStatus.NOT_CHECKABLE
     assert "InferenceCall has no canonical repo field" in attribution_check.reason
-
-
-# ── temporal trend/drift detection ─────────────────────────────────────────
-
-
-def _attribution_rate_windows(
-    rates: list[float],
-    *,
-    model: str = "gpt-4o",
-    per_window: int = 10,
-) -> tuple[list[InferenceCall], list[AttributedCompletion]]:
-    completions: list[InferenceCall] = []
-    attributed_completions: list[AttributedCompletion] = []
-    start = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
-    for window_index, rate in enumerate(rates):
-        captured_at = start + timedelta(days=window_index * 7)
-        survived = round(rate * per_window)
-        for item_index in range(per_window):
-            inference_call_id = f"trend-w{window_index}-c{item_index}"
-            completions.append(
-                _inference_call(inference_call_id, model, observed_at=captured_at)
-            )
-            if item_index < survived:
-                attributed_completions.append(
-                    _attributed_completion(
-                        inference_call_id,
-                        commit_sha=_sha(f"trend-sha-{window_index}-{item_index}"),
-                    )
-                )
-    return completions, attributed_completions
-
-
-def _trend_for(
-    rates: list[float],
-    metric: TrendMetric = TrendMetric.ATTRIBUTION_RATE,
-) -> tuple[list[InferenceCall], list[AttributedCompletion], ModelTemporalTrend]:
-    completions, attributed_completions = _attribution_rate_windows(rates)
-    trends = build_temporal_trend_report(completions, attributed_completions, now=NOW)
-    trend = next(t for t in trends if t.metric == metric)
-    return completions, attributed_completions, trend
-
-
-def test_temporal_trend_detects_significant_increase() -> None:
-    _, _, trend = _trend_for([0.1, 0.2, 0.3, 0.6, 0.8, 1.0])
-
-    assert trend.metric == TrendMetric.ATTRIBUTION_RATE
-    assert [window.rate for window in trend.windows] == [
-        0.1,
-        0.2,
-        0.3,
-        0.6,
-        0.8,
-        1.0,
-    ]
-    assert trend.test.status == TrendStatus.SIGNIFICANT_INCREASE
-    assert trend.test.p_value is not None
-    assert trend.test.p_value < 0.05
-
-
-def test_temporal_trend_does_not_false_positive_on_flat_noisy_rates() -> None:
-    _, _, trend = _trend_for([0.5, 0.4, 0.6, 0.5, 0.5, 0.4, 0.6])
-
-    assert trend.test.status == TrendStatus.NO_SIGNIFICANT_TREND
-    assert trend.test.p_value is not None
-    assert trend.test.p_value > 0.05
-
-
-def test_temporal_trend_degrades_gracefully_with_too_few_windows() -> None:
-    _, _, trend = _trend_for([0.1, 1.0])
-
-    assert trend.test.status == TrendStatus.INSUFFICIENT_DATA
-    assert trend.test.p_value is None
-    assert "need at least three" in trend.test.reason
-
-
-def test_temporal_attribution_excludes_abandonment_evidence() -> None:
-    completion = _inference_call("c-abandoned", "model-a")
-
-    trends = build_temporal_trend_report(
-        [completion],
-        [_abandoned_attributed_completion(completion.inference_call_id)],
-        now=NOW,
-    )
-
-    attribution = next(
-        item for item in trends if item.metric == TrendMetric.ATTRIBUTION_RATE
-    )
-    assert len(attribution.windows) == 1
-    assert attribution.windows[0].numerator == 0
-    assert attribution.windows[0].denominator == 1
-    assert attribution.windows[0].rate == 0.0
-
-
-def test_temporal_trend_is_deterministic_under_shuffled_inputs() -> None:
-    completions, attributed_completions, trend = _trend_for(
-        [0.1, 0.2, 0.3, 0.6, 0.8, 1.0]
-    )
-
-    shuffled = build_temporal_trend_report(
-        list(reversed(completions)),
-        list(reversed(attributed_completions)),
-        now=NOW,
-    )
-
-    assert shuffled == build_temporal_trend_report(
-        completions, attributed_completions, now=NOW
-    )
-    assert trend == next(
-        t for t in shuffled if t.metric == TrendMetric.ATTRIBUTION_RATE
-    )
 
 
 def test_inferred_commit_cannot_enter_factual_ci_counts_but_decision_remains():
@@ -1932,13 +1702,6 @@ def test_all_public_model_outcome_builders_enforce_qualified_observation_boundar
     funnel = build_signal_funnel_report([call], rows, now=NOW)[0]
     assert funnel.ci_linked == expected
     assert funnel.session_commit_unobserved == 1 - expected
-    ci_trend = next(
-        item
-        for item in build_temporal_trend_report([call], rows, now=NOW)
-        if item.metric == TrendMetric.CI_PASS_RATE
-    )
-    assert sum(item.denominator for item in ci_trend.windows) == expected
-    assert ci_trend.session_commit_unobserved == 1 - expected
     assert report == build_model_report_result([call], list(reversed(rows)), now=NOW)
 
 
@@ -1965,9 +1728,7 @@ def test_factual_intermediates_gate_before_grain_and_comparison(grain, observed)
     for population in (rows, list(reversed(rows))):
         _, inputs = model_report_inputs(calls, population, None, NOW)
         assert sum(bool(row.ci_outcomes) for row in inputs) == 4 * observed
-        report = build_model_report_result(
-            calls, population, now=NOW, policy=policy, include_trends=True
-        )
+        report = build_model_report_result(calls, population, now=NOW, policy=policy)
         unit = 1 if grain == CIGrain.COMMIT else 2
         assert [row.ci_linked for row in report.rows] == [unit * observed] * 2
         assert [row.session_commit_unobserved for row in report.rows] == [
@@ -1980,7 +1741,6 @@ def test_factual_intermediates_gate_before_grain_and_comparison(grain, observed)
             if item.metric == StratificationMetric.CI_PASS_RATE
         )
         assert check.session_commit_unobserved == 2 * int(not observed)
-        assert bool(check.adjusted_comparisons) == observed
         # These public comparisons receive already-qualified populations.
         comparison = compare_models(*report.rows).ci_pass_rate
         assert comparison.n_a == comparison.n_b == unit * observed
@@ -2036,9 +1796,7 @@ def test_explicit_model_cohort_remains_authoritative_in_every_panel(evidence_lag
         (calls, population),
         (list(reversed(calls)), list(reversed(population))),
     ):
-        result = build_model_report_result(
-            call_order, row_order, scope=scope, include_trends=True
-        )
+        result = build_model_report_result(call_order, row_order, scope=scope)
         if expected is not None:
             assert result == expected
         expected = result
@@ -2053,16 +1811,6 @@ def test_explicit_model_cohort_remains_authoritative_in_every_panel(evidence_lag
         assert funnel.since_days == row.since_days == 1
         assert funnel.ci_linked == funnel.session_commit_unobserved == 1
         assert result.stratification[0].session_commit_unobserved == 1
-        trends = {trend.metric: trend for trend in result.trends}
-        [attribution_window] = trends[TrendMetric.ATTRIBUTION_RATE].windows
-        [ci_window] = trends[TrendMetric.CI_PASS_RATE].windows
-        assert attribution_window.window_start == ci_window.window_start == start
-        assert attribution_window.denominator == attribution_window.numerator == 2
-        assert ci_window.denominator == ci_window.numerator == 1
-    without_first = build_model_report_result(
-        calls[1:], population, scope=scope, include_trends=True
-    )
-    assert without_first.trends[0].windows[0].window_start == start
 
 
 @pytest.mark.parametrize("late_evidence", ["call", "ci", "decision"])
@@ -2173,6 +1921,3 @@ def test_scoped_model_stratification_counts_the_same_lagged_ci_population():
     assert comparison.aggregate_left.numerator == left.ci_passed == 2
     assert comparison.aggregate_right.denominator == right.ci_linked == 2
     assert comparison.aggregate_right.numerator == right.ci_passed == 0
-    assert all(
-        set(entry.model_rates) == {"model-a", "model-b"} for entry in check.shrunk_rates
-    )

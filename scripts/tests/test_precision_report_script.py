@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for sediment_api/reports/precision_report.py."""
+"""Tests for cli/sediment_cli/reports/precision_report.py."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from sediment_api.reports import precision_report
+from sediment_cli.reports import precision_report
 
 ORG = "acme-corp"
 

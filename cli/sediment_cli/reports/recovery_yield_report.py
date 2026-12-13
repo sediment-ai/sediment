@@ -1,16 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Recovery-pair yield report: failed CI runs, emitted pairs, skips.
 
-Prints ``sediment_export.generate_recovery_yield_report`` for one org: a
-compact stdout summary by default, or ``--json`` for machines.
-
-    sediment report recovery-yield --org acme-corp
-    sediment report recovery-yield --org acme-corp --json
-
-Storage is read the same way ``model_report.py`` reads it:
-``--database-url``/``SEDIMENT_DATABASE_URL`` and ``--mirror-path``/
-``SEDIMENT_MIRROR_PATH``. A missing mirror path is not fatal; unmirrored repos
-are counted in the recovery derivation's ``mirror_absent`` skip tally.
+sediment report recovery-yield --org acme-corp
+sediment report recovery-yield --org acme-corp --json
 """
 
 from __future__ import annotations
@@ -28,10 +20,10 @@ from sediment_export import (
     generate_recovery_yield_report,
 )
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
@@ -69,7 +61,7 @@ def _print_diff_size_stats(stats: DiffSizeStats) -> None:
         print(f"      {bucket}: {count}")
 
 
-def _row_dict(row: RecoveryYieldReport) -> dict:
+def _row_dict(row: RecoveryYieldReport) -> dict[str, object]:
     return {
         "total_failed_ci_runs": row.total_failed_ci_runs,
         "recovery_pairs": row.recovery_pairs,
@@ -80,17 +72,13 @@ def _row_dict(row: RecoveryYieldReport) -> dict:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The argv contract for this report, extracted so the generated
-    CLI reference can walk it."""
+    """Return the argv contract consumed by the generated CLI reference."""
     parser = argparse.ArgumentParser(
         prog="recovery_yield_report", description=__doc__.splitlines()[0]
     )
     add_org_argument(parser)
-    parser.add_argument(
-        "--json", action="store_true", help="emit a JSON row instead of a table"
-    )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_json_argument(parser, help_text="emit a JSON row instead of a table")
+    add_storage_arguments(parser)
     return parser
 
 

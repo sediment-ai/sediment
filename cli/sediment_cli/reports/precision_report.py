@@ -1,15 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Attribution ground-truth precision report.
 
-Loads a JSONL ground-truth manifest, derives one org's attributions, and
-prints notes-attributed and jaccard-attributed precision/recall separately.
-The reusable schema and scoring logic live in
-``sediment_derive.precision_report`` beside the scorer precision harness; this
-script is only the operator-facing stdout wrapper.
-
-    sediment report precision --org acme-corp \
-        --manifest packages/derive/tests/fixtures/ground_truth/illustrative_manifest.jsonl
-    sediment report precision --org acme-corp --manifest gt.jsonl --json
+sediment report precision --org acme-corp --manifest gt.jsonl
+sediment report precision --org acme-corp --manifest gt.jsonl --json
 """
 
 from __future__ import annotations
@@ -25,14 +18,15 @@ from sediment_derive.precision_report import (
     DEFAULT_SWEEP_THRESHOLDS,
     DEFAULT_THRESHOLD,
     AttributionPrecisionReport,
+    AttributionSourcePrecisionReport,
     generate_precision_report_for_org,
     load_ground_truth_manifest,
 )
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
@@ -62,7 +56,7 @@ def _result_dict(report: AttributionPrecisionReport) -> dict[str, object]:
     }
 
 
-def _source_dict(report: AttributionPrecisionReport) -> dict[str, object]:
+def _source_dict(report: AttributionSourcePrecisionReport) -> dict[str, object]:
     return {
         "default": asdict(report.default),
         "sweep": [asdict(row) for row in report.sweep],
@@ -107,8 +101,7 @@ def _print_table(report: AttributionPrecisionReport) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The argv contract for this report, extracted so the generated
-    CLI reference can walk it."""
+    """Return the argv contract consumed by the generated CLI reference."""
     parser = argparse.ArgumentParser(
         prog="precision_report",
         description="Score derived attributions against a ground-truth manifest.",
@@ -127,11 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=list(DEFAULT_SWEEP_THRESHOLDS),
         help="comma-separated sweep thresholds (default: 0.1,0.2,...,0.9)",
     )
-    parser.add_argument(
-        "--json", action="store_true", help="emit JSON instead of a text report"
-    )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_json_argument(parser)
+    add_storage_arguments(parser)
     return parser
 
 

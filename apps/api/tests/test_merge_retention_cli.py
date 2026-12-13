@@ -5,7 +5,7 @@ from collections import Counter
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from sediment_api.reports import merge_retention_report as cli
+from sediment_cli.reports import merge_retention_report as cli
 from sediment_derive import (
     AttributionSource,
     MergeRetention,

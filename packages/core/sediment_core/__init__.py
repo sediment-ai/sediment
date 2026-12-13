@@ -104,6 +104,7 @@ from .store import (
     INFERENCE_REPORT_ROW_LIMIT,
     INFERENCE_SESSION_BYTES_LIMIT,
     INFERENCE_PROJECTION_BYTES_LIMIT,
+    one_shot_fact_store,
     validate_composite_filter_keys,
 )
 
@@ -203,6 +204,7 @@ __all__ = [
     "normalize_commit_sha",
     "normalize_org_id",
     "normalize_repo_slug",
+    "one_shot_fact_store",
     "project_evidence_inventory",
     "project_evidence_manifest",
     "project_evidence_read",

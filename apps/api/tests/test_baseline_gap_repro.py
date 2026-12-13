@@ -32,7 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[3] / "packages" / "derive" / "tests"))
 
 from gitfixtures import commit_all, make_remote, make_work_repo
-from sediment_api.reports.attribution_share_report import (
+from sediment_cli.reports.attribution_share_report import (
     _baseline_rows,
     main,
 )

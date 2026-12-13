@@ -59,7 +59,7 @@ fi
 # coverage test checks every canonical type's defining module against this list.
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 case "$staged" in
-    *cli/sediment_cli/*|*sediment_api/reports/*|*sediment_api/routers/*|\
+    *cli/sediment_cli/*|*sediment_api/routers/*|\
 *sediment_api/mirror_gc.py*|*sediment_api/main.py*|*sediment_api/deps.py*|\
 *sediment_core/models.py*|*sediment_core/store.py*|*sediment_core/evidence.py*|\
 *sediment_derive/abandonment.py*|*sediment_derive/attribution.py*|\

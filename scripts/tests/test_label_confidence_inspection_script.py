@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for sediment_api/reports/label_confidence_inspection.py: the CLI wraps
+"""Tests for cli/sediment_cli/reports/label_confidence_inspection.py: the CLI wraps
 ``sediment_export.generate_label_confidence_inspection`` — real git fixtures prove the
 wiring end to end (store -> mirrors -> attributed_completions -> stratified sample ->
 stdout); the aggregation/stratification logic itself is covered by
@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sediment_api.reports import label_confidence_inspection
+from sediment_cli.reports import label_confidence_inspection
 from sediment_core import (
     CIOutcome,
     CIProvider,

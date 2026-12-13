@@ -23,10 +23,10 @@ from sediment_export import (
     write_jsonl,
 )
 
-from ..database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
+from ._common import (
+    add_json_argument,
     add_org_argument,
+    add_storage_arguments,
     one_shot_fact_store,
 )
 
@@ -97,16 +97,13 @@ def build_parser() -> argparse.ArgumentParser:
         description="Measure attributed file changes at pull request merge boundaries.",
     )
     add_org_argument(parser)
-    parser.add_argument(
-        "--json", action="store_true", help="emit JSON instead of a text report"
-    )
+    add_json_argument(parser)
     parser.add_argument(
         "--rows-out",
         metavar="FILE",
         help="write canonical merge-retention rows to FILE as JSONL",
     )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
+    add_storage_arguments(parser)
     return parser
 
 
