@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar, cast
+from typing import Annotated, Any, Literal, TypeVar, cast, get_args
 
 from pydantic import (
     BaseModel,
@@ -43,6 +43,7 @@ from sediment_core import (
     RepositoryIdentityEvidence,
     RepositoryRename,
     ToolCallPart,
+    ToolCallResponsePart,
 )
 from sediment_core.models import ScalarIdentity
 from sediment_core.store import (
@@ -324,6 +325,9 @@ type _ProtocolValue = (
 )
 _PROTOCOL_DICT: TypeAdapter[dict[str, _ProtocolValue]] = TypeAdapter(
     dict[str, _ProtocolValue], config=ConfigDict(strict=True, allow_inf_nan=True)
+)
+_PROTOCOL_VALUE: TypeAdapter[_ProtocolValue] = TypeAdapter(
+    _ProtocolValue, config=ConfigDict(strict=True, allow_inf_nan=True)
 )
 _SCALAR_IDENTITY: TypeAdapter[ScalarIdentity] = TypeAdapter(ScalarIdentity)
 _COMMIT_SHA: TypeAdapter[CommitSha] = TypeAdapter(CommitSha)
@@ -970,6 +974,7 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
         manifest = _MANIFEST_ADAPTER.validate_json(data, strict=True, extra="forbid")
     except (ValidationError, ValueError) as exc:
         raise BundleValidationError(f"manifest.json is invalid: {exc}") from exc
+    manifest = cast(BundleManifest, _restore_direct_integers(raw, manifest))
     if manifest.org_id != raw.get("org_id"):
         raise BundleValidationError("org_id must already be canonical")
     policy = _derivation_policy_from_manifest(manifest.policy)
@@ -1041,6 +1046,46 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
     return bundle
 
 
+def _annotation_is_protocol(annotation: object) -> bool:
+    return annotation is Any or Any in get_args(annotation)
+
+
+def _ensure_canonical_tree(value: object, *, protocol: bool = False) -> None:
+    if not protocol and isinstance(value, BaseModel):
+        for name, field_info in type(value).model_fields.items():
+            _ensure_canonical_tree(
+                getattr(value, name),
+                protocol=_annotation_is_protocol(field_info.annotation),
+            )
+        return
+    if not protocol and isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise BundleValidationError("canonical timestamp must be timezone-aware")
+        return
+    if not protocol and isinstance(value, Enum):
+        _ensure_canonical_tree(value.value)
+        return
+    if not protocol and is_dataclass(value) and not isinstance(value, type):
+        for item in fields(value):
+            _ensure_canonical_tree(getattr(value, item.name))
+        return
+    if isinstance(value, dict) or (not protocol and isinstance(value, Mapping)):
+        if any(not isinstance(key, str) for key in value):
+            raise BundleValidationError("canonical record object keys must be strings")
+        for item in value.values():
+            _ensure_canonical_tree(item, protocol=protocol)
+        return
+    if isinstance(value, list) or (not protocol and isinstance(value, tuple)):
+        for item in value:
+            _ensure_canonical_tree(item, protocol=protocol)
+        return
+    if value is None or type(value) in (str, int, float, bool):
+        return
+    raise BundleValidationError(
+        f"unsupported canonical value type {type(value).__name__}"
+    )
+
+
 def _json_default(value: object) -> object:
     if isinstance(value, BaseModel):
         return {name: getattr(value, name) for name in type(value).model_fields}
@@ -1064,6 +1109,7 @@ def _json_default(value: object) -> object:
 def canonical_json_bytes(value: object, *, extended: bool = True) -> bytes:
     """Serialize a canonical value to deterministic sorted ASCII JSON bytes."""
     try:
+        _ensure_canonical_tree(value)
         return json.dumps(
             value,
             default=_json_default,
@@ -1088,6 +1134,7 @@ def encode_bundle_record(row: object) -> bytes:
 
 def _encode_private_record(row: object) -> bytes:
     # Private execution staging preserves source key order and surrogate pairs.
+    _ensure_canonical_tree(row)
     return (
         json.dumps(
             row,
@@ -1155,8 +1202,14 @@ def _decode_envelope(data: bytes, name: str) -> dict[str, object]:
 
 
 def _check_protocol_dict(value: object, name: str) -> None:
+    _check_protocol_value(value, name, _PROTOCOL_DICT)
+
+
+def _check_protocol_value(
+    value: object, name: str, adapter: TypeAdapter[object] = _PROTOCOL_VALUE
+) -> None:
     try:
-        _PROTOCOL_DICT.validate_python(value)
+        adapter.validate_python(value)
     except ValidationError as exc:
         raise BundleValidationError(
             f"{name}: canonical protocol value is invalid: {exc}"
@@ -1185,6 +1238,8 @@ def _check_messages_protocol(messages: Sequence[InferenceMessage], name: str) ->
         for part in msg.parts:
             if isinstance(part, ToolCallPart):
                 _check_protocol_dict(part.arguments, f"{name}.arguments")
+            elif isinstance(part, ToolCallResponsePart):
+                _check_protocol_value(part.result, f"{name}.result")
 
 
 def _validate_domain_record(row: object, name: str) -> None:
@@ -1301,6 +1356,46 @@ def _assert_uncoerced(raw: object, canonical: object, name: str) -> None:
 _T = TypeVar("_T")
 
 
+def _restore_direct_integers(raw: object, canonical: object) -> object:
+    """Keep JSON integers that dataclass construction used to assign directly."""
+    if isinstance(canonical, BaseModel):
+        return canonical
+    if is_dataclass(canonical) and not isinstance(canonical, type):
+        if not isinstance(raw, dict):
+            return canonical
+        updates = {}
+        for item in fields(canonical):
+            if item.name not in raw:
+                continue
+            current = getattr(canonical, item.name)
+            source = raw[item.name]
+            if type(source) is int and type(current) is float and source == current:
+                updates[item.name] = source
+                continue
+            restored = _restore_direct_integers(source, current)
+            if restored is not current:
+                updates[item.name] = restored
+        if not updates:
+            return canonical
+        return replace(canonical, **updates)
+    if (
+        isinstance(canonical, list | tuple)
+        and isinstance(raw, list)
+        and len(raw) == len(canonical)
+    ):
+        restored_items = [
+            _restore_direct_integers(source, item)
+            for source, item in zip(raw, canonical, strict=True)
+        ]
+        if any(
+            new is not old for new, old in zip(restored_items, canonical, strict=True)
+        ):
+            if isinstance(canonical, tuple):
+                return tuple(restored_items)
+            return restored_items
+    return canonical
+
+
 def _strict_load(adapter: TypeAdapter[_T], raw: object, name: str) -> _T:
     if not isinstance(raw, dict):
         raise BundleValidationError(f"{name} must be an object")
@@ -1308,6 +1403,7 @@ def _strict_load(adapter: TypeAdapter[_T], raw: object, name: str) -> _T:
         obj = adapter.validate_python(raw, extra="forbid")
     except (ValidationError, TypeError, ValueError) as exc:
         raise BundleValidationError(f"{name} is invalid: {exc}") from exc
+    obj = cast(_T, _restore_direct_integers(raw, obj))
     _assert_uncoerced(raw, obj, name)
     _validate_domain_record(obj, name)
     return obj

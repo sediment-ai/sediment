@@ -2,14 +2,17 @@
 """Bundle resource behavior through the public storage boundaries."""
 
 from dataclasses import replace
+from datetime import UTC, datetime
+import os
 import tracemalloc
 
 import pytest
 
+from sediment_core import InferenceMessage, ToolCallResponsePart
 from sediment_export import derived_bundle as implementation
 from sediment_export.jsonl import ExportRow, write_jsonl
 from test_derived_bundle_io import _bundle, _tree_bytes
-from export_factories import message
+from export_factories import inference_call, message
 
 
 def _large_repeated_bundle():
@@ -104,6 +107,74 @@ def test_record_and_staging_limits_clean_private_work(tmp_path):
 
 def _expected_jsonl_bytes(rows: tuple[object, ...]) -> bytes:
     return b"".join(implementation.encode_bundle_record(row) for row in rows)
+
+
+def test_failed_append_releases_staging_budget(tmp_path):
+    call = inference_call(
+        "c1",
+        org_id="acme",
+        session_id="s1",
+        user_id="a",
+        model_call_id="m1",
+        observed_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    with implementation.BundleRecordStore(
+        temporary_parent=tmp_path, private=True
+    ) as probe:
+        probe_rows = probe.records("inference_calls")
+        probe_rows.append(call)
+        size = probe_rows.encoded_bytes
+    limits = implementation.BundleLimits(
+        max_record_bytes=10_000_000,
+        max_staging_bytes=size * 2,
+        max_materialized_bytes=10_000_000,
+    )
+    with implementation.BundleRecordStore(
+        limits=limits, temporary_parent=tmp_path, private=True
+    ) as store:
+        rows = store.records("inference_calls")
+        rows.append(call)
+        os.chmod(rows.path, 0)
+        with pytest.raises(PermissionError):
+            rows.append(call)
+        os.chmod(rows.path, 0o600)
+        assert rows.path.stat().st_size == size
+        rows.append(call)
+        rows.seal()
+        assert len(rows) == 2
+        assert rows.encoded_bytes == size * 2
+
+
+def test_tool_result_rejects_non_protocol_values():
+    call = _bundle().inference_calls[0]
+    for result in (("a", "b"), datetime(2026, 1, 1, tzinfo=UTC)):
+        bad = call.model_copy(
+            update={
+                "output_messages": [
+                    InferenceMessage(
+                        role="tool",
+                        parts=[ToolCallResponsePart(id="t1", result=result)],
+                    )
+                ]
+            }
+        )
+        with pytest.raises(
+            implementation.BundleValidationError,
+            match="unsupported canonical value type",
+        ):
+            implementation.encode_bundle_record(bad)
+    good = call.model_copy(
+        update={
+            "output_messages": [
+                InferenceMessage(
+                    role="tool",
+                    parts=[ToolCallResponsePart(id="t1", result=["a", "b"])],
+                )
+            ]
+        }
+    )
+    encoded = implementation.encode_bundle_record(good)
+    assert b"tool_call_response" in encoded
 
 
 def test_record_store_lifetime_and_exact_encoding(tmp_path):

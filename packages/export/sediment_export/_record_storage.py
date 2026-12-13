@@ -171,10 +171,20 @@ class StagedRecords(Sequence[_T]):
         size = len(data)
         if size > self._owner.limits.max_record_bytes:
             raise self._owner._capacity_error("bundle record exceeds byte budget")
+        start = self._bytes
         self._owner._reserve(size)
-        with self.path.open("ab") as handle:
-            handle.write(data)
-        self._spans.append((self._bytes, size))
+        try:
+            with self.path.open("ab") as handle:
+                handle.write(data)
+        except BaseException:
+            self._owner._bytes -= size
+            try:
+                with self.path.open("r+b") as handle:
+                    handle.truncate(start)
+            except OSError:
+                pass
+            raise
+        self._spans.append((start, size))
         self._bytes += size
 
     def extend(self, rows: Iterable[_T]) -> None:
