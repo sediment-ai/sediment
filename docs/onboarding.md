@@ -53,9 +53,12 @@ request ready for review starts those checks. Manual workflow runs validate
 drafts with full coverage. If GitHub-hosted jobs are unavailable, continue with
 the local checks and retain their results; hosted validation remains pending.
 
-CI runs lint, formatting, and documentation checks before database setup. The
-Python suite and the Compose-plus-rehearsal job run in parallel under the same
-full gate; the required `test` check aggregates both. An added or modified
+CI runs lint, formatting, and documentation checks before database setup. On the
+full path, two runners alternate tests in pytest collection order, each with
+four workers. A third runner runs `cluster_roles` on a fresh cluster, then
+`serial` without concurrent tests. The `suite` check requires preflight and
+all selected runners. The required `test` check combines `suite` with the
+independent Compose and release rehearsal job. An added or modified
 ordinary Markdown file — under `docs/` or `.skills/`, a top-level file such as
 `README.md` or `CONTRIBUTING.md`, or other plain prose Markdown — qualifies for
 the prose path only when every changed file qualifies. Generated reference
@@ -71,7 +74,7 @@ full validation. `scripts/ci_preflight.py` owns the selection.
 
 Dependabot checks each ecosystem daily and groups minor and patch updates.
 Runtime-line migrations remain separate. Dependabot keeps Node typings on Node 24,
-PostgreSQL on 17, and the API image on Python 3.12. The full Python run reports its 30 slowest tests
+PostgreSQL on 17, and the API image on Python 3.12. Each parallel shard reports its 30 slowest tests
 to identify further savings before changing test parallelism.
 
 1. **Claim an issue** with a comment before starting. If you are an agent,

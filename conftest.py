@@ -304,3 +304,24 @@ def postgres_store_factory(
 
     for engine in engines:
         engine.dispose()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--ci-shard",
+        choices=("even", "odd"),
+        help="Split selected tests by collection index",
+    )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    # Apply after -m selection. Every xdist worker sees the same ordered list.
+    shard = config.getoption("--ci-shard")
+    if shard is None:
+        return
+    offset = 0 if shard == "even" else 1
+    config.hook.pytest_deselected(items=items[1 - offset :: 2])
+    items[:] = items[offset::2]

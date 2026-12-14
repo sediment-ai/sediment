@@ -32,8 +32,9 @@ def test_compose_runs_migrations_before_api() -> None:
 
 def test_ci_uses_postgres_and_upgrades_before_tests() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    suite_job = workflow["jobs"]["suite"]
-    commands = [step.get("run") for step in suite_job["steps"] if "run" in step]
+    suite_job = workflow["jobs"]["pytest"]
+    steps = [step for step in suite_job["steps"] if "run" in step]
+    commands = [step["run"] for step in steps]
     start_index = next(
         i
         for i, command in enumerate(commands)
@@ -43,11 +44,18 @@ def test_ci_uses_postgres_and_upgrades_before_tests() -> None:
     migration_index = commands.index("uv run sediment db upgrade")
     roles_index = commands.index("uv run pytest -q -m cluster_roles --durations=10")
     test_index = commands.index(
-        'uv run pytest -q -n 4 -m "not cluster_roles and not serial" --durations=30'
+        'uv run pytest -q -n 4 -m "not cluster_roles and not serial" --ci-shard=${{ matrix.shard }} --durations=30'
     )
     serial_index = commands.index("uv run pytest -q -m serial --durations=10")
     # The role contract needs a cluster that no real server has provisioned.
-    assert start_index < migration_index < roles_index < test_index < serial_index
+    assert start_index < migration_index < roles_index < serial_index
+    assert migration_index < test_index
+    assert (
+        steps[roles_index]["if"]
+        == steps[serial_index]["if"]
+        == "matrix.shard == 'isolated'"
+    )
+    assert steps[test_index]["if"] == "matrix.shard != 'isolated'"
     assert driver_index < migration_index
     assert suite_job["env"]["SEDIMENT_TEST_DATABASE_URL"].endswith(
         "@localhost:5432/postgres"
