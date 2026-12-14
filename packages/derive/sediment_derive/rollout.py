@@ -480,7 +480,7 @@ def project_session_turns(
     fragmented: Counter[RolloutFragmentReason] = Counter()
     for c in ordered:
         messages = inference_input_messages(c)
-        reason = _fragment_reason(prev, c) if prev is not None else None
+        reason = rollout_fragment_reason(prev, c) if prev is not None else None
         if prev is None or reason is not None:
             new_messages = messages
             if reason is not None:
@@ -518,7 +518,7 @@ def project_session_turns(
     )
 
 
-def _fragment_reason(
+def rollout_fragment_reason(
     previous: InferenceCall, current: InferenceCall
 ) -> RolloutFragmentReason | None:
     """Classify one unproven adjacent pair in the closed precedence order."""

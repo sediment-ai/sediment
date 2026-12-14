@@ -327,3 +327,29 @@ def test_dpo_successors_refuse_historical_v1_rows_without_coercion(name):
     with pytest.raises(CompatibilityError, match="canonical"):
         adapt_training_rows([replace(row, body=old)], name)
     assert old == before
+
+
+@pytest.mark.parametrize(
+    "fault", ["role", "schema_version", "recipe_version", "split", "extra"]
+)
+def test_profile_rejects_malformed_input_before_publication(tmp_path, fault):
+    from sediment_export.compatibility import (
+        CompatibilityError,
+        write_compatible_export,
+    )
+
+    [row] = _sft_rows()
+    if fault == "role":
+        row.body["completion"][0]["role"] = "user"
+    elif fault == "extra":
+        row.body["prompt"][0]["weight"] = 1
+    elif fault == "split":
+        row = replace(row, split="unknown")
+        row.body["metadata"]["split"] = row.split
+    else:
+        row.body["metadata"][fault] = 999
+    with pytest.raises(CompatibilityError, match="canonical"):
+        write_compatible_export(
+            [row], tmp_path / "output", "fireworks-sft-v1", split_enabled=True
+        )
+    assert not list(tmp_path.iterdir())

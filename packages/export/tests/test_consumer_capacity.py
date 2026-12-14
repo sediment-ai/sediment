@@ -342,11 +342,60 @@ def test_consumer_file_capacity_precedes_decoding(tmp_path, monkeypatch, loader)
     if loader == "settings":
         read = load_consumer_settings
     else:
-        # Exercise file decoding without requiring the optional upstream runtime.
-        monkeypatch.setattr(compatibility, "hf_dataset", lambda rows, name: list(rows))
+        monkeypatch.setattr(compatibility, "require_dependencies", lambda profile: None)
 
         def read(path):
             return compatibility.load_hf_dataset(path, "hf-trl-sft-v1")
 
     with pytest.raises(BundleCapacityError, match="consumer profile.*byte budget"):
         read(source)
+
+
+def test_rlvr_profile_bounds_in_memory_sources(tmp_path, monkeypatch):
+    from sediment_export import derived_bundle
+    from sediment_export.consumer_rlvr import ConsumerSettings, export_rlvr_profile
+
+    bundle = _bundle()
+    monkeypatch.setattr(
+        derived_bundle,
+        "validate_derived_bundle",
+        lambda bundle: pytest.fail("oversized source reached hydration"),
+    )
+    name = "nemo-gym-rollouts-v1"
+    versions = dict(compatibility.get_profile(name).dependencies)
+    monkeypatch.setattr(compatibility, "version", versions.__getitem__)
+    _limit(monkeypatch, 1)
+    with pytest.raises(BundleCapacityError, match="consumer profile.*byte budget"):
+        export_rlvr_profile(bundle, None, tmp_path / "out", name, ConsumerSettings())
+
+
+def test_hf_loader_bounds_direct_iterators(monkeypatch):
+    _limit(monkeypatch, 1)
+
+    def rows():
+        yield {"prompt": [], "completion": [], "tools": []}
+        pytest.fail("loader exhausted oversized input")
+
+    monkeypatch.setattr(compatibility, "require_dependencies", lambda profile: None)
+    with pytest.raises(BundleCapacityError, match="consumer profile.*byte budget"):
+        compatibility.hf_dataset(rows(), "hf-trl-sft-v1")
+
+
+def test_profile_capacity_precedes_upstream_loader(tmp_path, monkeypatch):
+    name = "hf-trl-sft-v1"
+    adapted = compatibility.adapt_training_rows(_sft_rows(), name)
+    _limit(monkeypatch, 1)
+    monkeypatch.setattr(compatibility, "require_dependencies", lambda profile: None)
+    monkeypatch.setattr(
+        compatibility,
+        "_load_hf",
+        lambda *args: pytest.fail("oversized dataset reached loader"),
+    )
+    with pytest.raises(BundleCapacityError):
+        compatibility.publish_compatible_rows(
+            adapted,
+            tmp_path / "absent",
+            compatibility.get_profile(name),
+            split_enabled=False,
+        )
+    assert not list(tmp_path.iterdir())

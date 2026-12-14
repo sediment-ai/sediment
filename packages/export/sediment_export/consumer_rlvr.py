@@ -24,11 +24,14 @@ from sediment_core import (
     ToolCallResponsePart,
 )
 
+from sediment_derive.rollout import rollout_fragment_reason
+
 from .compatibility import (
     CompatibilityError,
     CompatibleRows,
     _json,
-    _check_staged_size,
+    _source_rows,
+    _check_source_size,
     _remaining_bytes,
     aligned_rows,
     row_digest,
@@ -100,7 +103,9 @@ class ConsumerSettings(BaseModel):
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256(_json(self.model_dump(mode="json")).encode()).hexdigest()
+        data = _json(self.model_dump(mode="json")).encode()
+        _remaining_bytes(len(data))
+        return hashlib.sha256(data).hexdigest()
 
 
 def load_consumer_settings(path: str | Path | None) -> ConsumerSettings:
@@ -194,7 +199,11 @@ def adapt_nemo_rows(
     calls: Mapping[str, InferenceCall],
     settings: ConsumerSettings,
 ) -> CompatibleRows:
-    """Hydrate native outputs from trusted canonical Segment references."""
+    """Check caller-supplied call history before slicing away repeated messages."""
+    return _adapt_nemo_rows(rows, calls, settings, validated=False)
+
+
+def _adapt_nemo_rows(rows, calls, settings, *, validated: bool) -> CompatibleRows:
     if settings.nemo is None:
         raise CompatibilityError(
             "NeMo profile requires explicit response configuration in --consumer-config"
@@ -202,8 +211,8 @@ def adapt_nemo_rows(
     skipped = Counter()
 
     def pairs():
-        _check_staged_size(rows)
-        for row in rows:
+        configuration_digest = settings.digest
+        for row, digest in _source_rows(rows):
             source = row.body
             if "reward" not in source:
                 skipped["missing_reward"] += 1
@@ -215,6 +224,10 @@ def adapt_nemo_rows(
                 skipped["inference_call_absent"] += 1
                 continue
             selected = [calls[call_id] for call_id in ids]
+            if not validated and [call.inference_call_id for call in selected] != ids:
+                raise CompatibilityError(
+                    "NeMo call lookup disagrees with Segment references"
+                )
             if any(
                 (call.org_id, call.session_id)
                 != (metadata["org_id"], metadata["session_id"])
@@ -238,6 +251,10 @@ def adapt_nemo_rows(
                 previous = None
                 for call in selected:
                     if previous is not None:
+                        if not validated and rollout_fragment_reason(previous, call):
+                            raise CompatibilityError(
+                                "NeMo source Segment does not replay prior output"
+                            )
                         prefix_length = len(previous.input_messages) + len(
                             previous.output_messages
                         )
@@ -279,7 +296,7 @@ def adapt_nemo_rows(
                 {
                     "canonical_schema": metadata["schema_id"],
                     "metadata": metadata,
-                    "source_row_sha256": row_digest(source),
+                    "source_row_sha256": digest,
                     "prompt_sha256": row_digest(
                         {
                             "prompt": [
@@ -291,7 +308,7 @@ def adapt_nemo_rows(
                     "inference_call_ids": ids,
                     "created_at_source_call_id": first.inference_call_id,
                     "response_configuration_source": "operator",
-                    "configuration_digest": settings.digest,
+                    "configuration_digest": configuration_digest,
                     "readable_reasoning_mapping": "verbatim summary_text; no summarization",
                     "native_output_messages": [
                         call.model_dump(mode="json")["output_messages"]
@@ -314,8 +331,8 @@ def adapt_swe_rows(
     """Bind explicit task/runtime inputs to the exact canonical passing patch."""
 
     def pairs():
-        _check_staged_size(rows)
-        for row in rows:
+        configuration_digest = settings.digest
+        for row, digest in _source_rows(rows):
             source = row.body
             task = settings.tasks.get(source["instance_id"])
             if task is None:
@@ -339,10 +356,10 @@ def adapt_swe_rows(
                 {
                     "canonical_schema": source["metadata"]["schema_id"],
                     "metadata": source["metadata"],
-                    "source_row_sha256": row_digest(source),
+                    "source_row_sha256": digest,
                     "prompt_sha256": row_digest({"prompt": task.problem_statement}),
                     "task_configuration_source": "operator",
-                    "configuration_digest": settings.digest,
+                    "configuration_digest": configuration_digest,
                     "captured_first_user_message": source["problem_statement"],
                 },
             )
@@ -407,16 +424,16 @@ def export_rlvr_profile(
         require_dependencies,
         publish_compatible_rows,
     )
-    from .derived_bundle import validate_derived_bundle
+    from .derived_bundle import validate_derived_bundle, _encode_private_record
     from .rlvr import project_nemo_gym_rollouts, project_swe_bench_tasks
     from .verifier_commands import VerifierCommandsSettings
 
     profile = get_profile(name, objective="rlvr")
     require_dependencies(profile)
-    _check_staged_size(
-        bundle.rollouts,
-        bundle.inference_calls if profile.consumer == "nemo-gym" else (),
-    )
+    sources = [bundle.rollouts]
+    if profile.consumer == "nemo-gym":
+        sources.append(bundle.inference_calls)
+    _check_source_size(*sources, encode=_encode_private_record)
     context = validate_derived_bundle(bundle)
     commands = VerifierCommandsSettings().resolve()
     with ExportRowStore() as stage:
@@ -424,7 +441,7 @@ def export_rlvr_profile(
 
         def collect(row):
             rows.append(row)
-            _check_staged_size(rows)
+            _remaining_bytes(rows.encoded_bytes)
 
         if profile.consumer == "nemo-gym":
             projection = project_nemo_gym_rollouts(
@@ -432,7 +449,7 @@ def export_rlvr_profile(
             )
             rows.seal()
             calls = {call.inference_call_id: call for call in bundle.inference_calls}
-            adapted = adapt_nemo_rows(rows, calls, settings)
+            adapted = _adapt_nemo_rows(rows, calls, settings, validated=True)
         else:
             if mirrors is None:
                 raise CompatibilityError("SWE-bench requires the source mirrors")

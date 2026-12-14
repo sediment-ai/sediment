@@ -15,11 +15,12 @@ from dataclasses import asdict, dataclass, field, fields
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from pydantic import TypeAdapter, ValidationError
 from sediment_core import OperationalReportLimitExceeded
 
 from ._record_storage import StagedRecords
 from .derived_bundle import BundleCapacityError, BundleLimits
-from .dpo import DPOPair
+from .dpo import DPOMetadata, DPOPair
 from .jsonl import ExportRow, write_jsonl
 from .schema_identity import (
     DPO_PAIR_SCHEMA_ID,
@@ -27,7 +28,7 @@ from .schema_identity import (
     NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID,
     SWE_BENCH_TASK_ROW_SCHEMA_ID,
 )
-from .sft import SFTSample
+from .sft import SFTMetadata, SFTSample
 from .trainer import validate_training_representation
 
 
@@ -166,14 +167,27 @@ def _remaining_bytes(used: int) -> int:
     return remaining
 
 
-def _check_staged_size(*populations) -> None:
-    _remaining_bytes(
-        sum(
-            rows.encoded_bytes
-            for rows in populations
-            if isinstance(rows, StagedRecords)
-        )
+def _source_rows(rows: Iterable[ExportRow]):
+    if isinstance(rows, StagedRecords):
+        _remaining_bytes(rows.encoded_bytes)
+    used = 0
+    for row in rows:
+        data = _json(row.body).encode()
+        used += len(data)
+        _remaining_bytes(used)
+        yield row, hashlib.sha256(data).hexdigest()
+
+
+def _check_source_size(*populations, encode) -> None:
+    used = sum(
+        rows.encoded_bytes for rows in populations if isinstance(rows, StagedRecords)
     )
+    _remaining_bytes(used)
+    for rows in populations:
+        if not isinstance(rows, StagedRecords):
+            for row in rows:
+                used += len(encode(row))
+                _remaining_bytes(used)
 
 
 def aligned_rows(
@@ -226,27 +240,55 @@ def _messages(
     return result
 
 
+# Pydantic cannot build a validator for list[Never]. Check the empty list
+# explicitly and validate the rest of each row directly in Python.
+@dataclass(frozen=True)
+class _SFTInput(SFTSample):
+    tools: list[object]
+
+
+@dataclass(frozen=True)
+class _DPOInput(DPOPair):
+    tools: list[object]
+
+
+_INPUTS = {
+    "sft": (TypeAdapter(_SFTInput), {f.name for f in fields(SFTMetadata)}),
+    "dpo": (TypeAdapter(_DPOInput), {f.name for f in fields(DPOMetadata)}),
+}
+
+
 def adapt_training_rows(rows: Iterable[ExportRow], name: str) -> CompatibleRows:
     """Map admitted SFT/DPO rows without changing labels or training boundaries."""
     profile = get_profile(name)
     if profile.objective not in {"sft", "dpo"}:
         raise CompatibilityError(f"{name} requires the RLVR adapter")
 
-    _check_staged_size(rows)
-    contract = SFTSample if profile.objective == "sft" else DPOPair
-    expected = {item.name for item in fields(contract)}
+    adapter, metadata_fields = _INPUTS[profile.objective]
 
     def pairs():
-        for row in rows:
+        for row, digest in _source_rows(rows):
             source = row.body
             if (
-                source.keys() != expected
-                or source["tools"] != []
-                or not isinstance(source["metadata"], dict)
+                row.split not in ("train", "eval")
+                or not isinstance(source, dict)
+                or source.get("tools") != []
+                or not isinstance(source.get("metadata"), dict)
+                or source["metadata"].keys() != metadata_fields
                 or source["metadata"].get("schema_id") != profile.canonical_schema
                 or source["metadata"].get("split") != row.split
             ):
                 raise CompatibilityError(f"{name}: incompatible canonical row")
+            try:
+                checked = adapter.validate_python(source, extra="forbid")
+                for key, value in source["metadata"].items():
+                    expected = getattr(checked.metadata, key)
+                    if isinstance(expected, (int, float)) and type(value) is not type(
+                        expected
+                    ):
+                        raise CompatibilityError(f"{name}: invalid canonical {key}")
+            except ValidationError as exc:
+                raise CompatibilityError(f"{name}: invalid canonical row") from exc
             fireworks = profile.consumer == "fireworks"
             prompt = _messages(
                 source["prompt"],
@@ -295,7 +337,7 @@ def adapt_training_rows(rows: Iterable[ExportRow], name: str) -> CompatibleRows:
                 ExportRow(row.split, body),
                 {
                     "canonical_schema": profile.canonical_schema,
-                    "source_row_sha256": row_digest(source),
+                    "source_row_sha256": digest,
                     "prompt_sha256": row_digest({"prompt": source["prompt"]}),
                     "metadata": copy.deepcopy(source["metadata"]),
                     "tool_definitions": "absent",
@@ -311,10 +353,28 @@ def hf_dataset(rows: Iterable[dict], name: str):
     Use this loader for the emitted JSONL instead of inferring nested structs
     from the first batch. Json preserves arbitrary tool keys and scalar types.
     """
+    profile = _hf_profile(name)
+    if isinstance(rows, StagedRecords):
+        _remaining_bytes(rows.encoded_bytes)
+    values = []
+    used = 0
+    for row in rows:
+        used += len(_json(row).encode())
+        _remaining_bytes(used)
+        values.append(row)
+    return _load_hf(values, profile)
+
+
+def _hf_profile(name):
     profile = get_profile(name)
     if profile.consumer != "hf-trl":
         raise CompatibilityError(f"{name} is not a Hugging Face profile")
     require_dependencies(profile)
+    return profile
+
+
+def _load_hf(values, profile):
+    name = profile.id
     from datasets import Dataset, Features, Json, List
     from trl import is_conversational
 
@@ -323,8 +383,6 @@ def hf_dataset(rows: Iterable[dict], name: str):
         if profile.objective == "sft"
         else ("prompt", "chosen", "rejected", "tools")
     )
-    _check_staged_size(rows)
-    values = list(rows)
     for row in values:
         if set(row) != set(columns) or not is_conversational(row):
             raise CompatibilityError(f"{name}: invalid conversational fields")
@@ -354,32 +412,35 @@ def hf_dataset(rows: Iterable[dict], name: str):
 
 def load_hf_dataset(path: str | Path, name: str):
     """Read an emitted profile JSONL through its pinned Hugging Face loader."""
+    profile = _hf_profile(name)
+    values = []
+    used = 0
+    remaining = _PROFILE_LIMITS.max_materialized_bytes
     with Path(path).open("rb") as handle:
-
-        def values():
-            used = 0
-            remaining = _PROFILE_LIMITS.max_materialized_bytes
-            while line := handle.readline(remaining + 1):
-                used += len(line)
-                remaining = _remaining_bytes(used)
-                if line.strip():
-                    yield json.loads(line)
-
-        return hf_dataset(values(), name)
+        while line := handle.readline(remaining + 1):
+            used += len(line)
+            remaining = _remaining_bytes(used)
+            if line.strip():
+                values.append(json.loads(line))
+    return _load_hf(values, profile)
 
 
 def _validate_adapted(rows: CompatibleRows, profile: CompatibilityProfile) -> None:
     require_dependencies(profile)
     if len(rows.rows) != len(rows.evidence) or any(
-        row.split != evidence.split
+        row.split not in ("train", "eval")
+        or row.split != evidence.split
         or evidence.body.get("row_sha256") != row_digest(row.body)
         for row, evidence in zip(rows.rows, rows.evidence, strict=True)
     ):
         raise CompatibilityError("consumer rows and evidence are not aligned")
     for row in rows.rows:
         validate_training_representation(row.body)
+
+
+def _validate_loader(rows, profile):
     if profile.consumer == "hf-trl":
-        hf_dataset((row.body for row in rows.rows), profile.id)
+        _load_hf([row.body for row in rows.rows], profile)
     elif profile.objective == "rlvr":
         from .consumer_rlvr import validate_rlvr_consumer_rows
 
@@ -433,6 +494,7 @@ def publish_compatible_rows(
     if destination.exists():
         raise CompatibilityError(f"consumer destination already exists: {destination}")
     if not rows.rows:
+        _validate_loader(rows, profile)
         return {
             "profile": profile.id,
             "rows": 0,
@@ -461,6 +523,7 @@ def publish_compatible_rows(
             split_enabled=split_enabled,
             max_bytes=remaining,
         )
+        _validate_loader(rows, profile)
         files = {}
         for path in sorted(staging.iterdir()):
             with path.open("rb") as handle:

@@ -246,3 +246,22 @@ def test_nemo_enforces_ordered_tool_references(part, reason):
         {"nemo": {"parallel_tool_calls": False, "tool_choice": "auto", "tools": []}}
     )
     assert adapt_nemo_rows(rows, calls, config).skipped == {reason: 1}
+
+
+@pytest.mark.parametrize("fault", ["history", "call_id"])
+def test_direct_nemo_adapter_rejects_mismatched_lookup(fault):
+    from sediment_export.compatibility import CompatibilityError
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
+
+    rows, calls = _trajectory()
+    change = (
+        {"input_messages": [message("user", "unrelated")]}
+        if fault == "history"
+        else {"inference_call_id": "wrong"}
+    )
+    calls["c2"] = calls["c2"].model_copy(update=change)
+    config = ConsumerSettings.model_validate(
+        {"nemo": {"parallel_tool_calls": False, "tool_choice": "auto", "tools": []}}
+    )
+    with pytest.raises(CompatibilityError):
+        adapt_nemo_rows(rows, calls, config)
