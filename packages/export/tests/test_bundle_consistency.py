@@ -284,7 +284,15 @@ def test_identity_population_is_explicit_bounded_and_historical(tmp_path, monkey
         with pytest.raises(BundleValidationError, match="identity|as_of"):
             validate_derived_bundle(replace(bundle, inference_call_identities=invalid))
     with pytest.raises(BundleValidationError, match="as_of"):
-        validate_derived_bundle(replace(bundle, as_of=None))
+        validate_derived_bundle(
+            replace(
+                bundle,
+                attributed_completions=(),
+                rollouts=(),
+                repository_identities=(),
+                as_of=None,
+            )
+        )
     monkeypatch.setattr(owner, "_IDENTITY_LIMIT", 0)
     with pytest.raises(BundleValidationError, match="row limit"):
         write_derived_bundle(bundle, tmp_path / "over-limit")
@@ -294,6 +302,7 @@ def test_identity_population_is_explicit_bounded_and_historical(tmp_path, monkey
         rollouts=(),
         inference_calls=(),
         inference_call_identities=(),
+        repository_identities=(),
         as_of=None,
     )
     write_derived_bundle(empty, tmp_path / "empty")

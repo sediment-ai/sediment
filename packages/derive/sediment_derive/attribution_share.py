@@ -73,12 +73,10 @@ from .provenance import Provenance
 from .repository_context import read_repository_context
 from .repository_identity import (
     CommitKey,
-    IdentifiedRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
     RepositoryKey,
     declared_repository_key,
-    repository_identity_evidence_of,
     repository_sort_key,
 )
 
@@ -133,7 +131,7 @@ class RepoAttributionShare:
     git_notes_share: float  # point estimate
     git_notes_share_ci: tuple[float, float]  # Wilson 95% CI
     provenance: Provenance
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
 
 
 @dataclass
@@ -162,7 +160,7 @@ class AttributionShareAlert:
     current: RepoAttributionShare
     baseline: RepoAttributionShare | None
     reason: str
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
 
 
 def derive_attribution_share(
@@ -173,7 +171,6 @@ def derive_attribution_share(
     *,
     pushes: list[Push] | None = None,
     candidate_limit: int | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
@@ -195,7 +192,6 @@ def derive_attribution_share(
         policy,
         pushes=pushes,
         candidate_limit=candidate_limit,
-        note_sessions_by_commit=note_sessions_by_commit,
         note_session_ids_by_commit=note_session_ids_by_commit,
         repository_context=repository_context,
         as_of=as_of,
@@ -210,7 +206,6 @@ def derive_attribution_share_result(
     *,
     pushes: list[Push] | None = None,
     candidate_limit: int | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
@@ -224,7 +219,6 @@ def derive_attribution_share_result(
             policy,
             pushes=pushes,
             candidate_limit=candidate_limit,
-            note_sessions_by_commit=note_sessions_by_commit,
             note_session_ids_by_commit=note_session_ids_by_commit,
             repository_context=repository_context,
             as_of=as_of,
@@ -239,16 +233,12 @@ def _derive_attribution_share_result(
     *,
     pushes: list[Push] | None = None,
     candidate_limit: int | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
 ) -> AttributionShareResult:
-    if note_sessions_by_commit is not None and note_session_ids_by_commit is not None:
-        raise ValueError("choose one repository-qualified note map")
     result = AttributionShareResult()
     implicit_boundary = as_of is None and repository_context is None
-    preloaded_pushes = pushes
     repository_context, as_of, resolved_pushes = _resolve_push_scope(
         store,
         org_id,
@@ -286,16 +276,7 @@ def _derive_attribution_share_result(
         )
         as_of = max(as_of, repository_context.as_of)
         if as_of > repository_context.as_of:
-            repository_context = read_repository_context(
-                store,
-                org_id,
-                as_of=as_of,
-                supplemental_legacy_evidence=(
-                    repository_identity_evidence_of(push)
-                    for push in preloaded_pushes or ()
-                    if push.repository_id is None
-                ),
-            )
+            repository_context = read_repository_context(store, org_id, as_of=as_of)
     if as_of is not None:
         candidates = [
             (call, tokens)
@@ -307,7 +288,6 @@ def _derive_attribution_share_result(
         store,
         org_id,
         repository_context,
-        note_sessions_by_commit,
         note_session_ids_by_commit,
         result.skipped,
     )
@@ -406,9 +386,7 @@ def _derive_attribution_share_result(
                 git_notes_share=notes_n / agent_plausible,
                 git_notes_share_ci=wilson_score_interval(notes_n, agent_plausible),
                 provenance=provenance,
-                repository_identity=key.identity
-                if isinstance(key, IdentifiedRepositoryKey)
-                else None,
+                repository_identity=key.identity,
             )
         )
     return result

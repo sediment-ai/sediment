@@ -217,6 +217,9 @@ def _store_push(
         ref="refs/heads/main",
         before_sha="0" * 40,
         after_sha=head,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
     mirrors.ensure(push)
     store.store_push(push)
@@ -283,6 +286,9 @@ def _store_ci(store: FactStore, head: str, result: CIResult, run_url: str) -> No
             branch="main",
             result=result,
             run_url=run_url,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
 
@@ -295,6 +301,9 @@ def _store_observed_edge(store: FactStore, session_id: str, commit_sha: str) -> 
             commit_sha=commit_sha,
             session_id=session_id,
             source_push_id=store.read_pushes(ORG)[0].push_id,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
 
@@ -350,6 +359,9 @@ def _seed_jaccard_only_completion(
         before_sha="0" * 40,
         after_sha=head,
         captured_at=observed_at + timedelta(minutes=1),
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
     mirrors = MirrorManager(mirror_path)
     mirrors.ensure(push)

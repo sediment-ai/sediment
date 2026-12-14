@@ -29,9 +29,12 @@ from sediment_core.store import FactStore
 from sediment_derive import (
     AttributionShareAlertKind,
     AttributionSharePolicy,
+    CommitKey,
     MirrorManager,
     Provenance,
     RepoAttributionShare,
+    RepositoryIdentity,
+    RepositoryKey,
     check_attribution_share_alerts,
     derive_attribution_share,
 )
@@ -39,6 +42,7 @@ from sediment_derive.precision_harness import wilson_score_interval
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
 
 MATH = "def total(values):\n    return sum(values) if values else 0\n"
 CART = "class ShoppingCart:\n    def add_item(self, item, quantity):\n        self.items[item] = quantity\n"
@@ -52,6 +56,9 @@ def _observe(store: FactStore, push: Push, commit_sha: str, *session_ids: str) -
             SessionCommitObservation(
                 org_id=ORG,
                 repo=push.repo,
+                repository_provider=push.repository_provider,
+                repository_host=push.repository_host,
+                repository_id=push.repository_id,
                 commit_sha=commit_sha,
                 session_id=session_id,
                 source_push_id=push.push_id,
@@ -71,6 +78,9 @@ def _mirror_and_store(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=before,
@@ -161,7 +171,9 @@ def test_supplied_note_snapshot_controls_attribution_and_plausibility(
         store,
         mirrors,
         ORG,
-        note_sessions_by_commit={(REPO, head): frozenset({"recorded"})},
+        note_session_ids_by_commit={
+            CommitKey(RepositoryKey(ORG, IDENTITY), head): frozenset({"recorded"})
+        },
     )
 
     assert len(result) == 1
@@ -283,7 +295,9 @@ def test_read_attribution_candidates_called_once_across_repos(
     # tokenizing the org's inference calls must not scale with repo count.
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     store = postgres_store
-    for name, text in (("one", MATH), ("two", CART), ("three", LOOKUP)):
+    for index, (name, text) in enumerate(
+        (("one", MATH), ("two", CART), ("three", LOOKUP)), start=1
+    ):
         repo_dir = tmp_path / name
         repo_dir.mkdir()
         work = make_work_repo(repo_dir)
@@ -294,6 +308,9 @@ def test_read_attribution_candidates_called_once_across_repos(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=f"{ORG}/{name}",
+            repository_provider=ForgeProvider.GITHUB,
+            repository_host="github.com",
+            repository_id=str(100 + index),
             clone_url=str(remote),
             ref="refs/heads/main",
             before_sha="0" * 40,
@@ -345,6 +362,9 @@ def test_window_days_excludes_pushes_outside_the_report_window(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url="unused",
         ref="refs/heads/main",
         before_sha=base,
@@ -358,6 +378,9 @@ def test_window_days_excludes_pushes_outside_the_report_window(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=old_head,
@@ -398,11 +421,26 @@ def _row(
     git_notes_share: float,
     git_notes_share_ci: tuple[float, float],
     repo: str = REPO,
+    repository_identity: RepositoryIdentity | None = None,
 ) -> RepoAttributionShare:
     now = datetime(2026, 8, 1, tzinfo=UTC)
+    identity = (
+        repository_identity
+        if repository_identity is not None
+        else RepositoryIdentity(
+            ForgeProvider.GITHUB,
+            "github.com",
+            str(
+                101
+                if repo == REPO
+                else sum((i + 1) * ord(c) for i, c in enumerate(repo))
+            ),
+        )
+    )
     return RepoAttributionShare(
         org_id=ORG,
         repo=repo,
+        repository_identity=identity,
         window_start=now - timedelta(days=7),
         window_end=now,
         agent_plausible_commits=agent_plausible_commits,

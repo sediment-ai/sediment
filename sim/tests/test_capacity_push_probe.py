@@ -161,10 +161,21 @@ def test_post_records_push_and_observation_idempotently(live_api):
     assert started <= result["started"] <= result["acknowledged"] <= result["observed"]
     assert result["stored"] is True
     assert result["commit_sha"] == probe.commit_sha
+    from sediment_core import ForgeProvider
+
     [observation] = store.read_session_commit_observations(
         scenarios.ORG,
         session_ids={probe.session_id},
-        repo_commits={(scenarios.REPO_FULL, probe.commit_sha)},
+        repository_commits={
+            (
+                (
+                    ForgeProvider.GITHUB,
+                    "git.simcorp.example",
+                    str(scenarios.REPOSITORY_ID),
+                ),
+                probe.commit_sha,
+            )
+        },
     )
     assert observation.source_push_id == result["fact_id"]
     assert observation.observation_id == result["observation_id"]

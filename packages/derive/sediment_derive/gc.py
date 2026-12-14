@@ -62,8 +62,6 @@ from sediment_core import OrgId, RepoSlug
 
 from .mirror import MirrorManager
 from .repository_identity import (
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryIdentity,
     RepositoryKey,
     build_repository_context,
@@ -109,7 +107,7 @@ class MirrorGCResult:
     last_push_captured_at: datetime | None
     skip_reason: str | None  # closed vocabulary: within_retention,
     # quarantine_ambiguous, remove_failed
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
 
 
 def gc_mirrors(
@@ -150,18 +148,7 @@ def gc_mirrors(
             as_of=now,
         )
         for push in snapshot.iter_push_gc_rows(org_id):
-            identity = repository_identity_of(push)
-            # Retention uses each stored Push's exact namespace, including the
-            # separate legacy directory. It never promotes legacy history into
-            # an identified repository or relies on a display name to remove it.
-            if not push.repo and identity is None:
-                logger.warning("repository_identity_absent", extra={"org_id": org_id})
-                continue
-            key = (
-                IdentifiedRepositoryKey(org_id, identity)
-                if identity is not None
-                else LegacyRepositoryKey(org_id, push.repo)
-            )
+            key = RepositoryKey(org_id, repository_identity_of(push))
             captured_at = push.captured_at.astimezone(UTC)
             current = last_push_by_repo.get(key)
             if current is None or captured_at > current:
@@ -169,15 +156,9 @@ def gc_mirrors(
 
     results: list[MirrorGCResult] = []
     for key in mirrors.list_mirrored_repositories(org_id):
-        identity = key.identity if isinstance(key, IdentifiedRepositoryKey) else None
+        identity = key.identity
         names = context.observed_repo_slugs(key)
-        repo = (
-            names[0]
-            if names
-            else key.repo
-            if isinstance(key, LegacyRepositoryKey)
-            else None
-        )
+        repo = names[0] if names else None
         last_push = last_push_by_repo.get(key)
         if last_push is None:
             action, skip_reason = GCAction.KEPT, "quarantine_ambiguous"

@@ -285,47 +285,6 @@ def test_commit_investigation_separates_equal_name_and_sha_lifetimes(client):
     assert ambiguous.status_code == 409
 
 
-def test_commit_investigation_follows_observation_source_push_inheritance(client):
-    _observation(
-        observation_identity={
-            "repository_provider": None,
-            "repository_host": None,
-            "repository_id": None,
-        }
-    )
-    _outcome("renamed-ci", repo="testorg/new", minute=1)
-    response = _get(client, f"/query/commit/{SHA}")
-    assert response.status_code == 200
-    repo = response.json()["repos"][0]
-    assert repo["repository_identity"]["repository_id"] == "101"
-    assert repo["observed_repo_slugs"] == ["testorg/new", "testorg/old"]
-    assert repo["observed_sessions"][0]["session_commit_observation_ids"] == [
-        "observation"
-    ]
-    assert [row["outcome_id"] for row in repo["ci_outcomes"]] == ["renamed-ci"]
-
-
-def test_session_unresolved_legacy_edge_is_counted_without_losing_direct_metadata(
-    client,
-):
-    legacy = {
-        "repository_provider": None,
-        "repository_host": None,
-        "repository_id": None,
-    }
-    _observation(identity=legacy)
-    _outcome("later-claim", repo="testorg/old", minute=1)
-    response = _get(client, "/query/session/session")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["found"] is True
-    assert body["coverage"]["inference_calls"]["visible"] == 0
-    assert body["attributed_commits"] == []
-    assert body["ci_outcomes"] == []
-    assert body["repository_skipped"] == {"repository_identity_unresolved": 1}
-    assert body["session_commit_unobserved"] == 1
-
-
 def test_commit_historical_boundary_excludes_future_ci_and_name_claims(client):
     _observation()
     _outcome("earlier-ci")
@@ -384,20 +343,6 @@ def test_ci_cursor_rejects_cross_tenant_copy_and_quarantine_revision_change(
         ORG, FactTable.CI_OUTCOMES, "first", reason="synthetic visibility change"
     )
     assert _get(client, **{**params, "cursor": cursor}).status_code == 422
-
-
-def test_unresolved_exact_ci_remains_visible_without_a_guessed_repository_group(client):
-    _outcome(
-        "legacy", repository_provider=None, repository_host=None, repository_id=None
-    )
-    _outcome("identified", minute=1)
-    response = _get(client, f"/query/commit/{SHA}")
-    assert response.status_code == 200
-    assert response.json()["unresolved_ci_outcomes"][0]["outcome_id"] == "legacy"
-    assert response.json()["repository_skipped"] == {
-        "repository_identity_unresolved": 1
-    }
-    assert response.json()["repos"][0]["ci_outcomes"][0]["outcome_id"] == "identified"
 
 
 @pytest.mark.parametrize("outcome_id", [" ", "id\x00", "id\ud800", True, None])

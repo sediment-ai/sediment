@@ -19,6 +19,7 @@ from sediment_derive import (
     AttributionSource,
     Provenance,
     RecoverySample,
+    RepositoryIdentity,
 )
 from sediment_export import (
     DIFF_SFT_SKIP_REASONS,
@@ -44,6 +45,12 @@ from export_factories import inference_call, message
 
 ORG = "acme-corp"
 REPO = "acme-corp/service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 SHA = "a" * 40
 PROMPT = [message("user", "repair the parser")]
 
@@ -99,6 +106,7 @@ def _ci(
         workflow_id=workflow,
         workflow_name=workflow.upper(),
         workflow_path=f".github/workflows/{workflow}.yml",
+        **REPO_IDENTITY,
     )
 
 
@@ -121,6 +129,7 @@ def _attributed(
         ci_outcomes=outcomes or [],
         provenance=Provenance(policy_version="3", quarantine_revision=0),
         split="train",
+        repository_identity=IDENTITY,
     )
 
 
@@ -296,6 +305,7 @@ def test_recovery_rows_name_the_versioned_ci_recipe() -> None:
         failed_inference_call_ids=[],
         fixed_inference_call_ids=[],
         provenance=Provenance(policy_version="3", quarantine_revision=0),
+        repository_identity=IDENTITY,
     )
 
     [row] = project_recovery([sample], {}).rows

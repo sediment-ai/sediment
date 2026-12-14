@@ -32,8 +32,6 @@ from .provenance import Provenance
 from .rollout import CommitRef
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
 from .repository_context import (
-    decline_preloaded_identified,
-    legacy_supplements_from,
     resolve_derivation_context,
     validate_context_boundary,
 )
@@ -223,34 +221,17 @@ def _derive_abandonment(
         if session_commit_observations is None
         else session_commit_observations
     )
-    preloaded_without_context = (
-        session_commit_observations is not None and repository_context is None
-    )
     context = resolve_derivation_context(
         store,
         org_id,
         as_of=as_of,
         repository_context=repository_context,
-        supplemental_legacy_evidence=(
-            legacy_supplements_from(observation_facts)
-            if preloaded_without_context
-            else ()
-        ),
         implicit_latest=lambda _ctx: _as_of(
             decision_facts, push_facts, completion_facts
         ),
     )
     effective_as_of = context.as_of
     result.as_of = effective_as_of
-    if preloaded_without_context:
-        observation_facts = decline_preloaded_identified(
-            observation_facts,
-            org_id,
-            effective_as_of,
-            result.skipped,
-            log=logger,
-            message="abandonment_repository_declined reason=repository_identity_unresolved count=%d",
-        )
     binding_result = bind_session_commit_keys_result(
         observation_facts, org_id, as_of=effective_as_of, repository_context=context
     )

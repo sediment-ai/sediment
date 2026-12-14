@@ -169,13 +169,6 @@ def test_identified_attribution_uses_one_key_and_retained_source_push(
     assert direct.attributions == expected.attributions
 
 
-def test_preloaded_identified_push_without_context_declines(tmp_path, postgres_store):
-    mirrors, first, *_ = _setup(tmp_path, postgres_store)
-    result = derive_attribution_result(postgres_store, mirrors, ORG, pushes=[first])
-    assert result.attributions == []
-    assert result.skipped == {"repository_identity_unresolved": 1}
-
-
 @pytest.mark.parametrize("explicit_as_of", [None, LATER])
 def test_identified_rollout_retains_original_observation_and_renamed_ci(
     tmp_path, postgres_store, explicit_as_of
@@ -223,108 +216,30 @@ def test_complete_context_loader_includes_rename_only_claims_and_boundary(
         captured_at=LATER,
     )
     postgres_store.store_repository_rename(rename)
+    identity = repository_identity_of(rename)
     with postgres_store.read_snapshot() as snapshot:
         before = read_repository_context(snapshot, ORG, as_of=AT)
         complete = read_repository_context(snapshot, ORG)
-    assert before.resolve_reference(ORG, A).key is not None
+    assert before.resolve_reference(ORG, A, repository_identity=identity).key is None
     assert complete.as_of == LATER
-    assert complete.resolve_reference(ORG, A).reason == "repository_identity_unresolved"
-
-
-def test_legacy_supplements_keep_source_conflicts_and_complete_claims(postgres_store):
-    from sediment_derive.repository_context import read_repository_context
-
-    legacy = Push(
-        push_id="legacy",
-        org_id=ORG,
-        provider=ForgeProvider.GITHUB,
-        repo=A,
-        clone_url="/synthetic/remote.git",
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha="a" * 40,
-        captured_at=AT,
+    assert (
+        complete.resolve_reference(ORG, A, repository_identity=identity).key is not None
     )
-    postgres_store.store_push(legacy)
-    projection = repository_identity_evidence_of(legacy)
-    conflict = replace(projection, repo=B)
-    with postgres_store.read_snapshot() as snapshot:
-        context = read_repository_context(
-            snapshot, ORG, as_of=LATER, supplemental_legacy_evidence=[conflict]
-        )
-    assert context.as_of == LATER
-    assert context.resolve_fact(legacy).reason == "repository_identity_conflict"
-
-    observation = SessionCommitObservation(
-        observation_id="preloaded",
-        org_id=ORG,
-        repo=B,
-        commit_sha="b" * 40,
-        session_id="session",
-        source_push_id="historical-absent",
-        captured_at=AT,
+    assert (
+        complete.resolve_reference(ORG, B, repository_identity=identity).key is not None
     )
-    rename = RepositoryRename(
-        rename_id="rename",
-        org_id=ORG,
-        repository_provider=ForgeProvider.GITHUB,
-        repository_host="github.com",
-        repository_id="101",
-        old_repo=B,
-        new_repo="acme-corp/gamma",
-        captured_at=LATER,
-    )
-    postgres_store.store_repository_rename(rename)
-    supplement = [repository_identity_evidence_of(observation)]
-    with postgres_store.read_snapshot() as snapshot:
-        before = read_repository_context(
-            snapshot, ORG, as_of=AT, supplemental_legacy_evidence=supplement
-        )
-        after = read_repository_context(
-            snapshot, ORG, supplemental_legacy_evidence=supplement
-        )
-    assert before.resolve_fact(observation).key is not None
-    assert after.as_of == LATER
-    assert after.resolve_fact(observation).reason == "repository_identity_unresolved"
 
 
-def test_loader_refuses_identified_supplements(postgres_store):
-    from sediment_derive.repository_context import read_repository_context
-
-    identified = Push(
-        push_id="identified",
-        org_id=ORG,
-        provider=ForgeProvider.GITHUB,
-        repo=A,
-        clone_url="/synthetic/remote.git",
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha="a" * 40,
-        captured_at=AT,
-        repository_provider=ForgeProvider.GITHUB,
-        repository_host="github.com",
-        repository_id="101",
-    )
-    with postgres_store.read_snapshot() as snapshot:
-        with pytest.raises(ValueError, match="legacy"):
-            read_repository_context(
-                snapshot,
-                ORG,
-                supplemental_legacy_evidence=[
-                    repository_identity_evidence_of(identified)
-                ],
-            )
-
-
-def test_explicit_context_remains_exact_for_preloaded_legacy_push(
-    tmp_path, postgres_store
-):
+def test_explicit_context_remains_exact_for_preloaded_push(tmp_path, postgres_store):
     empty = _context()
     push = Push(
         push_id="preloaded",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=A,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         clone_url="/synthetic/remote.git",
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -455,23 +370,10 @@ def test_attribution_share_groups_one_lifetime_and_alerts_never_borrow_fork_base
         )
 
 
-def test_attribution_share_preloaded_identified_without_context_is_counted(
-    tmp_path, postgres_store
-):
-    from sediment_derive import derive_attribution_share_result
-
-    mirrors, first, *_ = _setup(tmp_path, postgres_store)
-    result = derive_attribution_share_result(
-        postgres_store, mirrors, ORG, pushes=[first]
-    )
-    assert result.rows == []
-    assert result.skipped == {"repository_identity_unresolved": 1}
-
-
 def test_public_precision_generator_preserves_identified_truth(
     tmp_path, postgres_store
 ):
-    from sediment_derive import IdentifiedRepositoryKey
+    from sediment_derive import RepositoryKey
     from sediment_derive.precision_report import (
         GroundTruthRow,
         generate_precision_report_for_org,
@@ -488,61 +390,12 @@ def test_public_precision_generator_preserves_identified_truth(
         AttributionSource.GIT_NOTES,
         None,
         "synthetic",
-        expected_repository=IdentifiedRepositoryKey(ORG, repository_identity_of(first)),
+        expected_repository=RepositoryKey(ORG, repository_identity_of(first)),
     )
     report = generate_precision_report_for_org(
         postgres_store, mirrors, ORG, [truth], repository_context=declared
     )
     assert report.by_source[AttributionSource.GIT_NOTES].default.true_positives == 1
-
-
-@pytest.mark.parametrize("conflicting", [True, False])
-def test_legacy_note_alias_conflicts_decline_without_arrival_order(
-    tmp_path, postgres_store_factory, conflicting
-):
-    from sediment_derive import derive_attribution_share_result
-
-    _, original = postgres_store_factory()
-    _, first, _, _, _, call, _ = _setup(tmp_path, original)
-    _, store = postgres_store_factory()
-    legacy = first.model_copy(
-        update={
-            "repository_provider": None,
-            "repository_host": None,
-            "repository_id": None,
-        }
-    )
-    store.store_push(legacy)
-    store.store_inference_call(call)
-    mirrors = MirrorManager(str(tmp_path / "legacy-mirrors"))
-    mirrors.ensure(legacy)
-    entries = [
-        ((A, first.after_sha), frozenset({"session"})),
-        (
-            (A.upper(), first.after_sha),
-            frozenset({"another-session" if conflicting else "session"}),
-        ),
-    ]
-    outcomes = []
-    for order in permutations(entries):
-        notes = dict(order)
-        attribution = derive_attribution_result(
-            store, mirrors, ORG, note_sessions_by_commit=notes
-        )
-        share = derive_attribution_share_result(
-            store, mirrors, ORG, note_sessions_by_commit=notes
-        )
-        assert (
-            attribution.skipped
-            == share.skipped
-            == ({"repository_identity_conflict": 2} if conflicting else {})
-        )
-        assert attribution.attributions[0].attribution_source == (
-            AttributionSource.JACCARD if conflicting else AttributionSource.GIT_NOTES
-        )
-        assert share.rows[0].git_notes_attributed == (0 if conflicting else 1)
-        outcomes.append((attribution, share))
-    assert outcomes[0] == outcomes[1]
 
 
 def test_implicit_repository_boundary_keeps_post_push_grace_calls(
@@ -553,34 +406,25 @@ def test_implicit_repository_boundary_keeps_post_push_grace_calls(
     _, original = postgres_store_factory()
     _, first, _, _, _, call, _ = _setup(tmp_path, original)
     _, store = postgres_store_factory()
-    legacy = first.model_copy(
-        update={
-            "repository_provider": None,
-            "repository_host": None,
-            "repository_id": None,
-        }
-    )
-    store.store_push(legacy)
+    store.store_push(first)
     call = call.model_copy(
         update={"observed_at": AT + timedelta(minutes=1), "session_id": "unnoted"}
     )
     store.store_inference_call(call)
-    mirrors = MirrorManager(str(tmp_path / "legacy-mirrors"))
-    mirrors.ensure(legacy)
+    mirrors = MirrorManager(str(tmp_path / "grace-mirrors"))
+    mirrors.ensure(first)
     attribution = derive_attribution_result(store, mirrors, ORG)
     assert len(attribution.attributions) == 1
     share = derive_attribution_share_result(store, mirrors, ORG)
     assert share.rows[0].jaccard_attributed == 1
-    assert (
-        derive_attribution_share_result(store, mirrors, ORG, pushes=[legacy]) == share
-    )
+    assert derive_attribution_share_result(store, mirrors, ORG, pushes=[first]) == share
     rollout = derive_rollout_result(store, mirrors, ORG)
     assert rollout.rollouts[0].commits[0].commit_sha == first.after_sha
     assert (
         derive_rollout_result(store, mirrors, ORG, session_commit_observations=[])
         == rollout
     )
-    explicit = _context(legacy, as_of=AT)
+    explicit = _context(first, as_of=AT)
     assert (
         derive_attribution_result(
             store, mirrors, ORG, repository_context=explicit

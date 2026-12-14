@@ -18,13 +18,16 @@ from sediment_core import (
     CIProvider,
     CIResult,
     DeveloperDecision,
+    ForgeProvider,
     InteractionMode,
+    Push,
 )
 from sediment_derive import (
     AttributionPolicy,
     AttributionSource,
     CommitRef,
     Provenance,
+    RepositoryIdentity,
     Rollout,
     SessionAbandonment,
     SimilarityPolicy,
@@ -49,6 +52,22 @@ from sediment_derive import model_call_ids
 ORG = "acme-corp"
 AT = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
 SHA = "1" * 40
+SERVICE_IDENTITY = RepositoryIdentity(
+    provider="github", host="github.com", repository_id="101"
+)
+FORK_IDENTITY = RepositoryIdentity(
+    provider="github", host="github.com", repository_id="202"
+)
+_SERVICE_REPO_KWARGS = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+_FORK_REPO_KWARGS = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "202",
+}
 
 
 def _bundle() -> DerivedBundle:
@@ -64,6 +83,30 @@ def _bundle() -> DerivedBundle:
         output="def fibonacci(n): return n",
         model_call_id="call-1",
         observed_at=AT,
+    )
+    service_push = Push(
+        push_id="push-service",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo="acme-corp/backend-service",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha=SHA,
+        clone_url="https://github.com/acme-corp/backend-service.git",
+        captured_at=AT,
+        **_SERVICE_REPO_KWARGS,
+    )
+    fork_push = Push(
+        push_id="push-fork",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo="acme-corp/backend-fork",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha=SHA,
+        clone_url="https://github.com/acme-corp/backend-fork.git",
+        captured_at=AT,
+        **_FORK_REPO_KWARGS,
     )
     labeled = AttributedCompletion(
         org_id=ORG,
@@ -82,6 +125,8 @@ def _bundle() -> DerivedBundle:
             policy_digest=policy.digest,
         ),
         split=split_of("session-1", policy.eval_fraction),
+        repository_identity=SERVICE_IDENTITY,
+        source_push_id=service_push.push_id,
     )
     rollout = Rollout(
         org_id=ORG,
@@ -97,8 +142,16 @@ def _bundle() -> DerivedBundle:
             ]
         ],
         commits=[
-            CommitRef(repo="acme-corp/backend-fork", commit_sha=SHA),
-            CommitRef(repo="acme-corp/backend-service", commit_sha=SHA),
+            CommitRef(
+                repo="acme-corp/backend-fork",
+                commit_sha=SHA,
+                repository_identity=FORK_IDENTITY,
+            ),
+            CommitRef(
+                repo="acme-corp/backend-service",
+                commit_sha=SHA,
+                repository_identity=SERVICE_IDENTITY,
+            ),
         ],
         attribution_source=AttributionSource.GIT_NOTES,
         terminal_outcomes=[],
@@ -115,7 +168,11 @@ def _bundle() -> DerivedBundle:
         scope=DerivationScope(),
         as_of=AT,
         quarantine_revision=0,
-        mirror_revisions={"acme-corp/backend-service": {"refs/heads/main": SHA}},
+        mirror_revisions={
+            json.dumps([ORG, "github", "github.com", "101"], separators=(",", ":")): {
+                "refs/heads/main": SHA
+            }
+        },
         attributed_completions=(labeled,),
         rollouts=(rollout,),
         inference_calls=(call,),
@@ -127,6 +184,10 @@ def _bundle() -> DerivedBundle:
                 observed_at=call.observed_at,
                 call_ids=tuple(sorted(model_call_ids(call))),
             ),
+        ),
+        repository_identities=(
+            repository_identity_evidence_of(fork_push),
+            repository_identity_evidence_of(service_push),
         ),
         skipped={"rollout.no_match": 1},
         excluded={},
@@ -208,7 +269,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
     assert manifest["counts"] == {
         "inference_calls": 1,
         "inference_call_identities": 1,
-        "repository_identities": 0,
+        "repository_identities": 2,
         "repository_renames": 0,
         "attributed_completions": 1,
         "rollouts": 1,
@@ -237,6 +298,8 @@ def test_bundle_round_trip_preserves_abandonment_evidence(tmp_path: Path) -> Non
         file_path=None,
         similarity_score=None,
         attribution_source=None,
+        repository_identity=None,
+        source_push_id=None,
         decisions=[decision],
         abandonment=SessionAbandonment(
             org_id=ORG,
@@ -283,6 +346,8 @@ def test_bundle_reader_rejects_abandonment_without_explicit_accept(
         file_path=None,
         similarity_score=None,
         attribution_source=None,
+        repository_identity=None,
+        source_push_id=None,
         decisions=[decision],
         abandonment=SessionAbandonment(
             org_id=ORG,
@@ -445,9 +510,14 @@ def test_reader_rejects_ci_outcome_without_schema_version(tmp_path: Path) -> Non
         branch="main",
         result=CIResult.PASSED,
         captured_at=AT,
+        **_SERVICE_REPO_KWARGS,
     )
     bundle = replace(
-        bundle, repository_identities=(repository_identity_evidence_of(outcome),)
+        bundle,
+        repository_identities=(
+            *bundle.repository_identities,
+            repository_identity_evidence_of(outcome),
+        ),
     )
     attributed = replace(bundle.attributed_completions[0], ci_outcomes=[outcome])
     destination = tmp_path / "missing-ci-schema-version"
@@ -653,7 +723,10 @@ def test_bundle_checks_artifact_relationships_at_both_boundaries(
         bundle = replace(
             bundle,
             **{artifact: (row,)},
-            repository_identities=(repository_identity_evidence_of(_outcome()),),
+            repository_identities=(
+                *bundle.repository_identities,
+                repository_identity_evidence_of(_outcome()),
+            ),
         )
         with pytest.raises(
             BundleValidationError, match="org_id|Session|session_id|split"
@@ -781,12 +854,16 @@ def test_bundle_observation_identity_and_time(tmp_path: Path, boundary, change) 
         session_id="session-1",
         repo="acme-corp/backend-service",
         commit_sha=SHA,
-        source_push_id="push-1",
+        source_push_id="push-service",
         captured_at=AT,
+        **_SERVICE_REPO_KWARGS,
     )
     bundle = replace(
         bundle,
-        repository_identities=(repository_identity_evidence_of(observation),),
+        repository_identities=(
+            *bundle.repository_identities,
+            repository_identity_evidence_of(observation),
+        ),
         attributed_completions=(
             replace(
                 bundle.attributed_completions[0],
@@ -912,6 +989,7 @@ def _outcome(**updates) -> CIOutcome:
         branch="main",
         result=CIResult.PASSED,
         captured_at=AT,
+        **_SERVICE_REPO_KWARGS,
     )
     return value.model_copy(update=updates)
 
@@ -944,7 +1022,10 @@ def test_bundle_qualifies_embedded_evidence(
     bundle = replace(
         bundle,
         **{artifact: (row,)},
-        repository_identities=(repository_identity_evidence_of(_outcome()),),
+        repository_identities=(
+            *bundle.repository_identities,
+            repository_identity_evidence_of(_outcome()),
+        ),
     )
     destination = tmp_path / "embedded"
 
@@ -1003,7 +1084,11 @@ def test_conflicting_embedded_fact_identity_is_rejected(
 ) -> None:
     bundle = _bundle()
     bundle = replace(
-        bundle, repository_identities=(repository_identity_evidence_of(_outcome()),)
+        bundle,
+        repository_identities=(
+            *bundle.repository_identities,
+            repository_identity_evidence_of(_outcome()),
+        ),
     )
     row = bundle.attributed_completions[0]
     if evidence == "decision":
@@ -1044,7 +1129,10 @@ def test_nested_facts_and_turns_keep_lossless_values_and_stable_bytes(
     turn = segments[0][0]
     bundle = replace(
         bundle,
-        repository_identities=(repository_identity_evidence_of(outcome),),
+        repository_identities=(
+            *bundle.repository_identities,
+            repository_identity_evidence_of(outcome),
+        ),
         inference_calls=(call,),
         inference_call_identities=(
             replace(
@@ -1421,7 +1509,6 @@ def _identified_bundle():
         repository_host=push.repository_host,
         repository_id=push.repository_id,
     )
-    # Identity absence inherits only through this exact captured Push edge.
     observation = SessionCommitObservation(
         observation_id="inherited-observation",
         org_id=ORG,
@@ -1430,6 +1517,9 @@ def _identified_bundle():
         commit_sha=SHA,
         source_push_id=push.push_id,
         captured_at=AT,
+        repository_provider=push.repository_provider,
+        repository_host=push.repository_host,
+        repository_id=push.repository_id,
     )
     row = replace(
         bundle.attributed_completions[0],
@@ -1442,9 +1532,8 @@ def _identified_bundle():
         bundle.rollouts[0],
         commits=[
             replace(commit, repository_identity=repository_identity_of(push))
-            if commit.repo == push.repo
-            else commit
             for commit in bundle.rollouts[0].commits
+            if commit.repo == push.repo
         ],
     )
     return replace(
@@ -1523,7 +1612,7 @@ def test_repository_source_claims_are_checked_at_every_bundle_boundary(
         assert not destination.exists()
 
 
-def test_declared_legacy_observation_retains_exact_identity_through_roundtrip(tmp_path):
+def test_declared_observation_retains_exact_identity_through_roundtrip(tmp_path):
     from sediment_export.attributed_completions import session_commit_observation_ids
     from sediment_export.derived_bundle import validate_derived_bundle
 
@@ -1531,7 +1620,7 @@ def test_declared_legacy_observation_retains_exact_identity_through_roundtrip(tm
     restored = read_derived_bundle(write_derived_bundle(bundle, tmp_path / "valid"))
     context = validate_derived_bundle(restored)
     row = restored.attributed_completions[0]
-    assert row.session_commit_observations[0].repository_id is None
+    assert row.session_commit_observations[0].repository_id == "101"
     assert session_commit_observation_ids(row, repository_context=context) == (
         "inherited-observation",
     )
@@ -1565,7 +1654,15 @@ def test_bundle_bounds_each_repository_population_independently(
             )
             for index in range(2)
         )
-        bundle = replace(_bundle(), repository_renames=renames)
+        bundle = replace(
+            _bundle(),
+            attributed_completions=(),
+            rollouts=(),
+            inference_calls=(),
+            inference_call_identities=(),
+            repository_identities=(),
+            repository_renames=renames,
+        )
     with pytest.raises(
         BundleValidationError, match="repository population exceeds row limit"
     ):
@@ -1586,12 +1683,14 @@ def test_bundle_checks_complete_carried_ci_run_union_before_publication(tmp_path
         branch="main",
         result=CIResult.CANCELLED,
         captured_at=AT,
+        **_SERVICE_REPO_KWARGS,
     )
     second = first.model_copy(
         update={
             "outcome_id": "attempt-two",
             "run_attempt": 2,
             "repo": "acme-corp/backend-fork",
+            "repository_id": "202",
             "result": CIResult.PASSED,
         }
     )
@@ -1599,8 +1698,9 @@ def test_bundle_checks_complete_carried_ci_run_union_before_publication(tmp_path
     def populated(other):
         return replace(
             bundle,
-            repository_identities=tuple(
-                repository_identity_evidence_of(row) for row in (first, other)
+            repository_identities=(
+                *(repository_identity_evidence_of(row) for row in (first, other)),
+                *bundle.repository_identities,
             ),
             attributed_completions=(
                 replace(bundle.attributed_completions[0], ci_outcomes=[first]),

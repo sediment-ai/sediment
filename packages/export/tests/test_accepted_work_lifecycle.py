@@ -253,6 +253,7 @@ def test_scoped_lifecycle_rejects_oversized_derived_pr_keys_before_read(
     tmp_path, postgres_store, monkeypatch
 ):
     from sediment_core import store as store_module
+    from sediment_derive import RepositoryIdentity
 
     scope = OperationalReportScope.trailing_days(
         30, as_of=datetime(2026, 9, 6, 12, tzinfo=UTC)
@@ -265,6 +266,9 @@ def test_scoped_lifecycle_rejects_oversized_derived_pr_keys_before_read(
                 repo=repo,
                 pr_number=index,
                 head_repo=repo,
+                head_repository_provider="github",
+                head_repository_host="github.com",
+                head_repository_id=str(index),
                 head_ref="topic",
                 head_sha="a" * 40,
                 base_ref="main",
@@ -272,13 +276,19 @@ def test_scoped_lifecycle_rejects_oversized_derived_pr_keys_before_read(
                 merge_commit_sha="c" * 40,
                 merged_at=scope.as_of,
                 captured_at=scope.as_of,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id=str(index),
             )
         )
     attributions = [
         SimpleNamespace(
-            org_id="acme", repo=repo, commit_sha="a" * 40, repository_identity=None
+            org_id="acme",
+            repo=repo,
+            commit_sha="a" * 40,
+            repository_identity=RepositoryIdentity("github", "github.com", str(index)),
         )
-        for repo in ("acme/one", "acme/two")
+        for index, repo in enumerate(("acme/one", "acme/two"), 1)
     ]
     monkeypatch.setattr(store_module, "REPOSITORY_FILTER_KEY_LIMIT", 1)
     monkeypatch.setattr(
@@ -567,10 +577,14 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
     )
 
     commits = {stage: (str(index) * 40) for index, stage in enumerate(stages[1:], 1)}
+    from sediment_derive import RepositoryIdentity
+
+    backend_identity = RepositoryIdentity("github", "github.com", "101")
+    frontend_identity = RepositoryIdentity("github", "github.com", "202")
     attrs = [
         SimpleNamespace(
             org_id="acme",
-            repository_identity=None,
+            repository_identity=backend_identity,
             repo="acme/backend",
             commit_sha=commits[stage],
             file_path="service.py",
@@ -584,7 +598,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             SimpleNamespace(**{**attrs[-1].__dict__, "file_path": "second.py"}),
             SimpleNamespace(
                 org_id="acme",
-                repository_identity=None,
+                repository_identity=frontend_identity,
                 repo="acme/frontend",
                 commit_sha="f" * 40,
                 file_path="ui.py",
@@ -593,7 +607,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             ),
             SimpleNamespace(
                 org_id="acme",
-                repository_identity=None,
+                repository_identity=backend_identity,
                 repo="acme/backend",
                 commit_sha="e" * 40,
                 file_path="tab.py",
@@ -606,7 +620,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
     memberships = [
         MergeMembershipOutcome(
             org_id="acme",
-            repository_identity=None,
+            repository_identity=backend_identity,
             repo="acme/backend",
             source_commit_sha=commits[stage],
             source_file_path="file.py",
@@ -644,7 +658,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
     resolutions = [
         SimpleNamespace(
             org_id="acme",
-            repository_identity=None,
+            repository_identity=backend_identity,
             repo="acme/backend",
             commit_sha=commits[stage],
             verdict=verdict,
@@ -660,7 +674,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
     resolutions.append(
         SimpleNamespace(
             org_id="acme",
-            repository_identity=None,
+            repository_identity=frontend_identity,
             repo="acme/frontend",
             commit_sha="f" * 40,
             verdict=CIResult.PASSED,
@@ -682,6 +696,9 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             workflow_id=resolution.workflow_resolutions[0].workflow_id,
             workflow_name=resolution.workflow_resolutions[0].workflow_name,
             workflow_path=resolution.workflow_resolutions[0].workflow_path,
+            repository_provider=resolution.repository_identity.provider,
+            repository_host=resolution.repository_identity.host,
+            repository_id=resolution.repository_identity.repository_id,
         )
         for stage, resolution in zip(
             ("non-verdict", "failed", "passed", "lint"), resolutions, strict=True
@@ -718,8 +735,11 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
                     repo=item.repo,
                     commit_sha=item.commit_sha,
                     session_id=item.session_id,
-                    source_push_id="push",
+                    source_push_id=f"local-post-commit:{item.commit_sha}",
                     captured_at=datetime(2026, 9, 1, tzinfo=UTC),
+                    repository_provider=item.repository_identity.provider,
+                    repository_host=item.repository_identity.host,
+                    repository_id=item.repository_identity.repository_id,
                 )
                 for item in attrs
             ]

@@ -207,21 +207,6 @@ def test_abandonment_quarantined_source_remains_unknown(tmp_path, postgres_store
     assert result.sessions == []
 
 
-def test_abandonment_preloaded_identified_observation_requires_context(
-    tmp_path, postgres_store
-):
-    mirrors, _, _, _, observation, *_ = _setup(tmp_path, postgres_store)
-    result = derive_abandonment(
-        postgres_store,
-        mirrors,
-        ORG,
-        session_commit_observations=[observation],
-        as_of=END,
-    )
-    assert [row.status for row in result.outcomes] == ["attribution_unavailable"]
-    assert result.skipped["repository_identity_unresolved"] == 1
-
-
 def test_recovery_rename_uses_common_identity_and_exact_source_evidence(
     tmp_path, postgres_store
 ):
@@ -312,29 +297,6 @@ def test_merge_uses_independent_fork_head_mirror(tmp_path, postgres_store, exact
     ]
     if exact_ci:
         assert after.skipped["mirror_absent"] == 1
-
-
-@pytest.mark.parametrize("exact_ci", [False, True])
-def test_merge_absent_head_identity_never_borrows_target_proof(
-    tmp_path, postgres_store, exact_ci
-):
-    mirrors, context, _, _, observation, *_ = _setup(
-        tmp_path, postgres_store, head_id=None
-    )
-    arguments = dict(
-        attributions=_source_attributions(
-            postgres_store, mirrors, context, observation
-        ),
-        repository_context=context,
-    )
-    if not exact_ci:
-        arguments["ci_outcomes"] = []
-    result = derive_merge_retention_result(postgres_store, mirrors, ORG, **arguments)
-    assert result.rows == []
-    assert [item.status for item in result.membership_outcomes] == [
-        "joined" if exact_ci else "ancestry_unresolved"
-    ]
-    assert result.skipped["repository_identity_unresolved"] == 1
 
 
 @pytest.mark.parametrize(

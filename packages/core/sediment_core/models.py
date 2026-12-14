@@ -632,41 +632,30 @@ class ComputeAllocation(BaseModel):
 
 
 class _RepositoryFact(BaseModel):
-    """Captured repository qualification, with explicit legacy absence."""
+    """Captured canonical repository identity on repository-scoped Facts."""
 
-    schema_version: Literal[1, 2] = 2
-    repository_provider: ForgeProvider | None = None
-    repository_host: ForgeHost | None = None
-    repository_id: ProviderRepositoryId | None = None
+    schema_version: Literal[2] = 2
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
 
     @field_validator("schema_version", mode="before")
     @classmethod
     def _require_repository_schema_version(cls, value: Any) -> int:
-        if type(value) is not int or value not in (1, 2):
-            raise ValueError("schema_version must be the integer 1 or 2")
+        if type(value) is not int or value != 2:
+            raise ValueError("schema_version must be the integer 2")
         return value
 
     @model_validator(mode="after")
-    def _require_repository_components(self):
-        for prefix in ("repository", "head_repository"):
-            values = tuple(
-                getattr(self, f"{prefix}_{field}", None)
-                for field in ("provider", "host", "id")
-            )
-            present = tuple(value is not None for value in values)
-            if any(present) and not all(present):
-                raise ValueError("repository identity must be wholly present or absent")
-            if any(present) and self.schema_version == 1:
-                raise ValueError(
-                    "legacy schema version 1 cannot carry repository identity"
-                )
-            provider = getattr(self, "provider", None)
-            if (
-                values[0] is not None
-                and isinstance(provider, ForgeProvider)
-                and values[0] != provider
-            ):
-                raise ValueError("repository provider must match the forge provider")
+    def _require_repository_provider_agreement(self):
+        provider = getattr(self, "provider", None)
+        if not isinstance(provider, ForgeProvider):
+            return self
+        if self.repository_provider != provider:
+            raise ValueError("repository provider must match the forge provider")
+        head_provider = getattr(self, "head_repository_provider", None)
+        if head_provider is not None and head_provider != provider:
+            raise ValueError("repository provider must match the forge provider")
         return self
 
 
@@ -768,9 +757,9 @@ class PullRequestMerge(_RepositoryFact):
     repo: RepoSlug
     pr_number: int = Field(ge=1, le=2**63 - 1, strict=True)
     head_repo: RepoSlug
-    head_repository_provider: ForgeProvider | None = None
-    head_repository_host: ForgeHost | None = None
-    head_repository_id: ProviderRepositoryId | None = None
+    head_repository_provider: ForgeProvider
+    head_repository_host: ForgeHost
+    head_repository_id: ProviderRepositoryId
     head_ref: BranchName
     head_sha: CommitSha
     base_ref: BranchName
@@ -797,9 +786,9 @@ class PullRequestRevision(_RepositoryFact):
     repo: RepoSlug
     pr_number: int = Field(ge=1, le=2**63 - 1, strict=True)
     head_repo: RepoSlug
-    head_repository_provider: ForgeProvider | None = None
-    head_repository_host: ForgeHost | None = None
-    head_repository_id: ProviderRepositoryId | None = None
+    head_repository_provider: ForgeProvider
+    head_repository_host: ForgeHost
+    head_repository_id: ProviderRepositoryId
     head_ref: BranchName
     head_sha: CommitSha
     base_ref: BranchName

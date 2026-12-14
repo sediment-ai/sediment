@@ -290,6 +290,26 @@ def test_preloaded_identity_population_is_authoritative_for_public_builders(
             if item.inference_call_id == inside.inference_call_id
         ]
     )
+    from sediment_core import ForgeProvider, Push
+    from sediment_derive import RepositoryIdentity
+
+    identity = RepositoryIdentity("github", "github.com", "101")
+    postgres_store.store_push(
+        Push(
+            push_id="push-attachment-scope",
+            org_id="acme",
+            provider=ForgeProvider.GITHUB,
+            repo="acme/repo",
+            clone_url="https://github.com/acme/repo.git",
+            ref="refs/heads/main",
+            before_sha="0" * 40,
+            after_sha="a" * 40,
+            captured_at=boundary,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
+        )
+    )
     kwargs = dict(decisions=decisions, decision_identities=supplied)
     for population in (
         supplied,
@@ -312,6 +332,8 @@ def test_preloaded_identity_population_is_authoritative_for_public_builders(
                     similarity_score=1.0,
                     attribution_source=AttributionSource.JACCARD,
                     provenance=Provenance("2", 0),
+                    repository_identity=identity,
+                    source_push_id="push-attachment-scope",
                 )
             ],
             edit_observations=[],
@@ -660,6 +682,9 @@ def test_operational_canonical_assembly_uses_complete_identity_witnesses(
         before_sha="0" * 40,
         after_sha=head,
         captured_at=inside.observed_at + timedelta(seconds=5),
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
     mirrors = MirrorManager(tmp_path / "mirrors")
     mirrors.ensure(push)
@@ -672,6 +697,9 @@ def test_operational_canonical_assembly_uses_complete_identity_witnesses(
             commit_sha=head,
             source_push_id=push.push_id,
             captured_at=push.captured_at,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
     scope = OperationalReportScope.trailing_days(30, as_of=boundary)

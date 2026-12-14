@@ -14,9 +14,9 @@ Public derive modules (`attribution`, `ci_resolution`, `compute_timing`,
 
 ## Repository evidence
 
-`repository_identity.py` owns identity resolution before cohort selection. The key is organization/provider/host/ID; labels, clone URLs, Sessions, and SHAs never prove identity. Exact source Push references can qualify legacy observations. Other unresolved inputs remain absent and counted under the shared closed vocabulary. `read_repository_context` reads both complete populations in the caller's snapshot. Explicit `as_of` stays authoritative; implicit consumers include the actual timestamps of their consumed Facts.
+`repository_identity.py` owns identity resolution before cohort selection. `RepositoryKey` is a single canonical key carrying organization, provider, host, and repository ID; labels, clone URLs, Sessions, and SHAs never prove identity. Unresolved inputs remain absent and counted under the shared closed vocabulary. `read_repository_context` reads both complete populations in the caller's snapshot. Explicit `as_of` stays authoritative; implicit consumers include the actual timestamps of their consumed Facts.
 
-Attribution retains `source_push_id`; every repository-bearing derived row carries `repository_identity`. Original observation IDs remain unchanged. Identified mirrors use the stable key. A distinct pull-request head requires its own proved identity and mirror; target objects cannot replace head evidence. Missing scoring evidence cannot erase independently proved CI membership.
+Attribution retains `source_push_id`; every repository-bearing derived row carries `repository_identity`. Original observation IDs remain unchanged. Mirrors use the stable `RepositoryKey`. A distinct pull-request head requires its own proved identity and mirror; target objects can't replace head evidence. Missing scoring evidence can't erase independently proved CI membership.
 
 ## Session context retrieval
 
@@ -100,8 +100,6 @@ All on `attribution.py::AttributionPolicy` (implementation version 3) unless not
   Nested reads reuse a subset of the outer snapshot's locks; adding keys fails. Over a missing base it takes no locks, creates nothing, and reads every mirror absent.
   Lifecycle and merge reports hold one snapshot across their Derivations.
   `list_mirrored_repositories` and `remove_repository` use that same namespace.
-  Slug-based `open`, `rename`, `remove`, and enumeration are legacy-only wrappers;
-  the forge rename route never calls them. Legacy directories aren't promoted.
 - `gc_mirrors` in `gc.py` groups `store.iter_push_gc_rows` by qualified repository
   identity, preserving a label only when complete evidence supports it. It excludes
   quarantined Facts. Zero pushes there reads as `quarantine_ambiguous`, and the
@@ -122,7 +120,7 @@ All on `attribution.py::AttributionPolicy` (implementation version 3) unless not
   alone would silently drop a genuine reject, which poisons a label by
   flipping it. The shared join compares event instants in UTC for subsumption and Decision ordering.
 - CI outcomes index on `(qualified repository, commit_sha)`. The shared complete
-  repository context separates hosts, lifetimes, and unresolved legacy evidence.
+  repository context separates hosts, lifetimes, and unresolved evidence.
 - `CIResolutionResult.outcomes_by_commit` retains original outcomes from complete consistent runs before commit selection; `conflicting_commit_keys` identifies existing run conflicts. Both reuse the shared run identity owner. Non-verdict and flake evidence remains eligible for attachment. `read_ci_outcome_projections` supports an inclusive capture boundary and SQL-enforced cap without hydrating raw payloads.
 
 ## Rollouts (`rollout.py`)
@@ -142,8 +140,8 @@ All on `attribution.py::AttributionPolicy` (implementation version 3) unless not
 - Bundle assembly supplies explicit observation Facts and `as_of` to both artifact owners before binding. Standalone Rollout derives its boundary from the latest visible observation instant in UTC; an explicitly supplied empty population remains authoritative.
 - Pure `rollout.py::project_session_turns` orders calls by UTC instant and Fact ID and owns Segments, message suffixes, completion text, typed tool calls, and Session-scoped Decision attachment. Bundle v4 validation reuses it against the complete declared Session call population; finite numeric replay semantics remain unchanged.
 - Repositories bind captured `SessionCommitObservation` Facts through the
-  complete context (both identified and legacy keys). Jaccard runs lazily when
-  a Session has no qualified observation binding.
+  complete context. Jaccard runs lazily when a Session has no qualified
+  observation binding.
 - `SessionCommitObservation` Facts bind one Session as `GIT_NOTES` (preserving
   the published schema enum); fallback binding is `JACCARD`. A Session with no
   attributable commit emits an unlabeled Rollout with empty
@@ -199,7 +197,7 @@ All on `attribution.py::AttributionPolicy` (implementation version 3) unless not
 
 ## Gotchas
 
-- Never call `mirrors.ensure()` or pass `include_quarantined=True` from a Derivation. Call `open()` only.
+- Never call `mirrors.ensure()` or pass `include_quarantined=True` from a Derivation. Call `open_repository()` only.
 - Never anchor a window on wall-clock now. `push.captured_at` is the anchor (`docs/explanation/attribution.md`).
 - A scoped `pushes=[...]` run differs from the full run on purpose. The full-scope Derivation is the authority.
 

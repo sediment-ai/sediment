@@ -100,7 +100,6 @@ from sediment_derive.repository_identity import (
     RepositoryContext,
     RepositoryIdentity,
     RepositoryIdentitySkipReason,
-    IdentifiedRepositoryKey,
     CommitKey,
     RepositoryKey,
     repository_identity_of,
@@ -1087,10 +1086,7 @@ def query_ci_failures(
             key = _query_repository(context, repo, identity)
             if key is None:
                 if cursor is not None:
-                    raise HTTPException(
-                        status_code=422,
-                        detail="CI outcome cursor doesn't match filters",
-                    )
+                    _decode_ci_cursor(cursor, "")
                 return _query_response(
                     CIOutcomePage(result=result, outcomes=[], next_cursor=None),
                     CIOutcomePage,
@@ -1214,9 +1210,7 @@ def _run_session_query(
             AttributedCommitSummary(
                 repo=context.repo_for(commit.repository),
                 commit_sha=commit.commit_sha,
-                repository_identity=commit.repository.identity
-                if isinstance(commit.repository, IdentifiedRepositoryKey)
-                else None,
+                repository_identity=commit.repository.identity,
                 attribution_sources=[],
                 minimum_similarity=None,
                 maximum_similarity=None,
@@ -1433,9 +1427,7 @@ def _build_commit_repo_entry(
     }
     return {
         "repo": context.repo_for(repository_key),
-        "repository_identity": asdict(repository_key.identity)
-        if isinstance(repository_key, IdentifiedRepositoryKey)
-        else None,
+        "repository_identity": asdict(repository_key.identity),
         "observed_repo_slugs": list(context.observed_repo_slugs(repository_key)),
         "inference_calls": calls,
         "decisions": sum(len(ds) for cid, ds in joined.items() if cid in best),

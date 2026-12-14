@@ -11,6 +11,7 @@ from sediment_derive import (
     MergeRetention,
     MergeRetentionResult,
     Provenance,
+    RepositoryIdentity,
 )
 from sediment_export import MergeRetentionReportResult, build_merge_retention_report
 
@@ -59,6 +60,7 @@ def _row() -> MergeRetention:
         attribution_source=AttributionSource.GIT_NOTES,
         attribution_similarity_score=1.0,
         provenance=Provenance(policy_version="1", quarantine_revision=2),
+        repository_identity=RepositoryIdentity("github", "github.com", "101"),
     )
 
 

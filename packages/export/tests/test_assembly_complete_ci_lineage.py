@@ -207,11 +207,9 @@ def test_explicit_empty_ci_inputs_remain_authoritative(tmp_path, postgres_store,
     assert result.skipped == {}
 
 
-def test_declared_legacy_full_ci_population_retains_original_fact(
-    tmp_path, postgres_store
-):
+def test_declared_full_ci_population_retains_original_fact(tmp_path, postgres_store):
     call = _inference_call(
-        "legacy", "alice", inference_call_id="legacy-call", captured_at=T0
+        "identified", "alice", inference_call_id="identified-call", captured_at=T0
     )
     _, mirrors = _scenario(tmp_path, postgres_store, [call])
     [push] = postgres_store.read_pushes(ORG)
@@ -220,6 +218,9 @@ def test_declared_legacy_full_ci_population_retains_original_fact(
         outcome_id="declared",
         provider="github_actions",
         repo=REPO,
+        repository_provider=push.repository_provider,
+        repository_host=push.repository_host,
+        repository_id=push.repository_id,
         commit_sha=push.after_sha,
         branch="main",
         run_id="declared-run",
@@ -227,7 +228,7 @@ def test_declared_legacy_full_ci_population_retains_original_fact(
         captured_at=push.captured_at,
         raw={"captured": [1, "original"]},
     )
-    assert postgres_store.read_ci_outcomes(ORG) == []
+    postgres_store.store_ci_outcome(outcome)
     result = assemble_attributed_completions_result(
         postgres_store, mirrors, ORG, ci_population=[outcome]
     )

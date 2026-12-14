@@ -31,6 +31,7 @@ from sediment_derive import (
     MergeRetentionResult,
     MirrorManager,
     Provenance,
+    RepositoryIdentity,
     derive_merge_retention_result,
 )
 from sediment_export import (
@@ -43,6 +44,12 @@ from sediment_export import (
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 T0 = datetime(2026, 9, 3, 12, 0, tzinfo=UTC)
 FIB = (
     "def fibonacci(n: int) -> int:\n"
@@ -84,6 +91,7 @@ def _row(call_id: str, head: float, merged: float, pr_number: int) -> MergeReten
         attribution_source=AttributionSource.GIT_NOTES,
         attribution_similarity_score=1.0,
         provenance=provenance,
+        repository_identity=IDENTITY,
     )
 
 
@@ -112,8 +120,9 @@ def test_build_merge_retention_report_reconstructs_source_counts_and_thresholds(
             repo=row.repo,
             commit_sha=row.source_commit_sha,
             session_id=row.session_id,
-            source_push_id="push",
+            source_push_id=f"local-post-commit:{row.source_commit_sha}",
             captured_at=T0,
+            **REPO_IDENTITY,
         )
         for row in result.rows
     )
@@ -165,7 +174,7 @@ def test_merge_retention_rows_write_canonical_schema_in_derivation_order(
 
     objects = [json.loads(line) for line in destination.read_text().splitlines()]
     schema_path = (
-        Path(__file__).parents[3] / "schemas/derived-artifacts/merge-retention/v3.json"
+        Path(__file__).parents[3] / "schemas/derived-artifacts/merge-retention/v4.json"
     )
     validator = Draft202012Validator(json.loads(schema_path.read_text()))
     assert [item["inference_call_id"] for item in objects] == ["b", "a"]
@@ -219,6 +228,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
         before_sha=base,
         after_sha=source,
         captured_at=T0,
+        **REPO_IDENTITY,
     )
     merged_push = Push(
         push_id="push-merged",
@@ -230,6 +240,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
         before_sha=head,
         after_sha=merged,
         captured_at=T0 + timedelta(minutes=2),
+        **REPO_IDENTITY,
     )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(merged_push)
@@ -244,6 +255,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             session_id="session-1",
             source_push_id=source_push.push_id,
             captured_at=T0,
+            **REPO_IDENTITY,
         )
     )
     postgres_store.store_inference_call(
@@ -288,6 +300,9 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             repo=REPO,
             pr_number=41,
             head_repo=REPO,
+            head_repository_provider="github",
+            head_repository_host="github.com",
+            head_repository_id="101",
             head_ref="feature/query",
             head_sha=head,
             base_ref="main",
@@ -295,6 +310,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             merge_commit_sha=merged,
             merged_at=T0 + timedelta(minutes=3),
             captured_at=T0 + timedelta(minutes=3),
+            **REPO_IDENTITY,
         )
     )
 
@@ -324,6 +340,8 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             similarity_score=1.0,
             attribution_source=AttributionSource.GIT_NOTES,
             provenance=Provenance(policy_version="1", quarantine_revision=0),
+            repository_identity=IDENTITY,
+            source_push_id=source_push.push_id,
         )
         for suffix in ("z", "a")
     ]
@@ -337,6 +355,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
                 session_id=attribution.session_id,
                 source_push_id=source_push.push_id,
                 captured_at=T0,
+                **REPO_IDENTITY,
             )
         )
     ordered = derive_merge_retention_result(

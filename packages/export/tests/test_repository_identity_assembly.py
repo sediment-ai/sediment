@@ -160,14 +160,6 @@ def test_assembly_declines_identified_attribution_without_exact_push(
     assert result.rows == []
 
 
-def test_preloaded_identified_assembly_requires_declared_context(
-    tmp_path, postgres_store
-):
-    attribution, outcome, _, observation, _ = _population(postgres_store)
-    result = _assemble(postgres_store, tmp_path, attribution, [outcome], observation)
-    assert result.rows == []
-
-
 def test_verified_sft_uses_renamed_ci_and_keeps_repository_identity(
     tmp_path, postgres_store
 ):
@@ -357,12 +349,6 @@ def test_dataset_diagnostics_reuse_declared_repository_context(
     [floor] = report.confidence_floor_exclusions
     assert floor.otherwise_eligible_completions == floor.excluded_by_floor == 1
     assert floor.eligibility_source == "resolved_ci_pass"
-    assert (
-        build_dpo_bucket_sparsity(
-            [row], calls, DPOPolicy(recipe_id="dpo_outcome")
-        ).total_candidates
-        == 0
-    )
 
 
 def test_assembly_exposes_context_at_its_complete_evidence_boundary(

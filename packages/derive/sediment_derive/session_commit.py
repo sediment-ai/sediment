@@ -12,12 +12,9 @@ from sediment_core import NonEmptyId, OrgId, SessionCommitObservation
 
 from .repository_identity import (
     CommitKey,
-    LegacyRepositoryKey,
     RepositoryContext,
     RepositoryIdentitySkipReason,
-    build_repository_context,
     commit_sort_key,
-    repository_identity_evidence_of,
 )
 
 SESSION_COMMIT_UNOBSERVED = "session_commit_unobserved"
@@ -77,49 +74,3 @@ def bind_session_commit_keys_result(
     return SessionCommitBindingResult(
         MappingProxyType(bindings), MappingProxyType(dict(sorted(skipped.items())))
     )
-
-
-def bind_session_commits(
-    observations: Iterable[SessionCommitObservation],
-    org_id: str,
-    *,
-    as_of: datetime,
-) -> dict[tuple[str, str, str], tuple[SessionCommitObservation, ...]]:
-    """Legacy-only adapter keyed by (repository name, commit, Session).
-
-    The supplied population declares legacy scope, not complete external history.
-    Identified callers must use the qualified result with a complete context.
-    """
-    if as_of.tzinfo is None or as_of.utcoffset() is None:
-        raise ValueError("as_of must be an aware datetime")
-    boundary = as_of.astimezone(UTC)
-    eligible = tuple(
-        item
-        for item in observations
-        if item.org_id == org_id and item.captured_at.astimezone(UTC) <= boundary
-    )
-    context = build_repository_context(
-        (repository_identity_evidence_of(item) for item in eligible),
-        (),
-        org_id,
-        as_of=boundary,
-    )
-    result = bind_session_commit_keys_result(
-        eligible,
-        org_id,
-        as_of=boundary,
-        repository_context=context,
-    )
-    bindings = {}
-    declined = 0
-    for (commit, session_id), facts in result.bindings.items():
-        if isinstance(commit.repository, LegacyRepositoryKey):
-            bindings[(commit.repository.repo, commit.commit_sha, session_id)] = facts
-        else:
-            declined += len(facts)
-    if declined:
-        logger.warning(
-            "Session commit binding declined reason=repository_identity_unresolved count=%d",
-            declined,
-        )
-    return bindings

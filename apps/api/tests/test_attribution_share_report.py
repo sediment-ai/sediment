@@ -4,13 +4,14 @@
 from datetime import UTC, datetime
 
 from sediment_cli.reports.attribution_share_report import _print_row
-from sediment_derive import Provenance, RepoAttributionShare
+from sediment_derive import Provenance, RepoAttributionShare, RepositoryIdentity
 
 
 def test_text_report_renders_canonical_git_notes_fields(capsys) -> None:
     row = RepoAttributionShare(
         org_id="acme",
         repo="acme/service",
+        repository_identity=RepositoryIdentity("github", "github.com", "101"),
         window_start=datetime(2026, 8, 1, tzinfo=UTC),
         window_end=datetime(2026, 8, 8, tzinfo=UTC),
         agent_plausible_commits=4,
@@ -25,8 +26,8 @@ def test_text_report_renders_canonical_git_notes_fields(capsys) -> None:
     _print_row(row)
 
     assert capsys.readouterr().out == (
-        "  acme/service: git_notes_share=0.7500 ci=(0.3000, 0.9500) "
-        "agent_plausible_commits=4 git_notes=3 jaccard=1 unattributed=0\n"
+        "  acme/service [github/github.com/101]: git_notes_share=0.7500 "
+        "ci=(0.3000, 0.9500) agent_plausible_commits=4 git_notes=3 jaccard=1 unattributed=0\n"
     )
 
 

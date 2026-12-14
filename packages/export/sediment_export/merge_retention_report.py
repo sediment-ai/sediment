@@ -12,9 +12,8 @@ from datetime import UTC, datetime
 from sediment_derive.session_commit import bind_session_commit_keys_result
 from sediment_derive.repository_identity import (
     CommitKey,
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryContext,
+    RepositoryKey,
     build_repository_context,
     repository_identity_evidence_of,
 )
@@ -139,10 +138,9 @@ def _factual_merge_result(
                 row.source_commit_sha,
                 repository_identity=row.repository_identity,
             )
-        return (
-            CommitKey(LegacyRepositoryKey(row.org_id, row.repo), row.source_commit_sha)
-            if row.repository_identity is None
-            else None
+        return CommitKey(
+            RepositoryKey(row.org_id, row.repository_identity),
+            row.source_commit_sha,
         )
 
     def observed(row: MergeRetention) -> bool:
@@ -152,7 +150,6 @@ def _factual_merge_result(
         (
             row.org_id,
             row.repository_identity,
-            row.repo if row.repository_identity is None else None,
             row.source_commit_sha,
             row.session_id,
         )
@@ -219,7 +216,6 @@ def _factual_merge_result(
         (
             row.org_id,
             row.repository_identity,
-            row.repo if row.repository_identity is None else None,
             row.source_commit_sha,
             row.session_id,
         )
@@ -263,9 +259,7 @@ def build_merge_retention_report(
         scored_pull_requests=len(
             {
                 (
-                    IdentifiedRepositoryKey(row.org_id, row.repository_identity)
-                    if row.repository_identity
-                    else LegacyRepositoryKey(row.org_id, row.repo),
+                    RepositoryKey(row.org_id, row.repository_identity),
                     row.pr_number,
                 )
                 for row in result.rows

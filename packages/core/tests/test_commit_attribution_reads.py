@@ -65,12 +65,12 @@ def test_attribution_push_iterator_filters_scope_and_preserves_python_id_order(
                 f'ALTER TABLE pushes ALTER COLUMN push_id TYPE text COLLATE "{collation}"'
             )
         )
-    for identifier, repo, at in (
-        ("é", "target/repo", T0),
-        ("a", "target/repo", T0),
-        ("Z", "target/repo", T0),
-        ("foreign-repo", "target/other", T0),
-        ("late", "target/repo", T0 + timedelta(seconds=1)),
+    for identifier, repo, repo_id, at in (
+        ("é", "target/repo", "123", T0),
+        ("a", "target/repo", "123", T0),
+        ("Z", "target/repo", "123", T0),
+        ("foreign-repo", "target/other", "456", T0),
+        ("late", "target/repo", "123", T0 + timedelta(seconds=1)),
     ):
         postgres_store.store_push(
             Push(
@@ -78,6 +78,9 @@ def test_attribution_push_iterator_filters_scope_and_preserves_python_id_order(
                 org_id="target",
                 provider=ForgeProvider.GITHUB,
                 repo=repo,
+                repository_provider=ForgeProvider.GITHUB,
+                repository_host="github.com",
+                repository_id=repo_id,
                 clone_url="secret://unused",
                 ref=f"refs/heads/{identifier}",
                 before_sha="0" * 40,
@@ -89,7 +92,7 @@ def test_attribution_push_iterator_filters_scope_and_preserves_python_id_order(
         postgres_store.iter_attribution_pushes(
             "target",
             captured_through=T0,
-            repository_key="target/repo",
+            repository_key=(ForgeProvider.GITHUB, "github.com", "123"),
         )
     )
     assert [row.push_id for row in rows] == ["Z", "a", "é"]
@@ -261,7 +264,9 @@ def test_stored_push_stream_preserves_identity_and_live_visibility(postgres_stor
             assert (
                 list(
                     snapshot.iter_attribution_pushes(
-                        "target", captured_through=T0, repository_key="target/old"
+                        "target",
+                        captured_through=T0,
+                        repository_key=(ForgeProvider.GITHUB, "github.com", "404"),
                     )
                 )
                 == []

@@ -31,8 +31,6 @@ from sediment_derive.session_commit import bind_session_commit_keys_result
 from sediment_derive.precision_harness import wilson_score_interval
 from sediment_derive.repository_identity import (
     CommitKey,
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
     RepositoryKey,
@@ -41,12 +39,13 @@ from sediment_derive.repository_identity import (
     commit_sort_key,
     declared_repository_key,
     repository_identity_evidence_of,
+    repository_identity_of,
     repository_sort_key,
 )
 from sediment_derive.attachment import index_ci_outcomes_by_commit_key_result
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -434,7 +433,7 @@ def prepare_report_ci(population, rows, context, boundary, policy=None):
             )
             if context
             else CommitKey(
-                LegacyRepositoryKey(resolution.org_id, resolution.repo),
+                RepositoryKey(resolution.org_id, resolution.repository_identity),
                 resolution.commit_sha,
             )
         )
@@ -834,11 +833,9 @@ def model_report_inputs_result(
         commit = _report_commit_key(row, context)
         reason = None
         if row.abandonment is None:
-            if commit is None or (
-                repository_context is None and row.repository_identity is not None
-            ):
+            if commit is None:
                 reason = "repository_identity_unresolved"
-            elif row.repository_identity is not None:
+            elif repository_context is not None:
                 source = context.resolve_source(FactTable.PUSHES, row.source_push_id)
                 if source.key is None:
                     reason = source.reason
@@ -898,13 +895,28 @@ def _unique_report_facts(facts: Iterable, identity_field: str) -> list:
 
 
 def _report_repository_label(
-    key: RepositoryKey, context: RepositoryContext | None
+    key: RepositoryKey,
+    context: RepositoryContext | None,
+    fallback_labels: Mapping[RepositoryKey, str] | None = None,
 ) -> str:
     if context is not None:
         return context.repo_for(key)
-    if isinstance(key, LegacyRepositoryKey):
-        return key.repo
-    raise ValueError("identified repository label requires complete context")
+    if fallback_labels is not None and key in fallback_labels:
+        return fallback_labels[key]
+    raise ValueError("repository label requires complete context")
+
+
+def _unambiguous_repo_labels(
+    attributed_completions: Iterable[AttributedCompletion],
+) -> dict[RepositoryKey, str]:
+    slugs_by_key: dict[RepositoryKey, set[str]] = defaultdict(set)
+    for row in attributed_completions:
+        if row.abandonment is not None or row.repo is None:
+            continue
+        slugs_by_key[declared_repository_key(row)].add(row.repo)
+    return {
+        key: next(iter(slugs)) for key, slugs in slugs_by_key.items() if len(slugs) == 1
+    }
 
 
 def _report_commit_key(
@@ -919,9 +931,7 @@ def _report_commit_key(
             row.commit_sha,
             repository_identity=row.repository_identity,
         )
-    if row.repository_identity is None:
-        return CommitKey(declared_repository_key(row), row.commit_sha)
-    return None
+    return CommitKey(declared_repository_key(row), row.commit_sha)
 
 
 def _report_edge_key(row: AttributedCompletion) -> tuple:
@@ -1157,6 +1167,7 @@ def _build_pairwise_stratification_check(
     metric: StratificationMetric,
     *,
     repository_context: RepositoryContext | None = None,
+    fallback_labels: Mapping[RepositoryKey, str] | None = None,
 ) -> StratificationCheck:
     models = [row.model for row in rows]
     if len(models) < 2:
@@ -1209,11 +1220,11 @@ def _build_pairwise_stratification_check(
             if aggregate_direction and _direction(repo_delta) == -aggregate_direction:
                 reversals.append(
                     StratificationReversal(
-                        repo=_report_repository_label(repo, repository_context),
+                        repo=_report_repository_label(
+                            repo, repository_context, fallback_labels
+                        ),
                         org_id=repo.org_id,
-                        repository_identity=repo.identity
-                        if isinstance(repo, IdentifiedRepositoryKey)
-                        else None,
+                        repository_identity=repo.identity,
                         left=left,
                         right=right,
                         aggregate_left=left_aggregate,
@@ -1338,6 +1349,11 @@ def build_stratification_checks(
         ci_rates,
         StratificationMetric.CI_PASS_RATE,
         repository_context=repository_context,
+        fallback_labels=(
+            None
+            if repository_context is not None
+            else _unambiguous_repo_labels(attributed_completions_list)
+        ),
     )
     attribution_check = StratificationCheck(
         metric=StratificationMetric.ATTRIBUTION_RATE,
@@ -1824,7 +1840,6 @@ def derive_model_report_attribution_share(
     now: datetime | None = None,
     pushes: list[Push] | None = None,
     candidate_limit: int | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
     note_session_ids_by_commit: dict[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
 ) -> tuple[list[RepoAttributionShare], list[AttributionShareAlert]]:
@@ -1849,7 +1864,6 @@ def derive_model_report_attribution_share(
                 now=now,
                 pushes=snapshot.read_pushes(org_id, captured_through=now),
                 candidate_limit=candidate_limit,
-                note_sessions_by_commit=note_sessions_by_commit,
                 note_session_ids_by_commit=note_session_ids_by_commit,
                 repository_context=context,
             )
@@ -1860,9 +1874,7 @@ def derive_model_report_attribution_share(
     def key_of(push: Push) -> RepositoryKey | None:
         if repository_context is not None:
             return repository_context.resolve_fact(push).key
-        if push.repository_id is None:
-            return LegacyRepositoryKey(push.org_id, push.repo)
-        return None
+        return RepositoryKey(push.org_id, repository_identity_of(push))
 
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=MIN_DRIFT_CASES)
     if since_days is None:
@@ -1893,7 +1905,6 @@ def derive_model_report_attribution_share(
         policy,
         pushes=current_pushes,
         candidate_limit=candidate_limit,
-        note_sessions_by_commit=note_sessions_by_commit,
         note_session_ids_by_commit=note_session_ids_by_commit,
         repository_context=repository_context,
         as_of=now,
@@ -1930,7 +1941,6 @@ def derive_model_report_attribution_share(
         replace(policy, window_days=policy.baseline_window_days),
         pushes=[push for push in baseline_pushes if key_of(push) in current_repos],
         candidate_limit=candidate_limit,
-        note_sessions_by_commit=note_sessions_by_commit,
         note_session_ids_by_commit=note_session_ids_by_commit,
         repository_context=repository_context,
         as_of=now,

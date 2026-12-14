@@ -170,7 +170,7 @@ def test_preloaded_diagnostic_builders_use_authoritative_context_and_keep_v3_com
         )
 
     _assert_result(kind, build(context), ci_available=True)
-    _assert_result(kind, build(None), ci_available=False)
+    _assert_result(kind, build(None), ci_available=True)
     postgres_store.quarantine_fact(
         ORG, FactTable.CI_OUTCOMES, ci.outcome_id, reason="review"
     )

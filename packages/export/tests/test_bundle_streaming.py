@@ -263,13 +263,17 @@ def test_validation_keeps_compact_decision_and_outcome_indices(tmp_path):
     from test_derived_bundle_io import _decision, _outcome
     from sediment_derive.repository_identity import repository_identity_evidence_of
 
+    base = _bundle()
     bundle = replace(
-        _bundle(),
-        repository_identities=tuple(
-            repository_identity_evidence_of(
-                _outcome(outcome_id=f"outcome-{index}", run_id=f"run-{index}")
-            )
-            for index in range(32)
+        base,
+        repository_identities=(
+            *base.repository_identities,
+            *(
+                repository_identity_evidence_of(
+                    _outcome(outcome_id=f"outcome-{index}", run_id=f"run-{index}")
+                )
+                for index in range(32)
+            ),
         ),
     )
     with implementation.BundleRecordStore(temporary_parent=tmp_path) as stage:

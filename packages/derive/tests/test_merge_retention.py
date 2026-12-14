@@ -32,12 +32,62 @@ from sediment_derive import (
     MirrorManager,
     Provenance,
     RepoMirror,
+    RepositoryIdentity,
+    build_repository_context,
     derive_merge_retention_result,
+    repository_identity_evidence_of,
 )
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
 T0 = datetime(2026, 9, 3, 12, 0, tzinfo=UTC)
+_REPO_FIELDS = dict(
+    repository_provider=IDENTITY.provider,
+    repository_host=IDENTITY.host,
+    repository_id=IDENTITY.repository_id,
+)
+_PR_FIELDS = dict(
+    **_REPO_FIELDS,
+    head_repository_provider=IDENTITY.provider,
+    head_repository_host=IDENTITY.host,
+    head_repository_id=IDENTITY.repository_id,
+)
+
+
+def _identity_for(repo: str) -> RepositoryIdentity:
+    if repo == REPO:
+        return IDENTITY
+    return RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "202")
+
+
+def _anchor_push(
+    repo: str = REPO, *, push_id: str = "push-1", after_sha: str = "a" * 40
+) -> Push:
+    ident = _identity_for(repo)
+    return Push(
+        push_id=push_id,
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=repo,
+        repository_provider=ident.provider,
+        repository_host=ident.host,
+        repository_id=ident.repository_id,
+        clone_url="https://github.com/acme-corp/backend-service.git",
+        ref=f"refs/heads/{push_id}",
+        before_sha="0" * 40,
+        after_sha=after_sha,
+        captured_at=T0,
+    )
+
+
+def _context_for(facts, *, as_of: datetime = T0):
+    evidence = []
+    for fact in facts:
+        evidence.append(repository_identity_evidence_of(fact))
+        if isinstance(fact, (PullRequestMerge, PullRequestRevision)):
+            evidence.append(repository_identity_evidence_of(fact, role="head_repo"))
+    return build_repository_context(evidence, (), ORG, as_of=as_of)
 
 
 class _BoundaryStore:
@@ -89,10 +139,13 @@ def _attribution(
     *,
     file_path: str = "math_utils.py",
     suffix: str = "boundary",
+    repo: str = REPO,
+    source_push_id: str = "push-1",
 ) -> Attribution:
     return Attribution(
         org_id=ORG,
-        repo=REPO,
+        repo=repo,
+        repository_identity=_identity_for(repo),
         commit_sha=source_sha,
         file_path=file_path,
         inference_call_id=f"inference-{suffix}",
@@ -100,6 +153,7 @@ def _attribution(
         similarity_score=1.0,
         attribution_source=AttributionSource.GIT_NOTES,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id=source_push_id,
     )
 
 
@@ -109,9 +163,13 @@ def _observations(attributions):
             observation_id=f"observation/{item.commit_sha}/{item.session_id}",
             org_id=item.org_id,
             repo=item.repo,
+            repository_provider=item.repository_identity.provider,
+            repository_host=item.repository_identity.host,
+            repository_id=item.repository_identity.repository_id,
             commit_sha=item.commit_sha,
             session_id=item.session_id,
-            source_push_id="push",
+            source_push_id=item.source_push_id
+            or f"local-post-commit:{item.commit_sha}",
             captured_at=T0,
         )
         for item in {
@@ -120,16 +178,29 @@ def _observations(attributions):
     ]
 
 
+def _store_observations(
+    store: FactStore, attributions
+) -> list[SessionCommitObservation]:
+    observations = _observations(attributions)
+    for obs in observations:
+        store.store_session_commit_observation(obs)
+    return observations
+
+
 def test_preloaded_merge_evidence_is_authoritative(tmp_path: Path) -> None:
+    attrs = [_attribution("a" * 40)]
+    obs = _observations(attrs)
+    context = _context_for([_anchor_push(), *obs])
     result = derive_merge_retention_result(
         _BoundaryStore(),
         MirrorManager(str(tmp_path / "mirrors")),
         ORG,
-        attributions=[_attribution("a" * 40)],
+        attributions=attrs,
         merges=[],
         revisions=[],
         ci_outcomes=[],
-        session_commit_observations=_observations([_attribution("a" * 40)]),
+        session_commit_observations=obs,
+        repository_context=context,
     )
 
     assert result.attributed_candidates == 1
@@ -143,7 +214,14 @@ def test_shuffled_preloaded_inputs_produce_identical_membership(
         _attribution("b" * 40, suffix="second"),
         _attribution("a" * 40, suffix="first"),
     ]
-    kwargs = {"merges": [], "revisions": [], "ci_outcomes": []}
+    obs = _observations(attributions)
+    context = _context_for([_anchor_push(), *obs])
+    kwargs = {
+        "merges": [],
+        "revisions": [],
+        "ci_outcomes": [],
+        "repository_context": context,
+    }
 
     first = derive_merge_retention_result(
         _BoundaryStore(),
@@ -151,7 +229,7 @@ def test_shuffled_preloaded_inputs_produce_identical_membership(
         ORG,
         attributions=attributions,
         **kwargs,
-        session_commit_observations=_observations(attributions),
+        session_commit_observations=obs,
     )
     second = derive_merge_retention_result(
         _BoundaryStore(),
@@ -178,9 +256,11 @@ def _derive_boundaries(
 ) -> MergeRetentionResult:
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base_sha,
@@ -196,6 +276,7 @@ def _derive_boundaries(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature/query",
@@ -207,14 +288,14 @@ def _derive_boundaries(
             captured_at=T0,
         )
     )
+    attrs = [_attribution(source_sha, file_path=file_path)]
+    obs = _store_observations(store, attrs)
     return derive_merge_retention_result(
         store,
         mirrors,
         ORG,
-        attributions=[_attribution(source_sha, file_path=file_path)],
-        session_commit_observations=_observations(
-            [_attribution(source_sha, file_path=file_path)]
-        ),
+        attributions=attrs,
+        session_commit_observations=obs,
     )
 
 
@@ -233,9 +314,11 @@ def test_merge_retention_scores_source_text_at_head_and_merge(
     merged = commit_all(work, "merge boundary")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -250,6 +333,7 @@ def test_merge_retention_scores_source_text_at_head_and_merge(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_PR_FIELDS,
         pr_number=41,
         head_repo=REPO,
         head_ref="feature/query",
@@ -275,6 +359,7 @@ def test_merge_retention_scores_source_text_at_head_and_merge(
     attribution = Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=source,
         file_path="math_utils.py",
         inference_call_id="inference-1",
@@ -282,10 +367,12 @@ def test_merge_retention_scores_source_text_at_head_and_merge(
         similarity_score=1.0,
         attribution_source=AttributionSource.GIT_NOTES,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id="push-1",
     )
     cart_attribution = Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=source,
         file_path="cart.py",
         inference_call_id="inference-2",
@@ -293,14 +380,16 @@ def test_merge_retention_scores_source_text_at_head_and_merge(
         similarity_score=1.0,
         attribution_source=AttributionSource.JACCARD,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id="push-1",
     )
+    obs = _store_observations(postgres_store, [attribution, cart_attribution])
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
         attributions=[attribution, cart_attribution],
-        session_commit_observations=_observations([attribution, cart_attribution]),
+        session_commit_observations=obs,
     )
 
     assert result.attributed_candidates == 2
@@ -346,9 +435,11 @@ def test_merge_retention_uses_exact_ci_membership_when_ancestry_does_not_speak(
     head = commit_all(work, "independent integration")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -364,6 +455,7 @@ def test_merge_retention_uses_exact_ci_membership_when_ancestry_does_not_speak(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature",
@@ -382,6 +474,7 @@ def test_merge_retention_uses_exact_ci_membership_when_ancestry_does_not_speak(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="run-41",
             repo=REPO,
+            **_REPO_FIELDS,
             commit_sha=source,
             branch="feature",
             result=CIResult.PASSED,
@@ -393,6 +486,7 @@ def test_merge_retention_uses_exact_ci_membership_when_ancestry_does_not_speak(
     attribution = Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=source,
         file_path="math_utils.py",
         inference_call_id="inference-ci",
@@ -400,14 +494,16 @@ def test_merge_retention_uses_exact_ci_membership_when_ancestry_does_not_speak(
         similarity_score=1.0,
         attribution_source=AttributionSource.JACCARD,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id="push-1",
     )
+    obs = _store_observations(postgres_store, [attribution])
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
         attributions=[attribution],
-        session_commit_observations=_observations([attribution]),
+        session_commit_observations=obs,
     )
 
     assert result.joined_candidates == 1
@@ -434,9 +530,11 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
     head = commit_all(work, "independent integration")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -452,6 +550,7 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=42,
             head_repo=REPO,
             head_ref="feature",
@@ -459,7 +558,6 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
             base_ref="main",
             base_sha=base,
             merge_commit_sha=head,
-            # Reported merged far after the boundary; captured on time.
             merged_at=T0 + timedelta(days=30),
             captured_at=T0,
         )
@@ -471,6 +569,7 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="run-42",
             repo=REPO,
+            **_REPO_FIELDS,
             commit_sha=source,
             branch="feature",
             result=CIResult.PASSED,
@@ -482,6 +581,7 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
     attribution = Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=source,
         file_path="math_utils.py",
         inference_call_id="inference-late-report",
@@ -489,14 +589,16 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
         similarity_score=1.0,
         attribution_source=AttributionSource.JACCARD,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id="push-1",
     )
+    obs = _store_observations(postgres_store, [attribution])
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
         attributions=[attribution],
-        session_commit_observations=_observations([attribution]),
+        session_commit_observations=obs,
         as_of=T0,
     )
 
@@ -522,9 +624,11 @@ def test_merge_retention_uses_earlier_revision_after_rebase(
     final_head = commit_all(work, "rebased implementation")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -540,6 +644,7 @@ def test_merge_retention_uses_earlier_revision_after_rebase(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature/query",
@@ -555,6 +660,7 @@ def test_merge_retention_uses_earlier_revision_after_rebase(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature/query",
@@ -566,15 +672,15 @@ def test_merge_retention_uses_earlier_revision_after_rebase(
             captured_at=T0,
         )
     )
+    attrs = [_attribution(source, suffix="earlier-revision")]
+    obs = _store_observations(postgres_store, attrs)
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
-        attributions=[_attribution(source, suffix="earlier-revision")],
-        session_commit_observations=_observations(
-            [_attribution(source, suffix="earlier-revision")]
-        ),
+        attributions=attrs,
+        session_commit_observations=obs,
     )
 
     assert result.membership == {}
@@ -604,9 +710,11 @@ def test_merge_retention_uses_previous_head_when_opened_event_is_absent(
     final_head = commit_all(work, "rebased implementation")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -622,6 +730,7 @@ def test_merge_retention_uses_previous_head_when_opened_event_is_absent(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature/query",
@@ -638,6 +747,7 @@ def test_merge_retention_uses_previous_head_when_opened_event_is_absent(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature/query",
@@ -649,15 +759,15 @@ def test_merge_retention_uses_previous_head_when_opened_event_is_absent(
             captured_at=T0,
         )
     )
+    attrs = [_attribution(source, suffix="previous-head")]
+    obs = _store_observations(postgres_store, attrs)
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
-        attributions=[_attribution(source, suffix="previous-head")],
-        session_commit_observations=_observations(
-            [_attribution(source, suffix="previous-head")]
-        ),
+        attributions=attrs,
+        session_commit_observations=obs,
     )
 
     assert result.membership == {}
@@ -679,9 +789,11 @@ def test_merge_retention_drops_join_when_another_pull_request_head_is_unreachabl
     later = commit_all(work, "add cart")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -701,6 +813,7 @@ def test_merge_retention_drops_join_when_another_pull_request_head_is_unreachabl
                 org_id=ORG,
                 provider=ForgeProvider.GITHUB,
                 repo=REPO,
+                **_PR_FIELDS,
                 pr_number=pr_number,
                 head_repo=REPO,
                 head_ref=f"feature/{pr_number}",
@@ -718,6 +831,7 @@ def test_merge_retention_drops_join_when_another_pull_request_head_is_unreachabl
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=42,
             head_repo=REPO,
             head_ref="feature/42",
@@ -728,15 +842,15 @@ def test_merge_retention_drops_join_when_another_pull_request_head_is_unreachabl
             captured_at=T0,
         )
     )
+    attrs = [_attribution(source, suffix="unreachable-sibling")]
+    obs = _store_observations(postgres_store, attrs)
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
-        attributions=[_attribution(source, suffix="unreachable-sibling")],
-        session_commit_observations=_observations(
-            [_attribution(source, suffix="unreachable-sibling")]
-        ),
+        attributions=attrs,
+        session_commit_observations=obs,
     )
 
     assert result.membership == {"ancestry_check_failed": 1}
@@ -759,9 +873,11 @@ def test_merge_retention_drops_ambiguous_pull_request_membership(
     later = commit_all(work, "later work")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -770,6 +886,7 @@ def test_merge_retention_drops_ambiguous_pull_request_membership(
     )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(push)
+    postgres_store.store_push(push)
     for number, head in ((41, source), (42, later)):
         postgres_store.store_pull_request_merge(
             PullRequestMerge(
@@ -777,6 +894,7 @@ def test_merge_retention_drops_ambiguous_pull_request_membership(
                 org_id=ORG,
                 provider=ForgeProvider.GITHUB,
                 repo=REPO,
+                **_PR_FIELDS,
                 pr_number=number,
                 head_repo=REPO,
                 head_ref=f"feature-{number}",
@@ -791,6 +909,7 @@ def test_merge_retention_drops_ambiguous_pull_request_membership(
     attribution = Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=source,
         file_path="math_utils.py",
         inference_call_id="inference-ambiguous",
@@ -798,14 +917,16 @@ def test_merge_retention_drops_ambiguous_pull_request_membership(
         similarity_score=1.0,
         attribution_source=AttributionSource.GIT_NOTES,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id="push-1",
     )
+    obs = _store_observations(postgres_store, [attribution])
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
         attributions=[attribution],
-        session_commit_observations=_observations([attribution]),
+        session_commit_observations=obs,
     )
 
     assert result.rows == []
@@ -836,9 +957,11 @@ def test_merge_retention_excludes_source_commit_already_in_later_pr_base(
     second_merge = run_git(work, "rev-parse", "HEAD").strip()
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -854,6 +977,7 @@ def test_merge_retention_excludes_source_commit_already_in_later_pr_base(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature-one",
@@ -869,6 +993,7 @@ def test_merge_retention_excludes_source_commit_already_in_later_pr_base(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=42,
             head_repo=REPO,
             head_ref="feature-two",
@@ -884,6 +1009,7 @@ def test_merge_retention_excludes_source_commit_already_in_later_pr_base(
     attribution = Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=source,
         file_path="math_utils.py",
         inference_call_id="inference-sequential",
@@ -891,14 +1017,16 @@ def test_merge_retention_excludes_source_commit_already_in_later_pr_base(
         similarity_score=1.0,
         attribution_source=AttributionSource.GIT_NOTES,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id="push-1",
     )
+    obs = _store_observations(postgres_store, [attribution])
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
         attributions=[attribution],
-        session_commit_observations=_observations([attribution]),
+        session_commit_observations=obs,
     )
 
     assert result.membership == {}
@@ -916,9 +1044,11 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
     source = commit_all(work, "add fibonacci")
     remote = make_remote(tmp_path, work)
     push = Push(
+        push_id="push-1",
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -935,6 +1065,7 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
                 org_id=ORG,
                 provider=ForgeProvider.GITHUB,
                 repo=REPO,
+                **_PR_FIELDS,
                 pr_number=number,
                 head_repo=REPO,
                 head_ref=f"feature-{number}",
@@ -953,6 +1084,7 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="run-41",
             repo=REPO,
+            **_REPO_FIELDS,
             commit_sha=source,
             branch="feature-41",
             result=CIResult.PASSED,
@@ -964,6 +1096,7 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
     attribution = Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=source,
         file_path="math_utils.py",
         inference_call_id="inference-unresolved",
@@ -971,14 +1104,16 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
         similarity_score=1.0,
         attribution_source=AttributionSource.GIT_NOTES,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        source_push_id="push-1",
     )
+    obs = _store_observations(postgres_store, [attribution])
 
     result = derive_merge_retention_result(
         postgres_store,
         mirrors,
         ORG,
         attributions=[attribution],
-        session_commit_observations=_observations([attribution]),
+        session_commit_observations=obs,
     )
 
     assert result.rows == []
@@ -1135,12 +1270,14 @@ def test_merge_retention_counts_missing_mirror_after_exact_ci_membership(
     tmp_path: Path, postgres_store
 ) -> None:
     source = "a" * 40
+    postgres_store.store_push(_anchor_push(after_sha=source))
     postgres_store.store_pull_request_merge(
         PullRequestMerge(
             merge_id="merge-missing-mirror",
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=REPO,
+            **_PR_FIELDS,
             pr_number=41,
             head_repo=REPO,
             head_ref="feature",
@@ -1159,6 +1296,7 @@ def test_merge_retention_counts_missing_mirror_after_exact_ci_membership(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="run-missing-mirror",
             repo=REPO,
+            **_REPO_FIELDS,
             commit_sha=source,
             branch="feature",
             result=CIResult.PASSED,
@@ -1167,15 +1305,15 @@ def test_merge_retention_counts_missing_mirror_after_exact_ci_membership(
             captured_at=T0,
         )
     )
+    attrs = [_attribution(source, suffix="missing-mirror")]
+    obs = _store_observations(postgres_store, attrs)
 
     result = derive_merge_retention_result(
         postgres_store,
         MirrorManager(str(tmp_path / "missing-mirrors")),
         ORG,
-        attributions=[_attribution(source, suffix="missing-mirror")],
-        session_commit_observations=_observations(
-            [_attribution(source, suffix="missing-mirror")]
-        ),
+        attributions=attrs,
+        session_commit_observations=obs,
     )
 
     assert result.rows == []
@@ -1194,15 +1332,16 @@ def test_merge_retention_preserves_outcome_without_pull_request_membership(
     tmp_path: Path, postgres_store
 ) -> None:
     source = "a" * 40
+    postgres_store.store_push(_anchor_push(after_sha=source))
+    attrs = [_attribution(source, suffix="without-merge")]
+    obs = _store_observations(postgres_store, attrs)
 
     result = derive_merge_retention_result(
         postgres_store,
         MirrorManager(str(tmp_path / "missing-mirrors")),
         ORG,
-        attributions=[_attribution(source, suffix="without-merge")],
-        session_commit_observations=_observations(
-            [_attribution(source, suffix="without-merge")]
-        ),
+        attributions=attrs,
+        session_commit_observations=obs,
     )
 
     assert result.rows == []
@@ -1231,6 +1370,7 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -1242,6 +1382,7 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_PR_FIELDS,
         pr_number=41,
         head_repo=REPO,
         head_ref="feature",
@@ -1258,6 +1399,7 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
         provider=CIProvider.GITHUB_ACTIONS,
         run_id="run-order",
         repo=REPO,
+        **_REPO_FIELDS,
         commit_sha=source,
         branch="feature",
         result=CIResult.PASSED,
@@ -1270,6 +1412,7 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_PR_FIELDS,
         pr_number=41,
         head_repo=REPO,
         head_ref="feature",
@@ -1283,6 +1426,7 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        **_PR_FIELDS,
         pr_number=41,
         head_repo=REPO,
         head_ref="feature",
@@ -1296,7 +1440,19 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
     mirrors.ensure(push)
     _, first = postgres_store_factory()
     _, second = postgres_store_factory()
+    attributions = [
+        _attribution(source, suffix="order-fib", source_push_id=push.push_id),
+        _attribution(
+            source,
+            file_path="cart.py",
+            suffix="order-cart",
+            source_push_id=push.push_id,
+        ),
+    ]
+    observations = _observations(attributions)
     first.store_push(push)
+    for obs in observations:
+        first.store_session_commit_observation(obs)
     first.store_pull_request_merge(merge)
     first.store_pull_request_revision(first_revision)
     first.store_pull_request_revision(second_revision)
@@ -1306,24 +1462,22 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
     second.store_pull_request_revision(first_revision)
     second.store_pull_request_merge(merge)
     second.store_push(push)
+    for obs in reversed(observations):
+        second.store_session_commit_observation(obs)
 
-    attributions = [
-        _attribution(source, suffix="order-fib"),
-        _attribution(source, file_path="cart.py", suffix="order-cart"),
-    ]
     first_result = derive_merge_retention_result(
         first,
         mirrors,
         ORG,
         attributions=attributions,
-        session_commit_observations=_observations(attributions),
+        session_commit_observations=observations,
     )
     second_result = derive_merge_retention_result(
         second,
         mirrors,
         ORG,
         attributions=list(reversed(attributions)),
-        session_commit_observations=_observations(list(reversed(attributions))),
+        session_commit_observations=list(reversed(observations)),
     )
 
     assert first_result == second_result
@@ -1332,6 +1486,7 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
 def test_unobserved_candidate_is_coverage_gap_before_merge_interpretation(
     tmp_path: Path, postgres_store
 ) -> None:
+    postgres_store.store_push(_anchor_push())
     result = derive_merge_retention_result(
         postgres_store,
         MirrorManager(str(tmp_path / "mirrors")),
@@ -1422,7 +1577,6 @@ def test_merge_retention_uses_exact_quoted_additions_and_counts_each_section_onc
 
 def test_preloaded_joined_pull_requests_count_qualified_repo_prs(tmp_path):
     """Preloaded merge boundaries can exceed the store's one-PR UNIQUE key."""
-    from dataclasses import replace
     from sediment_core import ForgeProvider
 
     work = make_work_repo(tmp_path)
@@ -1437,23 +1591,29 @@ def test_preloaded_joined_pull_requests_count_qualified_repo_prs(tmp_path):
     remote = make_remote(tmp_path, work)
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     other_repo = "acme-corp/other"
-    for repo in (REPO, other_repo):
-        mirrors.ensure(
-            Push(
-                org_id=ORG,
-                provider=ForgeProvider.GITHUB,
-                repo=repo,
-                clone_url=str(remote),
-                ref="refs/heads/second",
-                before_sha=base,
-                after_sha=second,
-                captured_at=T0,
-            )
+    pushes = []
+    for push_id, repo in (("push-1", REPO), ("push-2", other_repo)):
+        ident = _identity_for(repo)
+        p = Push(
+            push_id=push_id,
+            org_id=ORG,
+            provider=ForgeProvider.GITHUB,
+            repo=repo,
+            repository_provider=ident.provider,
+            repository_host=ident.host,
+            repository_id=ident.repository_id,
+            clone_url=str(remote),
+            ref="refs/heads/second",
+            before_sha=base,
+            after_sha=second,
+            captured_at=T0,
         )
+        mirrors.ensure(p)
+        pushes.append(p)
     attributions = [
-        _attribution(first, suffix="first"),
-        _attribution(second, suffix="second"),
-        replace(_attribution(first, suffix="other"), repo=other_repo),
+        _attribution(first, suffix="first", source_push_id="push-1"),
+        _attribution(second, suffix="second", source_push_id="push-1"),
+        _attribution(first, suffix="other", repo=other_repo, source_push_id="push-2"),
     ]
     merges = [
         PullRequestMerge(
@@ -1461,8 +1621,14 @@ def test_preloaded_joined_pull_requests_count_qualified_repo_prs(tmp_path):
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=item.repo,
+            repository_provider=item.repository_identity.provider,
+            repository_host=item.repository_identity.host,
+            repository_id=item.repository_identity.repository_id,
             pr_number=41,
             head_repo=item.repo,
+            head_repository_provider=item.repository_identity.provider,
+            head_repository_host=item.repository_identity.host,
+            head_repository_id=item.repository_identity.repository_id,
             head_ref="feature",
             head_sha=item.commit_sha,
             base_ref="main",
@@ -1473,6 +1639,8 @@ def test_preloaded_joined_pull_requests_count_qualified_repo_prs(tmp_path):
         )
         for index, item in enumerate(attributions)
     ]
+    obs = _observations(attributions)
+    context = _context_for([*pushes, *merges, *obs])
 
     def derive(attrs, facts):
         return derive_merge_retention_result(
@@ -1484,6 +1652,7 @@ def test_preloaded_joined_pull_requests_count_qualified_repo_prs(tmp_path):
             revisions=[],
             ci_outcomes=[],
             session_commit_observations=_observations(attrs),
+            repository_context=context,
             as_of=T0,
         )
 
@@ -1499,6 +1668,8 @@ def test_merge_candidate_file_and_unobserved_edge_counts_are_distinct(tmp_path):
         _attribution("b" * 40, file_path=name, suffix="unobserved")
         for name in ("a.py", "b.py")
     ]
+    obs = _observations(observed)
+    context = _context_for([_anchor_push(), *obs])
     result = derive_merge_retention_result(
         _BoundaryStore(),
         MirrorManager(str(tmp_path / "mirrors")),
@@ -1507,7 +1678,8 @@ def test_merge_candidate_file_and_unobserved_edge_counts_are_distinct(tmp_path):
         merges=[],
         revisions=[],
         ci_outcomes=[],
-        session_commit_observations=_observations(observed),
+        session_commit_observations=obs,
+        repository_context=context,
         as_of=T0,
     )
     assert result.attributed_candidates == 2

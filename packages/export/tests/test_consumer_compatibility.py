@@ -15,7 +15,11 @@ from sediment_core import (
     InferenceMessage,
     ReasoningPart,
 )
-from sediment_derive import AttributionSource, Provenance
+from sediment_derive import (
+    AttributionSource,
+    Provenance,
+    RepositoryIdentity,
+)
 from sediment_export import (
     AttributedCompletion,
     SFTPolicy,
@@ -58,6 +62,9 @@ def _sft_rows():
         commit_sha="a" * 40,
         result=CIResult.PASSED,
         branch="main",
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
     attributed = AttributedCompletion(
         org_id="acme",
@@ -72,6 +79,9 @@ def _sft_rows():
         ci_outcomes=[outcome],
         provenance=Provenance(policy_version="5", quarantine_revision=0),
         split="train",
+        repository_identity=RepositoryIdentity(
+            provider="github", host="github.com", repository_id="101"
+        ),
     )
     projected = project_sft(
         [attributed], {"call": call}, SFTPolicy(recipe_id="sft_verified")

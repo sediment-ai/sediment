@@ -69,6 +69,9 @@ def _ci_outcome(**overrides) -> CIOutcome:
         "run_id": "run/42",
         "run_attempt": 2,
         "repo": REPO,
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": "101",
         "commit_sha": "c" * 40,
         "branch": "main",
         "result": CIResult.FAILED,
@@ -112,6 +115,9 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
         ref="refs/heads/main",
         before_sha=base,
         after_sha=head,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
     mirrors = MirrorManager(mirror_base)
     mirrors.ensure(push)
@@ -129,6 +135,9 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
             session_id="sess-query",
             source_push_id=push.push_id,
             captured_at=push.captured_at,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
 
@@ -702,6 +711,9 @@ def test_query_session_dossier_observation_is_independent_of_push_attribution_wi
             before_sha=later.before_sha,
             after_sha=seeded_attribution,
             captured_at=later.captured_at - timedelta(days=30),
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
 
@@ -770,17 +782,22 @@ def test_query_commit_multi_repo(
 ) -> None:
     """Same commit sha in two repos → one per-repo entry for each."""
     import shutil
-    from urllib.parse import quote
 
     from sediment_api.config import settings
+    from sediment_derive import MirrorManager, RepositoryIdentity, RepositoryKey
 
     REPO2 = "testorg/other-repo"
 
-    # Copy the existing mirror to a second repo name so the derivation
+    # Copy the existing mirror to a second repo identity so the derivation
     # finds the same commit in both.
-    mirror_base = Path(settings.mirror_path)
-    src = mirror_base / quote(f"{ORG}/{REPO}", safe="")
-    dst = mirror_base / quote(f"{ORG}/{REPO2}", safe="")
+    mirrors = MirrorManager(settings.mirror_path)
+    src = mirrors._repository_path(
+        RepositoryKey(ORG, RepositoryIdentity("github", "github.com", "101"))
+    )
+    dst = mirrors._repository_path(
+        RepositoryKey(ORG, RepositoryIdentity("github", "github.com", "202"))
+    )
+    dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dst)
 
     # Store a push for the second repo carrying the same head sha.
@@ -792,6 +809,9 @@ def test_query_commit_multi_repo(
         ref="refs/heads/main",
         before_sha="0" * 40,
         after_sha=seeded_attribution,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="202",
     )
     store = app.state.fact_store
     store.store_push(push2)
@@ -813,6 +833,9 @@ def test_query_commit_multi_repo(
             provider_result="success",
             source_event_type="github.workflow_run.completed",
             source_event_id="delivery/1",
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
 
@@ -827,7 +850,7 @@ def test_query_commit_multi_repo(
     # Both repos appear, sorted, each with its own attributions.
     by_name = {r["repo"]: r for r in repos}
     assert set(by_name) == {REPO, REPO2}
-    assert [r["repo"] for r in repos] == sorted(by_name)
+    assert [r["repository_identity"]["repository_id"] for r in repos] == ["101", "202"]
     for entry in repos:
         assert len(entry["inference_calls"]) >= 1
         assert isinstance(entry["decisions"], int)
@@ -1120,8 +1143,11 @@ def test_session_dossier_uses_stored_observation_without_a_mirror(client, monkey
         repo=REPO,
         commit_sha="a" * 40,
         session_id="observed-without-mirror",
-        source_push_id="push",
+        source_push_id=f"local-post-commit:{'a' * 40}",
         captured_at=datetime(2026, 9, 5, tzinfo=UTC),
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
     app.state.fact_store.store_session_commit_observation(observation)
     response = client.get("/query/session/observed-without-mirror", headers=AUTH)
@@ -1181,8 +1207,15 @@ def test_public_investigations_keep_observed_and_inferred_relationships_separate
             reason="synthetic quarantine",
         )
     changes = {
-        "wrong_org": {"org_id": "other"},
-        "wrong_repo": {"repo": "other/repo"},
+        "wrong_org": {
+            "org_id": "other",
+            "source_push_id": f"local-post-commit:{seeded_attribution}",
+        },
+        "wrong_repo": {
+            "repo": "other/repo",
+            "repository_id": "202",
+            "source_push_id": f"local-post-commit:{seeded_attribution}",
+        },
         "wrong_commit": {"commit_sha": "b" * 40},
         "wrong_session": {"session_id": "other"},
     }
@@ -1550,8 +1583,7 @@ def test_commit_query_historical_notes_come_from_captured_observations(
     client: TestClient, seeded_attribution: str
 ) -> None:
     from sediment_api.config import settings
-    from sediment_derive import MirrorManager
-    from sediment_derive.repository_identity import LegacyRepositoryKey
+    from sediment_derive import MirrorManager, RepositoryIdentity, RepositoryKey
 
     store = app.state.fact_store
     store.quarantine_fact(
@@ -1572,7 +1604,7 @@ def test_commit_query_historical_notes_come_from_captured_observations(
     assert body["repos"][0]["inference_calls"][0]["attribution_source"] == "jaccard"
 
     mirror = MirrorManager(settings.mirror_path).open_repository(
-        LegacyRepositoryKey(ORG, REPO)
+        RepositoryKey(ORG, RepositoryIdentity("github", "github.com", "101"))
     )
     assert mirror is not None
     run_git(

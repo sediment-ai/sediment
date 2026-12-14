@@ -97,6 +97,50 @@ runtime URLs instead. With Sediment stopped and the new version installed:
 
 The operator shell reads the operator password from `database-roles.env`.
 
+### Prepare for migration 0016
+
+Migration `0016_require_repository_identity` enforces `NOT NULL` on
+`repository_provider`, `repository_host`, and `repository_id` (and
+`head_repository_*` on pull request tables), requires `schema_version >= 2`,
+and replaces the paired partial UNIQUE indexes with single canonical UNIQUE
+indexes. If any pre-identity row remains, `sediment db upgrade` fails before
+changing the schema and prints the offending tables and counts.
+
+Before you upgrade a database that ran releases prior to repository identity:
+
+1. Back up the database with [Back up and restore](#back-up-and-restore).
+2. Connect with `psql` as the operator or migrator role and count unmigrated
+   rows across the five repository-scoped Fact tables:
+
+   ```sql
+   SELECT 'pushes' AS table_name, count(*) FROM pushes
+     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+   UNION ALL
+   SELECT 'ci_outcomes', count(*) FROM ci_outcomes
+     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+   UNION ALL
+   SELECT 'pull_request_merges', count(*) FROM pull_request_merges
+     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+        OR head_repository_provider IS NULL OR head_repository_host IS NULL OR head_repository_id IS NULL
+   UNION ALL
+   SELECT 'pull_request_revisions', count(*) FROM pull_request_revisions
+     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+        OR head_repository_provider IS NULL OR head_repository_host IS NULL OR head_repository_id IS NULL
+   UNION ALL
+   SELECT 'session_commit_observations', count(*) FROM session_commit_observations
+     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL;
+   ```
+
+3. If every count is `0`, run `sediment db upgrade`.
+4. If any count is non-zero, either export and archive those pre-identity rows
+   outside Sediment before pruning them from a fresh database, or backfill
+   verified forge provider IDs from your forge's authoritative API before
+   running `sediment db upgrade`. Don't invent repository IDs from repository
+   names or clone URLs.
+5. On developer machines that run `sediment stamp`, verify that each checkout
+   configures `sediment.repositoryProvider`, `sediment.repositoryHost`, and
+   `sediment.repositoryId` in Git config.
+
 ## Rotate credentials
 
 `~/.sediment/server/server.env` holds the generated API credentials, and the

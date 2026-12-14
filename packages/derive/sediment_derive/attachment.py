@@ -30,7 +30,6 @@ from sediment_core.store import CIOutcomeProjection, InferenceCallIdentity
 from .inference_call import InferenceCall, inference_fact_id, model_call_ids
 from .repository_identity import (
     CommitKey,
-    IdentifiedRepositoryKey,
     RepositoryContext,
     RepositoryIdentitySkipReason,
     build_repository_context,
@@ -234,7 +233,7 @@ def index_ci_outcomes_by_commit_key_result(
     *,
     repository_context: RepositoryContext | None = None,
 ) -> CIOutcomeIndexResult:
-    """Retain exact eligible sources; absent context permits only legacy islands.
+    """Index eligible CI outcomes by canonical CommitKey.
 
     A context declares organization and capture scope. Without one, each supplied
     organization's Facts declare its local population, never external completeness.
@@ -266,13 +265,8 @@ def index_ci_outcomes_by_commit_key_result(
     declined_sources = set()
     for item in outcomes:
         resolved = contexts[item.org_id].resolve_fact(item)
-        reason = resolved.reason
-        if repository_context is None and isinstance(
-            resolved.key, IdentifiedRepositoryKey
-        ):
-            reason = "repository_identity_unresolved"
-        if reason is not None:
-            skipped[reason] += 1
+        if resolved.reason is not None:
+            skipped[resolved.reason] += 1
             declined_sources.add((item.org_id, item.outcome_id))
             continue
         grouped[CommitKey(resolved.key, item.commit_sha)].append(item)
@@ -294,26 +288,3 @@ def index_ci_outcomes_by_commit_key_result(
         MappingProxyType(dict(sorted(skipped.items()))),
         frozenset(declined_sources),
     )
-
-
-def index_ci_outcomes_by_repo_commit(
-    ci_outcomes: Iterable[CIOutcome | CIOutcomeProjection],
-) -> dict[tuple[str, str], list[CIOutcome | CIOutcomeProjection]]:
-    """Legacy-only tuple adapter; refuse to flatten identified or tenant keys."""
-    indexed = index_ci_outcomes_by_commit_key_result(ci_outcomes)
-    by_repo_commit = {}
-    owners = {}
-    conflicts = set()
-    for commit, items in indexed.outcomes_by_commit.items():
-        key = (commit.repository.repo, commit.commit_sha)
-        if key in owners and owners[key] != commit.repository.org_id:
-            conflicts.add(key)
-        owners[key] = commit.repository.org_id
-        by_repo_commit.setdefault(key, []).extend(items)
-    declined = sum(len(by_repo_commit.pop(key)) for key in conflicts)
-    if declined:
-        logger.warning(
-            "CI repository attachment declined reason=repository_identity_unresolved count=%d",
-            declined,
-        )
-    return by_repo_commit

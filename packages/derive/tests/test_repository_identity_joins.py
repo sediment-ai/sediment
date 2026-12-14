@@ -134,17 +134,16 @@ def test_qualified_binding_requires_exact_context_boundary_and_org():
             )
 
 
-def test_binding_preserves_legacy_and_counts_missing_identified_source():
-    legacy = observation("legacy", repository_id=None, repo="acme-corp/legacy")
+def test_binding_counts_missing_source_push():
     unidentified = observation("unproved", source_push_id="missing")
-    declared = context((legacy, unidentified))
+    declared = context((unidentified,))
     result = session_commit.bind_session_commit_keys_result(
-        (legacy, unidentified),
+        (unidentified,),
         ORG,
         as_of=BOUNDARY,
         repository_context=declared,
     )
-    assert list(result.bindings.values()) == [(legacy,)]
+    assert result.bindings == {}
     assert result.skipped == {"repository_source_absent": 1}
 
 
@@ -283,25 +282,6 @@ def test_contradictory_same_attempt_declines_instead_of_using_input_order():
         assert result.skipped == {"conflicting_run_identity": 1}
 
 
-def test_legacy_entrypoints_visibly_decline_identified_rows(caplog):
-    captured = observation()
-    assert session_commit.bind_session_commits((captured,), ORG, as_of=BOUNDARY) == {}
-    ci = outcome()
-    assert attachment.index_ci_outcomes_by_repo_commit((ci,)) == {}
-    result = ci_resolution.derive_ci_resolution_result((ci,))
-    assert result.resolutions == []
-    assert result.skipped == {"repository_identity_unresolved": 1}
-    assert "repository_identity_unresolved" in caplog.text
-    assert ci.repo not in caplog.text
-
-
-def test_legacy_ci_index_cannot_flatten_tenant_collision(caplog):
-    first = outcome("one", repository_id=None)
-    second = outcome("two", repository_id=None, org_id="other-corp")
-    assert attachment.index_ci_outcomes_by_repo_commit((first, second)) == {}
-    assert "repository_identity_unresolved" in caplog.text
-
-
 def test_qualified_bindings_and_ci_index_order_sources_by_utc_instant():
     local = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))
     later = local.replace(fold=1)
@@ -353,20 +333,6 @@ def test_ci_resolution_preserves_scope_and_non_verdict_projection_evidence():
     assert result.resolutions[0].verdict is None
     assert result.resolutions[0].source_outcome_ids == ("timeout",)
     assert result.resolutions[0].non_verdict_outcome_ids == ("timeout",)
-
-
-def test_mixed_claims_do_not_promote_legacy_ci_or_assign_false_verdict():
-    identified = outcome("identified", result=CIResult.FAILED)
-    legacy = outcome("legacy", repository_id=None, run_id="legacy-run")
-    qualified = ci_resolution.derive_ci_resolution_result(
-        (legacy, identified),
-        repository_context=context((legacy, identified)),
-    )
-    assert qualified.skipped == {"repository_identity_unresolved": 1}
-    assert [row.verdict for row in qualified.resolutions] == [CIResult.FAILED]
-    legacy_only = ci_resolution.derive_ci_resolution_result((legacy, identified))
-    assert legacy_only.resolutions == []
-    assert legacy_only.skipped == {"repository_identity_unresolved": 2}
 
 
 def test_shared_repository_join_contract_is_exported():

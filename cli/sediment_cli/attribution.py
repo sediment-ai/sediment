@@ -313,6 +313,13 @@ def _repo_slug_from_remote(url: str) -> str | None:
     return _normalize_repo_slug(trimmed)
 
 
+_FORGE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+_PROVIDER_REPOSITORY_ID_RE = re.compile(r"^[1-9][0-9]{0,19}$")
+
+
 def _resolve_repo_slug(cwd: str | Path) -> str | None:
     """Resolve ``owner/repo`` from explicit git config or the ``origin`` remote."""
     configured = _git(["config", "--get", "sediment.repo"], cwd)
@@ -320,6 +327,42 @@ def _resolve_repo_slug(cwd: str | Path) -> str | None:
         return _normalize_repo_slug(configured)
     origin = _git(["remote", "get-url", "origin"], cwd)
     return _repo_slug_from_remote(origin) if origin else None
+
+
+def _resolve_repository_identity(
+    cwd: str | Path, env: dict[str, str]
+) -> tuple[str, str, str] | None:
+    """Resolve canonical ``(provider, host, id)`` from explicit git config or env."""
+    provider = (
+        (
+            _git(["config", "--get", "sediment.repositoryProvider"], cwd)
+            or env.get("SEDIMENT_REPOSITORY_PROVIDER")
+            or ""
+        )
+        .strip()
+        .lower()
+    )
+    host = (
+        (
+            _git(["config", "--get", "sediment.repositoryHost"], cwd)
+            or env.get("SEDIMENT_REPOSITORY_HOST")
+            or ""
+        )
+        .strip()
+        .lower()
+    )
+    repository_id = (
+        _git(["config", "--get", "sediment.repositoryId"], cwd)
+        or env.get("SEDIMENT_REPOSITORY_ID")
+        or ""
+    ).strip()
+    if provider != "github":
+        return None
+    if not host or len(host) > 253 or not _FORGE_HOST_RE.fullmatch(host):
+        return None
+    if not _PROVIDER_REPOSITORY_ID_RE.fullmatch(repository_id):
+        return None
+    return provider, host, repository_id
 
 
 def _install_repo_hooks(hooks_dir: Path) -> list[str]:
@@ -603,6 +646,7 @@ _CAPTURE_FAILURE_REASONS = (
     "marker_durability_unconfirmed",
     "stamp_target_failed",
     "stamp_repo_unresolved",
+    "stamp_repository_identity_unresolved",
     "stamp_endpoint_unconfigured",
     "stamp_endpoint_invalid",
     "stamp_delivery_failed",
@@ -771,13 +815,20 @@ def _stamp_env() -> dict[str, str]:
 
 
 def _commit_observation_payload(
-    repo: str, commit_sha: str, session_ids: list[str]
+    repo: str,
+    commit_sha: str,
+    session_ids: list[str],
+    repository_identity: tuple[str, str, str],
 ) -> bytes:
+    provider, host, repository_id = repository_identity
     events = [
         {
             "kind": "session_commit_observation",
             "session_id": session_id,
             "repo": repo,
+            "repository_provider": provider,
+            "repository_host": host,
+            "repository_id": repository_id,
             "commit_sha": commit_sha,
             "source_push_id": f"local-post-commit:{commit_sha}",
         }
@@ -824,6 +875,9 @@ def cmd_stamp() -> int:
                 _write_markers(marker_path, normalized)
         session_ids = sorted({key[1] for key in snapshot})
         env = _stamp_env()
+        repository_identity = _resolve_repository_identity(cwd, env)
+        if repository_identity is None:
+            raise _CaptureFailure("stamp_repository_identity_unresolved")
         try:
             destination = delivery.configured_destination("events", env)
         except delivery.DeliveryError as exc:
@@ -844,7 +898,7 @@ def cmd_stamp() -> int:
         request = delivery.prepare_request(
             "events",
             destination,
-            _commit_observation_payload(repo, sha, session_ids),
+            _commit_observation_payload(repo, sha, session_ids, repository_identity),
         )
         result = delivery.deliver(request, env=env)
         if result.status == "pending" and result.reason == "events_skipped":

@@ -239,6 +239,11 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
     end = datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
     old_head = "a" * 40
     current_head = "b" * 40
+    repo_identity = {
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": "101",
+    }
     old_push = Push(
         org_id="acme",
         provider=ForgeProvider.GITHUB,
@@ -248,6 +253,7 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
         before_sha="0" * 40,
         after_sha=old_head,
         captured_at=end - timedelta(days=20),
+        **repo_identity,
     )
     for push in (
         old_push,
@@ -260,6 +266,7 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
             before_sha=old_head,
             after_sha=current_head,
             captured_at=end - timedelta(days=1),
+            **repo_identity,
         ),
     ):
         postgres_store.store_push(push)
@@ -271,6 +278,7 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
             commit_sha=old_head,
             source_push_id=old_push.push_id,
             captured_at=end - timedelta(days=19),
+            **repo_identity,
         )
     )
 
@@ -310,10 +318,13 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
         OperationalReportScope.trailing_days(2, as_of=end),
     )
 
-    from sediment_derive import CommitKey, LegacyRepositoryKey
+    from sediment_derive import CommitKey, RepositoryIdentity, RepositoryKey
 
     assert captured["note_session_ids_by_commit"][
-        CommitKey(LegacyRepositoryKey("acme", "acme/repo"), old_head)
+        CommitKey(
+            RepositoryKey("acme", RepositoryIdentity("github", "github.com", "101")),
+            old_head,
+        )
     ] == (frozenset({"baseline-session"}))
 
 
@@ -323,24 +334,44 @@ def test_operational_model_report_rejects_oversized_derived_keys_before_read(
     from types import SimpleNamespace
 
     from sediment_api.services import operational_reports
+    from sediment_derive import RepositoryIdentity
     from sediment_export import outcome_report
     from sediment_core import store as store_module
 
     scope = OperationalReportScope.trailing_days(
         30, as_of=datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
     )
+    for index, (repo, sha) in enumerate(
+        (("acme/one", "a" * 40), ("acme/two", "b" * 40)), 1
+    ):
+        postgres_store.store_push(
+            Push(
+                push_id=f"push-limit-{index}",
+                org_id="acme",
+                provider=ForgeProvider.GITHUB,
+                repo=repo,
+                clone_url=f"https://github.com/{repo}.git",
+                ref="refs/heads/main",
+                before_sha="0" * 40,
+                after_sha=sha,
+                captured_at=scope.as_of,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id=str(index),
+            )
+        )
     attributions = [
         SimpleNamespace(
             org_id="acme",
             repo="acme/one",
             commit_sha="a" * 40,
-            repository_identity=None,
+            repository_identity=RepositoryIdentity("github", "github.com", "1"),
         ),
         SimpleNamespace(
             org_id="acme",
             repo="acme/two",
             commit_sha="b" * 40,
-            repository_identity=None,
+            repository_identity=RepositoryIdentity("github", "github.com", "2"),
         ),
     ]
     monkeypatch.setattr(store_module, "REPOSITORY_FILTER_KEY_LIMIT", 1)

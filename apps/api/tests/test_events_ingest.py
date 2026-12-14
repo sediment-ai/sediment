@@ -202,10 +202,17 @@ def test_all_five_event_kinds_store_and_dedup_idempotently(
     assert receipts[1].duplicates == 5
 
 
-def test_unidentified_session_commit_observation_stores_without_push(
+def test_local_session_commit_observation_stores_without_push(
     client: TestClient,
 ) -> None:
-    payload = _batch(_commit_observation_event(source_push_id="local-post-commit-1"))
+    payload = _batch(
+        _commit_observation_event(
+            source_push_id=f"local-post-commit:{COMMIT_SHA}",
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="12345",
+        )
+    )
     first = client.post("/v1/events", json=payload, headers=AUTH)
     assert first.status_code == 200
     assert first.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
@@ -213,6 +220,20 @@ def test_unidentified_session_commit_observation_stores_without_push(
     replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
     assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
+
+    missing_identity = client.post(
+        "/v1/events",
+        json=_batch(
+            _commit_observation_event(source_push_id=f"local-post-commit:{COMMIT_SHA}")
+        ),
+        headers=AUTH,
+    )
+    assert missing_identity.status_code == 200
+    assert missing_identity.json() == {
+        "stored": 0,
+        "duplicates": 0,
+        "skipped": {"invalid_event": 1},
+    }
 
 
 def test_cursor_write_decision_uses_deterministic_id_across_receipt_times(

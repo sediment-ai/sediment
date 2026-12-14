@@ -64,6 +64,14 @@ class PullRequestRevisionSkipReason(StrEnum):
     INVALID_BOUNDARY = "invalid_pull_request_revision_boundary"
     SYNCHRONIZE_HEAD_MISMATCH = "synchronize_head_mismatch"
     HEAD_REPOSITORY_DELETED = "head_repository_deleted"
+    REPOSITORY_IDENTITY_ABSENT = "repository_identity_absent"
+    REPOSITORY_IDENTITY_INVALID = "repository_identity_invalid"
+
+
+class _RepositoryIdentityDeclined(Exception):
+    def __init__(self, reason: RepositoryCaptureSkipReason) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
 
 
 class RepositoryCaptureSkipReason(StrEnum):
@@ -239,6 +247,11 @@ def parse_push(
 
     repository = payload.get("repository")
     repository = repository if isinstance(repository, dict) else {}
+    identity, reason = _repository_identity_fields(
+        repository, org_id=org_id, github_host=github_host
+    )
+    if reason is not None:
+        return None
     repo = _repo_slug_or_absent(repository.get("full_name"))
     if not repo:
         # Stored anyway (facts first; quarantine covers bad facts) but the
@@ -247,9 +260,7 @@ def parse_push(
     try:
         return Push(
             org_id=org_id,
-            **_repository_identity_fields(
-                repository, org_id=org_id, github_host=github_host
-            )[0],
+            **identity,
             provider=ForgeProvider.GITHUB,
             repo=repo,
             clone_url=_coerce_str(repository.get("clone_url")),
@@ -330,21 +341,27 @@ def _pr_common_kwargs(
         or not boundary.base_ref
     ):
         raise ValueError(f"incomplete {kind} boundary")
+    repo_identity, repo_reason = _repository_identity_fields(
+        boundary.repository, org_id=org_id, github_host=github_host
+    )
+    if repo_reason is not None:
+        raise _RepositoryIdentityDeclined(repo_reason)
+    head_identity, head_reason = _repository_identity_fields(
+        boundary.head_repository,
+        org_id=org_id,
+        github_host=github_host,
+        role="head_repo",
+    )
+    if head_reason is not None:
+        raise _RepositoryIdentityDeclined(head_reason)
     return {
         "org_id": org_id,
-        **_repository_identity_fields(
-            boundary.repository, org_id=org_id, github_host=github_host
-        )[0],
+        **repo_identity,
         "provider": ForgeProvider.GITHUB,
         "repo": boundary.repo,
         "pr_number": boundary.pr_number,
         "head_repo": boundary.head_repo,
-        **_repository_identity_fields(
-            boundary.head_repository,
-            org_id=org_id,
-            github_host=github_host,
-            role="head_repo",
-        )[0],
+        **head_identity,
         "head_ref": boundary.head_ref,
         "head_sha": head_sha,
         "base_ref": boundary.base_ref,
@@ -415,6 +432,8 @@ def parse_pull_request_merge(
             merge_commit_sha=normalize_commit_sha(merge_commit_sha_value),
             merged_at=merged_at,
         )
+    except _RepositoryIdentityDeclined:
+        return None
     except (ValueError, ValidationError):
         logger.warning(
             "pull_request_merge_invalid_boundary",
@@ -480,6 +499,8 @@ def parse_pull_request_revision(
                 )
                 return None, PullRequestRevisionSkipReason.SYNCHRONIZE_HEAD_MISMATCH
         return PullRequestRevision(**common, previous_head_sha=previous_head_sha), None
+    except _RepositoryIdentityDeclined as exc:
+        return None, PullRequestRevisionSkipReason(exc.reason.value)
     except (ValueError, ValidationError):
         logger.warning(
             "pull_request_revision_invalid_boundary",
@@ -540,6 +561,12 @@ def parse_workflow_run(
             "workflow_run_missing_repo", extra={"org_id": org_id, "run_id": run_id}
         )
 
+    identity, reason = _repository_identity_fields(
+        repository, org_id=org_id, github_host=github_host
+    )
+    if reason is not None:
+        return None
+
     conclusion = _path_or_none(run.get("conclusion"))
     html_url = _str_or_none(run.get("html_url")) or ""
     run_url = html_url.strip() or None
@@ -548,9 +575,7 @@ def parse_workflow_run(
         return CIOutcome(
             org_id=org_id,
             provider=CIProvider.GITHUB_ACTIONS,
-            **_repository_identity_fields(
-                repository, org_id=org_id, github_host=github_host
-            )[0],
+            **identity,
             run_id=run_id,
             run_attempt=_positive_int_or_none(run.get("run_attempt")),
             repo=repo,

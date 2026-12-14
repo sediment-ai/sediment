@@ -113,7 +113,6 @@ def test_anchor_requires_exact_visible_source_push_and_identity(postgres_store):
         identifier="fork",
         identity={**IDENTITY, "repository_id": "99"},
     )
-    observe(postgres_store, "legacy", identifier="legacy", identity={})
     observe(postgres_store, "hidden-push", identifier="hidden-push")
     observe(postgres_store, "hidden-observation", identifier="hidden-observation")
     postgres_store.quarantine_fact(

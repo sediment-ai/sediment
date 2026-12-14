@@ -18,8 +18,7 @@ import logging
 from sediment_derive.repository_identity import (
     RepositoryContext,
     RepositoryIdentity,
-    LegacyRepositoryKey,
-    IdentifiedRepositoryKey,
+    RepositoryKey,
     CommitKey,
     commit_sort_key,
 )
@@ -127,10 +126,10 @@ class DiffSFTMetadata:
     provenance: Provenance
     split: Split
     source_ids: SourceIds
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
     attribution_sources: tuple[AttributionSource, ...] = ()
     schema_id: Literal[DIFF_SFT_SAMPLE_SCHEMA_ID] = DIFF_SFT_SAMPLE_SCHEMA_ID
-    schema_version: Literal[3] = DIFF_SFT_SAMPLE_SCHEMA_VERSION
+    schema_version: Literal[4] = DIFF_SFT_SAMPLE_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -156,12 +155,8 @@ class Projection:
 
 def _group_key(attributed_completion: AttributedCompletion) -> tuple:
     row = attributed_completion
-    identity = row.repository_identity
-    repository = (
-        LegacyRepositoryKey(row.org_id, row.repo)
-        if identity is None
-        else IdentifiedRepositoryKey(row.org_id, identity)
-    )
+    assert row.repository_identity is not None
+    repository = RepositoryKey(row.org_id, row.repository_identity)
     return (row.inference_call_id, CommitKey(repository, row.commit_sha))
 
 

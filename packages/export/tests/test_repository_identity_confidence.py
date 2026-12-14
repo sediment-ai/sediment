@@ -65,4 +65,6 @@ def test_confidence_selects_repository_identity_before_shared_sha():
     assert resolution.source_outcome_ids == (good.outcome_id,)
     assert ci_passed(row, repository_context=context)
     assert not ci_failed(row, repository_context=context)
-    assert resolve_ci_resolution(row) is None
+    direct = resolve_ci_resolution(row)
+    assert direct is not None
+    assert direct.source_outcome_ids == (good.outcome_id,)

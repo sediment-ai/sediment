@@ -14,7 +14,6 @@ import shutil
 import threading
 from operator import attrgetter
 from pathlib import Path
-from urllib.parse import quote
 
 import pytest
 from gitfixtures import CART, FIB, commit_all, make_remote, make_work_repo, run_git
@@ -30,7 +29,19 @@ from sediment_derive.mirror import (
     RepoMirror,
 )
 
+from sediment_derive.repository_identity import (
+    RepositoryIdentity,
+    RepositoryKey,
+    repository_identity_of,
+)
+
 GITHUB_DIFF_FIXTURE = Path(__file__).parent / "fixtures" / "github_diff.json"
+
+
+def _repo_key(org_id: str = "acme-corp", repository_id: str = "101") -> RepositoryKey:
+    return RepositoryKey(
+        org_id, RepositoryIdentity(ForgeProvider.GITHUB, "github.com", repository_id)
+    )
 
 
 def _push(
@@ -40,12 +51,16 @@ def _push(
     *,
     repo: str = "acme-corp/backend-service",
     org_id: str = "acme-corp",
+    repository_id: str = "101",
     **kwargs,
 ) -> Push:
     return Push(
         org_id=org_id,
         provider=ForgeProvider.GITHUB,
         repo=repo,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id=repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=before,
@@ -105,8 +120,14 @@ def test_read_snapshot_blocks_mutation_for_every_requested_repository(
     manager = MirrorManager(str(tmp_path / "mirrors"))
     manager.ensure(fixture_push)
     second_push = fixture_push.model_copy(
-        update={"repo": "acme-corp/other-service", "push_id": "other-push"}
+        update={
+            "repo": "acme-corp/other-service",
+            "repository_id": "202",
+            "push_id": "other-push",
+        }
     )
+    first_key = RepositoryKey(fixture_push.org_id, repository_identity_of(fixture_push))
+    second_key = RepositoryKey(second_push.org_id, repository_identity_of(second_push))
     started = [threading.Event(), threading.Event()]
     completed = [threading.Event(), threading.Event()]
 
@@ -115,9 +136,7 @@ def test_read_snapshot_blocks_mutation_for_every_requested_repository(
         manager.ensure(push)
         completed[index].set()
 
-    with manager.read_snapshot(
-        fixture_push.org_id, [second_push.repo, fixture_push.repo]
-    ) as snapshot:
+    with manager.read_repository_snapshot([second_key, first_key]) as snapshot:
         threads = [
             threading.Thread(target=refresh, args=(0, fixture_push)),
             threading.Thread(target=refresh, args=(1, second_push)),
@@ -125,7 +144,7 @@ def test_read_snapshot_blocks_mutation_for_every_requested_repository(
         for thread in threads:
             thread.start()
         assert all(event.wait(timeout=1) for event in started)
-        assert snapshot.open(fixture_push.org_id, fixture_push.repo) is not None
+        assert snapshot.open_repository(first_key) is not None
         assert not any(event.wait(timeout=0.1) for event in completed)
 
     assert all(event.wait(timeout=5) for event in completed)
@@ -138,16 +157,14 @@ def test_read_snapshot_over_missing_base_creates_nothing_and_stays_absent(
 ) -> None:
     base = tmp_path / "mirrors"
     manager = MirrorManager(str(base))
-    org, repo = fixture_push.org_id, fixture_push.repo
+    key = RepositoryKey(fixture_push.org_id, repository_identity_of(fixture_push))
 
-    with manager.read_snapshot(org, [repo]) as snapshot:
+    with manager.read_repository_snapshot([key]) as snapshot:
         assert not base.exists()
-        # A first clone during the read holds no lock against it, so the
-        # snapshot keeps its entry view: absent.
         manager.ensure(fixture_push)
-        assert snapshot.open(org, repo) is None
+        assert snapshot.open_repository(key) is None
 
-    assert manager.open(org, repo) is not None
+    assert manager.open_repository(key) is not None
 
 
 def test_refresh_snapshot_keeps_fetched_refs_stable_until_caller_finishes(
@@ -480,7 +497,9 @@ def test_open_returns_existing_mirror_without_fetching(
 
     shutil.rmtree(fixture_remote["remote"])  # a fetch would now fail loudly
 
-    opened = manager.open(fixture_push.org_id, fixture_push.repo)
+    opened = manager.open_repository(
+        RepositoryKey(fixture_push.org_id, repository_identity_of(fixture_push))
+    )
     assert opened is not None
     assert opened.path == ensured.path
     diff = opened.fetch_commit_diff(fixture_push.repo, fixture_remote["head"])
@@ -489,8 +508,7 @@ def test_open_returns_existing_mirror_without_fetching(
 
 def test_open_unmirrored_repo_returns_none(tmp_path: Path) -> None:
     manager = MirrorManager(str(tmp_path / "mirrors"))
-    assert manager.open("acme-corp", "acme-corp/never-seen") is None
-    # And it must not create anything on disk — open() is read-only.
+    assert manager.open_repository(_repo_key("acme-corp", "404")) is None
     assert not (tmp_path / "mirrors").exists()
 
 
@@ -663,16 +681,16 @@ def test_fetch_prunes_refs_deleted_on_remote(tmp_path: Path) -> None:
 def test_ensure_heals_mirror_missing_origin(
     tmp_path: Path, fixture_remote: dict
 ) -> None:
-    # Simulate a crash after `git init --bare` but before origin was configured:
-    # HEAD exists, origin does not. ensure() must reconcile the remote and fetch
-    # rather than wedge forever on `git remote set-url` ("No such remote").
     base = tmp_path / "mirrors"
     push = _push(fixture_remote["remote"], "0" * 40, fixture_remote["head"])
-    half = base / quote(f"{push.org_id}/{push.repo}", safe="")
+    manager = MirrorManager(str(base))
+    half = manager._repository_path(
+        RepositoryKey(push.org_id, repository_identity_of(push))
+    )
     half.mkdir(parents=True)
-    run_git(half, "init", "--bare", "--quiet", ".")  # HEAD present, no origin
+    run_git(half, "init", "--bare", "--quiet", ".")
 
-    mirror = MirrorManager(str(base)).ensure(push)  # must not raise
+    mirror = manager.ensure(push)
     assert mirror.path == half
     assert (
         run_git(half, "rev-parse", "refs/heads/main").strip() == fixture_remote["head"]
@@ -680,9 +698,6 @@ def test_ensure_heals_mirror_missing_origin(
 
 
 def test_lock_file_never_collides_with_a_mirror_dir(tmp_path: Path) -> None:
-    # A repo literally named "….lock" must not collide with another repo's lock
-    # file. Pre-fix the lock was `base/{dirname}.lock`, byte-identical to the
-    # mirror dir of a "….lock"-named repo.
     work = make_work_repo(tmp_path)
     (work / "a.py").write_text(FIB)
     commit_all(work, "init")
@@ -690,21 +705,26 @@ def test_lock_file_never_collides_with_a_mirror_dir(tmp_path: Path) -> None:
     head = run_git(work, "rev-parse", "HEAD").strip()
     manager = MirrorManager(str(tmp_path / "mirrors"))
 
-    m1 = manager.ensure(_push(remote, "0" * 40, head, repo="acme-corp/x"))
-    m2 = manager.ensure(_push(remote, "0" * 40, head, repo="acme-corp/x.lock"))
+    m1 = manager.ensure(
+        _push(remote, "0" * 40, head, repo="acme-corp/x", repository_id="101")
+    )
+    m2 = manager.ensure(
+        _push(remote, "0" * 40, head, repo="acme-corp/x.lock", repository_id="202")
+    )
     assert m1.path != m2.path
     assert (m1.path / "HEAD").exists()
     assert (m2.path / "HEAD").exists()
 
 
 def test_ext_transport_clone_url_is_blocked(tmp_path: Path) -> None:
-    # A webhook-controlled `ext::` clone URL must not run its command — git is
-    # confined to ordinary transports via GIT_ALLOW_PROTOCOL.
     sentinel = tmp_path / "PWNED"
     push = Push(
         org_id="acme-corp",
         provider=ForgeProvider.GITHUB,
         repo="acme-corp/evil",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         clone_url=f"ext::sh -c 'touch {sentinel}'",
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -764,6 +784,9 @@ def test_enforced_policy_rejects_before_any_git_runs(
         org_id="acme-corp",
         provider=ForgeProvider.GITHUB,
         repo="acme-corp/evil",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         clone_url=clone_url,
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -811,6 +834,9 @@ def test_rejection_raises_mirror_policy_error(tmp_path: Path) -> None:
         org_id="acme-corp",
         provider=ForgeProvider.GITHUB,
         repo="acme-corp/evil",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         clone_url="http://2130706433/internal.git",  # decimal loopback
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -881,88 +907,60 @@ def _bare_remote_with_commit(tmp_path: Path, name: str) -> tuple[Path, str]:
     return remote, head
 
 
-def test_list_mirrored_repos_recovers_org_and_repo_from_directory_names(
+def test_list_mirrored_repositories_recovers_keys_from_directory_names(
     tmp_path: Path,
 ) -> None:
-    # GC enumerates mirrors from disk, never a fact read — recovered via
-    # unquote on the directory names this manager itself created.
     manager = MirrorManager(str(tmp_path / "mirrors"))
     remote_a, head_a = _bare_remote_with_commit(tmp_path, "a")
     remote_b, head_b = _bare_remote_with_commit(tmp_path, "b")
-    # owner/repo slugs also exercise the quoting round-trip harder:
-    # the "/" must survive quote → directory name → unquote.
-    manager.ensure(_push(remote_a, "0" * 40, head_a, repo="acme/svc-a"))
-    manager.ensure(_push(remote_b, "0" * 40, head_b, repo="acme/svc-b"))
     manager.ensure(
-        _push(remote_b, "0" * 40, head_b, repo="acme/svc-b", org_id="other-org")
+        _push(remote_a, "0" * 40, head_a, repo="acme/svc-a", repository_id="101")
+    )
+    manager.ensure(
+        _push(remote_b, "0" * 40, head_b, repo="acme/svc-b", repository_id="202")
+    )
+    manager.ensure(
+        _push(
+            remote_b,
+            "0" * 40,
+            head_b,
+            repo="acme/svc-b",
+            org_id="other-org",
+            repository_id="202",
+        )
     )
 
-    assert sorted(manager.list_mirrored_repos("acme-corp")) == [
-        "acme/svc-a",
-        "acme/svc-b",
+    assert manager.list_mirrored_repositories("acme-corp") == [
+        _repo_key("acme-corp", "101"),
+        _repo_key("acme-corp", "202"),
     ]
-    assert manager.list_mirrored_repos("other-org") == ["acme/svc-b"]
-    assert manager.list_mirrored_repos("no-such-org") == []
+    assert manager.list_mirrored_repositories("other-org") == [
+        _repo_key("other-org", "202")
+    ]
+    assert manager.list_mirrored_repositories("no-such-org") == []
 
 
-def test_list_mirrored_repos_empty_when_base_missing(tmp_path: Path) -> None:
+def test_list_mirrored_repositories_empty_when_base_missing(tmp_path: Path) -> None:
     manager = MirrorManager(str(tmp_path / "never-created"))
-    assert manager.list_mirrored_repos("acme-corp") == []
+    assert manager.list_mirrored_repositories("acme-corp") == []
 
 
 def test_remove_deletes_mirror_directory(tmp_path: Path) -> None:
     manager = MirrorManager(str(tmp_path / "mirrors"))
     remote, head = _bare_remote_with_commit(tmp_path, "a")
     push = _push(remote, "0" * 40, head, repo="acme-corp/svc-a")
+    key = RepositoryKey(push.org_id, repository_identity_of(push))
     mirror = manager.ensure(push)
     assert mirror.path.exists()
 
-    assert manager.remove("acme-corp", "acme-corp/svc-a") is True
+    assert manager.remove_repository(key) is True
     assert not mirror.path.exists()
-    assert manager.open("acme-corp", "acme-corp/svc-a") is None
+    assert manager.open_repository(key) is None
 
 
 def test_remove_returns_false_when_no_mirror_exists(tmp_path: Path) -> None:
     manager = MirrorManager(str(tmp_path / "mirrors"))
-    assert manager.remove("acme-corp", "acme-corp/never-seen") is False
-
-
-def test_rename_moves_mirror_and_preserves_objects(tmp_path: Path) -> None:
-    manager = MirrorManager(str(tmp_path / "mirrors"))
-    remote, head = _bare_remote_with_commit(tmp_path, "a")
-    push = _push(remote, "0" * 40, head, repo="acme-corp/old-name")
-    manager.ensure(push)
-
-    assert (
-        manager.rename("acme-corp", "acme-corp/old-name", "acme-corp/new-name") is True
-    )
-    assert manager.open("acme-corp", "acme-corp/old-name") is None
-    renamed = manager.open("acme-corp", "acme-corp/new-name")
-    assert renamed is not None
-    assert renamed.commit_exists(head) is True
-
-
-def test_rename_is_noop_when_no_existing_mirror(tmp_path: Path) -> None:
-    manager = MirrorManager(str(tmp_path / "mirrors"))
-    assert manager.rename("acme-corp", "acme-corp/ghost", "acme-corp/new-name") is False
-    assert manager.open("acme-corp", "acme-corp/new-name") is None
-
-
-def test_rename_is_noop_when_destination_already_exists(tmp_path: Path) -> None:
-    manager = MirrorManager(str(tmp_path / "mirrors"))
-    remote_a, head_a = _bare_remote_with_commit(tmp_path, "a")
-    remote_b, head_b = _bare_remote_with_commit(tmp_path, "b")
-    manager.ensure(_push(remote_a, "0" * 40, head_a, repo="acme-corp/old-name"))
-    manager.ensure(_push(remote_b, "0" * 40, head_b, repo="acme-corp/new-name"))
-
-    assert (
-        manager.rename("acme-corp", "acme-corp/old-name", "acme-corp/new-name") is False
-    )
-    # Neither mirror is disturbed by the refused rename.
-    assert manager.open("acme-corp", "acme-corp/old-name") is not None
-    dest = manager.open("acme-corp", "acme-corp/new-name")
-    assert dest is not None
-    assert dest.commit_exists(head_b) is True
+    assert manager.remove_repository(_repo_key("acme-corp", "404")) is False
 
 
 def test_git_timeout_kills_the_process_group(tmp_path: Path, monkeypatch) -> None:
@@ -1042,12 +1040,3 @@ def test_cancel_active_git_processes_signals_without_reaping(monkeypatch) -> Non
             mirror_mod._ACTIVE_GIT.discard(owned)
 
     assert delivered == [signal.SIGTERM, signal.SIGKILL]
-
-
-def test_rename_same_name_is_noop(tmp_path: Path) -> None:
-    # Guards against a same-file double-lock deadlock (sorted lock names
-    # collapse to one entry when old_repo == new_repo).
-    manager = MirrorManager(str(tmp_path / "mirrors"))
-    remote, head = _bare_remote_with_commit(tmp_path, "a")
-    manager.ensure(_push(remote, "0" * 40, head, repo="acme-corp/svc-a"))
-    assert manager.rename("acme-corp", "acme-corp/svc-a", "acme-corp/svc-a") is False

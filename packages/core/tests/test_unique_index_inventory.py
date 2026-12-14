@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from sediment_core.postgres_schema import metadata
 
-# Name → owning table. Partial legacy/identified pairs share a root name.
+# Name → owning table.
 EXPECTED_FACT_NATURAL_KEY_INDEXES: frozenset[tuple[str, str]] = frozenset(
     {
         ("uq_inference_calls_model_call", "inference_calls"),
@@ -28,21 +28,10 @@ EXPECTED_FACT_NATURAL_KEY_INDEXES: frozenset[tuple[str, str]] = frozenset(
         ("uq_retry_linkages_calls", "retry_linkages"),
         ("uq_compute_allocations_natural", "compute_allocations"),
         ("uq_ci_run", "ci_outcomes"),
-        ("uq_ci_run_identified", "ci_outcomes"),
         ("uq_pushes_natural", "pushes"),
-        ("uq_pushes_natural_identified", "pushes"),
         ("uq_session_commit_observations_edge", "session_commit_observations"),
-        (
-            "uq_session_commit_observations_edge_identified",
-            "session_commit_observations",
-        ),
         ("uq_pull_request_merges_natural", "pull_request_merges"),
-        ("uq_pull_request_merges_natural_identified", "pull_request_merges"),
         ("uq_pull_request_revisions_natural", "pull_request_revisions"),
-        (
-            "uq_pull_request_revisions_natural_identified",
-            "pull_request_revisions",
-        ),
         ("uq_repository_renames_delivery", "repository_renames"),
     }
 )

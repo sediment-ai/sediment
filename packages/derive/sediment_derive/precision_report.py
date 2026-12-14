@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,11 +27,10 @@ from .mirror import MirrorManager
 from .precision_harness import LabeledCase, PrecisionRecallResult, sweep_thresholds
 from .scoring import Scorer
 from .repository_identity import (
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
     RepositoryKey,
+    declared_repository_key,
     repository_sort_key,
 )
 
@@ -61,9 +60,7 @@ class GroundTruthRow:
 
     def __post_init__(self) -> None:
         if self.expected_repository is not None:
-            if not isinstance(
-                self.expected_repository, (IdentifiedRepositoryKey, LegacyRepositoryKey)
-            ):
+            if not isinstance(self.expected_repository, RepositoryKey):
                 raise ValueError(
                     "expected_repository must be a validated repository key"
                 )
@@ -246,8 +243,6 @@ def _expected_repository(value: object, line_number: int) -> RepositoryKey | Non
     if value is None:
         return None
     try:
-        if isinstance(value, dict) and set(value) == {"org_id", "repo"}:
-            return LegacyRepositoryKey(value["org_id"], value["repo"])
         if isinstance(value, dict) and set(value) == {"org_id", "identity"}:
             identity = value["identity"]
             if isinstance(identity, dict) and set(identity) == {
@@ -255,9 +250,7 @@ def _expected_repository(value: object, line_number: int) -> RepositoryKey | Non
                 "host",
                 "repository_id",
             }:
-                return IdentifiedRepositoryKey(
-                    value["org_id"], RepositoryIdentity(**identity)
-                )
+                return RepositoryKey(value["org_id"], RepositoryIdentity(**identity))
     except (TypeError, ValueError):
         pass
     raise ValueError(
@@ -335,28 +328,18 @@ def _attributions_by_source(
 def _qualify_ground_truth(
     attributions: Iterable[Attribution], manifest: list[GroundTruthRow]
 ) -> tuple[list[GroundTruthRow], set[str], int]:
-    """Old positive labels require exactly one legacy repository in the population.
+    """Decline positive ground-truth rows that omit an explicit repository key.
 
     An unresolved positive prevents judging other predictions for that call:
     a partially interpreted label set cannot establish a false positive. Negative
     controls remain repository-independent because they prohibit every linkage.
     Counts name manifest rows and predictions separately, per source report.
     """
-    repositories = {_attribution_repository(row) for row in attributions}
-    repositories.update(
-        row.expected_repository
-        for row in manifest
-        if row.expected_repository is not None
-    )
-    legacy = next(iter(repositories)) if len(repositories) == 1 else None
-    if not isinstance(legacy, LegacyRepositoryKey):
-        legacy = None
+    del attributions
     blocked = {
         row.inference_call_id
         for row in manifest
-        if row.expected_attribution is not None
-        and row.expected_repository is None
-        and legacy is None
+        if row.expected_attribution is not None and row.expected_repository is None
     }
     skipped = sum(row.inference_call_id in blocked for row in manifest)
     if skipped:
@@ -365,13 +348,7 @@ def _qualify_ground_truth(
             skipped,
         )
     return (
-        [
-            replace(row, expected_repository=legacy)
-            if row.expected_attribution is not None and row.expected_repository is None
-            else row
-            for row in manifest
-            if row.inference_call_id not in blocked
-        ],
+        [row for row in manifest if row.inference_call_id not in blocked],
         blocked,
         skipped,
     )
@@ -451,11 +428,7 @@ def _prediction_key(attribution: Attribution) -> _PredictionKey:
 
 
 def _attribution_repository(attribution: Attribution) -> RepositoryKey:
-    return (
-        IdentifiedRepositoryKey(attribution.org_id, attribution.repository_identity)
-        if attribution.repository_identity is not None
-        else LegacyRepositoryKey(attribution.org_id, attribution.repo)
-    )
+    return declared_repository_key(attribution)
 
 
 class _AttributionPredictionScorer(Scorer):

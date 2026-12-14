@@ -72,7 +72,7 @@ class RepositoryIdentity:
 
 
 @dataclass(frozen=True)
-class IdentifiedRepositoryKey:
+class RepositoryKey:
     org_id: OrgId
     identity: RepositoryIdentity
 
@@ -82,26 +82,9 @@ class IdentifiedRepositoryKey:
             raise ValueError("repository key requires a validated identity")
 
 
-@dataclass(frozen=True)
-class LegacyRepositoryKey:
-    org_id: OrgId
-    repo: RequiredRepoSlug
-
-    def __post_init__(self):
-        object.__setattr__(self, "org_id", _ORG.validate_python(self.org_id))
-        object.__setattr__(self, "repo", _REPO.validate_python(self.repo))
-
-
-RepositoryKey = IdentifiedRepositoryKey | LegacyRepositoryKey
-
-
 def declared_repository_key(row) -> RepositoryKey:
-    """Build the repository key from a derived row's declared identity or slug."""
-    return (
-        IdentifiedRepositoryKey(row.org_id, row.repository_identity)
-        if row.repository_identity is not None
-        else LegacyRepositoryKey(row.org_id, row.repo)
-    )
+    """Build the repository key from a derived row's declared identity."""
+    return RepositoryKey(row.org_id, row.repository_identity)
 
 
 @dataclass(frozen=True)
@@ -110,9 +93,7 @@ class CommitKey:
     commit_sha: CommitSha
 
     def __post_init__(self):
-        if not isinstance(
-            self.repository, (IdentifiedRepositoryKey, LegacyRepositoryKey)
-        ):
+        if not isinstance(self.repository, RepositoryKey):
             raise ValueError("commit key requires a repository key")
         object.__setattr__(self, "commit_sha", _COMMIT.validate_python(self.commit_sha))
 
@@ -127,39 +108,32 @@ class RepositoryResolution:
 
 def repository_identity_of(
     fact, *, role: RepositoryRole = "repo"
-) -> RepositoryIdentity | None:
+) -> RepositoryIdentity:
     if role not in ("repo", "head_repo"):
         raise ValueError("invalid repository role")
     prefix = "head_repository" if role == "head_repo" else "repository"
     values = tuple(
         getattr(fact, f"{prefix}_{part}") for part in ("provider", "host", "id")
     )
-    if all(value is None for value in values):
-        return None
     if any(value is None for value in values):
         raise ValueError("repository identity requires all three components")
     return RepositoryIdentity(*values)
 
 
 def repository_sort_key(key: RepositoryKey) -> tuple[str, ...]:
-    if isinstance(key, IdentifiedRepositoryKey):
-        return (
-            key.org_id,
-            "identified",
-            key.identity.provider,
-            key.identity.host,
-            key.identity.repository_id,
-        )
-    return (key.org_id, "legacy", key.repo)
+    return (
+        key.org_id,
+        key.identity.provider,
+        key.identity.host,
+        key.identity.repository_id,
+    )
 
 
 def repository_read_key(key: RepositoryKey) -> RepositoryReadKey:
-    """Convert a validated qualified key to the core SQL filter contract."""
-    if isinstance(key, IdentifiedRepositoryKey):
-        return key.identity.provider, key.identity.host, key.identity.repository_id
-    if isinstance(key, LegacyRepositoryKey):
-        return key.repo
-    raise ValueError("invalid repository read key")
+    """Convert a validated repository key to the core SQL filter contract."""
+    if not isinstance(key, RepositoryKey):
+        raise ValueError("invalid repository read key")
+    return key.identity.provider, key.identity.host, key.identity.repository_id
 
 
 def commit_sort_key(key: CommitKey) -> tuple[str, ...]:
@@ -307,26 +281,26 @@ class RepositoryContext:
         return result
 
     def resolve_reference(
-        self, org_id: OrgId, repo: RepoSlug, *, repository_identity=None
+        self,
+        org_id: OrgId,
+        repo: RepoSlug,
+        *,
+        repository_identity: RepositoryIdentity | None = None,
     ) -> RepositoryResolution:
         try:
             org_id = _ORG.validate_python(org_id)
             repo = _OPTIONAL_REPO.validate_python(repo)
         except (ValueError, TypeError):
             return RepositoryResolution(reason="repository_identity_unresolved")
-        if repository_identity is not None and not isinstance(
-            repository_identity, RepositoryIdentity
-        ):
-            return RepositoryResolution(reason="repository_identity_unresolved")
         if org_id != self.org_id:
+            return RepositoryResolution(reason="repository_identity_unresolved")
+        if repository_identity is None:
+            return RepositoryResolution(reason="repository_identity_absent")
+        if not isinstance(repository_identity, RepositoryIdentity):
             return RepositoryResolution(reason="repository_identity_unresolved")
         if not repo:
             return RepositoryResolution(reason="repository_identity_absent")
-        if repository_identity is None:
-            if repo in self._claims or repo in self._unsafe_slugs:
-                return RepositoryResolution(reason="repository_identity_unresolved")
-            return RepositoryResolution(LegacyRepositoryKey(org_id, repo), repo)
-        key = IdentifiedRepositoryKey(org_id, repository_identity)
+        key = RepositoryKey(org_id, repository_identity)
         names = self._names.get(key, ())
         if repo not in names:
             return RepositoryResolution(reason="repository_identity_unresolved")
@@ -339,9 +313,9 @@ class RepositoryContext:
         repo: RequiredRepoSlug | None = None,
         repository_identity: RepositoryIdentity | None = None,
     ) -> RepositoryKey | None:
-        """Resolve an operator selector without assigning identity to legacy Facts.
+        """Resolve an operator selector against captured repository identities.
 
-        A name can select its sole captured lifetime. It cannot combine multiple
+        A name selects its sole captured lifetime and cannot combine multiple
         lifetimes or repair conflicting evidence. Exact IDs require a declared
         name population; a supplied label must belong to that same identity.
         """
@@ -355,7 +329,7 @@ class RepositoryContext:
         if org_id != self.org_id:
             return None
         if repository_identity is not None:
-            key = IdentifiedRepositoryKey(org_id, repository_identity)
+            key = RepositoryKey(org_id, repository_identity)
             names = self.observed_repo_slugs(key)
             if not names:
                 return None
@@ -368,11 +342,11 @@ class RepositoryContext:
         if repo in self._unsafe_slugs or len(claims) > 1:
             raise RepositoryReadAmbiguous()
         if claims:
-            key = IdentifiedRepositoryKey(org_id, next(iter(claims)))
+            key = RepositoryKey(org_id, next(iter(claims)))
             if repo not in self.observed_repo_slugs(key):
                 raise RepositoryReadAmbiguous()
             return key
-        return LegacyRepositoryKey(org_id, repo)
+        return None
 
     def commit_key(
         self,
@@ -380,7 +354,7 @@ class RepositoryContext:
         repo: RepoSlug,
         commit_sha: CommitSha,
         *,
-        repository_identity=None,
+        repository_identity: RepositoryIdentity | None = None,
     ) -> CommitKey | None:
         result = self.resolve_reference(
             org_id, repo, repository_identity=repository_identity
@@ -393,16 +367,9 @@ class RepositoryContext:
             return None
 
     def repo_for(self, repository_key: RepositoryKey) -> RepoSlug:
-        if isinstance(repository_key, LegacyRepositoryKey):
-            resolved = self.resolve_reference(
-                repository_key.org_id, repository_key.repo
-            )
-            if resolved.key == repository_key:
-                return resolved.repo
-        else:
-            names = self.observed_repo_slugs(repository_key)
-            if names:
-                return names[0]
+        names = self.observed_repo_slugs(repository_key)
+        if names:
+            return names[0]
         raise KeyError("repository key has no eligible label")
 
     def repository_keys(self) -> tuple[RepositoryKey, ...]:
@@ -426,14 +393,9 @@ class RepositoryContext:
         source = self._sources.get((source_table, source_fact_id, "repo"))
         if result.key is None or source is None or repo in self._unsafe_slugs:
             return RepositoryResolution(reason="repository_mirror_identity_unresolved")
-        if isinstance(result.key, IdentifiedRepositoryKey):
-            if repo not in self.observed_repo_slugs(result.key) or self._claims.get(
-                repo
-            ) != frozenset((result.key.identity,)):
-                return RepositoryResolution(
-                    reason="repository_mirror_identity_unresolved"
-                )
-        elif repo != source.repo:
+        if repo not in self.observed_repo_slugs(result.key) or self._claims.get(
+            repo
+        ) != frozenset((result.key.identity,)):
             return RepositoryResolution(reason="repository_mirror_identity_unresolved")
         return result
 
@@ -444,21 +406,17 @@ def _source_identity(row, sources, conflicts):
     proof = (row,)
     if row.source_table != FactTable.SESSION_COMMIT_OBSERVATIONS:
         return identity, proof, None
+    if row.source_push_id.startswith("local-post-commit:"):
+        return identity, proof, None
     source_key = (FactTable.PUSHES, row.source_push_id, "repo")
     if source_key in conflicts:
         return None, proof, "repository_identity_conflict"
     push = sources.get(source_key)
     if push is None:
-        return identity, proof, "repository_source_absent" if identity else None
+        return identity, proof, "repository_source_absent"
     proof = tuple(sorted((row, push), key=_evidence_sort_key))
     source_identity = repository_identity_of(push)
-    if source_identity is None:
-        if identity is not None:
-            return None, proof, "repository_identity_unresolved"
-        if row.repo != push.repo:
-            return None, proof, "repository_identity_conflict"
-        return None, proof, None
-    if identity is not None and source_identity != identity:
+    if source_identity != identity:
         return None, proof, "repository_identity_conflict"
     return source_identity, proof, None
 
@@ -565,13 +523,13 @@ def build_repository_context(
     )
     names = {}
     for identity, old_repo, new_repo in valid_renames:
-        names.setdefault(IdentifiedRepositoryKey(org_id, identity), set()).update(
+        names.setdefault(RepositoryKey(org_id, identity), set()).update(
             (old_repo, new_repo)
         )
     for key, copies in source_copies.items():
         for row in copies:
             identity = repository_identity_of(row)
-            if identity is not None and row.repo:
+            if row.repo:
                 claims.setdefault(row.repo, set()).add(identity)
             if key in conflicts:
                 unsafe.add(row.repo)
@@ -582,14 +540,9 @@ def build_repository_context(
         resolved[source_key] = (identity, proof, reason)
         if reason is not None or not row.repo:
             continue
-        key = (
-            IdentifiedRepositoryKey(org_id, identity)
-            if identity
-            else LegacyRepositoryKey(org_id, row.repo)
-        )
+        key = RepositoryKey(org_id, identity)
         names.setdefault(key, set()).add(row.repo)
-        if identity:
-            claims.setdefault(row.repo, set()).add(identity)
+        claims.setdefault(row.repo, set()).add(identity)
     context = RepositoryContext(
         org_id,
         boundary,

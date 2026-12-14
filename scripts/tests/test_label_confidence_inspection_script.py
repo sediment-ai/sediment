@@ -119,6 +119,11 @@ def _seed_stratified_dataset(postgres_store_factory, tmp_path: Path) -> tuple[st
         heads.append(head)
 
         _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
+        repo_identity = {
+            "repository_provider": "github",
+            "repository_host": "github.com",
+            "repository_id": "101",
+        }
         push = Push(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
@@ -127,6 +132,7 @@ def _seed_stratified_dataset(postgres_store_factory, tmp_path: Path) -> tuple[st
             ref="refs/heads/main",
             before_sha=prev_head,
             after_sha=head,
+            **repo_identity,
         )
         mirrors.ensure(push)
         store.store_push(push)
@@ -137,6 +143,7 @@ def _seed_stratified_dataset(postgres_store_factory, tmp_path: Path) -> tuple[st
                 commit_sha=head,
                 session_id=session_id,
                 source_push_id=push.push_id,
+                **repo_identity,
             )
         )
         prev_head = head
@@ -188,6 +195,7 @@ def _seed_stratified_dataset(postgres_store_factory, tmp_path: Path) -> tuple[st
                     repo=REPO,
                     commit_sha=head,
                     branch="main",
+                    **repo_identity,
                     result=ci_result,
                     run_url=f"run/{idx}",
                 )

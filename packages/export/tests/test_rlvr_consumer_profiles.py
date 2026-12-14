@@ -14,7 +14,13 @@ from sediment_core import (
     CIProvider,
     CIResult,
 )
-from sediment_derive import AttributionSource, Provenance, Rollout, CommitRef
+from sediment_derive import (
+    AttributionSource,
+    CommitRef,
+    Provenance,
+    RepositoryIdentity,
+    Rollout,
+)
 from sediment_derive.rollout import project_session_turns
 from sediment_export import VerifierCommands
 from sediment_export.rlvr import project_nemo_gym_rollouts
@@ -68,6 +74,9 @@ def _trajectory(*, reward=True, prefix=""):
                 commit_sha="a" * 40,
                 branch="main",
                 result=CIResult.PASSED,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id="101",
             )
         ]
         if reward
@@ -77,7 +86,17 @@ def _trajectory(*, reward=True, prefix=""):
         org_id="acme",
         session_id=f"{prefix}session",
         segments=segments,
-        commits=[CommitRef(repo="acme/repo", commit_sha="a" * 40)] if reward else [],
+        commits=[
+            CommitRef(
+                repo="acme/repo",
+                commit_sha="a" * 40,
+                repository_identity=RepositoryIdentity(
+                    provider="github", host="github.com", repository_id="101"
+                ),
+            )
+        ]
+        if reward
+        else [],
         terminal_outcomes=outcomes,
         attribution_source=AttributionSource.JACCARD,
         split="train",

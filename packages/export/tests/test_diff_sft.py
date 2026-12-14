@@ -44,6 +44,7 @@ from sediment_derive import (
     AttributionSource,
     MirrorManager,
     Provenance,
+    RepositoryIdentity,
     SessionAbandonment,
 )
 
@@ -60,6 +61,12 @@ from export_factories import inference_call, message
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 MODEL = "claude-sonnet-5"
 
 FIB = (
@@ -139,6 +146,9 @@ def _mirror_manager(tmp_path: Path, work: Path, head: str, *, repo: str = REPO):
         ref="refs/heads/main",
         before_sha="0" * 40,
         after_sha=head,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101" if repo == REPO else f"repo-{repo.replace('/', '-')}",
     )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(push)
@@ -205,6 +215,7 @@ def _ci(
         run_attempt=run_attempt,
         workflow_name=workflow_name,
         run_url=run,
+        **REPO_IDENTITY,
     )
 
 
@@ -232,6 +243,7 @@ def _attributed_completion(
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split=split,
+        repository_identity=IDENTITY,
     )
 
 
@@ -318,10 +330,15 @@ def test_multi_file_group_becomes_one_sample_with_confidence_as_the_min(
         session_id="sess-1",
         repo=REPO,
         commit_sha=head,
-        source_push_id="push",
+        source_push_id=f"local-post-commit:{head}",
+        **REPO_IDENTITY,
     )
     unrelated = source.model_copy(
-        update={"observation_id": "unrelated", "repo": "other/repo"}
+        update={
+            "observation_id": "unrelated",
+            "repo": "other/repo",
+            "repository_id": "202",
+        }
     )
     t_math = replace(t_math, session_commit_observations=(source, unrelated))
     t_cart = replace(t_cart, session_commit_observations=(source,))
@@ -337,7 +354,9 @@ def test_multi_file_group_becomes_one_sample_with_confidence_as_the_min(
     assert row.metadata.session_id == "sess-1"
     assert row.metadata.repo == REPO
     assert row.metadata.commit_sha == head
-    mirror = mirrors.open(ORG, REPO)
+    from sediment_derive import RepositoryKey
+
+    mirror = mirrors.open_repository(RepositoryKey(ORG, IDENTITY))
     assert mirror is not None
     raw_diff = mirror.fetch_commit_diff(REPO, head)
     assert row.prompt == [{"role": "user", "content": "write fib and cart"}]

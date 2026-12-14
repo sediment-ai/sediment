@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Selectors choose a captured lifetime without reinterpreting legacy Facts."""
+"""Selectors choose a canonical captured repository lifetime."""
 
 from datetime import UTC, datetime, timedelta
-from dataclasses import replace
 from itertools import permutations
-from zoneinfo import ZoneInfo
 
 import pytest
 from sediment_core import (
@@ -16,15 +14,13 @@ from sediment_core import (
     RepositoryRename,
 )
 from sediment_derive.repository_identity import (
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryIdentity,
+    RepositoryKey,
     build_repository_context,
     repository_identity_evidence_of,
     repository_read_key,
 )
 from sediment_derive import repository_context
-from sediment_derive import repository_identity
 
 ORG = "acme-corp"
 T0 = datetime(2026, 9, 5, tzinfo=UTC)
@@ -60,20 +56,11 @@ def _context(*facts, renames=(), as_of=T0):
     )
 
 
-def test_name_selector_does_not_qualify_legacy_fact_by_name():
-    legacy = _fact(
-        "legacy", repository_provider=None, repository_host=None, repository_id=None
-    )
-    identified = _fact()
-    for facts in permutations((legacy, identified)):
-        context = _context(*facts)
-        assert context.select_repository(
-            ORG, repo=" ACME-CORP/OLD "
-        ) == IdentifiedRepositoryKey(ORG, IDENTITY)
-        assert context.resolve_fact(legacy).reason == "repository_identity_unresolved"
-        assert repository_read_key(
-            context.select_repository(ORG, repo="acme-corp/old")
-        ) == ("github", "github.com", "101")
+def test_name_selector_resolves_canonical_identity():
+    context = _context(_fact())
+    selected = context.select_repository(ORG, repo=" ACME-CORP/OLD ")
+    assert selected == RepositoryKey(ORG, IDENTITY)
+    assert repository_read_key(selected) == ("github", "github.com", "101")
 
 
 def test_selector_ambiguity_is_order_independent_and_exact_identity_stays_available():
@@ -83,7 +70,7 @@ def test_selector_ambiguity_is_order_independent_and_exact_identity_stays_availa
             context.select_repository(ORG, repo="acme-corp/old")
         assert context.select_repository(
             ORG, repository_identity=IDENTITY
-        ) == IdentifiedRepositoryKey(ORG, IDENTITY)
+        ) == RepositoryKey(ORG, IDENTITY)
         with pytest.raises(ValueError, match="not declared"):
             context.select_repository(
                 ORG, repository_identity=IDENTITY, repo="acme-corp/unrelated"
@@ -106,7 +93,7 @@ def test_conflicting_source_cannot_authorize_a_selector():
         context.select_repository(ORG, repo="acme-corp/old")
 
 
-def test_legacy_selector_and_rename_boundary_remain_distinct():
+def test_rename_boundary_controls_name_selector_visibility():
     rename = RepositoryRename(
         org_id=ORG,
         repository_provider="github",
@@ -117,17 +104,11 @@ def test_legacy_selector_and_rename_boundary_remain_distinct():
         captured_at=T0 + timedelta(seconds=1),
     )
     before = _context(renames=(rename,))
-    assert before.select_repository(ORG, repo="acme-corp/new") == LegacyRepositoryKey(
-        ORG, "acme-corp/new"
-    )
-    assert (
-        repository_read_key(before.select_repository(ORG, repo="acme-corp/new"))
-        == "acme-corp/new"
-    )
+    assert before.select_repository(ORG, repo="acme-corp/new") is None
     after = _context(renames=(rename,), as_of=rename.captured_at)
-    assert after.select_repository(
-        ORG, repo="acme-corp/new"
-    ) == IdentifiedRepositoryKey(ORG, IDENTITY)
+    assert after.select_repository(ORG, repo="acme-corp/new") == RepositoryKey(
+        ORG, IDENTITY
+    )
 
 
 def test_context_loader_bounds_rename_read_before_pure_resolution(
@@ -153,66 +134,3 @@ def test_context_loader_bounds_rename_read_before_pure_resolution(
     with store.read_snapshot() as snapshot:
         with pytest.raises(OperationalReportLimitExceeded):
             repository_context.read_repository_context(snapshot, ORG, as_of=T0)
-
-
-def _legacy(fact_id="legacy", **overrides):
-    return _fact(
-        fact_id,
-        repository_provider=None,
-        repository_host=None,
-        repository_id=None,
-        **overrides,
-    )
-
-
-def test_context_loader_counts_reused_store_projections_once(
-    postgres_store, monkeypatch
-):
-    monkeypatch.setattr(repository_context, "REPOSITORY_IDENTITY_LIMIT", 2)
-    monkeypatch.setattr(repository_identity, "REPOSITORY_IDENTITY_LIMIT", 2)
-    facts = (_legacy("first"), _legacy("second"))
-    for fact in facts:
-        postgres_store.store_ci_outcome(fact)
-    with postgres_store.read_snapshot() as snapshot:
-        context = repository_context.read_repository_context(
-            snapshot,
-            ORG,
-            supplemental_legacy_evidence=map(repository_identity_evidence_of, facts),
-        )
-    assert all(context.resolve_fact(fact).reason is None for fact in facts)
-
-
-@pytest.mark.parametrize("changed_field", ["repo", "fold"])
-def test_context_loader_keeps_conflicting_projection_copies(
-    postgres_store, changed_field
-):
-    stamp = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))
-    fact = _legacy(captured_at=stamp)
-    postgres_store.store_ci_outcome(fact)
-    evidence = repository_identity_evidence_of(fact)
-    changed = (
-        replace(evidence, repo="acme-corp/different")
-        if changed_field == "repo"
-        else replace(evidence, captured_at=stamp.replace(fold=1))
-    )
-    with postgres_store.read_snapshot() as snapshot:
-        context = repository_context.read_repository_context(
-            snapshot, ORG, supplemental_legacy_evidence=(evidence, changed)
-        )
-    assert context.resolve_fact(fact).reason == "repository_identity_conflict"
-
-
-def test_context_loader_refuses_oversized_duplicate_prefix(postgres_store, monkeypatch):
-    monkeypatch.setattr(repository_context, "REPOSITORY_IDENTITY_LIMIT", 2)
-    fact = _legacy()
-    postgres_store.store_ci_outcome(fact)
-    evidence = repository_identity_evidence_of(fact)
-    with postgres_store.read_snapshot() as snapshot:
-        with pytest.raises(OperationalReportLimitExceeded):
-            repository_context.read_repository_context(
-                snapshot,
-                ORG,
-                supplemental_legacy_evidence=iter(
-                    (evidence, evidence, replace(evidence, repo="acme-corp/different"))
-                ),
-            )

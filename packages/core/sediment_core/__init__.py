@@ -105,7 +105,6 @@ from .store import (
     INFERENCE_SESSION_BYTES_LIMIT,
     INFERENCE_PROJECTION_BYTES_LIMIT,
     one_shot_fact_store,
-    validate_composite_filter_keys,
 )
 
 __all__ = [
@@ -209,6 +208,5 @@ __all__ = [
     "project_evidence_manifest",
     "project_evidence_read",
     "redact_fact",
-    "validate_composite_filter_keys",
     "validate_evidence_references",
 ]

@@ -238,14 +238,14 @@ Canonical schema: [JSON Schema, version 1](../../schemas/facts/compute-allocatio
 
 One CI run attempt.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/ci-outcome/v3.json). ID: `https://sediment.so/schemas/facts/ci-outcome/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/ci-outcome/v4.json). ID: `https://sediment.so/schemas/facts/ci-outcome/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | `1` or `2` | The Fact payload contract: 1 for stored legacy payloads, 2 for identity-capable payloads. |
-| `repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured forge provider. |
-| `repository_host` | string or null | Configured lowercase forge host. |
-| `repository_id` | string or null | Immutable provider repository ID within its forge host. |
+| `schema_version` | `2` | The Fact payload contract: 1 for stored legacy payloads, 2 for identity-capable payloads. |
+| `repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured forge provider. |
+| `repository_host` | string | Configured lowercase forge host. |
+| `repository_id` | string | Immutable provider repository ID within its forge host. |
 | `outcome_id` | string | Stable id for this outcome. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`CIProvider`](#ciprovider) | The normalized CI system selected by a capture adapter or declared by the bearer-authenticated vendor integration. |
@@ -273,14 +273,14 @@ Canonical schema: [JSON Schema, version 3](../../schemas/facts/ci-outcome/v3.jso
 
 One forge push receipt.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/push/v3.json). ID: `https://sediment.so/schemas/facts/push/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/push/v4.json). ID: `https://sediment.so/schemas/facts/push/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | `1` or `2` | The positive integer version of the canonical row schema. |
-| `repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured forge provider. |
-| `repository_host` | string or null | Configured lowercase forge host. |
-| `repository_id` | string or null | Immutable provider repository ID within its forge host. |
+| `schema_version` | `2` | The positive integer version of the canonical row schema. |
+| `repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured forge provider. |
+| `repository_host` | string | Configured lowercase forge host. |
+| `repository_id` | string | Immutable provider repository ID within its forge host. |
 | `push_id` | string | Stable id for this push. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`ForgeProvider`](#forgeprovider) | Which system this fact came from. |
@@ -296,23 +296,23 @@ Canonical schema: [JSON Schema, version 3](../../schemas/facts/push/v3.json). ID
 
 One pull request merge boundary.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/pull-request-merge/v3.json). ID: `https://sediment.so/schemas/facts/pull-request-merge/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/pull-request-merge/v4.json). ID: `https://sediment.so/schemas/facts/pull-request-merge/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | `1` or `2` | The positive integer version of the canonical row schema. |
-| `repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured forge provider. |
-| `repository_host` | string or null | Configured lowercase forge host. |
-| `repository_id` | string or null | Immutable provider repository ID within its forge host. |
+| `schema_version` | `2` | The positive integer version of the canonical row schema. |
+| `repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured forge provider. |
+| `repository_host` | string | Configured lowercase forge host. |
+| `repository_id` | string | Immutable provider repository ID within its forge host. |
 | `merge_id` | string | Stable id for this pull request merge boundary. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`ForgeProvider`](#forgeprovider) | Which system this fact came from. |
 | `repo` | string | `owner/repo`, lowercased. Empty string when the sender omitted it. |
 | `pr_number` | integer | The positive pull request number within the repository. |
 | `head_repo` | string | The repository that supplied the pull request head. |
-| `head_repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured head repository provider, independent of the target identity. |
-| `head_repository_host` | string or null | Captured head repository host, independent of the target identity. |
-| `head_repository_id` | string or null | Captured immutable head repository ID, independent of the target identity. |
+| `head_repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured head repository provider, independent of the target identity. |
+| `head_repository_host` | string | Captured head repository host, independent of the target identity. |
+| `head_repository_id` | string | Captured immutable head repository ID, independent of the target identity. |
 | `head_ref` | string | The normalized final pull request head branch. |
 | `head_sha` | string | The final pull request head commit. |
 | `base_ref` | string | The normalized target branch at merge time. |
@@ -326,23 +326,23 @@ Canonical schema: [JSON Schema, version 3](../../schemas/facts/pull-request-merg
 
 One observed pull request head revision.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/pull-request-revision/v3.json). ID: `https://sediment.so/schemas/facts/pull-request-revision/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/pull-request-revision/v4.json). ID: `https://sediment.so/schemas/facts/pull-request-revision/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | `1` or `2` | The positive integer version of the canonical row schema. |
-| `repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured forge provider. |
-| `repository_host` | string or null | Configured lowercase forge host. |
-| `repository_id` | string or null | Immutable provider repository ID within its forge host. |
+| `schema_version` | `2` | The positive integer version of the canonical row schema. |
+| `repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured forge provider. |
+| `repository_host` | string | Configured lowercase forge host. |
+| `repository_id` | string | Immutable provider repository ID within its forge host. |
 | `revision_id` | string | Stable id for this observed pull request revision. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`ForgeProvider`](#forgeprovider) | Which system this fact came from. |
 | `repo` | string | `owner/repo`, lowercased. Empty string when the sender omitted it. |
 | `pr_number` | integer | The positive pull request number within the repository. |
 | `head_repo` | string | The repository that supplied the pull request head. |
-| `head_repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured head repository provider, independent of the target identity. |
-| `head_repository_host` | string or null | Captured head repository host, independent of the target identity. |
-| `head_repository_id` | string or null | Captured immutable head repository ID, independent of the target identity. |
+| `head_repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured head repository provider, independent of the target identity. |
+| `head_repository_host` | string | Captured head repository host, independent of the target identity. |
+| `head_repository_id` | string | Captured immutable head repository ID, independent of the target identity. |
 | `head_ref` | string | The normalized observed pull request head branch. |
 | `head_sha` | string | The observed pull request head commit. |
 | `base_ref` | string | The normalized target branch when observed. |
@@ -355,14 +355,14 @@ Canonical schema: [JSON Schema, version 3](../../schemas/facts/pull-request-revi
 
 The first observed Git-note Session-to-commit edge.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/session-commit-observation/v3.json). ID: `https://sediment.so/schemas/facts/session-commit-observation/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/session-commit-observation/v4.json). ID: `https://sediment.so/schemas/facts/session-commit-observation/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | `1` or `2` | The Fact payload contract: 1 for stored legacy payloads, 2 for identity-capable payloads. |
-| `repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured forge provider. |
-| `repository_host` | string or null | Configured lowercase forge host. |
-| `repository_id` | string or null | Immutable provider repository ID within its forge host. |
+| `schema_version` | `2` | The Fact payload contract: 1 for stored legacy payloads, 2 for identity-capable payloads. |
+| `repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured forge provider. |
+| `repository_host` | string | Configured lowercase forge host. |
+| `repository_id` | string | Immutable provider repository ID within its forge host. |
 | `observation_id` | string | Stable id for this Session-to-commit observation. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `repo` | string | The non-empty `owner/repo` that owns the observed commit, lowercased. |
@@ -463,7 +463,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/accep
 
 One completion-to-commit attribution.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/attribution/v2.json). ID: `https://sediment.so/schemas/derived-artifacts/attribution/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/attribution/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/attribution/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -476,14 +476,14 @@ Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/attri
 | `similarity_score` | number | Token-overlap similarity in [0, 1]. Under `git_notes` attribution it only ranks completions within a proven session; under `jaccard` it is the evidence, and it discounts confidence. |
 | `attribution_source` | [`AttributionSource`](#attributionsource) | How the underlying attribution was established. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `source_push_id` | string or null | The Push that triggered this Git-note observation. |
 
 ### AttributedCompletion
 
 One canonical attributed completion.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/attributed-completion/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/attributed-completion/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -501,14 +501,14 @@ Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/attri
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
 | `abandonment` | [`SessionAbandonment`](#sessionabandonment) or null | Legacy Session-level abandonment evidence. The Fact-derived assembly doesn't produce this variant. Null on an Attribution-evidence row. |
 | `session_commit_observations` | array of [`SessionCommitObservation`](#sessioncommitobservation) | Captured Session-to-commit Facts matching this artifact, ordered by qualified edge, UTC capture time, and observation ID. Empty means no observed relationship; Attribution remains inferred. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
 | `source_push_id` | string or null | The Push that triggered this Git-note observation. |
 
 ### Rollout
 
 One canonical session trajectory.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/rollout/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/rollout/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -526,13 +526,13 @@ Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/rollo
 
 One repository-qualified commit.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/commit-ref/v2.json). ID: `https://sediment.so/schemas/derived-artifacts/commit-ref/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/commit-ref/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/commit-ref/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `repo` | string | The repository containing this commit. |
 | `commit_sha` | string | The full commit identity within that repository. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 
 ### Turn
 
@@ -552,7 +552,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/turn/
 
 One attempt-aware commit CI resolution.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/ci-resolution/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/ci-resolution/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/ci-resolution/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/ci-resolution/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -567,7 +567,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/ci-re
 | `verdict_outcome_ids` | array of string | The final semantic verdict outcome id from each workflow lineage. |
 | `non_verdict_outcome_ids` | array of string | The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 
 ### CIWorkflowResolution
 
@@ -619,7 +619,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/recov
 
 One red-to-green recovery sample.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/recovery-sample/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/recovery-sample/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/recovery-sample/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/recovery-sample/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -636,9 +636,9 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/recov
 | `failed_inference_call_ids` | array of string | Inference calls attributed to the failing commit. |
 | `fixed_inference_call_ids` | array of string | Inference calls attributed to the fixing commit. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `failed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Optional failed-side enrichment source records, ordered by Inference call and Session ID. |
 | `fixed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Optional fixed-side enrichment source records, ordered by Inference call and Session ID. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
 
 ### AcceptedSessionOutcome
 
@@ -696,7 +696,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/fate/
 
 One Attribution's pull-request membership classification.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/merge-membership-outcome/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/merge-membership-outcome/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/merge-membership-outcome/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/merge-membership-outcome/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -712,14 +712,14 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/merge
 | `pr_number` | integer or null | The uniquely joined pull request; null for an unjoined Attribution. |
 | `merge_id` | string or null | The uniquely joined merge boundary; null for an unjoined Attribution. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observations of the Session on the source commit; membership does not prove individual-call authorship. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
 
 ### MergeRetention
 
 One attributed file measured at pull request merge.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/merge-retention/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/merge-retention/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/merge-retention/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/merge-retention/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -740,8 +740,8 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/merge
 | `attribution_source` | [`AttributionSource`](#attributionsource) | How the underlying attribution was established. |
 | `attribution_similarity_score` | number | The similarity score from the source Attribution. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observations of the Session on the source commit. The selected call/file Attribution remains inferred. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
 
 ### ComputeArm
 
@@ -921,7 +921,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/dpo-metad
 | `confidence_margin` | number | Chosen confidence minus rejected. Can be negative when attribution discounts or configured confidence factors outweigh direction. |
 | `provenance` | [`DPOProvenance`](#dpoprovenance) | The structured provenance for this artifact. |
 | `split` | `train` or `eval` | The evaluation partition wins if either source Session hashes to eval. A train-hashed Session can also contribute to an eval pair. |
-| `chosen_repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified repository identity of the chosen member; null for an unambiguous legacy repository. |
+| `chosen_repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified repository identity of the chosen member, or null when unattributed. |
 | `rejected_repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified repository identity of the rejected member; independent of the chosen member. |
 | `chosen_attribution_source` | [`AttributionSource`](#attributionsource) or null | The selected preferred member's inferred Attribution method, or null without Attribution. |
 | `rejected_attribution_source` | [`AttributionSource`](#attributionsource) or null | The selected dispreferred member's inferred Attribution method, or null without Attribution. |
@@ -972,7 +972,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/sft-metad
 | `ci_reliability` | number or null | Trust in the resolved CI evidence, separate from the categorical label. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID, or null when unattributed. |
 | `attribution_source` | [`AttributionSource`](#attributionsource) or null | The selected target's inferred Attribution method, independent of recipe eligibility. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs for the selected target's exact Session-to-commit edge; empty when absent. |
 | `schema_id` | `https://sediment.so/schemas/training-rows/sft-sample/v3.json` | The canonical wire-shape contract for this row. |
@@ -982,7 +982,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/sft-metad
 
 One diff-SFT sample.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/diff-sft-sample/v3.json). ID: `https://sediment.so/schemas/training-rows/diff-sft-sample/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/diff-sft-sample/v4.json). ID: `https://sediment.so/schemas/training-rows/diff-sft-sample/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -995,7 +995,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/diff-sft-
 
 Sediment evidence for one diff-SFT sample.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/diff-sft-metadata/v3.json). ID: `https://sediment.so/schemas/training-rows/diff-sft-metadata/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/diff-sft-metadata/v4.json). ID: `https://sediment.so/schemas/training-rows/diff-sft-metadata/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1013,10 +1013,10 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/diff-sft-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
 | `source_ids` | [`SourceIds`](#sourceids) | The facts this row was assembled from. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `attribution_sources` | array of [`AttributionSource`](#attributionsource) | Sorted distinct Attribution methods of members supplying the emitted patch. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/diff-sft-sample/v3.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `3` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/diff-sft-sample/v4.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `4` | The positive integer version of the canonical row schema. |
 
 ### SourceIds
 
@@ -1035,7 +1035,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/diff-sft-
 
 One recovery training row.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/recovery-row/v3.json). ID: `https://sediment.so/schemas/training-rows/recovery-row/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/recovery-row/v4.json). ID: `https://sediment.so/schemas/training-rows/recovery-row/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1055,11 +1055,11 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/recovery-
 | `fixed_inference_call_ids` | array of string | Inference calls attributed to the fixing commit. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `split` | `train` or `eval` | The evaluation partition wins if any Session captured in the Recovery evidence hashes to eval. Without captured Session evidence, the row uses train. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `failed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Failed-side enrichment sources retained from the Recovery sample; empty when absent. |
 | `fixed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Fixed-side enrichment sources retained from the Recovery sample; empty when absent. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/recovery-row/v3.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `3` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/recovery-row/v4.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `4` | The positive integer version of the canonical row schema. |
 
 ### Verification
 
@@ -1135,7 +1135,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/nemo-gym-
 
 One Sediment RLVR task.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/sediment-rlvr-task/v3.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/sediment-rlvr-task/v4.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1153,16 +1153,16 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/sediment-
 | `attribution_source` | [`AttributionSource`](#attributionsource) | How the underlying attribution was established. |
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v3.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `3` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v4.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `4` | The positive integer version of the canonical row schema. |
 
 ### SedimentRolloutRow
 
 One Sediment RLVR rollout segment.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/sediment-rlvr-rollout/v4.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/sediment-rlvr-rollout/v5.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1181,15 +1181,15 @@ Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/sediment-
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching emitted CI resolutions and source Rollout Session. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v4.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `4` | The positive integer version of the canonical row schema. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v5.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `5` | The positive integer version of the canonical row schema. |
 
 ### SWEBenchTaskRow
 
 One SWE-bench task.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/swe-bench-task/v3.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-task/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/swe-bench-task/v4.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-task/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1204,7 +1204,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/swe-bench
 
 Sediment evidence for one SWE-bench task.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/swe-bench-metadata/v3.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-metadata/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/swe-bench-metadata/v4.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-metadata/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1217,16 +1217,16 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/swe-bench
 | `attribution_source` | [`AttributionSource`](#attributionsource) | How the underlying attribution was established. |
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/swe-bench-task/v3.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `3` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/swe-bench-task/v4.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `4` | The positive integer version of the canonical row schema. |
 
 ### NemoGymRolloutRow
 
 One NeMo Gym rollout mapping.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/nemo-gym-rollout/v4.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/nemo-gym-rollout/v5.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1239,7 +1239,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/nemo-gym-
 
 Sediment evidence for one NeMo Gym rollout.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/nemo-gym-metadata/v4.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/nemo-gym-metadata/v5.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1257,9 +1257,9 @@ Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/nemo-gym-
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution. |
-| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID; null for an unambiguous legacy repository. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v4.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `4` | The positive integer version of the canonical row schema. |
+| `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v5.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `5` | The positive integer version of the canonical row schema. |
 
 ## Derived bundle
 
@@ -1309,7 +1309,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-bundle/inferenc
 
 One captured repository role and its exact source Fact.
 
-Canonical schema: [JSON Schema, version 1](../../schemas/derived-bundle/repository-identity-evidence/v1.json). ID: `https://sediment.so/schemas/derived-bundle/repository-identity-evidence/v1.json`.
+Canonical schema: [JSON Schema, version 2](../../schemas/derived-bundle/repository-identity-evidence/v2.json). ID: `https://sediment.so/schemas/derived-bundle/repository-identity-evidence/v2.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1318,9 +1318,9 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-bundle/reposito
 | `role` | `repo` or `head_repo` | Target repository or independent pull-request head repository role. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `repo` | string | `owner/repo`, lowercased. Empty string when the sender omitted it. |
-| `repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured forge provider. |
-| `repository_host` | string or null | Configured lowercase forge host. |
-| `repository_id` | string or null | Immutable provider repository ID within its forge host. |
+| `repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured forge provider. |
+| `repository_host` | string | Configured lowercase forge host. |
+| `repository_id` | string | Immutable provider repository ID within its forge host. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `source_push_id` | string or null | The Push that triggered this Git-note observation. |
 

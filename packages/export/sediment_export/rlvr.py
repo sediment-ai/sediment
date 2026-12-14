@@ -15,8 +15,7 @@ import tempfile
 from sediment_derive.repository_identity import (
     RepositoryContext,
     RepositoryIdentity,
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
+    RepositoryKey,
     CommitKey,
     repository_identity_of,
 )
@@ -245,10 +244,10 @@ class SedimentTaskRow:
     attribution_source: AttributionSource
     split: Split
     provenance: Provenance
+    repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
-    repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SEDIMENT_TASK_ROW_SCHEMA_ID] = SEDIMENT_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[3] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[4] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -272,7 +271,7 @@ class SedimentRolloutRow:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SEDIMENT_ROLLOUT_ROW_SCHEMA_ID] = SEDIMENT_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[4] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[5] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -288,10 +287,10 @@ class SWEBenchMetadata:
     attribution_source: AttributionSource
     split: Split
     provenance: Provenance
+    repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
-    repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SWE_BENCH_TASK_ROW_SCHEMA_ID] = SWE_BENCH_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[3] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[4] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -326,7 +325,7 @@ class NemoGymMetadata:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[4] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[5] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -394,12 +393,9 @@ def _qualified_commit(org_id, record, repository_context):
             record.commit_sha,
             repository_identity=record.repository_identity,
         )
-    key = (
-        LegacyRepositoryKey(org_id, record.repo)
-        if record.repository_identity is None
-        else IdentifiedRepositoryKey(org_id, record.repository_identity)
+    return CommitKey(
+        RepositoryKey(org_id, record.repository_identity), record.commit_sha
     )
-    return CommitKey(key, record.commit_sha)
 
 
 def _reward_resolution(
@@ -500,14 +496,10 @@ def _resolve_reference_patch(
     verifier_commit: CommitSha,
     *,
     repository_context: RepositoryContext | None = None,
-    repository_identity: RepositoryIdentity | None = None,
+    repository_identity: RepositoryIdentity,
 ) -> tuple[_PatchEvidence | None, PatchSkipReason | None]:
     """Resolve one observed historical patch without target eligibility rules."""
-    key = (
-        LegacyRepositoryKey(rollout.org_id, repo)
-        if repository_identity is None
-        else IdentifiedRepositoryKey(rollout.org_id, repository_identity)
-    )
+    key = RepositoryKey(rollout.org_id, repository_identity)
     if (
         repository_context is not None
         and repository_context.resolve_reference(
@@ -1219,12 +1211,7 @@ def _rollout_observation_ids(
         if repository_context is not None:
             key = repository_context.resolve_fact(item).key
         else:
-            identity = repository_identity_of(item)
-            key = (
-                LegacyRepositoryKey(item.org_id, item.repo)
-                if identity is None
-                else IdentifiedRepositoryKey(item.org_id, identity)
-            )
+            key = RepositoryKey(item.org_id, repository_identity_of(item))
         if key is not None and CommitKey(key, item.commit_sha) in commits:
             ids.add(item.observation_id)
     return tuple(sorted(ids))

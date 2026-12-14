@@ -54,8 +54,8 @@ def test_ci_lineage_projection_bounds_are_sql_scoped_and_cache_distinct(postgres
 
 def _ci(name, *, host="github.com", repository_id="101", repo="acme/old", **overrides):
     identity = {
-        "repository_provider": "github" if repository_id else None,
-        "repository_host": host if repository_id else None,
+        "repository_provider": "github",
+        "repository_host": host,
         "repository_id": repository_id,
     }
     return core.CIOutcome(
@@ -83,7 +83,6 @@ def _seed(store):
         ("renamed", "github.com", "101", "acme/new", 2),
         ("fork", "github.com", "202", "acme/old", 1),
         ("other-host", "forge.example.com", "101", "acme/old", 1),
-        ("legacy", "github.com", None, "acme/old", 1),
     ):
         ci = _ci(name, host=host, repository_id=repository_id, repo=repo)
         fields = {
@@ -118,6 +117,9 @@ def _seed(store):
             provider="github",
             pr_number=number,
             head_repo="fork/project",
+            head_repository_provider="github",
+            head_repository_host=host,
+            head_repository_id=repository_id,
             head_ref="topic",
             head_sha=SHA,
             base_ref="main",
@@ -140,12 +142,9 @@ def _seed(store):
 
 
 @pytest.mark.parametrize("snapshot", [False, True])
-@pytest.mark.parametrize(
-    "selector,names", [(IDENTITY, {"old", "renamed"}), ("acme/old", {"legacy"})]
-)
-def test_qualified_filters_preserve_one_lifetime_across_names(
-    postgres_store, snapshot, selector, names
-):
+def test_qualified_filters_preserve_one_lifetime_across_names(postgres_store, snapshot):
+    selector = IDENTITY
+    names = {"old", "renamed"}
     rows = _seed(postgres_store)
     with postgres_store.read_snapshot() as frozen:
         reader = frozen if snapshot else postgres_store
@@ -196,8 +195,7 @@ def test_run_lookup_reports_ambiguity_and_selects_exact_namespace(
 ):
     first = _ci("first", run_id="shared-run")
     second = _ci("second", run_id="shared-run", host="forge.example.com")
-    legacy = _ci("legacy", run_id="shared-run", repository_id=None)
-    for row in (first, second, legacy):
+    for row in (first, second):
         postgres_store.store_ci_outcome(row)
     assert hasattr(core, "RepositoryReadAmbiguous")
     with postgres_store.read_snapshot() as frozen:
@@ -211,7 +209,6 @@ def test_run_lookup_reports_ambiguity_and_selects_exact_namespace(
         for selector, expected in (
             (IDENTITY, first),
             (("github", "forge.example.com", "101"), second),
-            ("acme/old", legacy),
         ):
             actual = reader.read_ci_outcome_by_run(
                 ORG,
@@ -313,7 +310,7 @@ def test_invalid_qualified_selector_rejects_before_sql(postgres_store, selector)
         event.remove(postgres_store._engine, "before_cursor_execute", observed)
 
 
-def test_qualified_filter_bound_and_conflicting_modes_reject_before_sql(postgres_store):
+def test_qualified_filter_bound_rejects_before_sql(postgres_store):
     statements = []
 
     def observed(*args):
@@ -321,10 +318,6 @@ def test_qualified_filter_bound_and_conflicting_modes_reject_before_sql(postgres
 
     event.listen(postgres_store._engine, "before_cursor_execute", observed)
     try:
-        with pytest.raises(ValueError):
-            postgres_store.read_ci_outcomes(
-                ORG, repo_commits=set(), repository_commits={(IDENTITY, SHA)}
-            )
         with pytest.raises(core.OperationalReportLimitExceeded):
             postgres_store.read_ci_outcomes(
                 ORG,
@@ -337,13 +330,16 @@ def test_qualified_filter_bound_and_conflicting_modes_reject_before_sql(postgres
         event.remove(postgres_store._engine, "before_cursor_execute", observed)
 
 
-def test_mixed_qualified_namespaces_remain_separate_and_normalized(postgres_store):
+def test_qualified_namespaces_normalize_host_and_isolate_orgs(postgres_store):
     _seed(postgres_store)
-    keys = {(" ACME/OLD ", SHA), (("github", "GITHUB.COM", "101"), SHA)}
+    keys = {
+        (("github", "GITHUB.COM", "101"), SHA),
+        (("github", "FORGE.EXAMPLE.COM", "101"), SHA),
+    }
     assert {
         row.outcome_id
         for row in postgres_store.read_ci_outcomes(ORG, repository_commits=keys)
-    } == {"old", "renamed", "legacy"}
+    } == {"old", "renamed", "other-host"}
     assert postgres_store.read_ci_outcomes("other-org", repository_commits=keys) == []
 
 
@@ -410,9 +406,7 @@ def test_run_lookup_and_summaries_share_snapshot_visibility(postgres_store):
         )
 
 
-@pytest.mark.parametrize(
-    "mode", ["identified_commit", "identified_pr", "legacy_commit"]
-)
+@pytest.mark.parametrize("mode", ["identified_commit", "identified_pr"])
 def test_accepted_filter_bound_executes_without_expression_stack_overflow(
     postgres_store, mode
 ):
@@ -420,13 +414,6 @@ def test_accepted_filter_bound_executes_without_expression_stack_overflow(
         assert (
             postgres_store.read_pull_request_revisions(
                 ORG, repository_prs={(IDENTITY, n) for n in range(1, 15001)}
-            )
-            == []
-        )
-    elif mode == "legacy_commit":
-        assert (
-            postgres_store.read_ci_outcomes(
-                ORG, repo_commits={("acme/old", f"{n:040x}") for n in range(30000)}
             )
             == []
         )

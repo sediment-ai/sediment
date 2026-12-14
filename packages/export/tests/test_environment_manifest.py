@@ -454,6 +454,11 @@ def test_export_rlvr_writes_environment_manifest_beside_tasks(
     store = postgres_store
     remote = _make_remote(tmp_path, work)
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
+    repo_identity = {
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": "101",
+    }
     push = Push(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
@@ -462,6 +467,7 @@ def test_export_rlvr_writes_environment_manifest_beside_tasks(
         ref="refs/heads/main",
         before_sha="0" * 40,
         after_sha=head,
+        **repo_identity,
     )
     mirrors.ensure(push)
     store.store_push(push)
@@ -472,6 +478,7 @@ def test_export_rlvr_writes_environment_manifest_beside_tasks(
             commit_sha=head,
             session_id="sess-1",
             source_push_id=push.push_id,
+            **repo_identity,
         )
     )
     store.store_inference_call(
@@ -498,6 +505,7 @@ def test_export_rlvr_writes_environment_manifest_beside_tasks(
             workflow_name=WORKFLOW_NAME,
             workflow_path=WORKFLOW_PATH,
             run_url="run/1",
+            **repo_identity,
         )
     )
 
