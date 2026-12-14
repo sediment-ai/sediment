@@ -185,8 +185,9 @@ def scope_model_report_evidence(
     scope: OperationalReportScope,
 ) -> tuple[list[InferenceCall], list[AttributedCompletion]]:
     """Select one Inference-call cohort and its evidence through ``as_of``."""
-    cohort_start = scope.cohort_start.astimezone(UTC)
-    cohort_end = scope.cohort_end.astimezone(UTC)
+    cohort_start, cohort_end = (
+        bound.astimezone(UTC) for bound in scope.observed_between
+    )
     as_of = scope.as_of.astimezone(UTC)
     scoped_completions = [
         call
@@ -987,6 +988,14 @@ def generate_model_report(
     ).rows
 
 
+class _TrailingModelScope(OperationalReportScope):
+    """A since_days read includes the report instant, like the pure builder."""
+
+    @property
+    def observed_between(self) -> tuple[datetime, datetime]:
+        return self.cohort_start, self.as_of + timedelta(microseconds=1)
+
+
 def generate_model_report_result(
     store: FactStore,
     mirrors: MirrorManager,
@@ -1002,7 +1011,7 @@ def generate_model_report_result(
     """Convert a trailing window to explicit bounds at the read boundary."""
     now = _report_now(now, repository_context)
     scope = (
-        OperationalReportScope.trailing_days(since_days, as_of=now)
+        _TrailingModelScope.trailing_days(since_days, as_of=now)
         if since_days is not None
         else None
     )
@@ -1109,7 +1118,7 @@ def generate_operational_model_report(
             org_id,
             scope,
             repository_context,
-            post_push_grace_period_minutes=assembly_policy.attribution.post_push_grace_period_minutes,
+            attribution_policy=assembly_policy.attribution,
             supporting_fact_limit=supporting_fact_limit,
             share_push_lookback_days=30,
             read_all_commit_observations=True,

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -19,12 +20,19 @@ from sediment_core import (
 from sediment_core.store import (
     INFERENCE_REPORT_ROW_LIMIT,
     CIOutcomeProjection,
+    DeveloperDecisionProjection,
+    EditObservationProjection,
     InferenceCallIdentity,
     InferenceCallSummary,
     ReportInferenceCall,
     _FactSnapshot,
 )
-from sediment_derive import Attribution, CommitRef, bind_session_commit_keys_result
+from sediment_derive import (
+    Attribution,
+    AttributionPolicy,
+    CommitRef,
+    bind_session_commit_keys_result,
+)
 from sediment_derive.attribution import tokenize
 from sediment_derive.inference_call import render_scoring_text
 from sediment_derive.repository_identity import (
@@ -60,6 +68,11 @@ class OperationalReportScope:
             raise ValueError("max_inference_calls must be positive")
 
     @property
+    def observed_between(self) -> tuple[datetime, datetime]:
+        """Half-open bounds shared by SQL selection and in-memory filtering."""
+        return self.cohort_start, self.cohort_end
+
+    @property
     def cohort_days(self) -> int:
         return max(
             1, ceil((self.cohort_end - self.cohort_start).total_seconds() / 86_400)
@@ -90,9 +103,9 @@ class OperationalCohort:
     summaries: list[InferenceCallSummary]
     calls: list[ReportInferenceCall]
     session_ids: set[str]
-    decisions: list[DeveloperDecision]
-    decision_identities: list[InferenceCallIdentity]
-    observations: list[EditObservation]
+    decisions: list[DeveloperDecision] | list[DeveloperDecisionProjection]
+    decision_identities: list[InferenceCallIdentity] | None
+    observations: list[EditObservation] | list[EditObservationProjection]
     ci_population: list[CIOutcomeProjection]
     pushes: list[Push]
     share_pushes: list[Push]
@@ -104,13 +117,36 @@ class OperationalCohort:
     attribution_candidates: list[tuple[ReportInferenceCall, frozenset[str]]]
 
 
+def _attribution_candidates(
+    calls: list[ReportInferenceCall], pushes: list[Push], policy: AttributionPolicy
+) -> list[tuple[ReportInferenceCall, frozenset[str]]]:
+    """Tokenize only calls inside at least one push's inclusive scoring window."""
+    if not pushes:
+        return []
+    times = sorted(push.captured_at.astimezone(UTC) for push in pushes)
+    grace = timedelta(minutes=policy.post_push_grace_period_minutes)
+    lookback = timedelta(
+        minutes=max(
+            policy.jaccard.lookback_window_minutes,
+            policy.git_notes.lookback_window_minutes,
+        )
+    )
+    candidates = []
+    for call in calls:
+        observed = call.observed_at.astimezone(UTC)
+        index = bisect_left(times, observed - grace)
+        if index < len(times) and times[index] <= observed + lookback:
+            candidates.append((call, tokenize(render_scoring_text(call))))
+    return candidates
+
+
 def load_operational_cohort(
     snapshot: _FactSnapshot,
     org_id: str,
     scope: OperationalReportScope | None,
     repository_context: RepositoryContext,
     *,
-    post_push_grace_period_minutes: int,
+    attribution_policy: AttributionPolicy,
     supporting_fact_limit: int = SUPPORTING_FACT_LIMIT,
     share_push_lookback_days: int | None = None,
     read_all_commit_observations: bool = False,
@@ -120,9 +156,7 @@ def load_operational_cohort(
     # Explicit cohorts are half-open. History includes the boundary instant.
     upper = as_of + timedelta(microseconds=1)
     bounds = (
-        (scope.cohort_start, scope.cohort_end)
-        if scope
-        else (datetime.min.replace(tzinfo=UTC), upper)
+        scope.observed_between if scope else (datetime.min.replace(tzinfo=UTC), upper)
     )
     ci_population = snapshot.read_ci_outcome_projections(
         org_id, captured_through=as_of, limit=supporting_fact_limit
@@ -135,33 +169,49 @@ def load_operational_cohort(
     call_ids = {item.inference_call_id for item in summaries}
     calls = snapshot.read_report_inference_calls(org_id, inference_call_ids=call_ids)
     session_ids = {item.session_id for item in summaries}
-    decisions = snapshot.read_decisions(
-        org_id,
-        captured_through=as_of,
-        session_ids=session_ids,
-        limit=supporting_fact_limit,
-    )
-    decision_identities = (
-        snapshot.read_inference_call_identity_witnesses(
+    if scope is None:
+        # All visible calls already witness every alias through the boundary.
+        decision_identities = None
+        decisions = snapshot.read_decision_projections(
             org_id,
-            call_ids={
-                decision.call_id
-                for decision in decisions
-                if decision.call_id is not None
-            },
-            observed_through=as_of,
+            captured_through=as_of,
+            session_ids=session_ids,
+            limit=supporting_fact_limit,
         )
-        if any(decision.call_id is not None for decision in decisions)
-        else []
-    )
-    observations = snapshot.read_edit_observations(
-        org_id,
-        captured_through=as_of,
-        session_ids=session_ids,
-        limit=supporting_fact_limit,
-    )
+        observations = snapshot.read_edit_observation_projections(
+            org_id,
+            captured_through=as_of,
+            session_ids=session_ids,
+            limit=supporting_fact_limit,
+        )
+    else:
+        decisions = snapshot.read_decisions(
+            org_id,
+            captured_through=as_of,
+            session_ids=session_ids,
+            limit=supporting_fact_limit,
+        )
+        decision_identities = (
+            snapshot.read_inference_call_identity_witnesses(
+                org_id,
+                call_ids={
+                    decision.call_id
+                    for decision in decisions
+                    if decision.call_id is not None
+                },
+                observed_through=as_of,
+            )
+            if any(decision.call_id is not None for decision in decisions)
+            else []
+        )
+        observations = snapshot.read_edit_observations(
+            org_id,
+            captured_through=as_of,
+            session_ids=session_ids,
+            limit=supporting_fact_limit,
+        )
     push_lower = (
-        bounds[0] - timedelta(minutes=post_push_grace_period_minutes)
+        bounds[0] - timedelta(minutes=attribution_policy.post_push_grace_period_minutes)
         if scope
         else bounds[0]
     )
@@ -227,9 +277,9 @@ def load_operational_cohort(
             key: frozenset(value) for key, value in note_sessions.items()
         },
         session_commits=dict(session_commits),
-        attribution_candidates=[
-            (call, tokenize(render_scoring_text(call))) for call in calls
-        ],
+        attribution_candidates=_attribution_candidates(
+            calls, pushes, attribution_policy
+        ),
     )
 
 

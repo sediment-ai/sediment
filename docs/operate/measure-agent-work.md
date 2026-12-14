@@ -12,7 +12,9 @@ sediment report model \
   --since-days 30 \
   --compare model-a model-b
 ```
-Check sample sizes and repository groups for CI pass rate and Attribution rate. The latter measures observed links. Keep `repository_skipped` and `ci_skipped` separate. Without `--since-days`, the report reads all history. The limit is 50,000 Inference calls.
+Check sample sizes and repository groups for CI pass rate and Attribution rate. The latter measures observed links. Keep `repository_skipped` and `ci_skipped` separate. The limit is 50,000 Inference calls.
+
+With `--since-days`, the CLI includes calls at both the start of the window and the report time. Without it, the CLI includes all calls through the report time. When you specify a cohort through the HTTP API, the report includes `cohort_start` and excludes `cohort_end`. Supporting evidence can arrive through `as_of` without extending that cohort.
 
 ## Find where accepted work stops
 Run `sediment report lifecycle --org acme --json > lifecycle.json`.

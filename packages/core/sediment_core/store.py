@@ -2345,59 +2345,88 @@ class _FactReadMixin:
                 return [_rollout_inference_call(row) for row in rows.mappings()]
 
     def read_decision_projections(
-        self, org_id: str
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
     ) -> list[DeveloperDecisionProjection]:
-        with self._snap() as snapshot:
-            key = ("decision_projections", org_id)
-            if key in snapshot._cache:
-                return list(snapshot._cache[key])
-            rows = snapshot._connection.execute(
-                select(*_columns_except(developer_decisions, "raw"))
-                .where(*_fact_conditions(org_id, FactTable.DEVELOPER_DECISIONS, False))
-                .order_by(
-                    developer_decisions.c.occurred_at,
-                    developer_decisions.c.decision_id,
-                )
-            ).mappings()
-            result = tuple(
-                DeveloperDecisionProjection(
-                    **{
-                        **row,
-                        "agent_harness": AgentHarness(row["agent_harness"]),
-                        "interaction_mode": InteractionMode(row["interaction_mode"]),
-                    }
-                )
-                for row in rows
-            )
-            snapshot._cache[key] = result
-            return list(result)
+        return self._read_session_projections(
+            org_id,
+            FactTable.DEVELOPER_DECISIONS,
+            "decision_id",
+            "Developer decision",
+            _decision_projection,
+            captured_through,
+            session_ids,
+            limit,
+        )
 
     def read_edit_observation_projections(
-        self, org_id: str
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
     ) -> list[EditObservationProjection]:
+        return self._read_session_projections(
+            org_id,
+            FactTable.EDIT_OBSERVATIONS,
+            "observation_id",
+            "Edit observation",
+            _edit_observation_projection,
+            captured_through,
+            session_ids,
+            limit,
+        )
+
+    def _read_session_projections[T](
+        self,
+        org_id: str,
+        fact_table: FactTable,
+        id_column: str,
+        label: str,
+        project: Callable[[Mapping[str, object]], T],
+        captured_through: datetime | None,
+        session_ids: set[str] | None,
+        limit: int | None,
+    ) -> list[T]:
+        """Apply the report bounds before reading evidence, excluding raw capture data."""
+        _validate_bounded_fact_read(captured_through, limit, label)
+        if captured_through is not None:
+            captured_through = captured_through.astimezone(UTC)
+        if session_ids is not None and not session_ids:
+            return []
+        sessions = tuple(sorted(session_ids)) if session_ids is not None else None
+        key = (
+            "session_projections",
+            fact_table,
+            org_id,
+            captured_through,
+            sessions,
+            limit,
+        )
         with self._snap() as snapshot:
-            key = ("edit_observation_projections", org_id)
             if key in snapshot._cache:
                 return list(snapshot._cache[key])
-            rows = snapshot._connection.execute(
-                select(*_columns_except(edit_observations, "raw"))
-                .where(*_fact_conditions(org_id, FactTable.EDIT_OBSERVATIONS, False))
-                .order_by(
-                    edit_observations.c.occurred_at,
-                    edit_observations.c.observation_id,
-                )
-            ).mappings()
-            result = tuple(
-                EditObservationProjection(
-                    **{
-                        **row,
-                        "agent_harness": AgentHarness(row["agent_harness"]),
-                        "applied_text": json.loads(row["applied_text"]),
-                        "observed_file_text": json.loads(row["observed_file_text"]),
-                    }
-                )
-                for row in rows
+            table = _FACT_TABLES[fact_table]
+            statement = (
+                select(*_columns_except(table, "raw"))
+                .where(*_fact_conditions(org_id, fact_table, False))
+                .order_by(table.c.occurred_at, table.c[id_column])
             )
+            if captured_through is not None:
+                statement = statement.where(table.c.captured_at <= captured_through)
+            if sessions is not None:
+                statement = statement.where(table.c.session_id.in_(sessions))
+            rows = (
+                snapshot._connection.execute(statement).mappings()
+                if limit is None
+                else _bounded_fact_rows(snapshot._connection, statement, limit, label)
+            )
+            result = tuple(project(row) for row in rows)
             snapshot._cache[key] = result
             return list(result)
 
@@ -4282,6 +4311,29 @@ def _session_dossier_timeline(
         for row in retries
     )
     return timeline
+
+
+def _decision_projection(row: Mapping[str, object]) -> DeveloperDecisionProjection:
+    return DeveloperDecisionProjection(
+        **{
+            **row,
+            "agent_harness": AgentHarness(row["agent_harness"]),
+            "interaction_mode": InteractionMode(row["interaction_mode"]),
+        }
+    )
+
+
+def _edit_observation_projection(
+    row: Mapping[str, object],
+) -> EditObservationProjection:
+    return EditObservationProjection(
+        **{
+            **row,
+            "agent_harness": AgentHarness(row["agent_harness"]),
+            "applied_text": json.loads(row["applied_text"]),
+            "observed_file_text": json.loads(row["observed_file_text"]),
+        }
+    )
 
 
 def _ci_outcome_projection(row: Mapping[str, object]) -> CIOutcomeProjection:

@@ -403,7 +403,15 @@ def test_lifecycle_schema_rejects_invalid_metrics_vocabularies_and_content(
         Path("schemas/derived-artifacts/accepted-work-lifecycle/v3.json").read_text()
     )
     validator = Draft202012Validator(schema)
-    valid = json.loads(json.dumps(lifecycle.lifecycle_report_payload(report)))
+    valid = lifecycle.lifecycle_report_payload(report)
+    validator.validate(valid)
+    for invalid_count in ("12", True, 1.0):
+        malformed = replace(
+            report,
+            accepted_work=replace(report.accepted_work, accepted_calls=invalid_count),
+        )
+        with pytest.raises(ValidationError, match="accepted_calls"):
+            lifecycle.lifecycle_report_payload(malformed)
     invalid_report = replace(
         report, policy=LifecycleReportPolicy(example_session_limit=0)
     )

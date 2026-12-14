@@ -24,6 +24,7 @@ from sediment_derive.session_commit import (
     SessionCommitBindingResult,
     bind_session_commit_keys_result,
 )
+import json
 from datetime import UTC, datetime
 
 from collections import Counter, defaultdict
@@ -350,9 +351,11 @@ _REPORT_ADAPTER = TypeAdapter(AcceptedWorkLifecycleReport)
 
 def lifecycle_report_payload(report: AcceptedWorkLifecycleReport) -> dict:
     """Validate nested counts, rates and reason vocabularies at serialization."""
-    payload = asdict(report)
-    _REPORT_ADAPTER.validate_python(payload)
-    return payload
+    # Strict JSON validation accepts arrays for tuples while rejecting coerced counts.
+    validated = _REPORT_ADAPTER.validate_json(
+        json.dumps(asdict(report), allow_nan=False), strict=True
+    )
+    return _REPORT_ADAPTER.dump_python(validated, mode="json")
 
 
 def _stage(count: int, denominator: int, initial: int) -> LifecycleStage:
@@ -481,7 +484,7 @@ def _load_lifecycle_cohort(
         org_id,
         scope,
         repository_context,
-        post_push_grace_period_minutes=attribution_policy.post_push_grace_period_minutes,
+        attribution_policy=attribution_policy,
         supporting_fact_limit=_SUPPORTING_FACT_LIMIT,
     )
     return _LifecycleCohort(

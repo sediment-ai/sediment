@@ -40,10 +40,13 @@ class LifecycleReportEnvelope:
     scope: OperationalReportScope | None
     report: AcceptedWorkLifecycleReport
 
+    def payload(self) -> dict[str, object]:
+        return lifecycle_report_payload(self.report)
+
     def to_json(self) -> str:
         """Serialize the canonical report payload without delivery-side state."""
 
-        return json.dumps(lifecycle_report_payload(self.report), sort_keys=True)
+        return json.dumps(self.payload(), sort_keys=True)
 
 
 def generate_lifecycle_report(

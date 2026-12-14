@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
-from sediment_derive import Provenance
+from sediment_derive import MirrorManager, Provenance
 from sediment_export import OperationalReportScope
 
 from sediment_api.services import operational_reports
@@ -19,15 +19,19 @@ class _Report:
     provenance: Provenance
 
 
-def test_lifecycle_service_preserves_scope_report_and_provenance(monkeypatch) -> None:
-    store = object()
-    mirrors = object()
+def test_lifecycle_service_preserves_scope_report_and_provenance(
+    monkeypatch, postgres_store, tmp_path
+) -> None:
+    store = postgres_store
+    mirrors = MirrorManager(tmp_path / "mirrors")
     scope = OperationalReportScope(
         cohort_start=datetime(2026, 8, 1, tzinfo=UTC),
         cohort_end=datetime(2026, 9, 1, tzinfo=UTC),
         as_of=datetime(2026, 9, 2, tzinfo=UTC),
     )
-    report = _Report("acme", Provenance("lifecycle-v1", 7))
+    report = operational_reports.generate_accepted_work_lifecycle_report(
+        store, mirrors, "acme", scope=scope
+    )
     invocations: list[tuple[object, object, str, object]] = []
 
     def generate(store_arg, mirrors_arg, org_id, *, scope):
@@ -44,14 +48,7 @@ def test_lifecycle_service_preserves_scope_report_and_provenance(monkeypatch) ->
     assert invocations == [(store, mirrors, "acme", scope)]
     assert envelope.scope is scope
     assert envelope.report is report
-    assert json.loads(envelope.to_json()) == {
-        "org_id": "acme",
-        "provenance": {
-            "policy_version": "lifecycle-v1",
-            "quarantine_revision": 7,
-            "policy_digest": None,
-        },
-    }
+    assert json.loads(envelope.to_json()) == json.loads(json.dumps(asdict(report)))
 
 
 def test_lifecycle_service_preserves_all_history_request(monkeypatch) -> None:

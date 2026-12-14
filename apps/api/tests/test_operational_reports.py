@@ -506,3 +506,116 @@ def test_public_reports_do_not_materialize_large_unused_histories(
     selected = " ".join(statement.partition("FROM")[0] for statement in statements)
     assert "inference_calls.input_messages" not in selected
     assert "inference_calls.raw" not in selected
+
+
+def test_model_trailing_window_matches_pure_builder_at_both_bounds(
+    postgres_store, tmp_path
+):
+    from sediment_core import GatewayProvider, InferenceCall
+    from sediment_export import (
+        build_model_report,
+        generate_model_report_result,
+        generate_operational_model_report,
+    )
+
+    end = datetime(2026, 9, 1, tzinfo=UTC)
+    start = end - timedelta(days=1)
+    tick = timedelta(microseconds=1)
+    calls = []
+    for index, instant in enumerate((start - tick, start, end, end + tick)):
+        call = InferenceCall(
+            org_id="acme",
+            session_id="session",
+            inference_call_id=str(index),
+            gateway_provider=GatewayProvider.LITELLM,
+            model=f"model-{index}",
+            input_messages=[],
+            output_messages=[],
+            observed_at=instant,
+        )
+        postgres_store.store_inference_call(call)
+        calls.append(call)
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    trailing = generate_model_report_result(
+        postgres_store, mirrors, "acme", since_days=1, now=end
+    )
+    assert trailing.rows == build_model_report(calls, [], since_days=1, now=end)
+    assert [row.model for row in trailing.rows] == ["model-1", "model-2"]
+    explicit = generate_operational_model_report(
+        postgres_store, mirrors, "acme", OperationalReportScope(start, end, end)
+    )
+    assert [row.model for row in explicit.result.rows] == ["model-1"]
+
+
+def test_history_uses_projected_evidence_and_only_scores_calls_near_pushes(
+    postgres_store, postgres_engine, tmp_path, monkeypatch
+):
+    from sqlalchemy import event
+    from sediment_core import GatewayProvider, InferenceCall
+    from sediment_derive import AttributionPolicy
+    from sediment_export import generate_model_report_result, operational_scope
+
+    at = datetime(2026, 9, 1, tzinfo=UTC)
+    policy = AttributionPolicy()
+    lower = at - timedelta(minutes=policy.git_notes.lookback_window_minutes)
+    upper = at + timedelta(minutes=policy.post_push_grace_period_minutes)
+    tick = timedelta(microseconds=1)
+    for index, instant in enumerate((lower - tick, lower, upper, upper + tick)):
+        postgres_store.store_inference_call(
+            InferenceCall(
+                org_id="acme",
+                session_id="session",
+                inference_call_id=str(index),
+                gateway_provider=GatewayProvider.LITELLM,
+                model="model-a",
+                input_messages=[],
+                output_messages=[],
+                observed_at=instant,
+            )
+        )
+    scored = []
+    render = operational_scope.render_scoring_text
+
+    def record_call(call):
+        scored.append(call.inference_call_id)
+        return render(call)
+
+    monkeypatch.setattr(operational_scope, "render_scoring_text", record_call)
+    statements = []
+
+    def record_sql(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement.partition("FROM")[0])
+
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    event.listen(postgres_engine, "before_cursor_execute", record_sql)
+    try:
+        generate_model_report_result(postgres_store, mirrors, "acme", now=upper + tick)
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", record_sql)
+    assert scored == []
+    selected = " ".join(statements)
+    for table in ("developer_decisions", "edit_observations"):
+        assert f"{table}.session_id" in selected
+        assert f"{table}.raw" not in selected
+
+    postgres_store.store_push(
+        Push(
+            push_id="push",
+            org_id="acme",
+            provider=ForgeProvider.GITHUB,
+            repo="acme/repo",
+            clone_url="https://github.com/acme/repo.git",
+            ref="refs/heads/main",
+            before_sha="0" * 40,
+            after_sha="a" * 40,
+            captured_at=at,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
+        )
+    )
+    result = generate_model_report_result(
+        postgres_store, mirrors, "acme", now=upper + tick
+    )
+    assert result.rows[0].completions == 4
+    assert scored == ["1", "2"]
