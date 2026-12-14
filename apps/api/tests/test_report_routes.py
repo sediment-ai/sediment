@@ -318,7 +318,7 @@ def test_model_report_preserves_policy_and_writes_no_state(
     row = response.json()["report"]["rows"][0]
     assert row["model"] == "claude-sonnet-5"
     assert row["provenance"] == {
-        "policy_version": "4",
+        "policy_version": "5",
         "quarantine_revision": 0,
         "policy_digest": None,
     }
