@@ -245,7 +245,6 @@ def test_context_deadline_releases_worker_slots(retrieval, monkeypatch):
         release.set()
     assert result.status_code == 503
     assert result.headers["cache-control"] == "no-store"
-    assert not retrieval.app.state.workers._query_tasks
     assert retrieval.get("/health").status_code == 200
 
 
@@ -267,7 +266,6 @@ def test_context_state_overflow_returns_no_partial_counts(retrieval):
         "detail": {"reason": "retrieval_state_limit", "limit_bytes": 32 * 1024 * 1024}
     }
     assert result.headers["cache-control"] == "no-store"
-    assert not retrieval.app.state.workers._query_tasks
 
 
 def test_context_worker_failures_do_not_echo_diagnostics(

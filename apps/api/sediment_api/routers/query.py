@@ -31,7 +31,6 @@ from pydantic import (
     model_validator,
 )
 from sediment_core import (
-    AgentHarness,
     CIOutcome,
     CIProvider,
     CIResult,
@@ -55,8 +54,6 @@ from sediment_core import (
     RepositoryReadAmbiguous,
     SessionCommitObservation,
     OperationalReportLimitExceeded,
-    GatewayProvider,
-    InteractionMode,
     NonEmptyId,
     WorkflowName,
     normalize_commit_sha,
@@ -67,8 +64,8 @@ from sediment_core.store import (
     CIOutcomeProjection,
     InferenceCallSummary,
     PushProjection,
-    SessionDossierProjection,
     SessionTimelineProjection,
+    SessionFactCoverage,
 )
 from sediment_derive import (
     Attribution,
@@ -122,10 +119,14 @@ _SESSION_DOSSIER_LIMIT = 500
 router = APIRouter(tags=["query"])
 
 
+_WORK_UNAVAILABLE = {
+    "description": "Database unavailable, or work capacity or execution budget exceeded."
+}
+_SHARED_WORK_UNAVAILABLE = {
+    "description": "Database unavailable, or shared work capacity or 30-second execution budget exceeded."
+}
 _QUERY_REPRESENTATION_RESPONSES = {
-    503: {
-        "description": "Database unavailable, or work capacity or execution budget exceeded."
-    },
+    503: _WORK_UNAVAILABLE,
     409: {
         "description": "Repository selection is ambiguous, complete evidence exceeds its bound, or query content contains a non-finite number. The response carries a closed detail.reason."
     },
@@ -173,9 +174,38 @@ _EVIDENCE_RESPONSES = {
     409: {
         "description": "Complete read declined: evidence_inventory_limit, evidence_source_limit, evidence_response_limit, evidence_unavailable, evidence_part_absent, or non_finite_number in detail.reason."
     },
-    503: {
-        "description": "Database unavailable, or shared work capacity or 30-second execution budget exceeded."
+    503: _SHARED_WORK_UNAVAILABLE,
+}
+
+
+_MALFORMED_BODY = {"description": "Malformed JSON body."}
+_EVIDENCE_BODY_RESPONSES = {
+    400: _MALFORMED_BODY,
+    413: {"description": "Request body exceeds 64 KiB before JSON decoding."},
+}
+_CONTEXT_RESPONSES = {
+    400: _MALFORMED_BODY,
+    403: {"description": "Retrieval or operator authority required."},
+    404: {"description": "Context retrieval is disabled."},
+    409: {
+        "description": "Complete read declined: evidence_unavailable, evidence_inventory_limit, evidence_source_limit, retrieval_part_limit, retrieval_state_limit, evidence_response_limit, or non_finite_number in detail.reason."
     },
+    413: {"description": "Request body exceeds 16 KiB before JSON decoding."},
+    503: _WORK_UNAVAILABLE,
+}
+_GRANT_REQUIRED = {
+    "description": "Retrieval or operator authority required, or Session outside the configured grant."
+}
+_CONTEXT_GRANT_RESPONSES = {
+    400: _MALFORMED_BODY,
+    401: {"description": "Unknown or absent bearer credential."},
+    **_CONTEXT_RESPONSES,
+    403: _GRANT_REQUIRED,
+    503: _SHARED_WORK_UNAVAILABLE,
+}
+_CONTEXT_EVIDENCE_RESPONSES = _EVIDENCE_RESPONSES | {
+    403: _GRANT_REQUIRED,
+    404: _CONTEXT_RESPONSES[404],
 }
 
 
@@ -330,11 +360,7 @@ async def query_evidence_manifest(
 @router.post(
     "/evidence/read",
     response_model=EvidenceRead,
-    responses=_EVIDENCE_RESPONSES
-    | {
-        400: {"description": "Malformed JSON body."},
-        413: {"description": "Request body exceeds 64 KiB before JSON decoding."},
-    },
+    responses=_EVIDENCE_RESPONSES | _EVIDENCE_BODY_RESPONSES,
 )
 async def query_evidence_read(
     body: EvidenceReadRequest,
@@ -389,18 +415,7 @@ class ContextRetrievalRequest(BaseModel):
 @router.post(
     "/context",
     response_model=ContextRetrievalResult,
-    responses={
-        400: {"description": "Malformed JSON body."},
-        403: {"description": "Retrieval or operator authority required."},
-        404: {"description": "Context retrieval is disabled."},
-        409: {
-            "description": "Complete read declined: evidence_unavailable, evidence_inventory_limit, evidence_source_limit, retrieval_part_limit, retrieval_state_limit, evidence_response_limit, or non_finite_number in detail.reason."
-        },
-        413: {"description": "Request body exceeds 16 KiB before JSON decoding."},
-        503: {
-            "description": "Database unavailable, or work capacity or execution budget exceeded."
-        },
-    },
+    responses=_CONTEXT_RESPONSES,
 )
 async def query_context(
     body: ContextRetrievalRequest,
@@ -444,23 +459,6 @@ class ContextSelectedRequest(ContextRetrievalRequest):
     """Select one authorized Session without changing the retrieval contract."""
 
     session_id: NonEmptyId = Field(strict=True)
-
-
-_CONTEXT_GRANT_RESPONSES = {
-    400: {"description": "Malformed JSON body."},
-    401: {"description": "Unknown or absent bearer credential."},
-    403: {
-        "description": "Retrieval or operator authority required, or Session outside the configured grant."
-    },
-    404: {"description": "Context retrieval is disabled."},
-    409: {
-        "description": "Complete read declined: evidence_unavailable, evidence_inventory_limit, evidence_source_limit, retrieval_part_limit, retrieval_state_limit, evidence_response_limit, or non_finite_number in detail.reason."
-    },
-    413: {"description": "Request body exceeds 16 KiB before JSON decoding."},
-    503: {
-        "description": "Database unavailable, or shared work capacity or 30-second execution budget exceeded."
-    },
-}
 
 
 @router.post(
@@ -511,14 +509,6 @@ async def query_context_selected(
             store, body, session_id=body.session_id, scoped=True
         ),
     )
-
-
-_CONTEXT_EVIDENCE_RESPONSES = _EVIDENCE_RESPONSES | {
-    403: {
-        "description": "Retrieval or operator authority required, or Session outside the configured grant."
-    },
-    404: {"description": "Context retrieval is disabled."},
-}
 
 
 @router.get(
@@ -578,11 +568,7 @@ async def query_context_evidence_manifest(
 @router.post(
     "/context/evidence/read",
     response_model=EvidenceRead,
-    responses=_CONTEXT_EVIDENCE_RESPONSES
-    | {
-        400: {"description": "Malformed JSON body."},
-        413: {"description": "Request body exceeds 64 KiB before JSON decoding."},
-    },
+    responses=_CONTEXT_EVIDENCE_RESPONSES | _EVIDENCE_BODY_RESPONSES,
 )
 async def query_context_evidence_read(
     body: EvidenceReadRequest,
@@ -608,7 +594,9 @@ async def query_context_evidence_read(
 
 
 @dataclass(frozen=True)
-class CIOutcomeSummary:
+class SessionCIOutcomeSummary:
+    """CI navigation metadata without free-form provider content."""
+
     outcome_id: str
     provider: CIProvider
     run_id: str
@@ -622,11 +610,26 @@ class CIOutcomeSummary:
     run_url: str | None
     provider_result: str | None
     error_type: str | None
-    reason: str | None
     pr_number: int | None
     captured_at: datetime
     commit_query: str
     repository_identity: RepositoryIdentity | None = None
+
+
+def _ci_schema_order(schema: dict) -> None:
+    """Keep the published OpenAPI field order when adding reason by inheritance."""
+    required = schema["required"]
+    required.remove("reason")
+    required.insert(required.index("pr_number"), "reason")
+    properties = schema["properties"]
+    schema["properties"] = {name: properties[name] for name in required} | properties
+
+
+@dataclass(frozen=True, kw_only=True)
+class CIOutcomeSummary(SessionCIOutcomeSummary):
+    __pydantic_config__ = ConfigDict(json_schema_extra=_ci_schema_order)
+
+    reason: str | None
 
 
 @dataclass(frozen=True)
@@ -648,10 +651,8 @@ class CIOutcomePage:
 
 
 @dataclass(frozen=True)
-class SessionFactCoverageResponse:
-    total: int
-    visible: int
-    quarantined: int
+class SessionFactCoverageResponse(SessionFactCoverage):
+    pass
 
 
 @dataclass(frozen=True)
@@ -684,31 +685,8 @@ SessionGap = Literal[
 
 
 @dataclass(frozen=True)
-class SessionTimelineEvent:
+class SessionTimelineEvent(SessionTimelineProjection):
     event_type: SessionEventType
-    fact_id: str
-    occurred_at: datetime
-    gateway_provider: GatewayProvider | None = None
-    model_provider: str | None = None
-    model: str | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    duration_ms: int | None = None
-    model_call_id: str | None = None
-    agent_harness: AgentHarness | None = None
-    accepted: bool | None = None
-    explicit: bool | None = None
-    interaction_mode: InteractionMode | None = None
-    has_file_path: bool | None = None
-    call_id: str | None = None
-    commit_sha: str | None = None
-    external_lines_added_present: bool | None = None
-    external_lines_removed_present: bool | None = None
-    external_lines_added: int | None = None
-    external_lines_removed: int | None = None
-    tool_name: str | None = None
-    rejected_call_id: str | None = None
-    accepted_call_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -783,29 +761,6 @@ class SessionDossierFound:
 @dataclass(frozen=True)
 class SessionDossierNotFound:
     found: Literal[False]
-
-
-@dataclass(frozen=True)
-class SessionCIOutcomeSummary:
-    """CI navigation metadata without free-form provider content."""
-
-    outcome_id: str
-    provider: CIProvider
-    run_id: str
-    run_attempt: int | None
-    repo: str
-    commit_sha: str
-    branch: str
-    result: CIResult
-    workflow_name: str
-    workflow_id: str | None
-    run_url: str | None
-    provider_result: str | None
-    error_type: str | None
-    pr_number: int | None
-    captured_at: datetime
-    commit_query: str
-    repository_identity: RepositoryIdentity | None = None
 
 
 def _commit_query_link(outcome: CIOutcomeProjection, as_of: datetime | None) -> str:
@@ -952,21 +907,6 @@ def _ci_filter_key(
             pr_number,
         ],
         separators=(",", ":"),
-    )
-
-
-def _timeline_event(row: SessionTimelineProjection) -> SessionTimelineEvent:
-    return SessionTimelineEvent(**row.__dict__)
-
-
-def _fact_coverage(
-    dossier: SessionDossierProjection, fact_type: str
-) -> SessionFactCoverageResponse:
-    coverage = dossier.coverage[fact_type]
-    return SessionFactCoverageResponse(
-        total=coverage.total,
-        visible=coverage.visible,
-        quarantined=coverage.quarantined,
     )
 
 
@@ -1140,9 +1080,7 @@ def query_ci_failures(
     response_model=SessionDossierFound | SessionDossierNotFound,
     response_model_exclude_none=True,
     responses={
-        503: {
-            "description": "Database unavailable, or work capacity or execution budget exceeded."
-        },
+        503: _WORK_UNAVAILABLE,
         409: {
             "description": "Session evidence exceeds the bounded read, or query content contains a non-finite number (detail.reason: non_finite_number)."
         },
@@ -1252,14 +1190,7 @@ def _run_session_query(
         session_id=dossier.session_id,
         first_observed_at=dossier.first_observed_at,
         last_observed_at=dossier.last_observed_at,
-        coverage=SessionCoverageResponse(
-            inference_calls=_fact_coverage(dossier, "inference_calls"),
-            developer_decisions=_fact_coverage(dossier, "developer_decisions"),
-            edit_observations=_fact_coverage(dossier, "edit_observations"),
-            rejected_edits=_fact_coverage(dossier, "rejected_edits"),
-            retry_linkages=_fact_coverage(dossier, "retry_linkages"),
-            compute_allocations=_fact_coverage(dossier, "compute_allocations"),
-        ),
+        coverage=SessionCoverageResponse(**dossier.coverage),
         # Timeline omissions only: quarantined Compute allocations stay in
         # their own coverage, so they never mark decision evidence incomplete.
         omitted_events=sum(
@@ -1268,7 +1199,7 @@ def _run_session_query(
             if fact_type != "compute_allocations"
         ),
         gaps=gaps,
-        timeline=[_timeline_event(row) for row in dossier.timeline],
+        timeline=list(dossier.timeline),
         compute_allocations=[
             ComputeAllocationSummary(
                 allocation_id=item.allocation_id,

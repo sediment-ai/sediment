@@ -1032,11 +1032,63 @@ def test_cancel_active_git_processes_signals_without_reaping(monkeypatch) -> Non
     monkeypatch.setattr(mirror_mod.os, "killpg", fake_killpg)
     owned = cast(subprocess.Popen[str], _OwnedPopen())
     with mirror_mod._ACTIVE_GIT_LOCK:
-        mirror_mod._ACTIVE_GIT.add(owned)
+        mirror_mod._ACTIVE_GIT[owned] = None
     try:
         mirror_mod.cancel_active_git_processes()
     finally:
         with mirror_mod._ACTIVE_GIT_LOCK:
-            mirror_mod._ACTIVE_GIT.discard(owned)
+            del mirror_mod._ACTIVE_GIT[owned]
 
     assert delivered == [signal.SIGTERM, signal.SIGKILL]
+
+
+def test_repository_lock_wait_obeys_outer_git_deadline(tmp_path):
+    from sediment_derive.mirror import _locked, git_timeout_budget
+
+    lock = tmp_path / "mirror.lock"
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with _locked(lock):
+            held.set()
+            release.wait(2)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(2)
+        with git_timeout_budget(0.05), git_timeout_budget(30):
+            with pytest.raises(MirrorError, match="timed out"), _locked(lock):
+                pytest.fail("expired worker acquired the lock")
+    finally:
+        release.set()
+        holder.join()
+
+
+def test_shutdown_during_git_spawn_reaps_unregistered_child(monkeypatch):
+    import subprocess
+
+    from sediment_derive.mirror import (
+        _run_git,
+        cancel_active_git_processes,
+        git_timeout_budget,
+    )
+
+    stopping = threading.Event()
+    spawn = subprocess.Popen
+    children = []
+
+    def spawn_then_stop(*args, **kwargs):
+        child = spawn(*args, **kwargs)
+        children.append(child)
+        stopping.set()
+        cancel_active_git_processes(stopping)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", spawn_then_stop)
+    with git_timeout_budget(5, stopping=stopping):
+        with pytest.raises(MirrorError, match="cancelled"):
+            _run_git(None, "--version")
+    assert len(children) == 1
+    assert children[0].returncode is not None

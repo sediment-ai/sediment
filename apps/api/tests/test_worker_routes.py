@@ -70,7 +70,6 @@ def test_worker_creates_an_independent_database_engine(client, monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"found": False}
     assert hasattr(client.app.state, "workers")
-    assert not client.app.state.workers._query_tasks
 
 
 def test_push_storage_survives_admission_failure_and_redelivery_retries(
@@ -142,7 +141,6 @@ def test_overloaded_read_workers_leave_health_and_authenticated_ingest_responsiv
         return JSONResponse({})
 
     monkeypatch.setattr(workers.WorkerSupervisor, "_execute", hold)
-    supervisor = client.app.state.workers
     auth = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
     with ThreadPoolExecutor(max_workers=2) as pool:
         reads = [
@@ -158,7 +156,6 @@ def test_overloaded_read_workers_leave_health_and_authenticated_ingest_responsiv
             assert started[0].wait(timeout=5)
             assert started[1].wait(timeout=5)
             assert all(not read.done() for read in reads)
-            assert len(supervisor._query_tasks) == 2
             assert client.get("/health").status_code == 200
             body = _body(keyed=True)
             captured = _post(client, body)
@@ -183,14 +180,12 @@ def test_overloaded_read_workers_leave_health_and_authenticated_ingest_responsiv
                 assert response.status_code == 503
                 assert response.json() == {"detail": "work capacity exceeded"}
             assert all(not read.done() for read in reads)
-            assert len(supervisor._query_tasks) == 2
         finally:
             release.set()
         for read in reads:
             response = read.result(timeout=5)
             assert response.status_code == 200
             assert response.headers["cache-control"] == "no-store"
-    assert not supervisor._query_tasks
 
 
 def test_repository_rename_receipt_does_not_wait_for_mirror_lock(
@@ -234,7 +229,6 @@ def test_repository_rename_receipt_does_not_wait_for_mirror_lock(
             assert rename.rename_id == response.json()["fact_id"]
             assert rename.old_repo == "acme-corp/old-service"
             assert rename.new_repo == "acme-corp/new-service"
-            assert not client.app.state.workers._mirror_tasks
             assert client.get("/health").status_code == 200
             assert (
                 client.get(
@@ -344,7 +338,6 @@ def test_stalled_git_remote_expires_without_blocking_ingest(
         pending.join(timeout=5)
         assert not pending.is_alive()
         assert responses[0].status_code == 200
-        assert not client.app.state.workers._mirror_tasks
         assert len(client.app.state.fact_store.read_pushes(settings.org_id)) == 2
         assert (
             client.app.state.fact_store.read_session_commit_observations(

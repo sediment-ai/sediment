@@ -100,7 +100,7 @@ Status codes:
 
 **Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature before checking the event type.
 
-**Response:** `{"fact_id": "<uuid>", "stored": <bool>}`. A non-`push` `X-GitHub-Event`, or a push carrying nothing storable, returns 200 `{"skipped": true, "reason": "<why>"}` so GitHub stops retrying. A stored push may schedule a background mirror refresh and re-derivation; that result is one log line, never stored (ADR 0001).
+**Response:** `{"fact_id": "<uuid>", "stored": <bool>}`. A non-`push` `X-GitHub-Event`, or a push carrying nothing storable, returns 200 `{"skipped": true, "reason": "<why>"}` so GitHub stops retrying. A stored Push may schedule a background mirror refresh. Queries compute Attribution on demand (ADR 0001).
 
 Parameters:
 

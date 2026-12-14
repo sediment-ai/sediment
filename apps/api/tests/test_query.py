@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import sys
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1005,12 +1004,6 @@ def test_query_process_survives_slow_query(
             assert resp.status_code == 503
         finally:
             release.set()
-
-        # The timed-out thread keeps the slot until it leaves the pool.
-        for _ in range(100):
-            if not client.app.state.workers._query_slots.locked():
-                break
-            time.sleep(0.01)
 
         # Process must still be alive: health and a real query must work.
         assert client.get("/health").status_code == 200

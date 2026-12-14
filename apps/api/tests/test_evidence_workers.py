@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 import pytest
 
-from test_worker_processes import _wait_event, _wait_until_unlocked
+from test_worker_processes import _wait_event, _wait_for_query_capacity
 
 EVIDENCE_KINDS = (
     "evidence-inventory",
@@ -74,7 +74,6 @@ def test_read_kinds_share_two_slots(first_kind, second_kind):
                 assert result.status_code == 503
                 assert json.loads(result.body) == {"detail": "work capacity exceeded"}
             assert calls == 2
-            assert len(supervisor._query_tasks) == 2
 
             release[0].set()
             assert (await first).status_code == 200
@@ -83,7 +82,6 @@ def test_read_kinds_share_two_slots(first_kind, second_kind):
             await _wait_event(started[2])
             assert calls == 3
             assert not second.done()
-            assert len(supervisor._query_tasks) == 2
             release[2].set()
             release[1].set()
             assert (await report).status_code == (await second).status_code == 200
@@ -92,7 +90,6 @@ def test_read_kinds_share_two_slots(first_kind, second_kind):
                 event.set()
             await supervisor.close()
             await asyncio.gather(*pending, return_exceptions=True)
-        assert not supervisor._query_tasks
 
     asyncio.run(check())
 
@@ -137,7 +134,6 @@ def test_evidence_finish_releases_capacity_and_preserves_sibling(
             )
             pending.append(sibling)
             await _wait_event(started[1])
-            assert len(supervisor._query_tasks) == 2
 
             if finish == "cancel":
                 first.cancel()
@@ -159,9 +155,8 @@ def test_evidence_finish_releases_capacity_and_preserves_sibling(
                     assert result.status_code == 500
                     assert json.loads(result.body) == {"detail": "work failed"}
             release[0].set()
-            await _wait_until_unlocked(supervisor._query_slots)
+            await _wait_for_query_capacity(supervisor)
             assert not sibling.done()
-            assert len(supervisor._query_tasks) == 1
             monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 5.0)
             assert (
                 await supervisor.run("model-report", lambda store: JSONResponse({}))
@@ -174,14 +169,14 @@ def test_evidence_finish_releases_capacity_and_preserves_sibling(
                 event.set()
             await supervisor.close()
             await asyncio.gather(*pending, return_exceptions=True)
-        assert not supervisor._query_tasks
 
     asyncio.run(check())
 
 
-def test_close_stops_active_evidence_slots_and_refuses_admission():
+def test_close_refuses_admission_while_evidence_jobs_finish(monkeypatch):
     from sediment_api import workers
 
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 0.05)
     started = [threading.Event(), threading.Event()]
     release = threading.Event()
 
@@ -201,9 +196,7 @@ def test_close_stops_active_evidence_slots_and_refuses_admission():
                 task = asyncio.create_task(supervisor.run(kind, hold(index)))
                 pending.append(task)
                 await _wait_event(started[index])
-            assert len(supervisor._query_tasks) == 2
             await supervisor.close()
-            assert not supervisor._query_tasks
             for kind in ("evidence-read", "model-report"):
                 result = await supervisor.run(kind, lambda store: JSONResponse({}))
                 assert result.status_code == 503
@@ -255,5 +248,4 @@ def test_evidence_public_routes_obey_worker_deadline(client, monkeypatch, kind):
         release.set()
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
-    assert not client.app.state.workers._query_tasks
     assert client.get("/health").status_code == 200

@@ -299,6 +299,10 @@
 
 ### Performance
 
+- GitHub Push webhooks refresh the repository mirror and skip the extra
+  Attribution pass that only produced the `attributions_derived` log line.
+  Queries still compute Attribution on demand (#463).
+
 - Speed up commit investigation and repository-identity population with
   migration `0015_api_lookup_indexes`:
   `ix_session_commit_observations_org_commit` on `(org_id, commit_sha)`,
