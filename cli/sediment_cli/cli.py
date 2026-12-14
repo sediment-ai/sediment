@@ -1433,11 +1433,6 @@ def _export_rlvr(
     )
     print(f"fragmented: {summary['fragmented']}")
     _print_written(summary["written"])
-    if summary["environment_manifest"]:
-        print(
-            f"{ui.glyph('✓', 'phosphor')}wrote {summary['environment_manifest']} "
-            "(experimental taskset manifest)"
-        )
     return 0
 
 

@@ -35,6 +35,19 @@ def test_single_file_when_split_disabled(tmp_path: Path) -> None:
     assert result.written == {str(out): 2}
 
 
+def test_jsonl_serializes_nested_contracts_with_optional_fields(tmp_path):
+    from dataclasses import dataclass, field
+
+    @dataclass(frozen=True)
+    class Record:
+        name: str
+        detail: str | None = field(default=None, metadata={"omit_none": True})
+
+    out = tmp_path / "rows.jsonl"
+    write_jsonl(_rows(("train", {"items": [Record("item")]})), out, split_enabled=False)
+    assert _read_lines(out) == [{"items": [{"name": "item"}]}]
+
+
 def test_split_partitions_into_train_and_eval_files(tmp_path: Path) -> None:
     out = tmp_path / "tasks.jsonl"
     rows = _rows(

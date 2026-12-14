@@ -28,8 +28,8 @@ from .compatibility import (
     CompatibilityError,
     CompatibleRows,
     _json,
-    _ProfileBudget,
-    _profile_rows,
+    _check_staged_size,
+    _remaining_bytes,
     aligned_rows,
     row_digest,
 )
@@ -106,13 +106,10 @@ class ConsumerSettings(BaseModel):
 def load_consumer_settings(path: str | Path | None) -> ConsumerSettings:
     if path is None:
         return ConsumerSettings()
-    budget = _ProfileBudget()
     with Path(path).open("rb") as source:
-        content = source.read(budget.remaining + 1)
-    budget.reserve(len(content))
-    settings = ConsumerSettings.model_validate_json(content)
-    _ProfileBudget().add(settings)
-    return settings
+        content = source.read(_remaining_bytes(0) + 1)
+    _remaining_bytes(len(content))
+    return ConsumerSettings.model_validate_json(content)
 
 
 def _native_items(
@@ -205,7 +202,8 @@ def adapt_nemo_rows(
     skipped = Counter()
 
     def pairs():
-        for row in _profile_rows(rows):
+        _check_staged_size(rows)
+        for row in rows:
             source = row.body
             if "reward" not in source:
                 skipped["missing_reward"] += 1
@@ -243,15 +241,6 @@ def adapt_nemo_rows(
                         prefix_length = len(previous.input_messages) + len(
                             previous.output_messages
                         )
-                        # The bundle validates continuity. Retain the same guard on
-                        # this pure public adapter rather than silently slice drift.
-                        from sediment_derive.rollout import project_session_turns
-
-                        segments, _, _ = project_session_turns([previous, call], [])
-                        if len(segments) != 1:
-                            raise CompatibilityError(
-                                "NeMo source Segment does not replay prior output"
-                            )
                         output.extend(
                             _native_items(
                                 call.input_messages[prefix_length:],
@@ -325,7 +314,8 @@ def adapt_swe_rows(
     """Bind explicit task/runtime inputs to the exact canonical passing patch."""
 
     def pairs():
-        for row in _profile_rows(rows):
+        _check_staged_size(rows)
+        for row in rows:
             source = row.body
             task = settings.tasks.get(source["instance_id"])
             if task is None:
@@ -423,22 +413,18 @@ def export_rlvr_profile(
 
     profile = get_profile(name, objective="rlvr")
     require_dependencies(profile)
-    # These native consumers require complete materialized loader inputs. Apply
-    # the same small-data envelope as explicit bundle materialization first.
-    budget = _ProfileBudget()
-    budget.population(bundle.rollouts)
-    if profile.consumer == "nemo-gym":
-        budget.population(bundle.inference_calls)
-    _ProfileBudget().add(settings)
+    _check_staged_size(
+        bundle.rollouts,
+        bundle.inference_calls if profile.consumer == "nemo-gym" else (),
+    )
     context = validate_derived_bundle(bundle)
     commands = VerifierCommandsSettings().resolve()
     with ExportRowStore() as stage:
         rows = stage.records("consumer_source")
-        projected_budget = _ProfileBudget()
 
         def collect(row):
-            projected_budget.add(row)
             rows.append(row)
+            _check_staged_size(rows)
 
         if profile.consumer == "nemo-gym":
             projection = project_nemo_gym_rollouts(

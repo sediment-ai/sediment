@@ -6,7 +6,7 @@ Choose a reinforcement learning from verifiable rewards (RLVR) target for captur
 
 | Target | Files | Eligibility | Consumer boundary |
 |---|---|---|---|
-| `sediment` | `tasks.jsonl`, `rollouts.jsonl`, optional `environment.yaml` | tasks require a recorded pass or failure; Rollout segments require captured turns | Sediment training projection |
+| `sediment` | `tasks.jsonl`, `rollouts.jsonl` | tasks require a recorded pass or failure; Rollout segments require captured turns | Sediment training projection |
 | `swe-bench` | `tasks.jsonl` | recorded terminal pass and resolvable Reference patch | SWE-bench task shape |
 | `nemo-gym` | `rollouts.jsonl` | captured Rollout segment; Reward remains absent without pass/fail evidence | NeMo Gym rollout boundary mapping |
 
@@ -40,8 +40,6 @@ export SEDIMENT_VERIFIER_COMMANDS_FILE="$HOME/sediment-exports/verifier-commands
 ```
 
 If the setting or repository entry is absent, the projection omits `verification`. The projection retains recorded Verifier results. Sediment never derives a command from workflow YAML, and it never runs the configured command.
-
-If you need the Sediment target's experimental `environment.yaml`, set its [operator-supplied runtime inputs](#interpret-the-experimental-environment-manifest) before exporting. That manifest doesn't establish an executable environment.
 
 ## Export one target
 
@@ -78,15 +76,15 @@ With the default evaluation split, the writer produces `<name>.train.jsonl` and 
 
 The split isolates Sessions. [Audit task overlap](training-exports.md#audit-the-split-before-training) separately.
 
-The first export writes a hidden `.sediment-rlvr-target` claim in its output directory. If the directory contains an RLVR artifact, another export fails before writing, including an export for the same target. A directory with unclaimed RLVR artifacts also fails closed.
+Choose a new path or an empty directory. Sediment stages all JSONL files together and publishes them in one directory rename. Any existing content blocks publication, including files from an earlier export.
 
-An empty export can reuse its claimed directory because it wrote no artifact. A hidden generation lock rejects concurrent exports for the same directory. If a stopped process leaves the lock behind, the directory remains fail-closed. Use a fresh directory for the next export.
+If no rows qualify, the destination stays unchanged. If two exports race, the first to publish its files keeps the directory.
 
 ## Understand target contracts
 
 Compare JSONL bytes and row order within the same export mode.
 
-Inspect representation skips such as `non_finite_number` and `unrepresentable_unicode`. Each declined task or Segment counts once. File replacement is atomic per file, not across all partitions. If publication fails or stops, retain its diagnostics and export to a fresh directory. Empty partitions don't clear existing files.
+Inspect representation skips such as `non_finite_number` and `unrepresentable_unicode`. Each declined task or Segment counts once.
 
 Validate rows against the [Schema reference](../reference/schema.md) before consumer adaptation. A target contract doesn't establish compatibility with an external trainer release; use a qualified [consumer profile](consumer-compatibility.md). Canonical schema, Evidence recipe, and consumer-profile versions identify separate contracts.
 
@@ -149,14 +147,6 @@ A resolved pass maps to numeric Reward `1.0`. A resolved failure maps to `0.0`. 
 Metadata retains every exact terminal Verifier result, including non-label outcomes. It keeps the selected `ci_resolution` separate from optional Verification configuration. The target doesn't infer a NeMo Gym resource server or executable environment. Its skips include `no_segments` and the shared CI-resolution, repository-identity, and representation exclusions.
 
 This mapping names [NeMo Gym's rollout boundary](https://github.com/NVIDIA-NeMo/Gym), but it doesn't claim direct compatibility. The canonical target retains Turn input messages, scoring text, and tool calls. The [NeMo consumer profile](consumer-compatibility.md#export-nemo-gym-rollouts) loads full output messages from the referenced Inference calls and validates the upstream response format.
-
-## Interpret the experimental environment manifest
-
-Only the Sediment target can write `environment.yaml`. The document contains `experimental: true` because its OpenEnv shape follows a proposal rather than a compatibility-tested contract. SWE-bench and NeMo Gym exports never write this file.
-
-The manifest can include an informational CI workflow reference when every task agrees on one workflow. It includes `frameworks.openenv` only from `SEDIMENT_OPENENV_IMAGE` or `SEDIMENT_OPENENV_PACKAGE`. It includes `frameworks.nemo_gym` only from an operator-supplied `SEDIMENT_NEMO_GYM_RESOURCES_SERVER`, with optional `SEDIMENT_NEMO_GYM_CONFIG`. It never derives either runtime from workflow YAML.
-
-The OpenEnv field mapping documents intent, not compatibility. An OpenEnv dataset needs a runtime that implements the expected protocol. The Verifier-result-to-Reward mapping doesn't provide a [Verifiers](https://github.com/PrimeIntellect-ai/verifiers) taskset or Verifier implementation.
 
 ## Understand capture limits
 

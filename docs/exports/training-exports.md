@@ -63,7 +63,7 @@ If you need a supported Hugging Face TRL, Fireworks, SWE-bench, or NeMo Gym form
 
 Before publishing a pilot's correctness claims, follow [Validate a training-data pilot](../../CONTRIBUTING.md#validate-a-training-data-pilot). That procedure requires independent human labels and review of every emitted row.
 
-Canonical file replacement is atomic per file, not across a train/eval pair. If publication fails or stops, preserve the diagnostics and rerun to a fresh directory. Reusing a directory can mix earlier files with later output. [RLVR output safeguards](rlvr-export.md#inspect-the-output) and consumer profiles also reject destinations that could mix generations.
+For SFT, diff-SFT, DPO, and Recovery, canonical file replacement is atomic per file, not across a train/eval pair. If publication fails or stops, preserve the diagnostics and rerun to a fresh directory. Reusing a directory can mix earlier files with later output. [RLVR output safeguards](rlvr-export.md#inspect-the-output) and consumer profiles also reject destinations that could mix generations.
 
 ### Check representation exclusions
 

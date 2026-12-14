@@ -14,16 +14,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import get_type_hints
 
-from pydantic import TypeAdapter, ValidationError
+from sediment_core import OperationalReportLimitExceeded
 
 from ._record_storage import StagedRecords
-from .derived_bundle import (
-    BundleCapacityError,
-    BundleLimits,
-    canonical_json_bytes,
-)
+from .derived_bundle import BundleCapacityError, BundleLimits
 from .dpo import DPOPair
 from .jsonl import ExportRow, write_jsonl
 from .schema_identity import (
@@ -162,100 +157,50 @@ class CompatibleRows:
 _PROFILE_LIMITS = BundleLimits()
 
 
-class _ProfileBudget:
-    """Count encoded values before retaining a complete consumer population."""
-
-    def __init__(self):
-        self.remaining = _PROFILE_LIMITS.max_materialized_bytes
-
-    def reserve(self, size):
-        self.remaining -= size
-        if self.remaining < 0:
-            raise BundleCapacityError(
-                "consumer profile materialization exceeds byte budget "
-                f"({_PROFILE_LIMITS.max_materialized_bytes} bytes)"
-            )
-
-    def add(self, value):
-        self.reserve(len(canonical_json_bytes(value)))
-
-    def population(self, values):
-        if isinstance(values, StagedRecords):
-            self.reserve(values.encoded_bytes)
-        else:
-            for value in values:
-                self.add(value)
+def _remaining_bytes(used: int) -> int:
+    remaining = _PROFILE_LIMITS.max_materialized_bytes - used
+    if remaining < 0:
+        raise BundleCapacityError(
+            "consumer profile materialization exceeds byte budget"
+        )
+    return remaining
 
 
-def _profile_rows(rows):
-    # Refuse a staged population before decoding its first record. A caller's
-    # iterable has no stored byte count, so count each value before retaining it.
-    if isinstance(rows, StagedRecords):
-        _ProfileBudget().population(rows)
-    budget = _ProfileBudget()
-    for row in rows:
-        budget.add(row)
-        yield row
+def _check_staged_size(*populations) -> None:
+    _remaining_bytes(
+        sum(
+            rows.encoded_bytes
+            for rows in populations
+            if isinstance(rows, StagedRecords)
+        )
+    )
 
 
 def aligned_rows(
     pairs: Iterable[tuple[ExportRow, dict]], *, skipped=None
 ) -> CompatibleRows:
-    budget = _ProfileBudget()
-
-    def checked_pairs():
-        for row, evidence in pairs:
-            budget.add((row, {"row_sha256": row_digest(row.body), **evidence}))
-            yield row, evidence
-
-    ordered = sorted(
-        checked_pairs(),
-        key=lambda pair: (pair[0].split, row_digest(pair[0].body), _json(pair[1])),
-    )
+    # Reuse the digest and ordering keys to bound in-memory sorting.
+    ordered = []
+    used = 0
+    for row, evidence in pairs:
+        data = _json(row.body).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        key = _json(evidence).encode()
+        used += len(data) + len(key) + len(digest)
+        _remaining_bytes(used)
+        ordered.append(
+            (
+                (row.split, digest, key),
+                row,
+                ExportRow(row.split, {"row_sha256": digest, **evidence}),
+            )
+        )
+    ordered.sort(key=lambda item: item[0])
     return CompatibleRows(
-        rows=[row for row, _ in ordered],
-        evidence=[
-            ExportRow(row.split, {"row_sha256": row_digest(row.body), **evidence})
-            for row, evidence in ordered
-        ],
+        rows=[row for _, row, _ in ordered],
+        evidence=[record for _, _, record in ordered],
         skipped=dict(sorted((skipped or {}).items())),
     )
-
-
-_CANONICAL_FIELD_ADAPTERS: dict[type, dict[str, TypeAdapter]] = {
-    contract: {
-        name: TypeAdapter(annotation)
-        for name, annotation in get_type_hints(contract).items()
-        if name != "tools"
-    }
-    for contract in (SFTSample, DPOPair)
-}
-
-
-def _validate_canonical(row: ExportRow, profile: CompatibilityProfile) -> None:
-    contract = SFTSample if profile.objective == "sft" else DPOPair
-    adapters = _CANONICAL_FIELD_ADAPTERS[contract]
-    try:
-        if set(row.body) != {item.name for item in fields(contract)}:
-            raise ValueError("unknown or missing fields")
-        restored = {}
-        for name, value in row.body.items():
-            # Pydantic cannot generate a schema for list[Never]. The canonical
-            # contract means exactly an empty list, not unknown tool schemas.
-            if name == "tools":
-                if value != []:
-                    raise ValueError("canonical tools must be empty")
-                restored[name] = []
-                continue
-            adapter = adapters[name]
-            source = adapter.validate_json(_json(value), strict=True)
-            restored[name] = adapter.dump_python(source, mode="json")
-    except (ValidationError, ValueError, TypeError) as exc:
-        raise CompatibilityError(f"{profile.id}: invalid canonical row") from exc
-    if _json(restored) != _json(row.body) or row.body["metadata"]["split"] != row.split:
-        raise CompatibilityError(
-            f"{profile.id}: canonical row has unknown or altered fields"
-        )
 
 
 def _messages(
@@ -287,10 +232,21 @@ def adapt_training_rows(rows: Iterable[ExportRow], name: str) -> CompatibleRows:
     if profile.objective not in {"sft", "dpo"}:
         raise CompatibilityError(f"{name} requires the RLVR adapter")
 
+    _check_staged_size(rows)
+    contract = SFTSample if profile.objective == "sft" else DPOPair
+    expected = {item.name for item in fields(contract)}
+
     def pairs():
-        for row in _profile_rows(rows):
-            _validate_canonical(row, profile)
+        for row in rows:
             source = row.body
+            if (
+                source.keys() != expected
+                or source["tools"] != []
+                or not isinstance(source["metadata"], dict)
+                or source["metadata"].get("schema_id") != profile.canonical_schema
+                or source["metadata"].get("split") != row.split
+            ):
+                raise CompatibilityError(f"{name}: incompatible canonical row")
             fireworks = profile.consumer == "fireworks"
             prompt = _messages(
                 source["prompt"],
@@ -367,7 +323,8 @@ def hf_dataset(rows: Iterable[dict], name: str):
         if profile.objective == "sft"
         else ("prompt", "chosen", "rejected", "tools")
     )
-    values = list(_profile_rows(rows))
+    _check_staged_size(rows)
+    values = list(rows)
     for row in values:
         if set(row) != set(columns) or not is_conversational(row):
             raise CompatibilityError(f"{name}: invalid conversational fields")
@@ -397,12 +354,14 @@ def hf_dataset(rows: Iterable[dict], name: str):
 
 def load_hf_dataset(path: str | Path, name: str):
     """Read an emitted profile JSONL through its pinned Hugging Face loader."""
-    budget = _ProfileBudget()
     with Path(path).open("rb") as handle:
 
         def values():
-            while line := handle.readline(budget.remaining + 1):
-                budget.reserve(len(line))
+            used = 0
+            remaining = _PROFILE_LIMITS.max_materialized_bytes
+            while line := handle.readline(remaining + 1):
+                used += len(line)
+                remaining = _remaining_bytes(used)
                 if line.strip():
                     yield json.loads(line)
 
@@ -437,9 +396,6 @@ def publish_compatible_rows(
     fragmented: Mapping[str, int] | None = None,
 ) -> dict:
     """Validate all rows, then publish a complete private directory exactly once."""
-    budget = _ProfileBudget()
-    budget.population(rows.rows)
-    budget.population(rows.evidence)
     _validate_adapted(rows, profile)
     source_counts = {
         name: dict(sorted(counts.items()))
@@ -540,6 +496,10 @@ def publish_compatible_rows(
             "written": written,
             "diagnostics": diagnostics,
         }
+    except OperationalReportLimitExceeded as exc:
+        raise BundleCapacityError(
+            "consumer profile output exceeds byte budget"
+        ) from exc
     finally:
         if staging.exists():
             shutil.rmtree(staging)

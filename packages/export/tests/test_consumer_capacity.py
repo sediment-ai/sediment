@@ -296,6 +296,27 @@ def test_adapted_data_and_evidence_share_one_budget(monkeypatch):
     assert consumed == 2
 
 
+def test_profile_limit_counts_exact_jsonl_bytes_across_data_and_evidence(
+    tmp_path, monkeypatch
+):
+    name = "fireworks-sft-v1"
+    adapted = compatibility.adapt_training_rows(_sft_rows(), name)
+
+    def publish(path):
+        return compatibility.publish_compatible_rows(
+            adapted, path, compatibility.get_profile(name), split_enabled=True
+        )
+
+    reference = publish(tmp_path / "reference")
+    size = sum(Path(path).stat().st_size for path in reference["written"])
+    _limit(monkeypatch, size)
+    assert publish(tmp_path / "exact")["rows"] == 1
+    _limit(monkeypatch, size - 1)
+    with pytest.raises(BundleCapacityError, match="consumer profile.*byte budget"):
+        publish(tmp_path / "overflow")
+    assert {path.name for path in tmp_path.iterdir()} == {"reference", "exact"}
+
+
 def test_profile_publication_rejects_oversized_adapted_population(
     tmp_path, monkeypatch
 ):

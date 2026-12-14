@@ -20,6 +20,10 @@
 
 ### Breaking
 
+- RLVR exports now publish all JSONL files together in a new or empty
+  directory. The experimental environment manifest and its runtime settings
+  have been removed. Consumer JSONL formats are unchanged (#470).
+
 - Import specialized Python helpers from their modules in `sediment_export`
   and `sediment_derive`. Use `assemble_attributed_completions_result` for
   both assembly paths and read `AttributedCompletionResult.rows`. Bundle v4
