@@ -24,14 +24,26 @@ from sediment_core import FactStore, NonEmptyId
 from .. import __version__
 from ..config import settings
 from ..deps import CredentialIdentity, get_store, verify_operator_token, verify_token
+from . import DATABASE_UNAVAILABLE
 
 router = APIRouter(tags=["v1"])
 
 
-@router.get("/me")
+@router.get(
+    "/me",
+    summary="Auth probe: tenant, version, authority, and configured client.",
+    description=(
+        "Auth probe for `sediment login`: the deployment's tenant and the API "
+        "version, reported verbatim so the client can detect skew."
+        "\n\n"
+        '`{"org_id": "<tenant>", "version": "<api version>", "authority": "<ingest, '
+        'operator, or retrieval>", "client_id": "<configured client>"}`. Retrieval '
+        "authority also receives source_session_id under singleton configuration or "
+        "sorted source_session_ids under plural configuration. These identifiers "
+        "never select tenancy."
+    ),
+)
 def me(identity: CredentialIdentity = Depends(verify_token)) -> dict[str, object]:
-    """Auth probe for ``sediment login``: the deployment's tenant and the API
-    version, reported verbatim so the client can detect skew."""
     result = {
         "org_id": settings.org_id,
         "version": __version__,
@@ -46,44 +58,73 @@ def me(identity: CredentialIdentity = Depends(verify_token)) -> dict[str, object
     return result
 
 
-@router.get("/facts")
+@router.get(
+    "/facts",
+    summary="Fact counts per table, total, and visible.",
+    description=(
+        'One entry per `FactTable`: total rows and the derivation-facing ("visible" '
+        "= not quarantined) count. Sessions are upserted metadata, not quarantinable "
+        "facts, so they carry a bare count with no visible column — the same shape "
+        "`sediment facts` prints."
+        "\n\n"
+        '`{"sessions": <int>, "tables": {"<table>": {"total": <int>, "visible": '
+        '<int>}}, "quarantine_revision": <int>}`. `quarantine_revision` is the org\'s '
+        "provenance token: the numeric quarantine-log high-water mark. It is `0` "
+        "before the first Quarantine record and increases on quarantine and release."
+    ),
+    responses=DATABASE_UNAVAILABLE,
+)
 def facts(
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
 ) -> dict[str, object]:
-    """One entry per ``FactTable``: total rows and the derivation-facing
-    ("visible" = not quarantined) count.  Sessions are upserted metadata,
-    not quarantinable facts, so they carry a bare count with no visible
-    column — the same shape ``sediment facts`` prints."""
     # quarantine_revision is the org's provenance high-water mark (MAX
     # quarantine-log rowid, 0 when none) — already an int from the store.
     return store.count_fact_inventory(settings.org_id)
 
 
-@router.get("/facts/session/{session_id}")
+@router.get(
+    "/facts/session/{session_id}",
+    summary="Session-scoped fact counts for write verification.",
+    description=(
+        '`{"session_id": "<session id>", "tables": {"<session table>": {"total": '
+        '<int>, "visible": <int>}}}`. The tables are inference calls, developer '
+        "decisions, edit observations, rejected edits, and retry linkages. The "
+        "demo command uses these counts so unrelated organization-wide facts "
+        "cannot mask a dropped demo record."
+    ),
+    responses=DATABASE_UNAVAILABLE,
+)
 def session_facts(
     session_id: NonEmptyId,
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
 ) -> dict[str, object]:
-    """Fact counts for one session, so a client can verify its own writes
-    without treating unrelated organization-wide totals as evidence."""
     return {
         "session_id": session_id,
         "tables": store.count_session_fact_inventory(settings.org_id, session_id),
     }
 
 
-@router.get("/facts/session/{session_id}/inference-calls")
+@router.get(
+    "/facts/session/{session_id}/inference-calls",
+    summary="Session-scoped Inference call fields for usage reconciliation.",
+    description=(
+        '`{"session_id": "<session id>", "inference_calls": [{"inference_call_id": '
+        '"<id>", "model_call_id": "<id or null>", "gateway_provider": '
+        '"<provider>", "model_provider": "<provider or null>", "model": "<model>", '
+        '"input_tokens": <int or null>, "output_tokens": <int or null>, '
+        '"duration_ms": <int or null>}]}`. Prompts, responses, raw provider '
+        "payloads, and user identity are absent."
+    ),
+    responses=DATABASE_UNAVAILABLE
+    | {409: {"description": "The Session exceeds the bounded reconciliation read."}},
+)
 def session_inference_calls(
     session_id: NonEmptyId,
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
 ) -> dict[str, object]:
-    """Return the narrow fields needed to reconcile one Session's usage.
-
-    Prompts, responses, raw provider payloads, and user identity stay absent.
-    """
     try:
         calls = store.read_inference_call_reconciliation(settings.org_id, session_id)
     except ValueError as error:
@@ -106,13 +147,25 @@ def session_inference_calls(
     }
 
 
-@router.get("/facts/session/{session_id}/compatibility-evidence")
+@router.get(
+    "/facts/session/{session_id}/compatibility-evidence",
+    summary="Session-scoped decision, Edit observation, and inference join fields.",
+    description=(
+        '`{"session_id": "<session id>", "inference_calls": [{"tool_call_ids": '
+        '["<response tool-call id>"]}], "developer_decisions": [{"agent_harness": '
+        '"<harness>", "accepted": <bool>, "explicit": <bool>, "interaction_mode": '
+        '"<mode>", "call_id": "<id or null>"}], "edit_observations": '
+        '[{"agent_harness": "<harness>", "call_id": "<id>"}]}`. Captured content, '
+        "raw payloads, paths, user identity, and Fact identifiers are absent."
+    ),
+    responses=DATABASE_UNAVAILABLE
+    | {409: {"description": "The Session exceeds a bounded evidence read."}},
+)
 def session_compatibility_evidence(
     session_id: NonEmptyId,
     _: None = Depends(verify_operator_token),
     store: FactStore = Depends(get_store),
 ) -> dict[str, object]:
-    """Return bounded decision, Edit observation, and inference join fields."""
     try:
         calls = store.read_compatibility_inference_evidence(settings.org_id, session_id)
         decisions, observations = store.read_compatibility_evidence(

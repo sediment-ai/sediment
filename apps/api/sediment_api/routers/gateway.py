@@ -21,8 +21,10 @@ from sediment_core.models import AwareDatetime
 from ..config import settings
 from ..deps import get_store, verify_ingest_token
 from ..ingest_envelopes import IngestReceipt, IngestSkipped
+from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
 logger = logging.getLogger("sediment.api.gateway")
+
 router = APIRouter(tags=["gateway"])
 
 
@@ -53,7 +55,27 @@ class GatewayIngestRequest(BaseModel):
     capture: GatewayCapture | None = None
 
 
-@router.post("/gateway")
+@router.post(
+    "/gateway",
+    summary="Inference-call facts from an LLM gateway.",
+    description=(
+        'Stores one inference-call fact: `{"fact_id": "<uuid>", "stored": <bool>}`. '
+        "`stored: false` means a redelivery collapsed on a UNIQUE index (ADR 0003) — "
+        "success, not an error. A call whose session cannot be resolved is declined "
+        'with 200 `{"skipped": true, "reason": "no_session"}`.'
+    ),
+    responses=BODY_TOO_LARGE
+    | DATABASE_UNAVAILABLE
+    | {
+        400: {"description": "`provider` names a gateway with no adapter."},
+        409: {
+            "description": (
+                "Primary and natural Inference call identities conflict; `detail.code` is "
+                "`inference_call_identity_conflict`. No foreign Fact ID is returned."
+            )
+        },
+    },
+)
 def ingest_gateway(
     body: GatewayIngestRequest,
     _: None = Depends(verify_ingest_token),

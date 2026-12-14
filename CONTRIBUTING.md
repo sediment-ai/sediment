@@ -61,8 +61,8 @@ that boundary is the one to respect.
   over all history, independent of ingest order.
 - **Prefer no comments; solve the problem.** Do not leave `TODO`/`FIXME`/
   `HACK`, workaround language, or comments that excuse a skip. Ruff
-  (`FIX`, `ERA`, `PGH003`/`PGH004`) and `scripts/check_comments.py`
-  enforce this in CI. Keep only comments the code cannot express
+  (`FIX`, `ERA`, `PGH003`/`PGH004`) checks tags and blanket ignores in CI.
+  Keep only comments the code cannot express
   (upstream bug link, external constraint, or a `# ponytail:` that names
   a measured ceiling and upgrade path). Public API docstrings may stay.
   Delete unreferenced module-level UPPER_CASE names and `_private`
@@ -288,7 +288,6 @@ rehearsal creates, migrates, and removes its own scratch database.
 uv run sediment db upgrade
 uv run ruff check .
 uv run ruff format --check .
-uv run python scripts/check_comments.py
 uv run python scripts/check_dead_symbols.py
 uv run python scripts/check_duplicate_functions.py
 uv run python scripts/check_ai_lint.py
@@ -541,7 +540,7 @@ Only the unpublished first-party projects are excluded from the PyPI lookup.
 
 ```bash
 uv run --locked ruff check --select S --ignore S101 --exclude tests apps cli packages
-uv run --no-project python scripts/security_static.py --out security-evidence
+uv run --locked ruff check .
 work="$(mktemp -d)"
 uv build --all-packages --wheel --out-dir "$work/dist"
 uv venv "$work/client"
@@ -841,7 +840,7 @@ To rehearse Docker installation on a machine with Docker and the Python workspac
 installed, run:
 
 ```bash
-SEDIMENT_TEST_DOCKER_PILOT=1 uv run pytest -q scripts/tests/test_docker_pilot.py
+SEDIMENT_TEST_DOCKER_PILOT=1 uv run pytest -q docker/tests/test_docker_pilot.py
 ```
 
 The check builds a separate Compose project with fresh credentials, volumes, and

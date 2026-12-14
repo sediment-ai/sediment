@@ -57,7 +57,7 @@ SCAN_FILES = {
     ".github/workflows/security.yml",
     "shims/pi/package-lock.json",
 }
-SCAN_PREFIXES = ("docker/", "security/", "scripts/security_")
+SCAN_PREFIXES = ("docker/", "security/")
 
 
 def _changed_paths(root: Path, event: str, base: str) -> list[str] | None:
@@ -94,6 +94,7 @@ def requires_artifact_scans(root: Path, event: str, base: str) -> bool:
     names = _changed_paths(root, event, base)
     return names is None or any(
         not name.endswith(".md")
+        and not name.startswith("docker/tests/")
         and (
             name in SCAN_FILES
             or name.startswith(SCAN_PREFIXES)

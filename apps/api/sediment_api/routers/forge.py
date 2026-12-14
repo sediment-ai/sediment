@@ -40,9 +40,21 @@ from starlette.concurrency import run_in_threadpool
 from ..config import settings
 from ..deps import get_store, read_verified_webhook
 from ..ingest_envelopes import IngestReceipt, IngestSkipped
+from . import BODY_TOO_LARGE, INGEST_UNAVAILABLE, REPOSITORY_CONFLICT
 
 logger = logging.getLogger("sediment.api.forge")
+
 router = APIRouter(tags=["forge"])
+
+_WEBHOOK_ERRORS = {
+    400: {
+        "description": (
+            "Signature valid, but the body is not a JSON object — a malformed request "
+            "from an authenticated sender, so 400, not 401 "
+            "(`deps.py::read_verified_webhook`)."
+        )
+    }
+}
 
 
 def _reraise_statement_timeout(exc: BaseException) -> None:
@@ -130,9 +142,23 @@ async def _ingest_github_webhook(
 
 @router.post(
     "/push",
-    responses={
+    summary="Push facts from a GitHub `push` webhook.",
+    description=(
+        '`{"fact_id": "<uuid>", "stored": <bool>}`. A non-`push` `X-GitHub-Event`, '
+        'or a push carrying nothing storable, returns 200 `{"skipped": true, '
+        '"reason": "<why>"}` so GitHub stops retrying. A stored Push may schedule a '
+        "background mirror refresh. Queries compute Attribution on demand (ADR "
+        "0001)."
+    ),
+    responses=BODY_TOO_LARGE
+    | REPOSITORY_CONFLICT
+    | _WEBHOOK_ERRORS
+    | {
         503: {
-            "description": "Database unavailable, or stored Push awaits retry after mirror admission failure."
+            "description": (
+                "Database unavailable, or stored Push awaits retry after mirror admission "
+                "failure."
+            )
         }
     },
 )
@@ -187,7 +213,18 @@ async def ingest_push(
 
 @router.post(
     "/repository",
-    responses={
+    summary="Immutable Repository rename receipts.",
+    description=(
+        "Store an immutable rename receipt independently of mirror availability."
+        "\n\n"
+        '`{"fact_id": "<uuid>", "stored": <bool>}` after storage, including when '
+        'mirrors are disabled. A declined event returns 200 `{"skipped": true, '
+        '"reason": "<why>"}`. Renames never move an identified mirror.'
+    ),
+    responses=BODY_TOO_LARGE
+    | REPOSITORY_CONFLICT
+    | _WEBHOOK_ERRORS
+    | {
         503: {
             "description": "Mirror work capacity, storage, or execution budget exceeded."
         }
@@ -200,7 +237,6 @@ async def ingest_repository(
     x_github_delivery: str | None = Header(None),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
-    """Store an immutable rename receipt independently of mirror availability."""
     payload = await _ingest_github_webhook(
         request, x_hub_signature_256, x_github_event, "repository"
     )
@@ -222,7 +258,19 @@ async def ingest_repository(
     return IngestReceipt(fact_id=receipt.fact_id, stored=receipt.stored)
 
 
-@router.post("/ci")
+@router.post(
+    "/ci",
+    summary="CI outcome facts from a GitHub `workflow_run` webhook.",
+    description=(
+        '`{"fact_id": "<uuid>", "stored": <bool>}` for a completed `workflow_run`. '
+        'Any other event, or a run still in flight, returns 200 `{"skipped": true, '
+        '"reason": "<why>"}`.'
+    ),
+    responses=BODY_TOO_LARGE
+    | INGEST_UNAVAILABLE
+    | REPOSITORY_CONFLICT
+    | _WEBHOOK_ERRORS,
+)
 async def ingest_ci(
     request: Request,
     x_hub_signature_256: str | None = Header(None),
@@ -261,7 +309,19 @@ async def ingest_ci(
     return IngestReceipt(fact_id=outcome.outcome_id, stored=stored)
 
 
-@router.post("/pull-request")
+@router.post(
+    "/pull-request",
+    summary="Revision and merge-boundary facts from a GitHub `pull_request` webhook.",
+    description=(
+        '`{"fact_id": "<uuid>", "stored": <bool>}` for an opened, synchronized, or '
+        "merged pull request. Another event type, an unmerged closure, or a "
+        'malformed boundary returns 200 `{"skipped": true, "reason": "<why>"}`.'
+    ),
+    responses=BODY_TOO_LARGE
+    | INGEST_UNAVAILABLE
+    | REPOSITORY_CONFLICT
+    | _WEBHOOK_ERRORS,
+)
 async def ingest_pull_request(
     request: Request,
     x_hub_signature_256: str | None = Header(None),

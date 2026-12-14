@@ -1363,7 +1363,7 @@ def test_export_recovery_uses_canonical_eval_fraction(cli_db, tmp_path, capsys) 
     assert total >= 1
 
 
-# Per-report behavior is covered by scripts/tests; these prove the CLI
+# Per-report behavior is covered by cli/tests; these prove the CLI
 # accepts report options, never needs Settings, and defaults --org from env.
 
 

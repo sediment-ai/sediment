@@ -48,8 +48,6 @@ logger = logging.getLogger("sediment.litellm_callback")
 try:
     import sediment_delivery as delivery
 
-    # A checkout can also expose scripts/sediment_delivery.py, which is only
-    # a command entry point. The mounted standalone implementation owns deliver.
     if not callable(getattr(delivery, "deliver", None)):
         raise ImportError
 except ImportError:

@@ -39,7 +39,7 @@ sediment mark --tool <agent>
 Send JSON on standard input with `session_id` (or `thread_id`) and `cwd` inside the edited repository.
 For a workspace-root Session, locate the repository from an absolute edit path; otherwise use Session `cwd`. `cmd_mark` ignores `tool_name`, so the hook matcher alone decides which calls mark: `CLAUDE_MATCHER` includes `Bash` and the Codex block has no matcher, so read-only calls mark too. `cmd_stamp` submits every pending marker for `HEAD` as `session_commit_observation` events to `POST /v1/events` via `delivery.py`, whoever commits; an observation names candidate Sessions, not editors.
 
-A shim without `sediment` on PATH runs `python3 <dir>/sediment-hooks.pyz mark --tool <agent>` (or `sediment_attribution.py` in a source checkout); fleet hooks use the MDM `--prefix` and pi uses `SEDIMENT_SCRIPT_DIR`.
+A shim without `sediment` on PATH runs `python3 <dir>/sediment-hooks.pyz mark --tool <agent>`; fleet hooks use the MDM `--prefix` and pi uses `SEDIMENT_SCRIPT_DIR`.
 
 All marker writers use short generation transactions under a worktree-local marker lock.
 [Concurrent marker capture](../explanation/attribution.md#concurrent-marker-capture) defines locks, cleanup, and interruption limits.
@@ -47,8 +47,7 @@ All marker writers use short generation transactions under a worktree-local mark
 
 ## 3. Edit observations — `edit_observation` (opt-in)
 
-Use `sediment transcript --agent <name>` or the checkout wrapper
-`scripts/sediment_transcript.py`. Register parsers in `cli/sediment_cli/transcript.py`.
+Use `sediment transcript --agent <name>`. Register parsers in `cli/sediment_cli/transcript.py`.
 Split JSON Lines on LF to preserve Unicode separators.
 
 - Preserve Session, Agent harness, call ID, file path, and `edit_part_index`.

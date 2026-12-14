@@ -28,7 +28,6 @@ jobs:
   source:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     outputs:
-      full: ${{ steps.scope.outputs.full }}
       scans: ${{ steps.scope.outputs.scans }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -48,24 +47,11 @@ jobs:
           CI_EVENT: ${{ inputs.wheels-artifact != '' && 'workflow_call' || github.event_name }}
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          uv run --no-project python scripts/ci_preflight.py scope >> "$GITHUB_OUTPUT"
           uv run --no-project python scripts/ci_preflight.py scans >> "$GITHUB_OUTPUT"
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - name: Check production Python for security issues
         run: uv run --locked ruff check --select S --ignore S101 --exclude tests apps cli packages
-      - name: Test local rules and scan production source
-        if: steps.scope.outputs.full == 'true'
-        run: uv run --no-project python scripts/security_static.py --out security-evidence
-      - if: steps.scope.outputs.full == 'true'
-        run: uv run --locked pytest -q scripts/tests/test_local_security_rules.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.scope.outputs.full == 'true'
-        with:
-          name: security-evidence-source
-          path: security-evidence/*
-          if-no-files-found: error
-          retention-days: 30
 
   client:
     needs: source

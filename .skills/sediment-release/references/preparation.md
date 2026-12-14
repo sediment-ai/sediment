@@ -53,8 +53,8 @@ git diff --check
 ```
 
 Focused coverage includes `apps/api/tests/test_v1.py`,
-`cli/tests/test_cli_help.py`, and the release rehearsal, CI preflight and
-local security rule tests under `scripts/tests/`. Include documentation
+`cli/tests/test_cli_help.py`, and the release rehearsal and CI preflight
+tests under `scripts/tests/`. Include documentation
 contract tests when changing guides. Don't add tests that only mirror version edits.
 
 Run the complete rehearsal with an absent or empty output directory:

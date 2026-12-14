@@ -3,7 +3,7 @@
 
 The page's promise is that a route cannot ship undocumented, so the checks
 are: every path in the spec has a section with its auth and status codes,
-an unmapped route fails loudly instead of rendering a blank contract, and
+an undocumented route fails loudly instead of rendering a blank contract, and
 ``--check`` actually fails on a stale page.
 """
 
@@ -53,12 +53,18 @@ def _sections(page: str) -> dict[str, str]:
 
 def test_every_route_has_a_section_with_auth_and_status_codes() -> None:
     page = mod.render()
+    sections = _sections(page)
     for path, operations in _spec()["paths"].items():
-        for method in operations:
+        for method, op in operations.items():
             heading = f"## {method.upper()} {path}"
             assert heading in page, heading
-        assert mod.CONTRACTS[path][1] in page, path
-    # Auth is stated per route, from dump_openapi.py's own map.
+            assert op["summary"] in page
+            section = sections[heading[3:]]
+            for paragraph in mod._paragraphs(op["description"]):
+                assert paragraph in section
+            for code, response in op["responses"].items():
+                assert f"| `{code}` |" in section
+                assert response["description"] in section
     assert page.count("**Auth:**") == len(_spec()["paths"])
     for label in (
         "$SEDIMENT_API_BEARER_TOKEN",
@@ -107,7 +113,6 @@ def test_parameters_include_defaults_choices_and_limits() -> None:
 
 
 def test_router_raised_status_codes_are_documented() -> None:
-    # The whole reason CONTRACTS exists: FastAPI's schema never sees these.
     page = mod.render()
     for code in ("`400`", "`413`", "`503`"):
         assert code in page, code
@@ -119,24 +124,20 @@ def test_router_raised_status_codes_are_documented() -> None:
 
 
 def test_every_webhook_door_documents_its_inherited_400() -> None:
-    # The three HMAC doors call deps.py::read_verified_webhook, which answers
-    # a signature-valid but non-object body with 400. The page listed only
-    # 200/401/413/422 for all three — a completeness claim it did not have. A
-    # route's codes include the ones its dependencies raise, and CONTRACTS'
-    # path check cannot see that; only a per-route assertion can.
-    page = mod.render()
-    sections = _sections(page)
-    hmac_paths = mod._auth_map()
-    for path, (label, _) in hmac_paths.items():
-        if label != "HMAC signature":
-            continue
-        assert "`400`" in sections[f"POST {path}"], f"{path} omits its 400"
+    sections = _sections(mod.render())
+    for path, operations in _spec()["paths"].items():
+        if {"githubWebhookSignature": []} in operations.get("post", {}).get(
+            "security", []
+        ):
+            assert "`400`" in sections[f"POST {path}"]
 
 
-def test_an_unmapped_route_fails_the_run(monkeypatch) -> None:
-    contracts = dict(mod.CONTRACTS)
-    contracts.pop("/health")
-    monkeypatch.setattr(mod, "CONTRACTS", contracts)
+def test_an_undocumented_route_fails_the_run(tmp_path, monkeypatch) -> None:
+    spec = _spec()
+    del spec["paths"]["/health"]["get"]["description"]
+    source = tmp_path / "openapi.yaml"
+    source.write_text(yaml.safe_dump(spec))
+    monkeypatch.setattr(mod, "SPEC_PATH", source)
     with pytest.raises(SystemExit, match="/health"):
         mod.render()
 

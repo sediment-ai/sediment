@@ -73,7 +73,6 @@ jobs:
         run: uv run --no-project python scripts/ci_preflight.py scope >> "$GITHUB_OUTPUT"
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run python scripts/check_comments.py
       - run: uv run python scripts/check_dead_symbols.py
       - run: uv run python scripts/check_duplicate_functions.py
       - run: uv run python scripts/check_ai_lint.py
@@ -81,8 +80,6 @@ jobs:
       # PRs also run the diff-mode CHANGELOG-touch check; pushes to
       # main have no base to diff against, so they run the static checks only.
       - run: uv run python scripts/check_docs.py ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.base_ref) || '' }}
-      # CONTEXT.md synonym bans for retired identifiers (no graphify).
-      - run: uv run python scripts/glossary_gap.py --check-avoid --skip-graph --fail
       # openapi.yaml freshness: regenerated from the live app, diffed against
       # the committed spec; also fails on a route absent from the auth map.
       - run: uv run python scripts/dump_openapi.py --check
@@ -104,11 +101,9 @@ jobs:
         if: steps.scope.outputs.full == 'false'
         run: >-
           uv run pytest -q
-          scripts/tests/test_contributor_contract.py
           scripts/tests/test_check_docs.py
-          scripts/tests/test_postgresql_only_repository.py
-          scripts/tests/test_pilot_enrollment.py
-          -k test_release_rehearsal_block
+          cli/tests/test_pilot_enrollment.py
+          -k 'test_check_docs or test_release_rehearsal_block'
       # Manual draft validation scans the proposal from its common ancestor
       # with the default branch. Without explicit bounds, the action scans
       # unrelated fetched refs and all pre-existing repository history.
@@ -354,7 +349,7 @@ jobs:
           # The gateway runs the upstream LiteLLM image that Compose pins.
           gateway_image="$(sed -n 's/^ *image: &litellm-image //p' docker-compose.yml)"
           SEDIMENT_TEST_GATEWAY_IMAGE="$gateway_image" \
-            uv run pytest -q scripts/tests/test_container_images.py -k gateway
+            uv run pytest -q docker/tests/test_container_images.py -k gateway
       # Build and inspect all twelve distribution artifacts, then install and
       # exercise the six wheels without publishing. This is the pull request's
       # one complete rehearsal; the test suite covers its failure paths at

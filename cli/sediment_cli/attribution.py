@@ -821,7 +821,7 @@ def add_hooks(sub: argparse._SubParsersAction) -> None:
     )
 
     p_mark = sub.add_parser("mark", help="record a session marker (agent hook)")
-    # Stdlib-only script: keep choices local. scripts/tests pin them to
+    # Stdlib-only script: keep choices local. cli/tests pin them to
     # AgentHarness minus COPILOT.
     p_mark.add_argument("--tool", required=True, choices=list(_MARK_TOOLS))
 

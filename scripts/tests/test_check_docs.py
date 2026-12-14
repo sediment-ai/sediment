@@ -342,3 +342,12 @@ def test_checker_passes_on_the_real_tree_with_honest_floors():
     assert navigation >= 150
     assert modules >= 25
     assert published >= 12
+
+
+def test_glossary_flags_whole_retired_terms_in_agent_prose(tmp_path):
+    (tmp_path / "AGENTS.md").write_text(
+        "Avoid GatewayEvent.\nDeveloperSignal_id\nUse `CICDEvent`.\n"
+    )
+    problems = []
+    check_docs.check_glossary(problems, tmp_path)
+    assert problems == ["AGENTS.md:3 retired term CICDEvent"]

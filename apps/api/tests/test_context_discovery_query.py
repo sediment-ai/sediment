@@ -105,6 +105,7 @@ def test_context_set_authority_precedes_semantic_validation(
         json={},
     )
     assert response.status_code == status
+    assert str(status) in discovery.app.openapi()["paths"][route]["post"]["responses"]
     assert response.headers["cache-control"] == "no-store"
 
 

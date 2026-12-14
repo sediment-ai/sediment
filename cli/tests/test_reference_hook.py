@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-HOOK = Path(__file__).parents[1] / "hooks/pre-commit"
+HOOK = Path(__file__).parents[2] / "scripts/hooks/pre-commit"
 
 
 @pytest.mark.parametrize(

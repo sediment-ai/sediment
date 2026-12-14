@@ -21,24 +21,35 @@ from starlette.concurrency import run_in_threadpool
 from ..config import settings
 from ..deps import get_store, verify_ingest_token
 from ..ingest_envelopes import OTLPExportLogsResponse
+from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
 logger = logging.getLogger("sediment.api.otlp")
+
 router = APIRouter(tags=["otlp"])
 
 
 @router.post(
     "/v1/logs",
-    responses={
-        409: {
+    summary="External vendor OTLP log records (Claude Code, Codex, and Copilot Developer decisions).",
+    description=(
+        "Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which "
+        "means full success. Per-record dedup is invisible to the exporter: a "
+        "redelivered record is counted in the server log, never reported back."
+    ),
+    responses=BODY_TOO_LARGE
+    | DATABASE_UNAVAILABLE
+    | {
+        400: {
             "description": (
-                "The batch contains a retired first-party sediment log record. "
-                "Nothing is stored."
+                "The body is not JSON, or not a JSON object — 400 so the exporter drops it "
+                "instead of retrying."
             )
         },
-        413: {
+        409: {
             "description": (
-                "Body over 25 MiB. The cap is enforced pre-auth, on every door "
-                "that reads a body."
+                "The batch contains a first-party `sediment.tool_decision`, "
+                "`sediment.edit_observation`, `sediment.rejected_edit`, or "
+                "`sediment.retry_linkage` record. Nothing is stored."
             )
         },
     },
