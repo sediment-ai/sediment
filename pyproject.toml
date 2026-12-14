@@ -120,5 +120,5 @@ ignore = [
 testpaths = ["packages", "apps", "cli", "scripts", "docker/tests", "sim", "litellm"]
 markers = [
     "cluster_roles: run first, before any test provisions deployment roles",
-    "serial: run after the parallel pass without concurrent test load",
+    "serial: run without concurrent test load on the same runner",
 ]

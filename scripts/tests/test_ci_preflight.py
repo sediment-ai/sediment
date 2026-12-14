@@ -2,6 +2,8 @@
 """Exercise workflow routing against Git histories and run the summary gates."""
 
 import subprocess
+import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -137,7 +139,7 @@ def workflow(name):
 @pytest.mark.parametrize(
     "name,job,selector",
     [
-        ("ci", "suite", "scope"),
+        ("ci", "preflight", "scope"),
         ("ci", "compose-and-rehearsal", "scope"),
         ("security", "source", "scans"),
         ("shims", "shims", "shims"),
@@ -161,11 +163,16 @@ def test_scope_uses_complete_history_and_ready_prs(name, job, selector):
 def test_suite_gates():
     jobs = workflow("ci")["jobs"]
     assert jobs["test"]["needs"] == ["suite", "compose-and-rehearsal"]
-    steps = jobs["suite"]["steps"]
+    assert jobs["suite"]["needs"] == ["preflight", "pytest"]
+    assert jobs["suite"]["if"].startswith("always() &&")
+    assert jobs["pytest"]["needs"] == "preflight"
+    assert jobs["pytest"]["if"] == "needs.preflight.outputs.full == 'true'"
+    assert jobs["preflight"]["outputs"]["full"] == "${{ steps.scope.outputs.full }}"
+    steps = jobs["preflight"]["steps"]
     commands = [s.get("run", "") for s in steps]
-    database = next(i for i, c in enumerate(commands) if "docker build --pull" in c)
-    assert commands.index("uv run ruff check .") < database
-    assert commands.index("uv run ruff format --check .") < database
+    assert "uv run ruff check ." in commands
+    assert "uv run ruff format --check ." in commands
+    assert not any("docker build --pull" in c for c in commands)
     prose = next(s for s in steps if s.get("name") == "Check prose contracts")
     assert prose["if"] == "steps.scope.outputs.full == 'false'"
     for token in (
@@ -174,25 +181,55 @@ def test_suite_gates():
         "test_release_rehearsal_block",
     ):
         assert token in prose["run"]
-    for step in steps + jobs["compose-and-rehearsal"]["steps"]:
+    for step in jobs["compose-and-rehearsal"]["steps"]:
         if any(
             t in step.get("run", "")
             for t in (
                 "docker build --pull",
-                "sediment db upgrade",
                 "test_pilot_compose.py",
                 "scripts/release_rehearsal.py",
-                "pytest -q -m",
-                "pytest -q -n",
             )
         ):
             assert step["if"] == "steps.scope.outputs.full == 'true'"
+
+
+def test_pytest_matrix_partitions_collection():
+    job = workflow("ci")["jobs"]["pytest"]
+    shards = job["strategy"]["matrix"]["shard"]
+    assert shards.count("isolated") == 1
+
+    def collect(*args):
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", *args],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        nodes = result.stdout.split("\n\n", 1)[0].splitlines()
+        assert nodes and all("::" in node for node in nodes)
+        return Counter(nodes)
+
+    expected = collect()
+    actual = collect("-m", "cluster_roles") + collect("-m", "serial")
+    sizes = []
+    for shard in shards:
+        if shard != "isolated":
+            selected = collect(
+                "-m", "not cluster_roles and not serial", f"--ci-shard={shard}"
+            )
+            sizes.append(selected.total())
+            actual.update(selected)
+    assert max(sizes) - min(sizes) <= 1
+    assert actual == expected
+    assert set(actual.values()) == {1}
 
 
 @pytest.mark.parametrize(
     "name,job,selector",
     [
         ("ci", "test", None),
+        ("ci", "suite", "FULL"),
         ("security", "security", "SCANS"),
         ("shims", "shims", "SHIMS"),
     ],
@@ -218,7 +255,11 @@ def test_summary_rejects_failed_or_missing_work(name, job, selector):
         for state in ("failure", "cancelled", "skipped", ""):
             assert not passes(env | {key: state}), (key, state)
     if selector:
-        first = "SOURCE_RESULT" if name == "security" else "SCOPE_RESULT"
+        first = {
+            "ci": "PREFLIGHT",
+            "security": "SOURCE_RESULT",
+            "shims": "SCOPE_RESULT",
+        }[name]
         skipped = dict.fromkeys(env, "skipped") | {selector: "false", first: "success"}
         assert passes(skipped)
         assert not passes(skipped | {first: "failure"})
