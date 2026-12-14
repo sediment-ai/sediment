@@ -265,5 +265,39 @@ def test_pilot_noninteractive_setup_does_not_echo_a_secret(tmp_path):
     assert result.returncode == 0, result.stderr
     assert secret not in result.stdout + result.stderr
     assert "https://sediment.example.com/health" in result.stdout
+    assert "--source-digest" in result.stdout
     assert "docker compose --env-file " in result.stdout
     assert " up -d --build --wait" in result.stdout
+
+
+def test_source_digest_tracks_uncommitted_build_inputs(tmp_path):
+    checkout = tmp_path / "checkout"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--local", str(ROOT), str(checkout)], check=True
+    )
+    creator = module()
+    creator.ROOT = checkout
+
+    def labels():
+        path = tmp_path / ".env"
+        creator.create_environment(
+            path,
+            domain="sediment.example.com",
+            email="ops@example.com",
+            provider_key="sk-ant-test-only-12345678901234567890",
+        )
+        values = dotenv_values(path)
+        path.unlink()
+        return values["SEDIMENT_SOURCE_REVISION"], values["SEDIMENT_SOURCE_DIGEST"]
+
+    revision, clean = labels()
+    dockerfile = checkout / "Dockerfile"
+    original = dockerfile.read_bytes()
+    dockerfile.write_bytes(original + b"\nLABEL local=true\n")
+    same_revision, edited = labels()
+    assert same_revision == revision
+    assert edited != clean
+    dockerfile.write_bytes(original)
+    assert labels() == (revision, clean)
+    (checkout / "apps/api/local.py").write_text("local = True\n")
+    assert labels()[1] != clean

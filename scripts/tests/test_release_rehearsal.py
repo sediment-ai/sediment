@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -20,6 +21,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.serial
 
@@ -865,3 +867,90 @@ def test_worker_cleanup_stops_its_process_group_and_reports_the_cause(
                 pass
         peer.terminate()
         peer.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "extra",
+        "wrong-version",
+        "missing",
+        "swapped",
+        "duplicate-id",
+        "incomplete",
+    ],
+)
+def test_release_bundle_signing_inputs(tmp_path, fault):
+    """Execute the workflow's preparation step without signing or publishing."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for project in FIRST_PARTY:
+        _write_wheel(dist, project)
+        _write_sdist(dist, project)
+    (tmp_path / "install.sh").write_text("echo install\n")
+    for index, target in enumerate(
+        ("api-amd64", "api-arm64", "postgres-amd64", "postgres-arm64")
+    ):
+        folder = tmp_path / "sboms" / f"sbom-{target}"
+        folder.mkdir(parents=True)
+        image = {
+            "name": f"sediment-security:{target}",
+            "type": "container",
+            "properties": [
+                {"name": "aquasecurity:trivy:ImageID", "value": f"sha256:{index:064x}"}
+            ],
+        }
+        components = [{"name": "libc", "type": "library"}]
+        if index == 1:
+            if fault == "missing":
+                continue
+            if fault == "swapped":
+                image["name"] = "sediment-security:api-amd64"
+            if fault == "duplicate-id":
+                image["properties"][0]["value"] = f"sha256:{0:064x}"
+            if fault == "incomplete":
+                components = [{}]
+        (folder / f"{target}.cdx.json").write_text(
+            json.dumps(
+                {
+                    "bomFormat": "CycloneDX",
+                    "metadata": {"component": image},
+                    "components": components,
+                }
+            )
+        )
+    if fault == "extra":
+        (dist / "unexpected.txt").touch()
+    if fault == "wrong-version":
+        (dist / "sediment_cli-0.1.0.tar.gz").rename(dist / "sediment_cli-0.2.0.tar.gz")
+
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/release.yaml").read_text()
+    )
+    steps = workflow["jobs"]["prepare-release"]["steps"]
+    bundle = next(step for step in steps if step.get("id") == "bundle")
+    result = subprocess.run(
+        [sys.executable, "-c", bundle["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_REF_NAME": "v0.1.0",
+            "EXPECTED_RELEASE_COMMIT": "a" * 40,
+        },
+        capture_output=True,
+        text=True,
+    )
+    sums = dist / "SHA256SUMS"
+    if fault:
+        assert result.returncode != 0
+        assert not sums.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    lines = sums.read_text().splitlines()
+    assert len(lines) == 18
+    assert set(lines) == {
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
+        for path in dist.iterdir()
+        if path != sums
+    }

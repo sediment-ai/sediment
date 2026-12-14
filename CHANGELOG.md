@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Security
+
+- Replace custom release scans and retained reviews with Trivy, pip-audit
+  and npm audit. Signed checksums cover four CycloneDX image SBOMs and
+  version 2 support metadata. Daily scans cover main (#469).
+
 ### Documentation
 
 - Move navigation to onboarding, consolidate contributor guidance, and replace design drafts with shorter operator and training guides (#449).
