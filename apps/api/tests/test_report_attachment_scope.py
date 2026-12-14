@@ -707,3 +707,88 @@ def test_operational_canonical_assembly_uses_complete_identity_witnesses(
     unique = generate_operational_model_report(postgres_store, mirrors, "acme", scope)
     assert len(unique.attributed_completions[0].decisions) == 2
     assert unique.result.rows[0].explicit_accepts == 1
+
+
+def test_history_keeps_sessions_without_calls_out_of_model_attachment(
+    postgres_store, tmp_path, caplog
+):
+    boundary = datetime(2026, 10, 1, tzinfo=UTC)
+    _, _, decisions = _population(postgres_store, boundary, outside_org="other")
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    baseline = generate_model_report_result(
+        postgres_store, mirrors, "acme", now=boundary
+    )
+    for index, (session, accepted, call_id) in enumerate(
+        [("mixed", True, "shared"), ("mixed", False, None), ("rejected", False, None)]
+    ):
+        assert postgres_store.store_decision(
+            decisions[0].model_copy(
+                update={
+                    "decision_id": f"unattached-{index}",
+                    "session_id": session,
+                    "accepted": accepted,
+                    "call_id": call_id,
+                }
+            )
+        )
+
+    assert postgres_store.store_decision(
+        decisions[0].model_copy(
+            update={
+                "org_id": "other",
+                "decision_id": "foreign",
+                "session_id": "foreign",
+            }
+        )
+    )
+    caplog.clear()
+    history = generate_model_report_result(
+        postgres_store, mirrors, "acme", now=boundary
+    )
+    assert history.rows == baseline.rows
+    assert history.abandonment.derivation_skipped == {
+        "session_commit_unobserved": 2,
+        "no_accepted_decision": 1,
+    }
+    assert "decision attachment declined" not in caplog.text
+
+    postgres_store.quarantine_fact(
+        "acme", FactTable.DEVELOPER_DECISIONS, "unattached-0", reason="control"
+    )
+    after = generate_model_report_result(postgres_store, mirrors, "acme", now=boundary)
+    assert after.abandonment.derivation_skipped == {
+        "session_commit_unobserved": 1,
+        "no_accepted_decision": 2,
+    }
+
+
+def test_history_decision_limit_only_charges_sessions_with_visible_calls(
+    postgres_store, tmp_path
+):
+    from sediment_core.store import OperationalReportLimitExceeded
+    from sediment_export import outcome_report
+
+    boundary = datetime(2026, 10, 1, tzinfo=UTC)
+    _, _, decisions = _population(postgres_store, boundary, outside_org="other")
+    mirrors = MirrorManager(tmp_path / "mirrors")
+
+    def history():
+        return outcome_report.generate_operational_model_report(
+            postgres_store, mirrors, "acme", None, now=boundary, supporting_fact_limit=2
+        ).result
+
+    for index in range(3):
+        assert postgres_store.store_decision(
+            decisions[0].model_copy(
+                update={"decision_id": f"d-{index}", "session_id": f"other-{index}"}
+            )
+        )
+    report = history()
+    assert report.abandonment.derivation_skipped == {"session_commit_unobserved": 4}
+    assert report.rows[0].explicit_accepts == 1
+
+    assert postgres_store.store_decision(
+        decisions[0].model_copy(update={"decision_id": "extra", "call_id": "other"})
+    )
+    with pytest.raises(OperationalReportLimitExceeded, match="Developer decision"):
+        history()

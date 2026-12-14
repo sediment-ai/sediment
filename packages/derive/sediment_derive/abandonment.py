@@ -145,6 +145,13 @@ def _as_of(
     return max(stamp.astimezone(UTC) for stamp in stamps) if stamps else None
 
 
+def session_skip_reason(*, accepted: bool, observed: bool) -> AbandonmentSkipReason:
+    """Classify one decision-bearing Session against qualified commit evidence."""
+    if not accepted:
+        return SKIP_NO_ACCEPTED_DECISION
+    return SKIP_REACHED_A_COMMIT if observed else SESSION_COMMIT_UNOBSERVED
+
+
 def derive_abandonment(
     store: FactStore,
     mirrors: MirrorManager,
@@ -248,12 +255,11 @@ def _derive_abandonment(
             decs_by_session[decision.session_id].append(decision)
     for session_id, decs in sorted(decs_by_session.items()):
         accepted = [item for item in decs if item.accepted]
-        if not accepted:
-            result.skipped[SKIP_NO_ACCEPTED_DECISION] += 1
-            continue
         observed = session_id in observed_sessions
-        reason = SKIP_REACHED_A_COMMIT if observed else SESSION_COMMIT_UNOBSERVED
+        reason = session_skip_reason(accepted=bool(accepted), observed=observed)
         result.skipped[reason] += 1
+        if not accepted:
+            continue
         result.outcomes.append(
             AcceptedSessionOutcome(
                 org_id=org_id,

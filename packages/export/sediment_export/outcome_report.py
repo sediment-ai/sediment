@@ -39,6 +39,7 @@ from sediment_derive import (
     derive_fate_result,
     read_repository_context,
 )
+from sediment_derive.abandonment import session_skip_reason
 from sediment_derive.attachment import (
     index_ci_outcomes_by_commit_key_result,
     join_decisions_by_call_id_result,
@@ -1221,6 +1222,23 @@ def generate_operational_model_report(
                 note_session_ids_by_commit=share_note_session_ids_by_commit,
                 repository_context=repository_context,
             )
+        summary = build_abandonment_summary(assembly)
+        if scope is None:
+            # Sessions without calls contribute only to the historical audit.
+            observed = {session for _, session in share_bindings.bindings}
+            skips = Counter(summary.derivation_skipped)
+            skips.update(
+                session_skip_reason(accepted=accepted, observed=session in observed)
+                for session, accepted in snapshot.iter_session_acceptance(
+                    org_id,
+                    captured_through=now,
+                    exclude_session_ids=cohort.session_ids,
+                )
+            )
+            if skips and not cohort.decisions:
+                # With no cohort decisions, derive_abandonment skips commit binding.
+                skips.update(share_bindings.skipped)
+            summary = replace(summary, derivation_skipped=dict(sorted(skips.items())))
         quarantine_revision = snapshot.quarantine_revision(org_id)
         fate = derive_fate_result(
             cohort.observations,
@@ -1240,7 +1258,7 @@ def generate_operational_model_report(
             policy=report_policy,
             attribution_share=attribution_share,
             attribution_alerts=attribution_alerts,
-            abandonment=build_abandonment_summary(assembly),
+            abandonment=summary,
             abandonment_is_scoped=True,
             quarantine_revision=quarantine_revision,
             fate_result=fate,

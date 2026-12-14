@@ -18,7 +18,7 @@ Read `significant_after_bonferroni` alongside `significant_at_alpha`. The adjust
 
 With `--since-days`, the CLI includes calls at both the start of the window and the report time. Without it, the CLI includes all calls through the report time. When you specify a cohort through the HTTP API, the report includes `cohort_start` and excludes `cohort_end`. Supporting evidence can arrive through `as_of` without extending that cohort.
 
-The all-history report includes decisions from Sessions without visible Inference calls in `abandonment.derivation_skipped`. Those decisions contribute no model rows. A trailing window or explicit cohort limits the summary to Sessions with calls in that window.
+The all-history report includes decisions from Sessions without visible Inference calls in `abandonment.derivation_skipped`. These Sessions contribute no model rows and do not count toward the 50,000 Developer decision limit for Sessions with visible calls. A trailing window or explicit cohort limits the summary to Sessions with calls in that window.
 
 ## Find where accepted work stops
 Run `sediment report lifecycle --org acme --json > lifecycle.json`.
