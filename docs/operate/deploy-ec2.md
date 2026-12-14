@@ -115,6 +115,7 @@ Keep a classical algorithm until every client, jump host, and forge supports hyb
    fi
    ```
    Never source or share `.env` (superuser), `database-roles.env` (role passwords), `server.env`, or `certificates/`.
+   For a self-hosted GitHub forge, add `SEDIMENT_GITHUB_HOST` to this `server.env`. Use the forge's DNS hostname, with no scheme or port. The service unit in [Run Sediment as a service](#run-sediment-as-a-service) loads this file into the API process. The default is `github.com`. If you change the variable on a running service, restart the service before the API accepts webhooks. Match each checkout's `sediment.repositoryHost`. GitHub webhook routes store this hostname on Facts. They don't read it from the payload URL. `SEDIMENT_ALLOWED_CLONE_HOSTS` lists mirror fetch hosts.
 2. Save the following as `compose.yaml` in `~/sediment-deploy`:
    ```yaml
    name: sediment-deployment
