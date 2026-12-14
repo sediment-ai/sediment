@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Streamed keyword selection agrees with the complete materialized oracle."""
+"""Streamed keyword selection preserves accounting and order independence."""
 
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta, timezone
@@ -36,56 +36,41 @@ def item(content, identifier="call", **changes):
 
 
 def source(*items):
-    return core.EvidenceContextSource(
-        session_id="session",
+    return ContextScanMetadata(
+        authorized_sessions=1,
         quarantine_revision=7,
         visible_inference_calls=len({i.reference.inference_call_id for i in items}),
         quarantined_inference_calls=2,
-        items=items,
-    )
+        sessions=(ContextScanSession("session", None),),
+        commit=None,
+    ), [("session", i) for i in items]
+
+
+def session(identifier, items, match):
+    return ContextScanSession(identifier, match), items
 
 
 def discovery_source(*sessions):
-    return core.ContextDiscoverySource(
+    items = [(header.session_id, i) for header, parts in sessions for i in parts]
+    return ContextScanMetadata(
         authorized_sessions=len(sessions) + 1,
         quarantine_revision=7,
-        visible_inference_calls=sum(len(s.items) for s in sessions),
+        visible_inference_calls=len({i.reference.inference_call_id for _, i in items}),
         quarantined_inference_calls=2,
-        sessions=sessions,
+        sessions=tuple(header for header, _ in sessions),
         commit=core.ContextCommitAnchor("github", "github.com", "42", "a" * 40),
-    )
-
-
-def scan(value):
-    sessions = (
-        value.sessions
-        if isinstance(value, core.ContextDiscoverySource)
-        else (core.ContextDiscoverySession(value.session_id, value.items, None),)
-    )
-    return (
-        ContextScanMetadata(
-            authorized_sessions=getattr(value, "authorized_sessions", 1),
-            quarantine_revision=value.quarantine_revision,
-            visible_inference_calls=value.visible_inference_calls,
-            quarantined_inference_calls=value.quarantined_inference_calls,
-            sessions=tuple(
-                ContextScanSession(s.session_id, s.commit_match) for s in sessions
-            ),
-            commit=getattr(value, "commit", None),
-        ),
-        [(s.session_id, i) for s in sessions for i in s.items],
-    )
+    ), items
 
 
 def streamed(value, query="parser", budget=16384, *, order=None):
     name = (
         "discover_context_stream"
-        if isinstance(value, core.ContextDiscoverySource)
+        if value[0].commit is not None
         else "retrieve_context_stream"
     )
     selector = getattr(retrieval, name, None)
     assert callable(selector), f"{name} must reduce a complete one-shot stream"
-    metadata, items = scan(value)
+    metadata, items = value
     consumed = []
 
     def once():
@@ -103,15 +88,11 @@ def wire(result, budget=65536):
 
 
 def assert_parity(value, query="parser", budget=16384, *, order=None):
-    oracle = (
-        retrieval.discover_context
-        if isinstance(value, core.ContextDiscoverySource)
-        else retrieval.retrieve_context
-    )(value, query, budget)
     result = streamed(value, query, budget, order=order)
-    assert wire(result, budget) == wire(oracle, budget)
+    if order is not None:
+        assert wire(result, budget) == wire(streamed(value, query, budget), budget)
     skipped, coverage = asdict(result.skipped), result.coverage
-    if isinstance(value, core.ContextDiscoverySource):
+    if value[0].commit is not None:
         assert coverage.scanned_parts == (
             coverage.matched_parts
             + skipped["reasoning_part"]
@@ -137,7 +118,7 @@ def test_retrieval_stream_preserves_occurrences_under_every_permutation():
         item(core.ReasoningPart(content="parser"), "reasoning"),
         item("unrelated", "no-match"),
     )
-    _, items = scan(value)
+    _, items = value
     for order in itertools.permutations(items):
         result = assert_parity(value, "parser failure", order=order)
         assert result.items[0].evidence.reference.inference_call_id == "winner"
@@ -146,14 +127,14 @@ def test_retrieval_stream_preserves_occurrences_under_every_permutation():
 def test_discovery_stream_counts_repeated_occurrences_and_commit_only_sessions():
     witness = core.ContextCommitMatch("observation", "push", T0)
     value = discovery_source(
-        core.ContextDiscoverySession(
+        session(
             "text", (item("parser failure", "z"), item("parser failure", "a")), None
         ),
-        core.ContextDiscoverySession("empty", (), None),
-        core.ContextDiscoverySession("commit-only", (), witness),
-        core.ContextDiscoverySession("anchored", (item("parser"),), witness),
+        session("empty", (), None),
+        session("commit-only", (), witness),
+        session("anchored", (item("parser"),), witness),
     )
-    _, items = scan(value)
+    _, items = value
     for order in itertools.permutations(items):
         result = assert_parity(value, "parser failure", order=order)
         assert result.coverage.matched_parts == 3
@@ -191,12 +172,8 @@ def test_stream_keeps_strict_scalar_bytes_and_full_key_equivalence(discovery):
         ),
         item(core.ReasoningPart(content="parser"), "reasoning"),
     )
-    value = (
-        discovery_source(core.ContextDiscoverySession("s", parts, None))
-        if discovery
-        else source(*parts)
-    )
-    _, occurrences = scan(value)
+    value = discovery_source(session("s", parts, None)) if discovery else source(*parts)
+    _, occurrences = value
     for order in (occurrences, list(reversed(occurrences))):
         result = assert_parity(value, budget=65536, order=order)
         assert result.skipped.non_finite_number == 2
@@ -227,7 +204,8 @@ def test_stream_rank_preserves_precise_instants_and_reference_ties():
             for n, (identifier, side, message, part, observed) in enumerate(specs)
         )
     )
-    _, occurrences = scan(value)
+    _, occurrences = value
+    occurrences = occurrences.copy()
     random.Random(101).shuffle(occurrences)
     assert_parity(value, order=occurrences)
 
@@ -257,7 +235,7 @@ def test_stream_keeps_packing_precedence_and_continues_after_oversized_group():
 @pytest.mark.parametrize("commit", [False, True])
 def test_discovery_keeps_oversized_best_preview_even_with_smaller_match(commit):
     value = discovery_source(
-        core.ContextDiscoverySession(
+        session(
             "s",
             (item("parser failure " + "x" * 5000, "a"), item("parser", "b")),
             core.ContextCommitMatch("observation", "push", T0) if commit else None,
@@ -275,11 +253,11 @@ def test_state_reservation_is_exact_monotone_and_permutation_independent(
     small = item("parser", "a")
     large = item("parser", "z" * 4096)
     value = (
-        discovery_source(core.ContextDiscoverySession("s", (small, large), None))
+        discovery_source(session("s", (small, large), None))
         if discovery
         else source(small, large)
     )
-    _, occurrences = scan(value)
+    _, occurrences = value
     if discovery:
         size = len(encode_evidence_json(large, core.EvidenceReadItem)) + 512
     else:
@@ -332,8 +310,6 @@ def test_long_shared_metadata_has_explicit_state_refusal(field):
             for n in range(100)
         )
     )
-    eager = retrieval.retrieve_context(value, "parser")
-    assert eager.status == "budget_exhausted" and eager.coverage.scanned_parts == 100
     with pytest.raises(EvidenceReadError) as caught:
         streamed(value)
     assert caught.value.detail == {
@@ -346,9 +322,7 @@ def test_long_shared_metadata_has_explicit_state_refusal(field):
 def test_empty_and_unmatched_streams_preserve_complete_status(discovery):
     for parts in ((), (item("unrelated"),)):
         value = (
-            discovery_source(core.ContextDiscoverySession("s", parts, None))
-            if discovery
-            else source(*parts)
+            discovery_source(session("s", parts, None)) if discovery else source(*parts)
         )
         assert assert_parity(value).status == "no_match"
 
@@ -358,7 +332,7 @@ def test_stream_validates_query_and_budget_before_consuming(discovery):
     name = "discover_context_stream" if discovery else "retrieve_context_stream"
     selector = getattr(retrieval, name, None)
     assert callable(selector), f"{name} must validate before scanning"
-    metadata, _ = scan(source())
+    metadata, _ = source()
 
     def forbidden():
         raise AssertionError("invalid request consumed the source")
@@ -370,9 +344,7 @@ def test_stream_validates_query_and_budget_before_consuming(discovery):
 
 
 def test_discovery_charges_every_found_session_even_without_matches(monkeypatch):
-    value = discovery_source(
-        *(core.ContextDiscoverySession(str(n), (), None) for n in range(3))
-    )
+    value = discovery_source(*(session(str(n), (), None) for n in range(3)))
     monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", 3 * 512)
     assert assert_parity(value).skipped.unmatched_session == 3
     monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", 3 * 512 - 1)
@@ -391,10 +363,7 @@ def test_state_bounds_the_aggregate_of_distinct_groups_or_sessions(
     parts = (item("parser one", "a"), item("parser two", "b"))
     value = (
         discovery_source(
-            *(
-                core.ContextDiscoverySession(str(n), (part,), None)
-                for n, part in enumerate(parts)
-            )
+            *(session(str(n), (part,), None) for n, part in enumerate(parts))
         )
         if discovery
         else source(*parts)
@@ -428,7 +397,7 @@ def test_state_bounds_the_aggregate_of_distinct_groups_or_sessions(
             + 512
             for part in parts
         )
-    _, occurrences = scan(value)
+    _, occurrences = value
     for order in itertools.permutations(occurrences):
         monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size)
         assert_parity(value, order=order)
@@ -446,11 +415,7 @@ def test_stream_declines_an_individually_oversized_state_encoding(
     monkeypatch, discovery
 ):
     part = item("parser " + "x" * 3000)
-    value = (
-        discovery_source(core.ContextDiscoverySession("s", (part,), None))
-        if discovery
-        else source(part)
-    )
+    value = discovery_source(session("s", (part,), None)) if discovery else source(part)
     monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", 2048)
     with pytest.raises(EvidenceReadError) as caught:
         streamed(value)
@@ -480,7 +445,7 @@ def test_stream_propagates_interruption_without_a_partial_result(discovery):
         if discovery
         else retrieval.retrieve_context_stream
     )
-    metadata, _ = scan(source())
+    metadata, _ = source()
 
     def interrupted():
         yield "session", item("parser")
@@ -511,16 +476,12 @@ def test_stream_reduces_all_10100_growing_history_occurrences(discovery):
                 )
             )
     value = (
-        replace(
-            discovery_source(
-                core.ContextDiscoverySession("session", tuple(parts), None)
-            ),
-            visible_inference_calls=100,
-        )
+        discovery_source(session("session", tuple(parts), None))
         if discovery
         else source(*parts)
     )
-    _, occurrences = scan(value)
+    _, occurrences = value
+    occurrences = occurrences.copy()
     random.Random(101).shuffle(occurrences)
     result = assert_parity(value, budget=65536, order=occurrences)
     assert result.coverage.scanned_parts == 10_100
@@ -536,7 +497,7 @@ def test_retrieval_stream_bounds_distinct_group_count(monkeypatch):
     monkeypatch.setattr(retrieval, "CONTEXT_SCAN_PART_LIMIT", 1)
     assert_parity(source(item("parser")))
     value = source(item("parser one", "a"), item("parser two", "b"))
-    _, occurrences = scan(value)
+    _, occurrences = value
     for order in itertools.permutations(occurrences):
         with pytest.raises(EvidenceReadError) as caught:
             streamed(value, order=order)
@@ -553,13 +514,13 @@ def test_stream_rejects_occurrences_outside_its_header(discovery):
         if discovery
         else retrieval.retrieve_context_stream
     )
-    metadata, _ = scan(source())
+    metadata, _ = source()
     with pytest.raises(ValueError, match="scan Session mismatch"):
         selector(metadata, iter((("different", item("parser")),)), "parser")
 
 
 def test_retrieval_stream_requires_exactly_one_found_session():
-    metadata, _ = scan(source())
+    metadata, _ = source()
     with pytest.raises(ValueError, match="requires one found Session"):
         retrieval.retrieve_context_stream(
             replace(metadata, sessions=()), iter(()), "parser"

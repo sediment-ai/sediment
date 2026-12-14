@@ -25,7 +25,7 @@ from typing import Literal
 from types import MappingProxyType
 
 from sediment_core import CIOutcome, AgentHarness, DeveloperDecision, NonEmptyId, OrgId
-from sediment_core.store import CIOutcomeProjection, InferenceCallIdentity
+from sediment_core.store import InferenceCallIdentity
 
 from .inference_call import InferenceCall, inference_fact_id, model_call_ids
 from .repository_identity import (
@@ -223,13 +223,13 @@ def join_decisions_by_call_id_result(
 class CIOutcomeIndexResult:
     """Qualified CI attachments and declined source-outcome counts."""
 
-    outcomes_by_commit: Mapping[CommitKey, tuple[CIOutcome | CIOutcomeProjection, ...]]
+    outcomes_by_commit: Mapping[CommitKey, tuple[CIOutcome, ...]]
     skipped: Mapping[RepositoryIdentitySkipReason, int]
     declined_sources: frozenset[tuple[OrgId, NonEmptyId]]
 
 
 def index_ci_outcomes_by_commit_key_result(
-    ci_outcomes: Iterable[CIOutcome | CIOutcomeProjection],
+    ci_outcomes: Iterable[CIOutcome],
     *,
     repository_context: RepositoryContext | None = None,
 ) -> CIOutcomeIndexResult:

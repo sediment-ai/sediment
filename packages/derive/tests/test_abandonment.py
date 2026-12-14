@@ -129,7 +129,7 @@ class _BoundaryStore:
     def quarantine_revision(self, org_id: str) -> int:
         return 0
 
-    def read_decision_projections(self, org_id: str):
+    def read_decisions(self, org_id: str, *, include_raw: bool):
         raise AssertionError("decision fallback read called")
 
     def read_pushes(self, org_id: str):

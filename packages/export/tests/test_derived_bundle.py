@@ -590,10 +590,12 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
     )
     store.store_session_commit_observation(observation)
     observed = []
+    populations = []
     for name in ("assemble_attributed_completions_result", "derive_rollout_result"):
         original = getattr(derived_bundle_module, name)
 
         def inspect_boundary(*args, _original=original, **kwargs):
+            populations.append((kwargs["decisions"], kwargs["ci_population"]))
             observed.append(
                 (kwargs.get("as_of"), kwargs.get("session_commit_observations"))
             )
@@ -602,6 +604,8 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
         monkeypatch.setattr(derived_bundle_module, name, inspect_boundary)
     bundle = build_derived_bundle(store, mirrors, ORG)
     assert observed == [(observation.captured_at, [observation])] * 2
+    assert populations[0][0] is populations[1][0]
+    assert populations[0][1] is populations[1][1]
     assert bundle.as_of == observation.captured_at
 
 
@@ -879,7 +883,7 @@ def test_context_builder_bounds_full_fact_lifetime_and_preserves_output(
     def forbid_population(*args, **kwargs):
         pytest.fail("canonical construction materialized the full Fact population")
 
-    monkeypatch.setattr(_FactSnapshot, "read_inference_calls_by_ids", forbid_population)
+    monkeypatch.setattr(_FactSnapshot, "read_inference_calls", forbid_population)
     tracemalloc.start()
     try:
         with builder(store, mirrors, ORG, temporary_parent=staging) as bundle:

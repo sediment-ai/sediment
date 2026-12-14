@@ -723,9 +723,6 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
         def read_repository_renames(self, org_id, **kwargs):
             return []
 
-        def read_ci_outcome_projections(self, org_id, **kwargs):
-            return ci_outcomes
-
         def read_session_commit_observations(self, org_id, **kwargs):
             return [
                 SessionCommitObservation(

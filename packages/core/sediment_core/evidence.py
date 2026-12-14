@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Annotated, Literal
@@ -31,7 +31,6 @@ EVIDENCE_REFERENCE_LIMIT = 32
 EVIDENCE_REQUEST_BYTES_LIMIT = 64 * 1024
 EVIDENCE_SOURCE_BYTES_LIMIT = 8 * 1024 * 1024
 EVIDENCE_RESPONSE_BYTES_LIMIT = 1024 * 1024
-CONTEXT_SOURCE_PART_LIMIT = 2_048
 CONTEXT_DISCOVERY_SESSION_LIMIT = 32
 CONTEXT_SCAN_SOURCE_BYTES_LIMIT = 64 * 1024 * 1024
 CONTEXT_SCAN_ROW_BYTES_LIMIT = 8 * 1024 * 1024
@@ -56,7 +55,7 @@ _ID = TypeAdapter(NonEmptyId)
 class EvidenceReference:
     """One immutable occurrence, independent of tool or provider call aliases."""
 
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     inference_call_id: NonEmptyId
     side: EvidenceSide
@@ -78,7 +77,7 @@ class EvidenceReference:
 
 @dataclass(frozen=True)
 class EvidenceCallMetadata:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     inference_call_id: NonEmptyId
     observed_at: AwareDatetime
@@ -88,7 +87,7 @@ class EvidenceCallMetadata:
 
 @dataclass(frozen=True, kw_only=True)
 class EvidenceInventory:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     session_id: NonEmptyId
     quarantine_revision: EvidenceIndex
@@ -102,7 +101,7 @@ class EvidenceInventory:
 
 @dataclass(frozen=True)
 class EvidenceManifestPart:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     type: Literal["text", "reasoning", "tool_call", "tool_call_response"]
     reference: EvidenceReference
@@ -110,7 +109,7 @@ class EvidenceManifestPart:
 
 @dataclass(frozen=True)
 class EvidenceManifestMessage:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     side: EvidenceSide
     message_index: EvidenceIndex
@@ -121,7 +120,7 @@ class EvidenceManifestMessage:
 
 @dataclass(frozen=True, kw_only=True)
 class EvidenceManifest:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     session_id: NonEmptyId
     quarantine_revision: EvidenceIndex
@@ -132,7 +131,7 @@ class EvidenceManifest:
 
 @dataclass(frozen=True)
 class EvidenceReadItem:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     reference: EvidenceReference
     observed_at: AwareDatetime
@@ -143,7 +142,7 @@ class EvidenceReadItem:
 
 @dataclass(frozen=True, kw_only=True)
 class EvidenceRead:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     session_id: NonEmptyId
     quarantine_revision: EvidenceIndex
@@ -159,19 +158,6 @@ class EvidenceMessageSource:
     messages: tuple[InferenceMessage, ...]
 
 
-@dataclass(frozen=True, kw_only=True)
-class EvidenceContextSource:
-    """Complete bounded visible Session content, owned by one read snapshot."""
-
-    __pydantic_config__ = ConfigDict(extra="forbid")
-
-    session_id: NonEmptyId
-    quarantine_revision: EvidenceIndex
-    visible_inference_calls: EvidenceIndex
-    quarantined_inference_calls: EvidenceIndex
-    items: tuple[EvidenceReadItem, ...]
-
-
 _ANCHOR_ADAPTERS: tuple[tuple[str, TypeAdapter[object]], ...] = (
     ("repository_provider", TypeAdapter(ForgeProvider)),
     ("repository_host", TypeAdapter(ForgeHost)),
@@ -184,7 +170,7 @@ _ANCHOR_ADAPTERS: tuple[tuple[str, TypeAdapter[object]], ...] = (
 class ContextCommitAnchor:
     """An exact repository-qualified commit hint, never read authority."""
 
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     repository_provider: ForgeProvider
     repository_host: ForgeHost
@@ -198,32 +184,11 @@ class ContextCommitAnchor:
 
 @dataclass(frozen=True)
 class ContextCommitMatch:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     observation_id: NonEmptyId
     source_push_id: NonEmptyId
     captured_at: AwareDatetime
-
-
-@dataclass(frozen=True)
-class ContextDiscoverySession:
-    """Visible canonical parts and an optional exact relationship witness."""
-
-    session_id: NonEmptyId
-    items: tuple[EvidenceReadItem, ...]
-    commit_match: ContextCommitMatch | None
-
-
-@dataclass(frozen=True, kw_only=True)
-class ContextDiscoverySource:
-    """Complete bounded authorized population, owned by one read snapshot."""
-
-    authorized_sessions: EvidenceIndex
-    quarantine_revision: EvidenceIndex
-    visible_inference_calls: EvidenceIndex
-    quarantined_inference_calls: EvidenceIndex
-    sessions: tuple[ContextDiscoverySession, ...]
-    commit: ContextCommitAnchor | None
 
 
 @dataclass(frozen=True)
@@ -428,6 +393,8 @@ def _json_chunks(value: object) -> Iterator[str]:
         for index, (key, item) in enumerate(value.items()):
             if index:
                 yield ","
+            if isinstance(key, float) and not math.isfinite(key):
+                raise EvidenceReadError("non_finite_number")
             if not isinstance(key, str):
                 if key is None or isinstance(key, (bool, int, float)):
                     key = json.dumps(key, allow_nan=False)
@@ -441,6 +408,8 @@ def _json_chunks(value: object) -> Iterator[str]:
         yield from _json_chunks(
             _class_adapter(datetime).dump_python(value, mode="json")
         )
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise EvidenceReadError("non_finite_number")
     elif value is None or isinstance(value, (bool, int, float)):
         yield json.dumps(value, allow_nan=False, separators=(",", ":"))
     else:
@@ -473,13 +442,17 @@ def encode_evidence_json(
     HTTP exception translation belongs to the API, not this shared encoder.
     """
     adapter = _adapter_for(contract)
-    validated = adapter.validate_python(asdict(value) if is_dataclass(value) else value)
+    validated = adapter.validate_python(value)
     payload = adapter.dump_python(validated, mode="python", exclude_none=exclude_none)
-    validate_evidence_numbers(payload)
     bounded = bytearray()
+    overflow = False
     for chunk in _json_chunks(payload):
         # All output is ASCII; characters and bytes have the same length.
         if max_bytes is not None and len(bounded) + len(chunk) > max_bytes:
-            raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
-        bounded.extend(chunk.encode("ascii"))
+            # Keep checking later numbers: non-finite content takes precedence.
+            overflow = True
+        if not overflow:
+            bounded.extend(chunk.encode("ascii"))
+    if overflow:
+        raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
     return bytes(bounded)

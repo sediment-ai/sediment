@@ -50,7 +50,7 @@ import json
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
 from typing import Annotated
@@ -68,7 +68,7 @@ from sediment_core import (
     OperationalReportLimitExceeded,
     SessionCommitObservation,
 )
-from sediment_core.store import CIOutcomeProjection, InferenceCallIdentity
+from sediment_core.store import InferenceCallIdentity
 from sediment_derive import (
     AbandonmentPolicy,
     Attribution,
@@ -332,7 +332,8 @@ def assemble_attributed_completions_result(
     decision_identities: list[InferenceCallIdentity] | None = None,
     edit_observations: list[EditObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
+    ci_population_includes_raw: bool = True,
     abandonment: AbandonmentResult | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
@@ -344,7 +345,8 @@ def assemble_attributed_completions_result(
     attachment witnesses outside a caller's completion cohort. Omission uses the
     full supplied completion population, or the organization-wide store read.
     ``ci_population`` declares complete CI evidence through the boundary; omission
-    reads it from the same snapshot. Exact ``ci_outcomes`` copies select commits,
+    reads it from the same snapshot. Set ``ci_population_includes_raw=False``
+    for a population read with ``include_raw=False``. Exact ``ci_outcomes`` copies select commits,
     retaining every qualified attempt for each selected commit.
     """
 
@@ -362,6 +364,7 @@ def assemble_attributed_completions_result(
             edit_observations=edit_observations,
             ci_outcomes=ci_outcomes,
             ci_population=ci_population,
+            ci_population_includes_raw=ci_population_includes_raw,
             abandonment=abandonment,
             session_commit_observations=session_commit_observations,
             as_of=as_of,
@@ -372,15 +375,18 @@ def assemble_attributed_completions_result(
 def _load_and_verify_ci_population(
     store: FactStore,
     org_id: str,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None,
+    ci_population: Iterable[CIOutcome] | None,
     ci_outcomes: list[CIOutcome] | None,
     as_of: datetime | None,
-) -> tuple[CIOutcome | CIOutcomeProjection, ...]:
+    *,
+    projected: bool,
+) -> tuple[tuple[CIOutcome, ...], dict[str, CIOutcome]]:
     """Load bounded CI population and verify selected CI outcomes match it."""
     loaded = (
         tuple(
-            store.read_ci_outcome_projections(
+            store.read_ci_outcomes(
                 org_id,
+                include_raw=False,
                 captured_through=as_of or datetime.max.replace(tzinfo=UTC),
                 limit=REPOSITORY_IDENTITY_LIMIT,
             )
@@ -391,35 +397,31 @@ def _load_and_verify_ci_population(
     if len(loaded) > REPOSITORY_IDENTITY_LIMIT:
         raise OperationalReportLimitExceeded("CI population exceeds limit")
     if ci_population is None and ci_outcomes is None:
-        return loaded
+        return loaded, {}
     population_by_id = {(row.org_id, row.outcome_id): row for row in loaded}
     if len(population_by_id) != len(loaded):
         raise ValueError("CI population repeats a source Outcome")
     if not ci_outcomes:
-        return loaded
-    full_ids = set()
+        return loaded, {}
     for item in ci_outcomes:
         source = population_by_id.get((item.org_id, item.outcome_id))
-        if source is None or not _same_ci_source(item, source):
+        if source is None or not _same_ci_source(
+            item, source, compare_raw=not projected
+        ):
             raise ValueError("selected CI evidence contradicts its population")
-        if isinstance(source, CIOutcomeProjection):
-            full_ids.add(item.outcome_id)
-    if full_ids:
-        exact = {
-            row.outcome_id: row
-            for row in store.read_ci_outcomes_by_ids(org_id, full_ids)
+    full_sources = {}
+    if projected:
+        full_sources = {
+            item.outcome_id: item
+            for item in store.read_ci_outcomes(
+                org_id, outcome_ids={row.outcome_id for row in ci_outcomes}
+            )
         }
         for item in ci_outcomes:
-            if item.outcome_id in full_ids and (
-                item.outcome_id not in exact
-                or not _same_ci_source(item, exact[item.outcome_id])
-            ):
+            exact = full_sources.get(item.outcome_id)
+            if exact is None or not _same_ci_source(item, exact, compare_raw=True):
                 raise ValueError("selected CI evidence contradicts its population")
-        loaded = tuple(
-            exact.get(row.outcome_id, row) if row.org_id == org_id else row
-            for row in loaded
-        )
-    return loaded
+    return loaded, full_sources
 
 
 def _derive_default_attributions(
@@ -480,7 +482,7 @@ def _emit_attributed_rows(
     org_id: str,
     context: RepositoryContext,
     decisions_by_completion: dict[str, tuple[DeveloperDecision, ...]],
-    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome | CIOutcomeProjection, ...]],
+    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]],
     observation_bindings: dict[
         tuple[CommitKey, str], tuple[SessionCommitObservation, ...]
     ],
@@ -621,30 +623,28 @@ def _hydrate_completion_facts(
     org_id: str,
     rows: list[AttributedCompletion],
     *,
-    supplied_population: bool,
+    projected_ci: bool,
+    verified_ci: dict[str, CIOutcome],
 ) -> list[AttributedCompletion]:
     """Hydrate only projections referenced by emitted rows in the same snapshot."""
     decision_ids = {decision.decision_id for row in rows for decision in row.decisions}
     exact_decisions = {
         decision.decision_id: decision
-        for decision in store.read_decisions_by_ids(org_id, decision_ids)
+        for decision in store.read_decisions(org_id, decision_ids=decision_ids)
     }
-    projections = {
-        item.outcome_id: item
-        for row in rows
-        for item in row.ci_outcomes
-        if isinstance(item, CIOutcomeProjection)
-    }
-    exact_outcomes = {}
-    if projections:
-        for fact in store.read_ci_outcomes_by_ids(org_id, set(projections)):
-            if supplied_population and not _same_ci_source(
-                projections[fact.outcome_id], fact
-            ):
+    exact_outcomes = verified_ci.copy()
+    if projected_ci:
+        selected = {item.outcome_id: item for row in rows for item in row.ci_outcomes}
+        missing = selected.keys() - verified_ci.keys()
+        if missing:
+            exact_outcomes.update(
+                (fact.outcome_id, fact)
+                for fact in store.read_ci_outcomes(org_id, outcome_ids=missing)
+            )
+        for identifier, item in selected.items():
+            exact = exact_outcomes.get(identifier)
+            if exact is None or not _same_ci_source(item, exact, compare_raw=False):
                 raise ValueError("CI population lacks its exact captured Fact")
-            exact_outcomes[fact.outcome_id] = fact
-        if projections.keys() != exact_outcomes.keys():
-            raise ValueError("CI population lacks its exact captured Fact")
     return [
         replace(
             row,
@@ -655,9 +655,7 @@ def _hydrate_completion_facts(
                 for decision in row.decisions
             ],
             ci_outcomes=[
-                outcome
-                if isinstance(outcome, CIOutcome)
-                else exact_outcomes[outcome.outcome_id]
+                exact_outcomes[outcome.outcome_id] if projected_ci else outcome
                 for outcome in row.ci_outcomes
             ],
         )
@@ -678,7 +676,8 @@ def _assemble_attributed_completions_result(
     decision_identities: list[InferenceCallIdentity] | None = None,
     edit_observations: list[EditObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
+    ci_population_includes_raw: bool = True,
     abandonment: AbandonmentResult | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
@@ -694,8 +693,9 @@ def _assemble_attributed_completions_result(
         policy_digest=policy_digest,
     )
     as_of = validate_context_boundary(org_id, as_of, repository_context)
-    loaded_ci = _load_and_verify_ci_population(
-        store, org_id, ci_population, ci_outcomes, as_of
+    projected_ci = ci_population is None or not ci_population_includes_raw
+    loaded_ci, verified_ci = _load_and_verify_ci_population(
+        store, org_id, ci_population, ci_outcomes, as_of, projected=projected_ci
     )
     observation_facts = (
         store.read_session_commit_observations(org_id, as_of=as_of)
@@ -707,9 +707,9 @@ def _assemble_attributed_completions_result(
     if completions is None:
         completions = store.read_report_inference_calls(org_id)
     if decisions is None:
-        decisions = store.read_decision_projections(org_id)
+        decisions = store.read_decisions(org_id, include_raw=False)
     if edit_observations is None:
-        edit_observations = store.read_edit_observation_projections(org_id)
+        edit_observations = store.read_edit_observations(org_id, include_raw=False)
     context = resolve_derivation_context(
         store,
         org_id,
@@ -839,7 +839,7 @@ def _assemble_attributed_completions_result(
     )
     result.rows.sort(key=_evidence_sort_key)
     rows = _hydrate_completion_facts(
-        store, org_id, result.rows, supplied_population=ci_population is not None
+        store, org_id, result.rows, projected_ci=projected_ci, verified_ci=verified_ci
     )
 
     logger.info(
@@ -855,20 +855,20 @@ def _assemble_attributed_completions_result(
     return replace(result, rows=rows, abandonment_skipped=abandonment_skipped)
 
 
-def _same_ci_source(
-    left: CIOutcome | CIOutcomeProjection, right: CIOutcome | CIOutcomeProjection
-) -> bool:
+def _same_ci_source(left: CIOutcome, right: CIOutcome, *, compare_raw: bool) -> bool:
     """Compare every projected source field by value and UTC instant."""
-    for item in fields(CIOutcomeProjection):
-        left_value, right_value = getattr(left, item.name), getattr(right, item.name)
-        if item.name == "captured_at":
+    for name in CIOutcome.model_fields:
+        if name == "raw":
+            continue
+        left_value, right_value = getattr(left, name), getattr(right, name)
+        if name == "captured_at":
             left_value, right_value = (
                 left_value.astimezone(UTC),
                 right_value.astimezone(UTC),
             )
         if left_value != right_value:
             return False
-    if isinstance(left, CIOutcome) and isinstance(right, CIOutcome):
+    if compare_raw:
         # JSON spelling makes non-finite raw values reflexive without treating
         # strings, booleans, or changed provider payloads as the same evidence.
         return json.dumps(left.raw, sort_keys=True, ensure_ascii=False) == json.dumps(

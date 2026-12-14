@@ -17,7 +17,7 @@ def test_public_fact_store_is_the_postgres_implementation(postgres_engine) -> No
     assert FactStore is getattr(store_module, "FactStore", None)
     store = FactStore(postgres_engine)
 
-    assert store.health_check() is True
+    assert store.available_fact_tables()
 
 
 def test_api_engine_limits_do_not_change_operator_engines(postgres_database_url):

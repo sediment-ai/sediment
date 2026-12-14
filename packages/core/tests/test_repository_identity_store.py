@@ -70,7 +70,6 @@ def test_identity_roundtrip_retains_renamed_push_and_separates_reused_slug(
     original = push(push_id="first")
     assert postgres_store.store_push(original)
     assert not postgres_store.store_push(push(push_id="redelivery", repo="acme/new"))
-    assert postgres_store.read_stored_push_id(push(repo="acme/new")) == "first"
     assert postgres_store.store_push(push(push_id="recreated", repository_id="67890"))
     assert postgres_store.store_push(
         push(push_id="another-host", repository_host="git.acme.test")
@@ -292,7 +291,7 @@ def test_repository_projections_do_not_drop_lifetime_identity(postgres_store):
     for projected in (pushes[0], outcomes[0], gc_row):
         assert projected.repository_provider is core.ForgeProvider.GITHUB
         assert projected.repository_provider.value == "github"
-    ci_projections = postgres_store.read_ci_outcome_projections("acme")
+    ci_projections = postgres_store.read_ci_outcomes("acme", include_raw=False)
     assert ci_projections[0].repository_provider is core.ForgeProvider.GITHUB
 
 

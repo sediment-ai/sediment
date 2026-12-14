@@ -42,7 +42,7 @@ def test_one_shot_fact_store_disposes_engine_after_success_and_failure(
         with sediment_core.one_shot_fact_store(
             postgres_database_url, operation="test operation"
         ) as store:
-            store.health_check()
+            store.available_fact_tables()
 
     assert engine.pool.checkedout() == 0
     assert disposed_engines == 1

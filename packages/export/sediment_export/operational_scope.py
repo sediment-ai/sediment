@@ -16,7 +16,6 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_core.store import (
-    CIOutcomeProjection,
     InferenceCallIdentity,
     InferenceCallSummary,
     ReportInferenceCall,
@@ -86,7 +85,7 @@ class OperationalCohort:
     decisions: list[DeveloperDecision]
     decision_identities: list[InferenceCallIdentity]
     observations: list[EditObservation]
-    ci_population: list[CIOutcomeProjection]
+    ci_population: list[CIOutcome]
     pushes: list[Push]
     share_pushes: list[Push]
     all_commit_observations: list[SessionCommitObservation]
@@ -109,8 +108,11 @@ def load_operational_cohort(
     read_all_commit_observations: bool = False,
 ) -> OperationalCohort:
     """Load one bounded operational-report cohort from an open Fact snapshot."""
-    ci_population = snapshot.read_ci_outcome_projections(
-        org_id, captured_through=scope.as_of, limit=supporting_fact_limit
+    ci_population = snapshot.read_ci_outcomes(
+        org_id,
+        include_raw=False,
+        captured_through=scope.as_of,
+        limit=supporting_fact_limit,
     )
     summaries = snapshot.read_inference_call_summaries(
         org_id,

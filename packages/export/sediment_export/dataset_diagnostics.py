@@ -845,7 +845,7 @@ def generate_dataset_diagnostics(
 ) -> DatasetDiagnostics:
     """Read facts, project DPO/SFT rows, and report dataset diagnostics."""
     with store.read_snapshot() as snapshot:
-        inference_calls = snapshot.read_rollout_inference_calls(org_id)
+        inference_calls = snapshot.read_inference_calls(org_id, include_raw=False)
         inference_calls_by_id = {
             inference_fact_id(call): call for call in inference_calls
         }
@@ -869,7 +869,7 @@ def generate_dataset_diagnostics(
         ).rows
         quarantine_revision = snapshot.quarantine_revision(org_id)
         fate_result = derive_fate_result(
-            snapshot.read_edit_observation_projections(org_id),
+            snapshot.read_edit_observations(org_id, include_raw=False),
             four_gram_containment,
             fate_policy,
             quarantine_revision=quarantine_revision,

@@ -636,7 +636,6 @@ def test_equivalent_source_copy_representations_have_deterministic_evidence(
 
 
 def test_ci_projection_and_fact_resolve_identically(identity_api):
-    from sediment_core.store import CIOutcomeProjection
 
     fact = CIOutcome(
         outcome_id="ci",
@@ -652,12 +651,12 @@ def test_ci_projection_and_fact_resolve_identically(identity_api):
         repository_id="101",
         captured_at=T0,
     )
-    projection = CIOutcomeProjection(**fact.model_dump(exclude={"raw"}))
+    projection = CIOutcome(**fact.model_dump(exclude={"raw"}))
     context = identity_api.build_repository_context(
         (evidence("ci", source_table=FactTable.CI_OUTCOMES),), (), ORG, as_of=T1
     )
     assert context.resolve_fact(projection) == context.resolve_fact(fact)
-    malformed = replace(projection, repository_id="001")
+    malformed = projection.model_copy(update={"repository_id": "001"})
     assert context.resolve_fact(malformed).reason == "repository_identity_conflict"
 
 

@@ -14,7 +14,7 @@ SHA = "a" * 40
 IDENTITY = (core.ForgeProvider.GITHUB, "github.com", "101")
 
 
-def test_ci_lineage_projection_bounds_are_sql_scoped_and_cache_distinct(postgres_store):
+def test_ci_lineage_projection_bounds_are_sql_scoped(postgres_store):
     rows = (
         _ci("before", captured_at=NOW - timedelta(seconds=1)),
         _ci("at", captured_at=NOW),
@@ -31,19 +31,21 @@ def test_ci_lineage_projection_bounds_are_sql_scoped_and_cache_distinct(postgres
     event.listen(postgres_store._engine, "before_cursor_execute", capture_sql)
     try:
         with postgres_store.read_snapshot() as snapshot:
-            assert len(snapshot.read_ci_outcome_projections(ORG)) == 3
+            assert len(snapshot.read_ci_outcomes(ORG, include_raw=False)) == 3
             assert [
                 row.outcome_id
-                for row in snapshot.read_ci_outcome_projections(
-                    ORG, captured_through=NOW, limit=2
+                for row in snapshot.read_ci_outcomes(
+                    ORG, include_raw=False, captured_through=NOW, limit=2
                 )
             ] == ["before", "at"]
             with pytest.raises(core.OperationalReportLimitExceeded):
-                snapshot.read_ci_outcome_projections(ORG, captured_through=NOW, limit=1)
+                snapshot.read_ci_outcomes(
+                    ORG, include_raw=False, captured_through=NOW, limit=1
+                )
         assert [
             row.outcome_id
-            for row in postgres_store.read_ci_outcome_projections(
-                ORG, captured_through=NOW, limit=2
+            for row in postgres_store.read_ci_outcomes(
+                ORG, include_raw=False, captured_through=NOW, limit=2
             )
         ] == ["before", "at"]
     finally:

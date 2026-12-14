@@ -11,7 +11,8 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from sediment_core import (
-    EvidenceContextSource,
+    ContextScanMetadata,
+    ContextScanSession,
     EvidenceReadItem,
     EvidenceReference,
     ReasoningPart,
@@ -26,7 +27,7 @@ from sediment_derive.context_retrieval import (
     ContextRetrievalPolicy,
     ContextRetrievalResult,
     context_query_tokens,
-    retrieve_context,
+    retrieve_context_stream,
 )
 
 T0 = datetime(2026, 9, 21, tzinfo=UTC)
@@ -53,13 +54,14 @@ def item(
 
 
 def source(*items, session="session"):
-    return EvidenceContextSource(
-        session_id=session,
+    return ContextScanMetadata(
+        authorized_sessions=1,
+        sessions=(ContextScanSession(session, None),),
+        commit=None,
         quarantine_revision=3,
         visible_inference_calls=len({i.reference.inference_call_id for i in items}),
         quarantined_inference_calls=1,
-        items=items,
-    )
+    ), ((session, item) for item in items)
 
 
 def wire(result, max_bytes=16384):
@@ -85,8 +87,8 @@ def test_selection_is_deterministic_under_permutations_and_fact_order():
         item(TextPart(content="parser other"), "single"),
         item(TextPart(content="unrelated timeout"), "distractor"),
     )
-    expected = retrieve_context(
-        source(*items), "what parser failure did the task encounter"
+    expected = retrieve_context_stream(
+        *source(*items), "what parser failure did the task encounter"
     )
     assert [i.evidence.reference.inference_call_id for i in expected.items] == [
         "a",
@@ -98,8 +100,8 @@ def test_selection_is_deterministic_under_permutations_and_fact_order():
     assert_accounting(expected)
     for permutation in itertools.permutations(items):
         assert wire(
-            retrieve_context(
-                source(*permutation), "what parser failure did the task encounter"
+            retrieve_context_stream(
+                *source(*permutation), "what parser failure did the task encounter"
             )
         ) == wire(expected)
 
@@ -126,7 +128,7 @@ def test_order_uses_exact_instant_then_id_side_and_indices():
     ]
     expected = [i.reference for i in inputs]
     random.Random(27).shuffle(inputs)
-    result = retrieve_context(source(*inputs), "parser")
+    result = retrieve_context_stream(*source(*inputs), "parser")
     assert [i.evidence.reference for i in result.items] == expected
     assert_accounting(result)
 
@@ -154,7 +156,7 @@ def test_searchable_fields_exclusions_and_exact_scalar_values():
         item(TextPart(content="constraint parser stays offline"), "text"),
         item(TextPart(content="other"), "parser"),
     ]
-    result = retrieve_context(source(*inputs), "parser")
+    result = retrieve_context_stream(*source(*inputs), "parser")
     assert result.skipped.reasoning_part == 1
     assert result.skipped.non_finite_number == 2
     assert result.skipped.no_match == 1
@@ -172,17 +174,18 @@ def test_searchable_fields_exclusions_and_exact_scalar_values():
     assert original_payload["part"]["arguments"]["n"] == 2**100
     assert '"float":-0.0' in text
     assert (
-        retrieve_context(source(inputs[3]), "unsearchable_alias").status == "no_match"
+        retrieve_context_stream(*source(inputs[3]), "unsearchable_alias").status
+        == "no_match"
     )
-    assert retrieve_context(source(inputs[3]), "runparser").status == "matched"
+    assert retrieve_context_stream(*source(inputs[3]), "runparser").status == "matched"
     assert_accounting(result)
 
 
 def test_duplicates_compare_sorted_keys_and_historical_metadata():
     a = item(ToolCallResponsePart(id="same", result={"a": "parser", "b": 1}), "a")
     b = item(ToolCallResponsePart(id="same", result={"b": 1, "a": "parser"}), "b")
-    result = retrieve_context(
-        source(a, b, replace(b, role="assistant"), replace(b, finish_reason="end")),
+    result = retrieve_context_stream(
+        *source(a, b, replace(b, role="assistant"), replace(b, finish_reason="end")),
         "parser",
     )
     assert result.skipped.repeated_content == 1
@@ -191,13 +194,15 @@ def test_duplicates_compare_sorted_keys_and_historical_metadata():
 
 
 def test_empty_no_match_and_query_validation():
-    result = retrieve_context(source(), "parser")
+    result = retrieve_context_stream(*source(), "parser")
     assert result.status == "no_match" and result.items == ()
     assert result.capture_completeness == "unknown"
     assert result.coverage.complete_visible_scan is True
     assert_accounting(result)
     assert (
-        retrieve_context(source(item(TextPart(content="garden"))), "parser").status
+        retrieve_context_stream(
+            *source(item(TextPart(content="garden"))), "parser"
+        ).status
         == "no_match"
     )
     assert context_query_tokens("WHERE is Parser_42 and 123?") == {"parser_42", "123"}
@@ -217,7 +222,7 @@ def test_empty_no_match_and_query_validation():
     assert context_query_tokens("x" * 2048)
     for budget in (True, 4096.0, "4096", 4095, 65537):
         with pytest.raises(ValueError, match="invalid context response budget"):
-            retrieve_context(source(), "parser", budget)
+            retrieve_context_stream(*source(), "parser", budget)
     for version in (True, "1", 2):
         with pytest.raises(ValueError):
             ContextRetrievalPolicy(version)
@@ -225,8 +230,8 @@ def test_empty_no_match_and_query_validation():
 
 def test_whole_part_budget_and_duplicate_precedence_keep_later_small_match():
     huge = "parser " + "x" * 5000
-    result = retrieve_context(
-        source(
+    result = retrieve_context_stream(
+        *source(
             item(TextPart(content=huge), "a"),
             item(TextPart(content=huge), "b"),
             item(TextPart(content="parser small"), "c"),
@@ -239,7 +244,9 @@ def test_whole_part_budget_and_duplicate_precedence_keep_later_small_match():
     assert result.skipped.repeated_content == 1
     assert len(wire(result, 4096)) <= 4096
     assert_accounting(result)
-    exhausted = retrieve_context(source(item(TextPart(content=huge))), "parser", 4096)
+    exhausted = retrieve_context_stream(
+        *source(item(TextPart(content=huge))), "parser", 4096
+    )
     assert exhausted.status == "budget_exhausted" and exhausted.items == ()
     assert_accounting(exhausted)
 
@@ -247,7 +254,7 @@ def test_whole_part_budget_and_duplicate_precedence_keep_later_small_match():
 def test_item_limit_duplicate_precedence_and_all_skip_counts():
     inputs = [item(TextPart(content=f"parser {i}"), f"{i:02}") for i in range(10)]
     inputs += [item(TextPart(content="parser 0"), "duplicate")]
-    result = retrieve_context(source(*inputs), "parser", 65536)
+    result = retrieve_context_stream(*source(*inputs), "parser", 65536)
     assert len(result.items) == 8 and result.skipped.item_limit == 2
     assert result.skipped.repeated_content == 1
     assert_accounting(result)
@@ -263,20 +270,23 @@ def test_exact_item_byte_fit_and_comma_budget():
         encode_evidence_json(ContextRetrievalItem(1, second), ContextRetrievalItem)
     )
     budget = 2048 + size * 2 + 1
-    assert len(retrieve_context(source(first, second), "parser", budget).items) == 2
-    result = retrieve_context(source(first, second), "parser", budget - 1)
+    assert (
+        len(retrieve_context_stream(*source(first, second), "parser", budget).items)
+        == 2
+    )
+    result = retrieve_context_stream(*source(first, second), "parser", budget - 1)
     assert len(result.items) == 1 and result.skipped.response_budget == 1
     assert_accounting(result)
 
 
 def test_metadata_reserve_refuses_oversized_session_identity():
     with pytest.raises(EvidenceReadError) as error:
-        retrieve_context(source(session="s" * 2048), "parser", 65536)
+        retrieve_context_stream(*source(session="s" * 2048), "parser", 65536)
     assert error.value.detail == {"reason": "evidence_response_limit", "limit": 2048}
 
 
 def test_response_contract_rejects_extra_fields_and_invalid_counts():
-    payload = json.loads(wire(retrieve_context(source(), "parser")))
+    payload = json.loads(wire(retrieve_context_stream(*source(), "parser")))
     adapter = TypeAdapter(ContextRetrievalResult)
     for field in payload:
         with pytest.raises(ValidationError):
@@ -313,12 +323,8 @@ def test_fact_insertion_order_does_not_change_response_bytes(postgres_store_fact
         for fact in population:
             store.store_inference_call(fact)
         with store.read_snapshot() as snapshot:
-            results.append(
-                wire(
-                    retrieve_context(
-                        snapshot.read_context_source("acme", "session"),
-                        "parser failure constraint",
-                    )
+            with snapshot.stream_context_source("acme", "session") as scan:
+                results.append(
+                    wire(retrieve_context_stream(*scan, "parser failure constraint"))
                 )
-            )
     assert results[0] == results[1]
