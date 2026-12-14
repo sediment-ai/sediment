@@ -46,12 +46,7 @@ from sediment_core import (
     ToolCallResponsePart,
 )
 from sediment_core.models import ScalarIdentity
-from sediment_core.store import (
-    CIOutcomeProjection,
-    DeveloperDecisionProjection,
-    InferenceCallIdentity,
-    RolloutInferenceCall,
-)
+from sediment_core.store import InferenceCallIdentity
 from sediment_derive import (
     AbandonmentPolicy,
     AttributionPolicy,
@@ -571,9 +566,9 @@ def _build_derived_bundle(
     with store.read_snapshot() as snapshot:
         pushes = snapshot.read_pushes(org_id)
         inference_calls = snapshot.read_inference_call_summaries(org_id)
-        decisions = snapshot.read_decision_projections(org_id)
-        edit_observations = snapshot.read_edit_observation_projections(org_id)
-        ci_outcomes = snapshot.read_ci_outcome_projections(org_id)
+        decisions = snapshot.read_decisions(org_id, include_raw=False)
+        edit_observations = snapshot.read_edit_observations(org_id, include_raw=False)
+        ci_outcomes = snapshot.read_ci_outcomes(org_id, include_raw=False)
         session_observations = snapshot.read_session_commit_observations(org_id)
         through = datetime.max.replace(tzinfo=UTC)
         repository_identities = tuple(
@@ -1592,9 +1587,9 @@ class _BundleConsistencyState:
     calls: dict[str, int]
     call_content_bytes: dict[str, int]
     facts: dict[tuple[type, str], bytes] = field(default_factory=dict)
-    carried_outcomes: dict[str, CIOutcomeProjection] = field(default_factory=dict)
+    carried_outcomes: dict[str, CIOutcome] = field(default_factory=dict)
     artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
-    decision_views: dict[tuple[bool, str], DeveloperDecisionProjection] = field(
+    decision_views: dict[tuple[bool, str], DeveloperDecision] = field(
         default_factory=dict
     )
     decision_digests: dict[tuple[bool, str], tuple[bytes, bytes]] = field(
@@ -1632,9 +1627,7 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{identity}: conflicting captured fields for decision_id {decision.decision_id!r}"
                 )
-        self.decision_views[key] = _project_fields(
-            decision, DeveloperDecisionProjection
-        )
+        self.decision_views[key] = decision.model_copy(update={"raw": {}})
         self.decision_digests[key] = payload, captured_fields
 
     def remember(self, fact: BaseModel, field_name: str, identity: str) -> None:
@@ -1717,8 +1710,8 @@ class _BundleConsistencyState:
                     f"{identity}: CI outcome {outcome.outcome_id!r} org_id or repository-qualified commit does not match artifact"
                 )
             self.remember(outcome, "outcome_id", identity)
-            self.carried_outcomes[outcome.outcome_id] = _project_fields(
-                outcome, CIOutcomeProjection
+            self.carried_outcomes[outcome.outcome_id] = outcome.model_copy(
+                update={"raw": {}}
             )
         for observation in row.session_commit_observations:
             if self.bundle.as_of is None:
@@ -1886,8 +1879,8 @@ class _BundleConsistencyState:
                     f"{name}: input/output content exceeds Session byte budget"
                 )
             session_calls = [
-                _project_fields(
-                    self.bundle.inference_calls[self.calls[cid]], RolloutInferenceCall
+                self.bundle.inference_calls[self.calls[cid]].model_copy(
+                    update={"raw": {}}
                 )
                 for cid in turn_ids
             ]

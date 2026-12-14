@@ -245,7 +245,7 @@ def _derive_rollout_result(
     call_summaries = store.read_inference_call_summaries(
         org_id, limit=INFERENCE_REPORT_ROW_LIMIT
     )
-    decisions = store.read_decision_projections(org_id)
+    decisions = store.read_decisions(org_id, include_raw=False)
     repository_context = resolve_derivation_context(
         store,
         org_id,
@@ -301,8 +301,11 @@ def _derive_rollout_result(
             for row in decisions
             if row.captured_at.astimezone(UTC) <= as_of.astimezone(UTC)
         ]
-    ci_outcomes = store.read_ci_outcome_projections(
-        org_id, captured_through=as_of, limit=REPOSITORY_IDENTITY_LIMIT
+    ci_outcomes = store.read_ci_outcomes(
+        org_id,
+        include_raw=False,
+        captured_through=as_of,
+        limit=REPOSITORY_IDENTITY_LIMIT,
     )
     session_ids = {call.session_id for call in call_summaries}
     decs_by_session: dict[str, list[DeveloperDecision]] = defaultdict(list)
@@ -403,11 +406,11 @@ def _derive_rollout_result(
         outcome_ids = {outcome.outcome_id for outcome in rollout.terminal_outcomes}
         exact_decisions = {
             decision.decision_id: decision
-            for decision in store.read_decisions_by_ids(org_id, decision_ids)
+            for decision in store.read_decisions(org_id, decision_ids=decision_ids)
         }
         exact_outcomes = {
             outcome.outcome_id: outcome
-            for outcome in store.read_ci_outcomes_by_ids(org_id, outcome_ids)
+            for outcome in store.read_ci_outcomes(org_id, outcome_ids=outcome_ids)
         }
         rollout = replace(
             rollout,

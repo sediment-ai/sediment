@@ -260,7 +260,9 @@ def test_stored_push_stream_preserves_identity_and_live_visibility(postgres_stor
                 captured_through=T0,
                 repository_key=(ForgeProvider.GITHUB, "github.com", "123"),
             )
-            assert [row.push_id for row in iterator] == ["first"]
+            assert [(row.push_id, row.ref) for row in iterator] == [
+                ("first", "refs/heads/first")
+            ]
             assert (
                 list(
                     snapshot.iter_attribution_pushes(
@@ -275,6 +277,6 @@ def test_stored_push_stream_preserves_identity_and_live_visibility(postgres_stor
         event.remove(postgres_store._engine, "before_cursor_execute", record)
     assert statements
     assert all(
-        "clone_url" not in statement and "pushes.ref" not in statement
+        "clone_url" not in statement and "pushes.raw" not in statement
         for statement in statements
     )

@@ -235,6 +235,12 @@ def test_declared_full_ci_population_retains_original_fact(tmp_path, postgres_st
     assert len(result.rows) == 1
     assert result.rows[0].ci_outcomes == [outcome]
     assert result.rows[0].ci_outcomes[0] is outcome
+    projected = postgres_store.read_ci_outcomes(ORG, include_raw=False)
+    assert projected[0].raw == {}
+    hydrated = assemble_attributed_completions_result(
+        postgres_store, mirrors, ORG, ci_population=projected
+    )
+    assert hydrated.rows[0].ci_outcomes == [outcome]
 
 
 def test_future_selected_source_cannot_select_an_earlier_commit(

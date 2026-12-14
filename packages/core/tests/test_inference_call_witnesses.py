@@ -123,9 +123,10 @@ def test_witnesses_equal_complete_alias_join_through_visibility_boundary(
             )
         finally:
             event.remove(postgres_engine, "before_cursor_execute", capture)
-    assert len(statements) == 1
+    assert len(statements) == 2
     assert all(
-        name not in statements[0]
+        name not in sql
+        for sql in statements
         for name in ("input_messages", "output_messages", ".raw", "jsonb")
     )
     for identifier in requested:
@@ -177,7 +178,7 @@ def test_witness_snapshot_preserves_visibility_across_concurrent_changes(
     ] == ["later"]
 
 
-def test_witness_cache_distinguishes_repeated_hour_instants(postgres_store):
+def test_witness_read_distinguishes_repeated_hour_instants(postgres_store):
     zone = ZoneInfo("America/New_York")
     before = datetime(2025, 11, 2, 1, 30, tzinfo=zone, fold=0)
     after = before.replace(fold=1)
@@ -329,7 +330,7 @@ def test_identity_filters_validate_before_sql(postgres_store, postgres_engine, i
             read()
 
 
-def test_witness_requests_and_summary_filter_are_bounded_and_cache_distinct(
+def test_witness_requests_and_summary_filter_are_bounded_and_distinct(
     postgres_store,
 ):
     for identity in ("a", "b"):

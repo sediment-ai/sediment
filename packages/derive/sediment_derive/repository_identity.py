@@ -34,7 +34,6 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_core.models import AwareDatetime
-from sediment_core.store import CIOutcomeProjection
 
 RepositoryIdentitySkipReason = Literal[
     "repository_identity_absent",
@@ -201,7 +200,7 @@ def _project_fact(fact, role: RepositoryRole) -> RepositoryIdentityEvidence:
         return fact
     if isinstance(fact, Push):
         table, fact_id = FactTable.PUSHES, fact.push_id
-    elif isinstance(fact, (CIOutcome, CIOutcomeProjection)):
+    elif isinstance(fact, CIOutcome):
         table, fact_id = FactTable.CI_OUTCOMES, fact.outcome_id
     elif isinstance(fact, SessionCommitObservation):
         table, fact_id = FactTable.SESSION_COMMIT_OBSERVATIONS, fact.observation_id

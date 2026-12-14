@@ -760,23 +760,13 @@ def test_postgres_fact_inventory_counts_match_individual_counts(
     session_inventory = postgres_store.count_session_fact_inventory(
         "acme", "session-observation"
     )
-    assert session_inventory["edit_observations"] == {
-        "total": postgres_store.count_session_facts(
-            "acme",
-            FactTable.EDIT_OBSERVATIONS,
-            "session-observation",
-            include_quarantined=True,
-        ),
-        "visible": postgres_store.count_session_facts(
-            "acme", FactTable.EDIT_OBSERVATIONS, "session-observation"
-        ),
-    }
+    assert session_inventory["edit_observations"] == {"total": 1, "visible": 1}
     assert list(session_inventory) == [
         table.value for table in store_module._SESSION_FACT_TABLE_ORDER
     ]
 
 
-def test_postgres_batched_session_commit_observations_share_push_lookup(
+def test_postgres_session_commit_observations_require_matching_push(
     postgres_store: FactStore,
     postgres_engine,
 ) -> None:
@@ -814,38 +804,23 @@ def test_postgres_batched_session_commit_observations_share_push_lookup(
         session_id="session-a",
         **identity,
     )
-    push_lookups = {"count": 0}
-
-    def count_push_selects(conn, cursor, statement, parameters, context, executemany):
-        sql = statement.decode() if isinstance(statement, bytes) else statement
-        if "FROM pushes" in sql and "push_id" in sql:
-            push_lookups["count"] += 1
-
-    event.listen(postgres_engine, "before_cursor_execute", count_push_selects)
-    try:
-        assert postgres_store.store_session_commit_observations(
-            [first, second, duplicate]
-        ) == [True, True, False]
-    finally:
-        event.remove(postgres_engine, "before_cursor_execute", count_push_selects)
-    assert push_lookups["count"] == 1
+    assert postgres_store.store_session_commit_observation(first)
+    assert postgres_store.store_session_commit_observation(second)
+    assert not postgres_store.store_session_commit_observation(duplicate)
     assert {
         row.observation_id
         for row in postgres_store.read_session_commit_observations("acme")
     } >= {"batch-obs-1", "batch-obs-2"}
     with pytest.raises(RepositoryIdentityConflict):
-        postgres_store.store_session_commit_observations(
-            [
-                first.model_copy(
-                    update={
-                        "observation_id": "batch-obs-conflict",
-                        "session_id": "session-conflict",
-                        "repository_id": "99999",
-                    }
-                )
-            ]
+        postgres_store.store_session_commit_observation(
+            first.model_copy(
+                update={
+                    "observation_id": "batch-obs-conflict",
+                    "session_id": "session-conflict",
+                    "repository_id": "99999",
+                }
+            )
         )
-    assert postgres_store.store_session_commit_observations([]) == []
 
 
 def test_postgres_fact_inventory_releases_connection_on_error(
@@ -1183,7 +1158,7 @@ def test_postgres_ci_outcome_exact_run_lookup_distinguishes_attempts(
     assert found.outcome_id == "outcome-attempt-2"
     assert found.run_attempt == 2
     assert found.provider_result == "action_required"
-    assert not hasattr(found, "raw")
+    assert found.raw == {}
 
 
 def test_postgres_ci_failure_search_is_bounded_and_keyset_paginated(
@@ -1441,34 +1416,30 @@ def test_postgres_bounded_pull_request_reads_preserve_quarantine_and_order(
     ) == [first, second]
 
 
-def test_postgres_health_and_fact_counts(postgres_engine) -> None:
+def test_postgres_session_and_fact_counts(postgres_engine) -> None:
     store = FactStore(postgres_engine)
     store.store_decision(_decision())
     store.store_edit_observation(_observation())
     store.store_retry_linkage(_retry_linkage())
     store.store_push(_push())
 
-    assert store.health_check() is True
     assert store.count_sessions("acme") == 3
     assert store.count_facts("acme", FactTable.DEVELOPER_DECISIONS) == 1
     assert store.count_facts("acme", FactTable.EDIT_OBSERVATIONS) == 1
     assert store.count_facts("acme", FactTable.RETRY_LINKAGES) == 1
     assert store.count_facts("acme", FactTable.PUSHES) == 1
     assert (
-        store.count_session_facts("acme", FactTable.DEVELOPER_DECISIONS, "session-1")
+        store.count_session_fact_inventory("acme", "session-1")["developer_decisions"][
+            "visible"
+        ]
         == 1
     )
     assert (
-        store.count_session_facts("acme", FactTable.RETRY_LINKAGES, "session-retry")
+        store.count_session_fact_inventory("acme", "session-retry")["retry_linkages"][
+            "visible"
+        ]
         == 1
     )
-
-    try:
-        store.count_session_facts("acme", FactTable.PUSHES, "session-1")
-    except ValueError as exc:
-        assert str(exc) == "pushes is not a session-scoped fact table"
-    else:  # pragma: no cover - assertion guard
-        raise AssertionError("repository-scoped table was accepted")
 
 
 def test_available_fact_tables_tracks_physical_schema_without_mutation(
@@ -2366,10 +2337,10 @@ def test_postgres_snapshot_exact_id_read_hydrates_only_requested_facts(
     store.store_inference_call(first)
 
     with store.read_snapshot() as snapshot:
-        assert snapshot.read_inference_calls_by_ids(
-            "acme", {first.inference_call_id}
+        assert snapshot.read_inference_calls(
+            "acme", inference_call_ids={first.inference_call_id}
         ) == [first]
-        assert snapshot.read_inference_calls_by_ids("acme", set()) == []
+        assert snapshot.read_inference_calls("acme", inference_call_ids=set()) == []
 
 
 def test_postgres_snapshot_derivation_projections_omit_unused_raw(
@@ -2393,13 +2364,22 @@ def test_postgres_snapshot_derivation_projections_omit_unused_raw(
         ):
             connection.execute(text(f"UPDATE {table} SET raw = '{{broken'"))
 
-    with store.read_snapshot() as snapshot:
-        [call_summary] = snapshot.read_inference_call_summaries("acme")
-        [rollout_call] = snapshot.read_rollout_inference_calls("acme")
-        [projected_decision] = snapshot.read_decision_projections("acme")
-        [projected_observation] = snapshot.read_edit_observation_projections("acme")
-        [projected_outcome] = snapshot.read_ci_outcome_projections("acme")
+    statements = []
 
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    with store.read_snapshot() as snapshot:
+        event.listen(snapshot._connection, "before_cursor_execute", capture)
+        [call_summary] = snapshot.read_inference_call_summaries("acme")
+        [rollout_call] = snapshot.read_inference_calls("acme", include_raw=False)
+        [projected_decision] = snapshot.read_decisions("acme", include_raw=False)
+        [projected_observation] = snapshot.read_edit_observations(
+            "acme", include_raw=False
+        )
+        [projected_outcome] = snapshot.read_ci_outcomes("acme", include_raw=False)
+
+    assert all(".raw" not in sql for sql in statements)
     assert call_summary.gateway_provider is GatewayProvider.LITELLM
     assert rollout_call.input_messages == call.input_messages
     assert rollout_call.output_messages == call.output_messages
@@ -2413,7 +2393,7 @@ def test_postgres_snapshot_derivation_projections_omit_unused_raw(
     assert projected_outcome.provider is CIProvider.GITHUB_ACTIONS
     assert projected_outcome.result is CIResult.ERROR
     assert all(
-        not hasattr(row, "raw")
+        row.raw == {}
         for row in (
             rollout_call,
             projected_decision,

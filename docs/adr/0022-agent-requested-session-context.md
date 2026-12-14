@@ -71,7 +71,7 @@ replaces the original 8 MiB, 2,048-part materialized keyword read. A server-side
 cursor transfers one call at a time. The selector retains the best occurrence
 per exact repeated-content key and consumes the complete stream before packing
 the response. The cursor and snapshot remain open through response encoding.
-The materialized readers remain small-source oracles. Factual inventory,
+The streaming selectors now replace the retired materialized readers. Factual inventory,
 manifest, and exact-fetch limits from ADR 0021 remain independent.
 
 Selection reserves at most 32 MiB for complete canonical duplicate keys, each

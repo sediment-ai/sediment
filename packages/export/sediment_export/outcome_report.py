@@ -23,7 +23,6 @@ The report row (``ModelOutcomeReport``) is a derived report row, not a fact
 from __future__ import annotations
 
 from sediment_core.store import (
-    CIOutcomeProjection,
     InferenceCallIdentity,
     InferenceCallSummary,
 )
@@ -392,7 +391,7 @@ class ReportCITrial:
 
 @dataclass(frozen=True)
 class _ReportCIPopulation:
-    outcomes: tuple[CIOutcome | CIOutcomeProjection, ...]
+    outcomes: tuple[CIOutcome, ...]
     result: CIResolutionResult
     resolutions: dict[CommitKey, CIResolution]
     policy: CIResolutionPolicy
@@ -471,7 +470,7 @@ def model_ci_trials(
     policy: CIResolutionPolicy | None = None,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> list[ReportCITrial]:
     """Resolve the factual rows returned by model_report_inputs at one trial grain.
 
@@ -534,7 +533,7 @@ def _ci_counts(
     policy: CIResolutionPolicy | None = None,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> tuple[int, int]:
     trials = model_ci_trials(
         model_attributed_completions,
@@ -698,7 +697,7 @@ def model_report_inputs(
     now: datetime,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> tuple[list[InferenceCall], list[AttributedCompletion]]:
     """Select report inputs and qualify CI by captured Session observations."""
     result = model_report_inputs_result(
@@ -719,7 +718,7 @@ def model_report_inputs_result(
     now: datetime,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> ModelReportInputsResult:
     """Use complete repository context and the declared CI population.
 
@@ -962,7 +961,7 @@ def _has_reward_signal(
     attributed_completions: Iterable[AttributedCompletion],
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> bool:
     return bool(
         model_ci_trials(
@@ -980,7 +979,7 @@ def build_signal_funnel_report(
     *,
     now: datetime | None = None,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> list[SignalFunnelReport]:
     """Aggregate per-model completion attrition through the signal funnel.
 
@@ -1104,7 +1103,7 @@ def _ci_rates_by_repo(
     ci_resolution_policy: CIResolutionPolicy | None = None,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> dict[str, dict[RepositoryKey, StratifiedRate]]:
     attributed_completions = list(attributed_completions)
     ci_population = prepare_report_ci(
@@ -1299,7 +1298,7 @@ def build_stratification_checks(
     now: datetime | None = None,
     policy: OutcomeReportPolicy | None = None,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> list[StratificationCheck]:
     """Check model outcome comparisons for repo-level direction reversals.
 
@@ -1394,7 +1393,7 @@ def build_model_report(
     policy_digest: str | None = None,
     fate_result: FateResult | None = None,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> list[ModelOutcomeReport]:
     """Aggregate completions + attributed completions into one ``ModelOutcomeReport`` per
     model, sorted by ``model`` ascending — a pure function of the given
@@ -1727,7 +1726,7 @@ def build_model_report_result(
     policy_digest: str | None = None,
     fate_result: FateResult | None = None,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> ModelOutcomeReportResult:
     """Build the model report and repo-stratification checks together."""
     if scope is not None and since_days is not None:
@@ -2013,7 +2012,9 @@ def generate_recovery_yield_report(
         repository_context = repository_context or read_repository_context(
             snapshot, org_id, as_of=now
         )
-        ci_outcomes = snapshot.read_ci_outcome_projections(org_id, captured_through=now)
+        ci_outcomes = snapshot.read_ci_outcomes(
+            org_id, include_raw=False, captured_through=now
+        )
         recovery = derive_recovery_result(
             snapshot,
             mirrors,
@@ -2043,8 +2044,8 @@ def generate_model_report_result(
         repository_context = repository_context or read_repository_context(
             snapshot, org_id, as_of=now
         )
-        ci_population = snapshot.read_ci_outcome_projections(
-            org_id, captured_through=now, limit=SUPPORTING_FACT_LIMIT
+        ci_population = snapshot.read_ci_outcomes(
+            org_id, include_raw=False, captured_through=now, limit=SUPPORTING_FACT_LIMIT
         )
         completions = snapshot.read_report_inference_calls(org_id)
         assembly = assemble_attributed_completions_result(
@@ -2069,7 +2070,9 @@ def generate_model_report_result(
         fate_result = derive_fate_result(
             [
                 observation
-                for observation in snapshot.read_edit_observation_projections(org_id)
+                for observation in snapshot.read_edit_observations(
+                    org_id, include_raw=False
+                )
                 if observation.captured_at <= now
             ],
             four_gram_containment,
@@ -2081,7 +2084,7 @@ def generate_model_report_result(
             assembly.rows,
             since_days=since_days,
             now=now,
-            decisions=snapshot.read_decision_projections(org_id),
+            decisions=snapshot.read_decisions(org_id, include_raw=False),
             policy=report_policy,
             attribution_share=attribution_share,
             attribution_alerts=attribution_alerts,
@@ -2154,7 +2157,7 @@ class OperationalModelReport:
     completions: list[InferenceCallSummary]
     attributed_completions: list[AttributedCompletion]
     repository_context: RepositoryContext | None = None
-    ci_population: tuple[CIOutcomeProjection, ...] = ()
+    ci_population: tuple[CIOutcome, ...] = ()
 
 
 def generate_operational_model_report(

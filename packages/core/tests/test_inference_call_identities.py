@@ -92,7 +92,9 @@ def test_identity_read_preserves_complete_aliases_and_historical_visibility(
     assert all(item.org_id == "acme" for item in identities)
     assert all(not hasattr(item, "output_messages") for item in identities)
     assert all(
-        "input_messages" not in statement and ".raw" not in statement
+        "input_messages" not in statement
+        and "output_messages" not in statement
+        and ".raw" not in statement
         for statement in statements
     )
     assert all("jsonb" not in statement.lower() for statement in statements)
@@ -107,7 +109,7 @@ def test_identity_read_preserves_complete_aliases_and_historical_visibility(
             snapshot.read_inference_call_identities(
                 "acme", observed_through=BOUNDARY, limit=1
             )
-        # A failed completeness check never caches a partial result.
+        # A refused read leaves the snapshot usable.
         assert (
             snapshot.read_inference_call_identities(
                 "acme", observed_through=BOUNDARY, limit=2
@@ -129,3 +131,48 @@ def test_identity_read_requires_aware_boundary(postgres_store):
         postgres_store.read_inference_call_identities(
             "acme", observed_through=datetime(2026, 9, 7), limit=1
         )
+
+
+def test_alias_readers_keep_empty_facts_and_omit_captured_content(
+    postgres_store, postgres_engine
+):
+    for identifier, provider, messages in (
+        ("a", None, []),
+        ("b", "provider", []),
+        ("c", None, _call("c").output_messages),
+    ):
+        postgres_store.store_inference_call(
+            _call(identifier).model_copy(
+                update={
+                    "model_call_id": provider,
+                    "output_messages": messages,
+                    "session_id": "same",
+                }
+            )
+        )
+    statements = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(postgres_engine, "before_cursor_execute", capture)
+    try:
+        identities = postgres_store.read_inference_call_identities(
+            "acme", observed_through=BOUNDARY, limit=3
+        )
+        evidence = postgres_store.read_compatibility_inference_evidence(
+            "acme", "same", limit=3
+        )
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", capture)
+    assert [i.call_ids for i in identities] == [
+        (),
+        ("provider",),
+        ("provider-c", "shared"),
+    ]
+    assert [i.tool_call_ids for i in evidence] == [(), (), ("provider-c", "shared")]
+    assert sum("inference_call_aliases" in statement for statement in statements) == 2
+    assert all(
+        "messages" not in statement and ".raw" not in statement
+        for statement in statements
+    )

@@ -878,7 +878,7 @@ def test_context_builder_bounds_full_fact_lifetime_and_preserves_output(
     def forbid_population(*args, **kwargs):
         pytest.fail("canonical construction materialized the full Fact population")
 
-    monkeypatch.setattr(_FactSnapshot, "read_inference_calls_by_ids", forbid_population)
+    monkeypatch.setattr(_FactSnapshot, "read_inference_calls", forbid_population)
     tracemalloc.start()
     try:
         with builder(store, mirrors, ORG, temporary_parent=staging) as bundle:

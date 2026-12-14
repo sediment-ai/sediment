@@ -204,7 +204,7 @@ def _derive_abandonment(
     result = AbandonmentResult(provenance=provenance, as_of=as_of)
 
     decision_facts = (
-        store.read_decision_projections(org_id)
+        store.read_decisions(org_id, include_raw=False)
         if decisions is None
         else list(decisions)
     )

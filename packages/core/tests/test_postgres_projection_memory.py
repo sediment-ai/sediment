@@ -77,7 +77,7 @@ def _measure(database_url: str, mode: str, queue) -> None:
             if mode == "summary":
                 rows = snapshot.read_inference_call_summaries("acme")
             elif mode == "rollout":
-                rows = snapshot.read_rollout_inference_calls("acme")
+                rows = snapshot.read_inference_calls("acme", include_raw=False)
             else:
                 rows = snapshot.read_inference_calls("acme")
         assert len(rows) == _CORPUS_ROWS

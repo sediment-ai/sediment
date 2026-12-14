@@ -61,9 +61,8 @@ from sediment_core import (
 from sediment_core.evidence import EvidenceReadError, encode_evidence_json
 from sediment_core.models import AwareDatetime
 from sediment_core.store import (
-    CIOutcomeProjection,
     InferenceCallSummary,
-    PushProjection,
+    PushSummary as StoredPushSummary,
     SessionTimelineProjection,
     SessionFactCoverage,
 )
@@ -763,7 +762,7 @@ class SessionDossierNotFound:
     found: Literal[False]
 
 
-def _commit_query_link(outcome: CIOutcomeProjection, as_of: datetime | None) -> str:
+def _commit_query_link(outcome: CIOutcome, as_of: datetime | None) -> str:
     identity = repository_identity_of(outcome)
     params = {}
     if identity is not None:
@@ -803,9 +802,7 @@ def _query_repository(context, repo, identity) -> RepositoryKey | None:
         ) from None
 
 
-def _ci_summary_fields(
-    outcome: CIOutcomeProjection, as_of: datetime | None
-) -> dict[str, object]:
+def _ci_summary_fields(outcome: CIOutcome, as_of: datetime | None) -> dict[str, object]:
     return {
         "outcome_id": outcome.outcome_id,
         "provider": outcome.provider,
@@ -828,7 +825,7 @@ def _ci_summary_fields(
 
 
 def _ci_summary(
-    outcome: CIOutcomeProjection, *, as_of: datetime | None = None
+    outcome: CIOutcome, *, as_of: datetime | None = None
 ) -> CIOutcomeSummary:
     return CIOutcomeSummary(
         **_ci_summary_fields(outcome, as_of),
@@ -837,7 +834,7 @@ def _ci_summary(
 
 
 def _session_ci_summary(
-    outcome: CIOutcomeProjection, *, as_of: datetime | None = None
+    outcome: CIOutcome, *, as_of: datetime | None = None
 ) -> SessionCIOutcomeSummary:
     return SessionCIOutcomeSummary(**_ci_summary_fields(outcome, as_of))
 
@@ -910,7 +907,7 @@ def _ci_filter_key(
     )
 
 
-def _push_summary(push: PushProjection) -> PushSummary:
+def _push_summary(push: StoredPushSummary) -> PushSummary:
     return PushSummary(
         push_id=push.push_id,
         provider=ForgeProvider(push.provider),
@@ -1190,7 +1187,12 @@ def _run_session_query(
         session_id=dossier.session_id,
         first_observed_at=dossier.first_observed_at,
         last_observed_at=dossier.last_observed_at,
-        coverage=SessionCoverageResponse(**dossier.coverage),
+        coverage=SessionCoverageResponse(
+            **{
+                key: SessionFactCoverageResponse(**vars(counts))
+                for key, counts in dossier.coverage.items()
+            }
+        ),
         # Timeline omissions only: quarantined Compute allocations stay in
         # their own coverage, so they never mark decision evidence incomplete.
         omitted_events=sum(
@@ -1199,7 +1201,7 @@ def _run_session_query(
             if fact_type != "compute_allocations"
         ),
         gaps=gaps,
-        timeline=list(dossier.timeline),
+        timeline=[SessionTimelineEvent(**vars(event)) for event in dossier.timeline],
         compute_allocations=[
             ComputeAllocationSummary(
                 allocation_id=item.allocation_id,

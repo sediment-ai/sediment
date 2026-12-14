@@ -50,7 +50,7 @@ import logging
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from itertools import islice
 
 from sediment_core import (
@@ -61,7 +61,7 @@ from sediment_core import (
     REPOSITORY_IDENTITY_LIMIT,
 )
 from sediment_core import CIOutcome, DeveloperDecision, EditObservation, FactStore
-from sediment_core.store import CIOutcomeProjection, InferenceCallIdentity
+from sediment_core.store import InferenceCallIdentity
 from sediment_derive import (
     AbandonmentPolicy,
     AbandonmentResult,
@@ -330,7 +330,7 @@ def assemble_attributed_completions_result(
     decision_identities: list[InferenceCallIdentity] | None = None,
     edit_observations: list[EditObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
     abandonment: AbandonmentResult | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
@@ -403,18 +403,19 @@ def assemble_attributed_completion_result(
 def _load_and_verify_ci_population(
     store: FactStore,
     org_id: str,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None,
+    ci_population: Iterable[CIOutcome] | None,
     ci_outcomes: list[CIOutcome] | None,
     as_of: datetime | None,
 ) -> tuple[
-    tuple[CIOutcome | CIOutcomeProjection, ...],
-    tuple[CIOutcome | CIOutcomeProjection, ...] | list[CIOutcome],
+    tuple[CIOutcome, ...],
+    tuple[CIOutcome, ...] | list[CIOutcome],
 ]:
     """Load bounded CI population and verify selected CI outcomes match it."""
     loaded = (
         tuple(
-            store.read_ci_outcome_projections(
+            store.read_ci_outcomes(
                 org_id,
+                include_raw=False,
                 captured_through=as_of or datetime.max.replace(tzinfo=UTC),
                 limit=REPOSITORY_IDENTITY_LIMIT,
             )
@@ -424,32 +425,36 @@ def _load_and_verify_ci_population(
     )
     if len(loaded) > REPOSITORY_IDENTITY_LIMIT:
         raise OperationalReportLimitExceeded("CI population exceeds limit")
-    population_by_id: dict[tuple[str, str], CIOutcome | CIOutcomeProjection] = {}
+    population_by_id: dict[tuple[str, str], CIOutcome] = {}
     for item in loaded:
         key = (item.org_id, item.outcome_id)
         if key in population_by_id:
             raise ValueError("CI population repeats a source Outcome")
         population_by_id[key] = item
     selected = loaded if ci_outcomes is None else ci_outcomes
+    # A raw-omitting read leaves the model default unset. Hydrate only
+    # explicitly selected full Outcomes before comparing their payloads.
     full_ids = {
         item.outcome_id
         for item in selected
-        if isinstance(item, CIOutcome)
-        and isinstance(
-            population_by_id.get((item.org_id, item.outcome_id)),
-            CIOutcomeProjection,
-        )
+        if "raw" in item.model_fields_set
+        and (source := population_by_id.get((item.org_id, item.outcome_id))) is not None
+        and "raw" not in source.model_fields_set
     }
-    selected_full_sources = {
-        item.outcome_id: item
-        for item in store.read_ci_outcomes_by_ids(org_id, full_ids)
-    }
+    full_sources = (
+        {
+            item.outcome_id: item
+            for item in store.read_ci_outcomes(org_id, outcome_ids=full_ids)
+        }
+        if full_ids
+        else {}
+    )
     for item in selected:
         source = population_by_id.get((item.org_id, item.outcome_id))
         if source is None or not _same_ci_source(item, source):
             raise ValueError("selected CI evidence contradicts its population")
-        if isinstance(item, CIOutcome) and isinstance(source, CIOutcomeProjection):
-            exact = selected_full_sources.get(item.outcome_id)
+        if item.outcome_id in full_ids:
+            exact = full_sources.get(item.outcome_id)
             if exact is None or not _same_ci_source(item, exact):
                 raise ValueError("selected CI evidence contradicts its population")
     return loaded, selected
@@ -513,7 +518,7 @@ def _emit_attributed_rows(
     org_id: str,
     context: RepositoryContext,
     decisions_by_completion: dict[str, tuple[DeveloperDecision, ...]],
-    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome | CIOutcomeProjection, ...]],
+    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]],
     observation_bindings: dict[
         tuple[CommitKey, str], tuple[SessionCommitObservation, ...]
     ],
@@ -653,24 +658,24 @@ def _hydrate_completion_facts(
     store: FactStore,
     org_id: str,
     rows: list[AttributedCompletion],
-    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome | CIOutcomeProjection, ...]],
+    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]],
 ) -> list[AttributedCompletion]:
     """Replace projected decisions and CI outcomes with exact stored Facts."""
     decision_ids = {decision.decision_id for row in rows for decision in row.decisions}
     outcome_ids = {outcome.outcome_id for row in rows for outcome in row.ci_outcomes}
     exact_decisions = {
         decision.decision_id: decision
-        for decision in store.read_decisions_by_ids(org_id, decision_ids)
+        for decision in store.read_decisions(org_id, decision_ids=decision_ids)
     }
     exact_outcomes = {
         outcome.outcome_id: outcome
-        for outcome in store.read_ci_outcomes_by_ids(org_id, outcome_ids)
+        for outcome in store.read_ci_outcomes(org_id, outcome_ids=outcome_ids)
     }
     for items in outcomes_by_commit.values():
         for item in items:
             if item.outcome_id not in outcome_ids:
                 continue
-            if isinstance(item, CIOutcome):
+            if "raw" in item.model_fields_set:
                 exact_outcomes[item.outcome_id] = item
             else:
                 exact = exact_outcomes.get(item.outcome_id)
@@ -706,7 +711,7 @@ def _assemble_attributed_completion_result(
     decision_identities: list[InferenceCallIdentity] | None = None,
     edit_observations: list[EditObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
     abandonment: AbandonmentResult | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
@@ -735,9 +740,9 @@ def _assemble_attributed_completion_result(
     if completions is None:
         completions = store.read_report_inference_calls(org_id)
     if decisions is None:
-        decisions = store.read_decision_projections(org_id)
+        decisions = store.read_decisions(org_id, include_raw=False)
     if edit_observations is None:
-        edit_observations = store.read_edit_observation_projections(org_id)
+        edit_observations = store.read_edit_observations(org_id, include_raw=False)
     context = resolve_derivation_context(
         store,
         org_id,
@@ -881,20 +886,20 @@ def _assemble_attributed_completion_result(
     return result
 
 
-def _same_ci_source(
-    left: CIOutcome | CIOutcomeProjection, right: CIOutcome | CIOutcomeProjection
-) -> bool:
+def _same_ci_source(left: CIOutcome, right: CIOutcome) -> bool:
     """Compare every projected source field by value and UTC instant."""
-    for item in fields(CIOutcomeProjection):
-        left_value, right_value = getattr(left, item.name), getattr(right, item.name)
-        if item.name == "captured_at":
+    for name in CIOutcome.model_fields:
+        if name == "raw":
+            continue
+        left_value, right_value = getattr(left, name), getattr(right, name)
+        if name == "captured_at":
             left_value, right_value = (
                 left_value.astimezone(UTC),
                 right_value.astimezone(UTC),
             )
         if left_value != right_value:
             return False
-    if isinstance(left, CIOutcome) and isinstance(right, CIOutcome):
+    if "raw" in left.model_fields_set and "raw" in right.model_fields_set:
         # JSON spelling makes non-finite raw values reflexive without treating
         # strings, booleans, or changed provider payloads as the same evidence.
         return json.dumps(
