@@ -14,7 +14,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Literal
 
-from sediment_derive import inference_model, inference_prompt_key
+from sediment_derive.inference_call import inference_model, inference_prompt_key
 from sediment_derive.repository_identity import commit_sort_key
 
 from . import diff_sft, dpo, sft

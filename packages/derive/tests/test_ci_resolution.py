@@ -22,14 +22,16 @@ from sediment_core import (
     WorkflowName,
 )
 from sediment_derive import (
-    CIResolution,
-    CIResolutionPolicy,
-    CIWorkflowResolution,
     Provenance,
     build_repository_context,
     derive_ci_resolution_result,
-    repository_identity_evidence_of,
 )
+from sediment_derive.ci_resolution import (
+    CIResolution,
+    CIResolutionPolicy,
+    CIWorkflowResolution,
+)
+from sediment_derive.repository_identity import repository_identity_evidence_of
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"

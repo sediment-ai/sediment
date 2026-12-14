@@ -12,7 +12,7 @@ passes ``.resolve()`` into ``resolve_confidence``/``project_dpo``/
 from __future__ import annotations
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sediment_derive import CIResolutionPolicy
+from sediment_derive.ci_resolution import CIResolutionPolicy
 
 from .label_confidence import LabelConfidencePolicy
 

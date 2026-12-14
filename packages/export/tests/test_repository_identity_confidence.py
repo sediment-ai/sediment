@@ -4,7 +4,8 @@
 from datetime import UTC, datetime
 
 from sediment_core import CIOutcome
-from sediment_derive import AttributionSource, Provenance
+from sediment_derive import Provenance
+from sediment_derive.attribution import AttributionSource
 from sediment_derive.repository_identity import (
     build_repository_context,
     repository_identity_evidence_of,

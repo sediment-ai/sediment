@@ -26,16 +26,18 @@ from sediment_core import (
 )
 from sediment_core.store import FactStore
 from sediment_derive import (
-    AttributionShareAlertKind,
-    AttributionSharePolicy,
     CommitKey,
     MirrorManager,
     Provenance,
-    RepoAttributionShare,
     RepositoryIdentity,
     RepositoryKey,
-    check_attribution_share_alerts,
     derive_attribution_share,
+)
+from sediment_derive.attribution_share import (
+    AttributionShareAlertKind,
+    AttributionSharePolicy,
+    RepoAttributionShare,
+    check_attribution_share_alerts,
 )
 from sediment_derive.stats import wilson_score_interval
 

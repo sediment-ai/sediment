@@ -10,7 +10,9 @@ from dataclasses import asdict
 
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
-from sediment_export import generate_accepted_work_lifecycle_report
+from sediment_export.accepted_work_lifecycle import (
+    generate_accepted_work_lifecycle_report,
+)
 
 from ._common import (
     add_json_argument,

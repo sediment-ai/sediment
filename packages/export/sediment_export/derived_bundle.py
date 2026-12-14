@@ -28,22 +28,20 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     WithJsonSchema,
+    WrapValidator,
 )
 from sediment_core import (
+    INFERENCE_SESSION_BYTES_LIMIT,
+    REPOSITORY_IDENTITY_LIMIT,
     CIOutcome,
     CommitSha,
     DeveloperDecision,
     FactStore,
     FactTable,
-    INFERENCE_SESSION_BYTES_LIMIT,
     InferenceCall,
-    InferenceMessage,
     OrgId,
-    REPOSITORY_IDENTITY_LIMIT,
     RepositoryIdentityEvidence,
     RepositoryRename,
-    ToolCallPart,
-    ToolCallResponsePart,
 )
 from sediment_core.models import ScalarIdentity
 from sediment_core.store import (
@@ -60,20 +58,21 @@ from sediment_derive import (
     Rollout,
     RolloutPolicy,
     SimilarityPolicy,
-    Turn,
     derive_ci_resolution_result,
     derive_rollout_result,
-    inference_fact_id,
-    inference_observed_at,
     split_of,
 )
 from sediment_derive.attachment import join_decisions_by_call_id_result
-from sediment_derive.inference_call import model_call_ids
+from sediment_derive.inference_call import (
+    inference_fact_id,
+    inference_observed_at,
+    model_call_ids,
+)
 from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
-    build_repository_context,
     repository_sort_key,
+    resolve_repository_rows,
 )
 from sediment_derive.rollout import (
     ROLLOUT_IMPLEMENTATION_VERSION,
@@ -87,7 +86,9 @@ from .attributed_completions import (
     ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
     AttributedCompletion,
     AttributedCompletionPolicy,
-    assemble_attributed_completion_result,
+    AttributedCompletionResult,
+    assemble_attributed_completions_result,
+    preserve_integer,
 )
 
 _ARTIFACT_FILES = {
@@ -121,10 +122,14 @@ def _strict_rfc3339(value: object) -> object:
     return parsed
 
 
-NonNegativeInt = Annotated[int, Field(ge=0)]
-PositiveInt = Annotated[int, Field(gt=0)]
-UnitFloat = Annotated[float, Field(ge=0.0, le=1.0)]
-EvalFraction = Annotated[float, Field(ge=0.0, le=0.5)]
+NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
+PositiveInt = Annotated[int, Field(strict=True, gt=0)]
+UnitFloat = Annotated[
+    float, Field(strict=True, ge=0.0, le=1.0), WrapValidator(preserve_integer)
+]
+EvalFraction = Annotated[
+    float, Field(strict=True, ge=0.0, le=0.5), WrapValidator(preserve_integer)
+]
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 ManifestTimestamp = Annotated[
     datetime,
@@ -319,17 +324,12 @@ class _BundleMetadataContract(BaseModel):
     mirror_revisions: Mapping[str, Mapping[str, str]]
 
 
-type _ProtocolValue = (
-    bool | int | float | str | list[_ProtocolValue] | dict[str, _ProtocolValue] | None
+_STRICT = ConfigDict(strict=True, extra="forbid", allow_inf_nan=True)
+_ArtifactKey = Annotated[ScalarIdentity, Field(pattern=r"\S")]
+_ARTIFACT_KEYS = TypeAdapter(tuple[_ArtifactKey, ...], config=_STRICT)
+_ATTRIBUTION_FIELDS = TypeAdapter(
+    tuple[_ArtifactKey, CommitSha, _ArtifactKey, UnitFloat], config=_STRICT
 )
-_PROTOCOL_DICT: TypeAdapter[dict[str, _ProtocolValue]] = TypeAdapter(
-    dict[str, _ProtocolValue], config=ConfigDict(strict=True, allow_inf_nan=True)
-)
-_PROTOCOL_VALUE: TypeAdapter[_ProtocolValue] = TypeAdapter(
-    _ProtocolValue, config=ConfigDict(strict=True, allow_inf_nan=True)
-)
-_SCALAR_IDENTITY: TypeAdapter[ScalarIdentity] = TypeAdapter(ScalarIdentity)
-_COMMIT_SHA: TypeAdapter[CommitSha] = TypeAdapter(CommitSha)
 _MANIFEST_ADAPTER: TypeAdapter[BundleManifest] = TypeAdapter(BundleManifest)
 _METADATA_ADAPTER: TypeAdapter[_BundleMetadataContract] = TypeAdapter(
     _BundleMetadataContract
@@ -339,7 +339,6 @@ _ATTRIBUTED_ADAPTER: TypeAdapter[AttributedCompletion] = TypeAdapter(
     AttributedCompletion
 )
 _ROLLOUT_ADAPTER: TypeAdapter[Rollout] = TypeAdapter(Rollout)
-_TURN_ADAPTER: TypeAdapter[Turn] = TypeAdapter(Turn)
 _INFERENCE_CALL_ADAPTER: TypeAdapter[InferenceCall] = TypeAdapter(InferenceCall)
 _IDENTITY_ADAPTER: TypeAdapter[InferenceCallIdentity] = TypeAdapter(
     InferenceCallIdentity
@@ -506,12 +505,12 @@ class BundleRecordStore(RecordStore):
                 raw = parse_strict_json(
                     data.decode("utf-8", "surrogatepass"), row_name, extended=True
                 )
-                return _strict_load(adapter, raw, label)
+                return _parse_record(adapter, raw, label)
 
             return super().records(name, encode=_encode_private_record, decode=decode)
 
         def decode_public(data: bytes, row_name: str) -> object:
-            return _strict_load(adapter, _decode_envelope(data, row_name), label)
+            return _parse_record(adapter, _decode_envelope(data, row_name), label)
 
         return super().records(name, encode=encode_bundle_record, decode=decode_public)
 
@@ -551,7 +550,7 @@ def build_derived_bundle_context(
     limits: BundleLimits | None = None,
     temporary_parent: Path | None = None,
 ) -> Iterator[DerivedBundle]:
-    """Build and validate a canonical run backed by private disposable records."""
+    """Build a canonical run backed by private disposable records."""
     with BundleRecordStore(
         limits=limits, temporary_parent=temporary_parent, private=True
     ) as stage:
@@ -602,7 +601,7 @@ def _build_derived_bundle(
             )
         )
         as_of = max(timestamps, default=None)
-        context = build_repository_context(
+        context = resolve_repository_rows(
             repository_identities,
             repository_renames,
             org_id,
@@ -631,7 +630,7 @@ def _build_derived_bundle(
                 for key in disk_repositories
                 if (mirror := mirror_snapshot.open_repository(key)) is not None
             }
-            attributed_result = assemble_attributed_completion_result(
+            attributed_result = assemble_attributed_completions_result(
                 snapshot,
                 mirror_snapshot,
                 org_id,
@@ -694,7 +693,7 @@ def _build_derived_bundle(
             ) as calls:
                 referenced.extend(calls)
             referenced.seal()
-            bundle = DerivedBundle(
+            return DerivedBundle(
                 org_id=org_id,
                 policy=policy,
                 scope=scope,
@@ -713,12 +712,10 @@ def _build_derived_bundle(
                 excluded=dict(sorted(excluded.items())),
                 fragmented=dict(sorted(rollout_result.fragmented.items())),
             )
-            validate_derived_bundle(bundle)
-            return bundle
 
 
 def _stage_attributed_completions(
-    result: object,
+    result: AttributedCompletionResult,
     by_id: Mapping[str, object],
     scope: DerivationScope,
     rows: StagedRecords[object],
@@ -732,7 +729,7 @@ def _stage_attributed_completions(
     ):
         skipped.update({f"{prefix}.{key}": value for key, value in counts.items()})
     referenced_ids: set[str] = set()
-    for row in result.attributed_completions:
+    for row in result.rows:
         completion = by_id.get(row.inference_call_id)
         if completion is None:
             skipped["attributed_completion.inference_call_not_found"] += 1
@@ -972,7 +969,6 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
         manifest = _MANIFEST_ADAPTER.validate_json(data, strict=True, extra="forbid")
     except (ValidationError, ValueError) as exc:
         raise BundleValidationError(f"manifest.json is invalid: {exc}") from exc
-    manifest = cast(BundleManifest, _restore_direct_integers(raw, manifest))
     if manifest.org_id != raw.get("org_id"):
         raise BundleValidationError("org_id must already be canonical")
     policy = _derivation_policy_from_manifest(manifest.policy)
@@ -1040,7 +1036,7 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
         excluded=dict(sorted(manifest.excluded.items())),
         fragmented=dict(sorted(manifest.fragmented.items())),
     )
-    validate_derived_bundle(bundle)
+    _validate_consistency(bundle, decoded=True)
     return bundle
 
 
@@ -1048,57 +1044,40 @@ def _annotation_is_protocol(annotation: object) -> bool:
     return annotation is Any or Any in get_args(annotation)
 
 
-def _ensure_canonical_tree(value: object, *, protocol: bool = False) -> None:
-    if not protocol and isinstance(value, BaseModel):
-        for name, field_info in type(value).model_fields.items():
-            _ensure_canonical_tree(
-                getattr(value, name),
-                protocol=_annotation_is_protocol(field_info.annotation),
-            )
-        return
-    if not protocol and isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise BundleValidationError("canonical timestamp must be timezone-aware")
-        return
-    if not protocol and isinstance(value, Enum):
-        _ensure_canonical_tree(value.value)
-        return
-    if not protocol and is_dataclass(value) and not isinstance(value, type):
-        for item in fields(value):
-            _ensure_canonical_tree(getattr(value, item.name))
-        return
+def _canonical_tree(value: object, *, protocol: bool = False) -> object:
+    """Project typed fields to JSON without coercing opaque protocol data."""
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    if not protocol:
+        if isinstance(value, BaseModel):
+            return {
+                name: _canonical_tree(
+                    getattr(value, name),
+                    protocol=_annotation_is_protocol(info.annotation),
+                )
+                for name, info in type(value).model_fields.items()
+            }
+        if isinstance(value, datetime):
+            if value.utcoffset() is None:
+                raise BundleValidationError(
+                    "canonical timestamp must be timezone-aware"
+                )
+            return value.astimezone(UTC).isoformat()
+        if isinstance(value, Enum):
+            return value.value
+        if is_dataclass(value) and not isinstance(value, type):
+            return {
+                item.name: _canonical_tree(getattr(value, item.name))
+                for item in fields(value)
+            }
     if isinstance(value, dict) or (not protocol and isinstance(value, Mapping)):
         if any(not isinstance(key, str) for key in value):
             raise BundleValidationError("canonical record object keys must be strings")
-        for item in value.values():
-            _ensure_canonical_tree(item, protocol=protocol)
-        return
+        return {
+            key: _canonical_tree(item, protocol=protocol) for key, item in value.items()
+        }
     if isinstance(value, list) or (not protocol and isinstance(value, tuple)):
-        for item in value:
-            _ensure_canonical_tree(item, protocol=protocol)
-        return
-    if value is None or type(value) in (str, int, float, bool):
-        return
-    raise BundleValidationError(
-        f"unsupported canonical value type {type(value).__name__}"
-    )
-
-
-def _json_default(value: object) -> object:
-    if isinstance(value, BaseModel):
-        return {name: getattr(value, name) for name in type(value).model_fields}
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise BundleValidationError("canonical timestamp must be timezone-aware")
-        return value.astimezone(UTC).isoformat()
-    if isinstance(value, Enum):
-        return value.value
-    if is_dataclass(value) and not isinstance(value, type):
-        return {item.name: getattr(value, item.name) for item in fields(value)}
-    if isinstance(value, Mapping):
-        if any(not isinstance(key, str) for key in value):
-            raise BundleValidationError("canonical record object keys must be strings")
-        return dict(value)
+        return [_canonical_tree(item, protocol=protocol) for item in value]
     raise BundleValidationError(
         f"unsupported canonical value type {type(value).__name__}"
     )
@@ -1107,10 +1086,8 @@ def _json_default(value: object) -> object:
 def canonical_json_bytes(value: object, *, extended: bool = True) -> bytes:
     """Serialize a canonical value to deterministic sorted ASCII JSON bytes."""
     try:
-        _ensure_canonical_tree(value)
         return json.dumps(
-            value,
-            default=_json_default,
+            _canonical_tree(value),
             ensure_ascii=True,
             allow_nan=extended,
             separators=(",", ":"),
@@ -1132,11 +1109,9 @@ def encode_bundle_record(row: object) -> bytes:
 
 def _encode_private_record(row: object) -> bytes:
     # Private execution staging preserves source key order and surrogate pairs.
-    _ensure_canonical_tree(row)
     return (
         json.dumps(
-            row,
-            default=_json_default,
+            _canonical_tree(row),
             ensure_ascii=False,
             allow_nan=True,
             separators=(",", ":"),
@@ -1147,10 +1122,6 @@ def _encode_private_record(row: object) -> bytes:
 
 def _canonical_digest(value: object) -> bytes:
     return hashlib.sha256(canonical_json_bytes(value, extended=True)).digest()
-
-
-def _parse_extended_constant(token: str) -> float:
-    return _EXTENDED_CONSTANTS[token]
 
 
 def parse_strict_json(text: str, name: str, *, extended: bool = False) -> object:
@@ -1199,248 +1170,82 @@ def _decode_envelope(data: bytes, name: str) -> dict[str, object]:
     return record
 
 
-def _check_protocol_dict(value: object, name: str) -> None:
-    _check_protocol_value(value, name, _PROTOCOL_DICT)
-
-
-def _check_protocol_value(
-    value: object, name: str, adapter: TypeAdapter[object] = _PROTOCOL_VALUE
-) -> None:
-    try:
-        adapter.validate_python(value)
-    except ValidationError as exc:
-        raise BundleValidationError(
-            f"{name}: canonical protocol value is invalid: {exc}"
-        ) from exc
-
-
-def _check_non_empty_scalars(
-    obj: object, field_names: tuple[str, ...], prefix: str
-) -> None:
-    for field_name in field_names:
-        value = getattr(obj, field_name)
-        if not isinstance(value, str) or not value.strip():
-            raise BundleValidationError(
-                f"{prefix}.{field_name} must be a non-empty string"
-            )
-        try:
-            _SCALAR_IDENTITY.validate_python(value, strict=True)
-        except ValidationError as exc:
-            raise BundleValidationError(
-                f"{prefix}.{field_name} is invalid: {exc}"
-            ) from exc
-
-
-def _check_messages_protocol(messages: Sequence[InferenceMessage], name: str) -> None:
-    for msg in messages:
-        for part in msg.parts:
-            if isinstance(part, ToolCallPart):
-                _check_protocol_dict(part.arguments, f"{name}.arguments")
-            elif isinstance(part, ToolCallResponsePart):
-                _check_protocol_value(part.result, f"{name}.result")
-
-
-def _validate_domain_record(row: object, name: str) -> None:
-    if isinstance(row, InferenceCall):
-        _check_protocol_dict(row.raw, f"{name}.raw")
-        _check_messages_protocol(row.input_messages, f"{name}.input_messages")
-        _check_messages_protocol(row.output_messages, f"{name}.output_messages")
-    elif isinstance(row, DeveloperDecision | CIOutcome):
-        _check_protocol_dict(row.raw, f"{name}.raw")
-    elif isinstance(row, InferenceCallIdentity):
+def _check_artifact_fields(row: object) -> None:
+    if isinstance(row, InferenceCallIdentity):
         if tuple(sorted(set(row.call_ids))) != row.call_ids:
-            raise BundleValidationError(f"{name} aliases must be sorted and distinct")
-    elif isinstance(row, Turn):
-        _check_non_empty_scalars(row, ("inference_call_id",), name)
-        _check_messages_protocol(row.new_messages, f"{name}.new_messages")
-        for tool in row.tool_calls:
-            _check_protocol_dict(tool.arguments, f"{name}.tool_calls")
-        for decision in row.decisions:
-            _check_protocol_dict(decision.raw, f"{name}.decisions")
+            raise ValueError("aliases must be sorted and distinct")
     elif isinstance(row, AttributedCompletion):
-        _check_non_empty_scalars(
-            row, ("org_id", "session_id", "inference_call_id"), name
+        _ARTIFACT_KEYS.validate_python(
+            (row.org_id, row.session_id, row.inference_call_id)
         )
         if row.abandonment is None:
-            _check_non_empty_scalars(row, ("repo", "file_path"), name)
-            try:
-                _COMMIT_SHA.validate_python(row.commit_sha, strict=True)
-            except ValidationError as exc:
-                raise BundleValidationError(
-                    f"{name}.commit_sha must be a full lowercase commit SHA"
-                ) from exc
-            if (
-                not isinstance(row.similarity_score, int | float)
-                or isinstance(row.similarity_score, bool)
-                or not math.isfinite(row.similarity_score)
-                or not 0.0 <= row.similarity_score <= 1.0
-            ):
-                raise BundleValidationError(
-                    f"{name}.similarity_score must be a finite number between 0 and 1"
-                )
+            _ATTRIBUTION_FIELDS.validate_python(
+                (row.repo, row.commit_sha, row.file_path, row.similarity_score)
+            )
         else:
             ab = row.abandonment
-            _check_non_empty_scalars(
-                ab, ("org_id", "session_id"), f"{name}.abandonment"
-            )
             if (
-                type(ab.accepted_decisions) is not int
-                or ab.accepted_decisions < 1
-                or type(ab.explicit_accepted_decisions) is not int
-                or not 0 <= ab.explicit_accepted_decisions <= ab.accepted_decisions
+                not 1 <= ab.explicit_accepted_decisions <= ab.accepted_decisions
                 or ab.as_of < ab.last_decision_at
             ):
-                raise BundleValidationError(f"{name}.abandonment is invalid")
-        for fact in (*row.decisions, *row.ci_outcomes):
-            _check_protocol_dict(fact.raw, f"{name}.raw")
+                raise ValueError("abandonment is invalid")
     elif isinstance(row, Rollout):
-        _check_non_empty_scalars(row, ("org_id", "session_id"), name)
-        for outcome in row.terminal_outcomes:
-            _check_protocol_dict(outcome.raw, f"{name}.terminal_outcomes")
+        _ARTIFACT_KEYS.validate_python((row.org_id, row.session_id))
         for segment in row.segments:
             for turn in segment:
-                _validate_domain_record(turn, f"{name}.turn")
-
-
-def _assert_uncoerced(raw: object, canonical: object, name: str) -> None:
-    if isinstance(canonical, BaseModel) or (
-        is_dataclass(canonical) and not isinstance(canonical, type)
-    ):
-        label = "CI outcome" if isinstance(canonical, CIOutcome) else name
-        expected = (
-            set(type(canonical).model_fields)
-            if isinstance(canonical, BaseModel)
-            else {item.name for item in fields(canonical)}
-        )
-        if not isinstance(raw, dict) or set(raw) != expected:
-            raise BundleValidationError(
-                f"{label} fields do not match the bundle schema"
-            )
-        for key in expected:
-            _assert_uncoerced(raw[key], getattr(canonical, key), f"{label}.{key}")
-        return
-    if isinstance(canonical, datetime):
-        try:
-            parsed = _strict_rfc3339(raw)
-        except ValueError as exc:
-            raise BundleValidationError(f"{name} timestamp was coerced") from exc
-        if parsed != canonical:
-            raise BundleValidationError(f"{name} timestamp was coerced")
-        return
-    if isinstance(canonical, Enum):
-        canonical = canonical.value
-    if isinstance(canonical, dict):
-        if not isinstance(raw, dict) or raw.keys() != canonical.keys():
-            raise BundleValidationError(f"{name} object was coerced")
-        for key in canonical:
-            _assert_uncoerced(raw[key], canonical[key], f"{name}.{key}")
-        return
-    if isinstance(canonical, list | tuple):
-        if not isinstance(raw, list) or len(raw) != len(canonical):
-            raise BundleValidationError(f"{name} array was coerced")
-        for index, (orig, item) in enumerate(zip(raw, canonical, strict=True)):
-            _assert_uncoerced(orig, item, f"{name}[{index}]")
-        return
-    if (
-        type(canonical) is float
-        and type(raw) in (int, float)
-        and (raw == canonical or (math.isnan(raw) and math.isnan(canonical)))
-    ):
-        return
-    if type(raw) is not type(canonical) or raw != canonical:
-        raise BundleValidationError(f"{name} value was coerced or normalized")
+                _ARTIFACT_KEYS.validate_python((turn.inference_call_id,))
 
 
 _T = TypeVar("_T")
 
 
-def _restore_direct_integers(raw: object, canonical: object) -> object:
-    """Keep JSON integers that dataclass construction used to assign directly."""
-    if isinstance(canonical, BaseModel):
-        return canonical
-    if is_dataclass(canonical) and not isinstance(canonical, type):
-        if not isinstance(raw, dict):
-            return canonical
-        updates = {}
-        for item in fields(canonical):
-            if item.name not in raw:
-                continue
-            current = getattr(canonical, item.name)
-            source = raw[item.name]
-            if type(source) is int and type(current) is float and source == current:
-                updates[item.name] = source
-                continue
-            restored = _restore_direct_integers(source, current)
-            if restored is not current:
-                updates[item.name] = restored
-        if not updates:
-            return canonical
-        return replace(canonical, **updates)
-    if (
-        isinstance(canonical, list | tuple)
-        and isinstance(raw, list)
-        and len(raw) == len(canonical)
-    ):
-        restored_items = [
-            _restore_direct_integers(source, item)
-            for source, item in zip(raw, canonical, strict=True)
-        ]
-        if any(
-            new is not old for new, old in zip(restored_items, canonical, strict=True)
-        ):
-            if isinstance(canonical, tuple):
-                return tuple(restored_items)
-            return restored_items
-    return canonical
-
-
-def _strict_load(adapter: TypeAdapter[_T], raw: object, name: str) -> _T:
-    if not isinstance(raw, dict):
-        raise BundleValidationError(f"{name} must be an object")
-    try:
-        obj = adapter.validate_python(raw, extra="forbid")
-    except (ValidationError, TypeError, ValueError) as exc:
-        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
-    obj = cast(_T, _restore_direct_integers(raw, obj))
-    _assert_uncoerced(raw, obj, name)
-    _validate_domain_record(obj, name)
-    return obj
-
-
-def _validate_in_memory(row: object, adapter: TypeAdapter[_T], name: str) -> _T:
-    _validate_domain_record(row, name)
-    try:
-        encoded = json.dumps(
-            row,
-            default=_json_default,
-            ensure_ascii=False,
-            allow_nan=True,
-            separators=(",", ":"),
+def _check_wire_fields(raw: object, parsed: object, name: str) -> None:
+    """Require even defaulted fields and reject implicit normalization by Fact validators."""
+    if isinstance(parsed, BaseModel) or is_dataclass(parsed):
+        names = (
+            type(parsed).model_fields
+            if isinstance(parsed, BaseModel)
+            else {f.name for f in fields(parsed)}
         )
-    except (TypeError, ValueError) as exc:
-        if isinstance(exc, BundleValidationError):
-            raise
-        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
-    raw = json.loads(encoded, parse_constant=_parse_extended_constant)
-    return _strict_load(adapter, raw, name)
-
-
-def _validate_artifact_record(
-    row: AttributedCompletion | Rollout, attributed: bool
-) -> None:
-    if attributed:
-        _validate_in_memory(row, _ATTRIBUTED_ADAPTER, "attributed completion")
+        if not isinstance(raw, dict) or raw.keys() != set(names):
+            label = "CI outcome" if isinstance(parsed, CIOutcome) else name
+            raise BundleValidationError(
+                f"{label} fields do not match the bundle schema"
+            )
+        for key in names:
+            _check_wire_fields(raw[key], getattr(parsed, key), f"{name}.{key}")
         return
-    if not isinstance(row, Rollout):
-        raise BundleValidationError("rollout must be a canonical Rollout")
-    if not isinstance(row.segments, list | tuple):
-        raise BundleValidationError("rollout segments must be an array")
-    _validate_in_memory(replace(row, segments=[]), _ROLLOUT_ADAPTER, "rollout")
-    for segment in row.segments:
-        if not isinstance(segment, list | tuple):
-            raise BundleValidationError("every rollout segment must be an array")
-        for turn in segment:
-            _validate_in_memory(turn, _TURN_ADAPTER, "rollout turn")
+    if isinstance(parsed, list | tuple):
+        if not isinstance(raw, list) or len(raw) != len(parsed):
+            raise BundleValidationError(f"{name} must be an array")
+        for source, item in zip(raw, parsed, strict=True):
+            _check_wire_fields(source, item, name)
+        return
+    if isinstance(parsed, dict):
+        # Opaque protocol objects have already passed the JSON tree boundary.
+        return
+    if isinstance(parsed, datetime):
+        raw = _strict_rfc3339(raw)
+    if isinstance(parsed, Enum):
+        parsed = parsed.value
+    if type(parsed) is float and type(raw) is int and raw == parsed:
+        return
+    if raw is not parsed and (type(raw) is not type(parsed) or raw != parsed):
+        raise BundleValidationError(f"{name} was coerced or normalized")
+
+
+def _parse_record(adapter: TypeAdapter[_T], raw: object, name: str) -> _T:
+    try:
+        row = adapter.validate_python(raw, extra="forbid")
+        _check_wire_fields(raw, row, name)
+        _check_artifact_fields(row)
+        return row
+    except (TypeError, ValueError) as exc:
+        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
+
+
+def _check_record(row: object, adapter: TypeAdapter[_T], name: str) -> None:
+    _parse_record(adapter, _canonical_tree(row), name)
 
 
 def _bundle_scope(scope: DerivationScope) -> BundleScope:
@@ -1523,7 +1328,9 @@ def _repository_evidence_sort_key(
     )
 
 
-def _bundle_repository_context(bundle: DerivedBundle) -> RepositoryContext:
+def _bundle_repository_context(
+    bundle: DerivedBundle, *, decoded: bool
+) -> RepositoryContext:
     seen_sources: set[tuple[str, str, str]] = set()
     seen_renames: set[str] = set()
     for population, expected_type, adapter, label in (
@@ -1559,7 +1366,8 @@ def _bundle_repository_context(bundle: DerivedBundle) -> RepositoryContext:
                 raise BundleValidationError(
                     "repository population organization or capture boundary disagrees"
                 )
-            _validate_in_memory(item, adapter, label)
+            if not decoded:
+                _check_record(item, adapter, label)
             if isinstance(item, RepositoryIdentityEvidence):
                 source = (item.source_table, item.source_fact_id, item.role)
                 if source in seen_sources:
@@ -1570,7 +1378,7 @@ def _bundle_repository_context(bundle: DerivedBundle) -> RepositoryContext:
                     raise BundleValidationError("duplicate repository rename")
                 seen_renames.add(item.rename_id)
     try:
-        return build_repository_context(
+        return resolve_repository_rows(
             bundle.repository_identities,
             bundle.repository_renames,
             bundle.org_id,
@@ -1587,6 +1395,7 @@ class _BundleConsistencyState:
     bundle: DerivedBundle
     context: RepositoryContext
     revision: int
+    decoded: bool
     identities: dict[str, InferenceCallIdentity]
     identities_by_session: dict[str, list[InferenceCallIdentity]]
     calls: dict[str, int]
@@ -1654,10 +1463,10 @@ class _BundleConsistencyState:
         identity: str,
         row_key: tuple[object, ...],
     ) -> None:
-        try:
-            _validate_artifact_record(row, attributed)
-        except BundleValidationError as exc:
-            raise BundleValidationError(f"{identity}: {exc}") from exc
+        if not self.decoded:
+            _check_record(
+                row, _ATTRIBUTED_ADAPTER if attributed else _ROLLOUT_ADAPTER, identity
+            )
         if row.org_id != self.bundle.org_id:
             raise BundleValidationError(f"{identity}: org_id does not match manifest")
         if row.split != split_of(row.session_id, self.bundle.policy.eval_fraction):
@@ -1900,6 +1709,8 @@ class _BundleConsistencyState:
 
 def _validate_bundle_identities(
     bundle: DerivedBundle,
+    *,
+    decoded: bool,
 ) -> tuple[dict[str, InferenceCallIdentity], dict[str, list[InferenceCallIdentity]]]:
     if not isinstance(bundle.inference_call_identities, tuple):
         raise BundleValidationError("identity population must be an explicit tuple")
@@ -1907,14 +1718,13 @@ def _validate_bundle_identities(
         raise BundleValidationError("identity population exceeds row limit")
     identities: dict[str, InferenceCallIdentity] = {}
     by_session: dict[str, list[InferenceCallIdentity]] = {}
-    for item in bundle.inference_call_identities:
-        if not isinstance(item, InferenceCallIdentity):
+    for witness in bundle.inference_call_identities:
+        if not isinstance(witness, InferenceCallIdentity):
             raise BundleValidationError(
                 "identity population requires canonical identity records"
             )
-        witness = _validate_in_memory(
-            item, _IDENTITY_ADAPTER, "Inference call identity"
-        )
+        if not decoded:
+            _check_record(witness, _IDENTITY_ADAPTER, "Inference call identity")
         name = f"Inference call identity {witness.inference_call_id!r}"
         if witness.inference_call_id in identities:
             raise BundleValidationError(f"{name}: duplicate identity")
@@ -1930,13 +1740,17 @@ def _validate_bundle_identities(
 
 
 def _validate_bundle_calls(
-    bundle: DerivedBundle, identities: dict[str, InferenceCallIdentity]
+    bundle: DerivedBundle,
+    identities: dict[str, InferenceCallIdentity],
+    *,
+    decoded: bool,
 ) -> tuple[dict[str, int], dict[str, int]]:
     calls: dict[str, int] = {}
     call_content_bytes: dict[str, int] = {}
     for call_index, call in enumerate(bundle.inference_calls):
         identity = f"Inference call {call.inference_call_id!r}"
-        _validate_in_memory(call, _INFERENCE_CALL_ADAPTER, "inference-call fact")
+        if not decoded:
+            _check_record(call, _INFERENCE_CALL_ADAPTER, "inference-call fact")
         if call.inference_call_id in calls:
             raise BundleValidationError(f"{identity}: duplicate inference-call ID")
         if call.org_id != bundle.org_id:
@@ -1966,6 +1780,11 @@ def _validate_bundle_calls(
 
 def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
     """Reject inconsistent internal claims against declared complete identities."""
+    return _validate_consistency(bundle, decoded=False)
+
+
+def _validate_consistency(bundle: DerivedBundle, *, decoded: bool) -> RepositoryContext:
+    """Freshly decoded records already passed their adapters during staging."""
     if bundle.as_of is not None and not isinstance(bundle.as_of, datetime):
         raise BundleValidationError("as_of must be an aware datetime or null")
     try:
@@ -1999,13 +1818,18 @@ def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
     if bundle.scope.users is not None and scope.users != bundle.scope.users:
         raise BundleValidationError("scope.users must be normalized, sorted and unique")
 
-    context = _bundle_repository_context(bundle)
-    identities, identities_by_session = _validate_bundle_identities(bundle)
-    calls, call_content_bytes = _validate_bundle_calls(bundle, identities)
+    context = _bundle_repository_context(bundle, decoded=decoded)
+    identities, identities_by_session = _validate_bundle_identities(
+        bundle, decoded=decoded
+    )
+    calls, call_content_bytes = _validate_bundle_calls(
+        bundle, identities, decoded=decoded
+    )
     state = _BundleConsistencyState(
         bundle,
         context,
         meta.quarantine_revision,
+        decoded,
         identities,
         identities_by_session,
         calls,
@@ -2017,75 +1841,39 @@ def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
     return context
 
 
+_POLICY_ADAPTER = TypeAdapter(BundlePolicy)
+
+
+def _policy_defaults(defaults: dict, overrides: dict) -> dict:
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(defaults.get(key), dict):
+            _policy_defaults(defaults[key], value)
+        else:
+            defaults[key] = value
+    return defaults
+
+
 def load_derivation_policy(path: Path) -> DerivationPolicy:
-    """Load and strictly validate a derivation policy TOML file."""
+    """Resolve partial TOML against the same closed policy as the manifest."""
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise ValueError(f"cannot load derivation policy {path}: {exc}") from exc
-
-    def _section(
-        parent: dict[str, object], key: str, allowed: set[str], prefix: str
-    ) -> dict[str, object]:
-        table = parent.get(key, {})
-        if not isinstance(table, dict):
-            raise ValueError(f"{key} must be a TOML table")
-        if extra := sorted(set(table) - allowed):
-            raise ValueError(
-                f"unknown derivation policy field: {', '.join(f'{prefix}{n}' for n in extra)}"
-            )
-        return table
-
-    if extra := sorted(set(data) - {"schema_version", "attribution", "split"}):
-        raise ValueError(f"unknown derivation policy field: {', '.join(extra)}")
-    if "schema_version" not in data:
+    if type(data.get("schema_version")) is not int:
         raise ValueError("derivation policy requires schema_version = 1")
-    if type(data["schema_version"]) is not int:
-        raise ValueError("schema_version must be an integer")
-    attr = _section(
-        data,
-        "attribution",
-        {
-            "post_push_grace_period_minutes",
-            "max_commits_per_push",
-            "git_notes",
-            "jaccard",
-        },
-        "attribution.",
-    )
-    sim_keys = {"min_similarity", "lookback_window_minutes"}
-    gn = _section(attr, "git_notes", sim_keys, "attribution.git_notes.")
-    jc = _section(attr, "jaccard", sim_keys, "attribution.jaccard.")
-    sp = _section(data, "split", {"eval_fraction"}, "split.")
-    defaults = AttributionPolicy()
-    return DerivationPolicy(
-        schema_version=data["schema_version"],
-        attribution=AttributionPolicy(
-            post_push_grace_period_minutes=attr.get(
-                "post_push_grace_period_minutes",
-                defaults.post_push_grace_period_minutes,
-            ),
-            max_commits_per_push=attr.get(
-                "max_commits_per_push", defaults.max_commits_per_push
-            ),
-            git_notes=SimilarityPolicy(
-                min_similarity=gn.get(
-                    "min_similarity", defaults.git_notes.min_similarity
-                ),
-                lookback_window_minutes=gn.get(
-                    "lookback_window_minutes",
-                    defaults.git_notes.lookback_window_minutes,
-                ),
-            ),
-            jaccard=SimilarityPolicy(
-                min_similarity=jc.get(
-                    "min_similarity", defaults.jaccard.min_similarity
-                ),
-                lookback_window_minutes=jc.get(
-                    "lookback_window_minutes",
-                    defaults.jaccard.lookback_window_minutes,
-                ),
-            ),
-        ),
-        eval_fraction=sp.get("eval_fraction", 0.1),
-    )
+    try:
+        policy = _POLICY_ADAPTER.validate_python(
+            _policy_defaults(DerivationPolicy().to_dict(), data), extra="forbid"
+        )
+    except ValidationError as exc:
+        for error in exc.errors():
+            if error["type"] == "unexpected_keyword_argument":
+                key = ".".join(map(str, error["loc"]))
+                raise ValueError(f"unknown derivation policy field: {key}") from exc
+            if error["type"] == "float_type" and error["loc"] == (
+                "split",
+                "eval_fraction",
+            ):
+                raise ValueError("eval_fraction must be a number") from exc
+        raise
+    return _derivation_policy_from_manifest(policy)

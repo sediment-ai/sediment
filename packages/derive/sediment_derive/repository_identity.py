@@ -10,10 +10,10 @@ from types import MappingProxyType
 from typing import Literal, get_args
 
 from pydantic import TypeAdapter
-
 from sediment_core import (
-    CommitSha,
+    REPOSITORY_IDENTITY_LIMIT,
     CIOutcome,
+    CommitSha,
     FactTable,
     ForgeHost,
     ForgeProvider,
@@ -24,12 +24,11 @@ from sediment_core import (
     PullRequestMerge,
     PullRequestRevision,
     Push,
-    RepoSlug,
     RepositoryIdentityEvidence,
-    REPOSITORY_IDENTITY_LIMIT,
-    RepositoryRename,
     RepositoryReadAmbiguous,
     RepositoryReadKey,
+    RepositoryRename,
+    RepoSlug,
     RequiredRepoSlug,
     SessionCommitObservation,
 )
@@ -172,19 +171,22 @@ def _evidence_representation_key(row: RepositoryIdentityEvidence) -> tuple:
     )
 
 
+def _check_role(row: RepositoryIdentityEvidence) -> None:
+    if row.role == "head_repo" and row.source_table not in (
+        FactTable.PULL_REQUEST_MERGES,
+        FactTable.PULL_REQUEST_REVISIONS,
+    ):
+        raise ValueError("invalid repository identity evidence")
+    is_observation = row.source_table == FactTable.SESSION_COMMIT_OBSERVATIONS
+    if is_observation != (row.source_push_id is not None):
+        raise ValueError("invalid repository identity evidence")
+
+
 def _validate_evidence(row: RepositoryIdentityEvidence) -> RepositoryIdentityEvidence:
     try:
         # Validate the core projection without introducing another Fact model.
         validated = _EVIDENCE.validate_python(vars(row))
-        repository_identity_of(validated)
-        if validated.role == "head_repo" and validated.source_table not in (
-            FactTable.PULL_REQUEST_MERGES,
-            FactTable.PULL_REQUEST_REVISIONS,
-        ):
-            raise ValueError
-        is_observation = validated.source_table == FactTable.SESSION_COMMIT_OBSERVATIONS
-        if is_observation != (validated.source_push_id is not None):
-            raise ValueError
+        _check_role(validated)
         if _evidence_signature(row) != _evidence_signature(validated):
             raise ValueError
         return validated
@@ -266,7 +268,9 @@ class RepositoryContext:
     ) -> RepositoryResolution:
         """Require the supplied Fact's complete projection to match its source."""
         try:
-            projection = repository_identity_evidence_of(fact, role=role)
+            projection = _project_fact(fact, role)
+            if projection.captured_at.utcoffset() is None:
+                raise ValueError("naive capture time")
         except (ValueError, TypeError, AttributeError):
             return RepositoryResolution(reason="repository_identity_conflict")
         key = _source_key(projection)
@@ -428,10 +432,6 @@ def _rename_claims(renames, org_id, boundary):
     signatures = {}
     conflicts = set()
     for row in renames:
-        try:
-            row = RepositoryRename.model_validate(row.model_dump())
-        except (ValueError, TypeError, AttributeError):
-            raise ValueError("invalid repository rename evidence") from None
         if row.org_id != org_id or row.captured_at.astimezone(UTC) > boundary:
             continue
         signature = (
@@ -490,6 +490,28 @@ def build_repository_context(
     *,
     as_of: datetime,
 ) -> RepositoryContext:
+    """Validate caller-supplied evidence before resolving repository identities."""
+
+    def checked_renames():
+        for row in renames:
+            try:
+                yield RepositoryRename.model_validate(vars(row))
+            except (ValueError, TypeError, AttributeError):
+                raise ValueError("invalid repository rename evidence") from None
+
+    return resolve_repository_rows(
+        map(_validate_evidence, evidence), checked_renames(), org_id, as_of=as_of
+    )
+
+
+def resolve_repository_rows(
+    evidence: Iterable[RepositoryIdentityEvidence],
+    renames: Iterable[RepositoryRename],
+    org_id: OrgId,
+    *,
+    as_of: datetime,
+) -> RepositoryContext:
+    """Resolve validated FactStore projections or decoded bundle records."""
     if as_of.utcoffset() is None:
         raise ValueError("as_of must be an aware datetime")
     org_id = _ORG.validate_python(org_id)
@@ -505,7 +527,7 @@ def build_repository_context(
     boundary = as_of.astimezone(UTC)
     sources, conflicts, source_copies = {}, set(), {}
     for row in evidence:
-        row = _validate_evidence(row)
+        _check_role(row)
         if row.org_id != org_id or row.captured_at.astimezone(UTC) > boundary:
             continue
         key = _source_key(row)

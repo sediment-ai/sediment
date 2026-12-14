@@ -770,3 +770,24 @@ def test_public_evidence_helper_uses_the_exact_validated_projection(identity_api
     assert projected == evidence("push")
     with pytest.raises(ValueError, match="repository role"):
         identity_api.repository_identity_evidence_of(push(), role="unsupported")
+
+
+def test_store_context_reuses_validated_repository_rows(identity_api, monkeypatch):
+    from unittest.mock import Mock
+
+    from sediment_derive import read_repository_context
+
+    snapshot = Mock()
+    snapshot.read_repository_identities.return_value = (evidence("push"),)
+    snapshot.read_repository_renames.return_value = (rename("rename"),)
+
+    def unexpected_validation(*args, **kwargs):
+        pytest.fail("FactStore rows must not be parsed a second time")
+
+    monkeypatch.setattr(
+        identity_api._EVIDENCE, "validate_python", unexpected_validation
+    )
+    monkeypatch.setattr(RepositoryRename, "model_validate", unexpected_validation)
+    context = read_repository_context(snapshot, ORG, as_of=T1)
+    resolved = context.resolve_source(FactTable.PUSHES, "push")
+    assert context.observed_repo_slugs(resolved.key) == (SLUG_A, SLUG_B)

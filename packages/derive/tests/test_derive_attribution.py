@@ -34,7 +34,6 @@ from sediment_core import (
 )
 from sediment_core.store import FactStore
 from sediment_derive import (
-    AttributionSource,
     AttributionPolicy,
     CommitKey,
     MirrorManager,
@@ -44,6 +43,7 @@ from sediment_derive import (
     derive_attribution_result,
     derive_attributions,
 )
+from sediment_derive.attribution import AttributionSource
 from sediment_derive.attribution import _scope_candidates
 
 ORG = "acme-corp"

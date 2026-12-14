@@ -32,7 +32,7 @@ from .repository_identity import (
     CommitKey,
     RepositoryContext,
     RepositoryIdentitySkipReason,
-    build_repository_context,
+    resolve_repository_rows,
     commit_sort_key,
     repository_identity_evidence_of,
 )
@@ -252,7 +252,7 @@ def index_ci_outcomes_by_commit_key_result(
         for item in outcomes:
             by_org[item.org_id].append(item)
         contexts = {
-            org_id: build_repository_context(
+            org_id: resolve_repository_rows(
                 (repository_identity_evidence_of(item) for item in population),
                 (),
                 org_id,

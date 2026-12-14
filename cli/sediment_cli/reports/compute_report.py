@@ -15,17 +15,17 @@ import sys
 from datetime import UTC, datetime
 
 from sediment_core import normalize_org_id
-from sediment_derive import ComputeArm
-from sediment_export import (
+from sediment_derive.compute_timing import ComputeArm
+from sediment_export import write_jsonl
+from sediment_export.compute_report import (
     ComputeReport,
     DurationDistribution,
-    MedianDifference,
-    OperationalReportScope,
     compute_report_to_json,
     compute_timings_to_export_rows,
     generate_compute_report_result,
-    write_jsonl,
 )
+from sediment_export.operational_scope import OperationalReportScope
+from sediment_export.significance import MedianDifference
 
 from ._common import (
     add_json_argument,

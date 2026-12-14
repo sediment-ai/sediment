@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Consumer mappings preserve real projected evidence and fail before publication."""
 
-from dataclasses import replace
-from datetime import UTC, datetime
 import copy
 import json
+from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
-
+from export_factories import inference_call, message, tool_call
 from sediment_core import (
     CIOutcome,
     CIProvider,
@@ -15,18 +15,10 @@ from sediment_core import (
     InferenceMessage,
     ReasoningPart,
 )
-from sediment_derive import (
-    AttributionSource,
-    Provenance,
-    RepositoryIdentity,
-)
-from sediment_export import (
-    AttributedCompletion,
-    SFTPolicy,
-    project_sft,
-    sft_to_export_rows,
-)
-from export_factories import inference_call, message, tool_call
+from sediment_derive import Provenance, RepositoryIdentity
+from sediment_derive.attribution import AttributionSource
+from sediment_export import AttributedCompletion, SFTPolicy, project_sft
+from sediment_export.sft import to_export_rows as sft_to_export_rows
 
 
 def _sft_rows():
@@ -118,7 +110,7 @@ def test_fireworks_sft_masks_only_prior_assistant_turns():
 
 
 def test_profile_validates_canonical_schema_before_removing_metadata():
-    from sediment_export.compatibility import adapt_training_rows, CompatibilityError
+    from sediment_export.compatibility import CompatibilityError, adapt_training_rows
 
     [row] = _sft_rows()
     for changed in ({"unknown": 1}, {"metadata": {"schema_version": 999}}):
@@ -129,7 +121,7 @@ def test_profile_validates_canonical_schema_before_removing_metadata():
 
 
 def test_profile_identity_and_objective_are_closed():
-    from sediment_export.compatibility import get_profile, CompatibilityError
+    from sediment_export.compatibility import CompatibilityError, get_profile
 
     with pytest.raises(CompatibilityError, match="unsupported profile"):
         get_profile("hf-trl-sft-v99")
@@ -151,8 +143,8 @@ def test_adaptation_is_deterministic_under_input_reordering():
 
 def test_explicit_profile_failure_leaves_no_artifacts(tmp_path):
     from sediment_export.compatibility import (
-        write_compatible_export,
         CompatibilityError,
+        write_compatible_export,
     )
 
     destination = tmp_path / "absent"
@@ -228,8 +220,9 @@ def test_empty_profile_retains_supplied_exclusions_without_writing(tmp_path):
 def test_missing_or_drifted_dependency_fails_before_artifact_writes(
     tmp_path, monkeypatch
 ):
-    import sediment_export.compatibility as compatibility
     from importlib.metadata import PackageNotFoundError
+
+    import sediment_export.compatibility as compatibility
 
     for actual in (None, "999"):
 
@@ -247,7 +240,8 @@ def test_missing_or_drifted_dependency_fails_before_artifact_writes(
 
 
 def _dpo_rows():
-    from sediment_export import dpo_to_export_rows, project_dpo
+    from sediment_export import project_dpo
+    from sediment_export.dpo import to_export_rows as dpo_to_export_rows
     from test_dpo import _contrast_inputs
 
     members, calls = _contrast_inputs(
@@ -312,6 +306,7 @@ def test_retired_dpo_profiles_refuse_with_reexport_guidance(consumer, tmp_path):
 @pytest.mark.parametrize("name", ["hf-trl-dpo-v2", "fireworks-dpo-v2"])
 def test_dpo_successors_refuse_historical_v1_rows_without_coercion(name):
     from pathlib import Path
+
     from jsonschema import Draft202012Validator
     from sediment_export.compatibility import CompatibilityError, adapt_training_rows
 

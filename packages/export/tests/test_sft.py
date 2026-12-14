@@ -28,20 +28,16 @@ from sediment_core import (
     ToolCallPart,
     ToolCallResponsePart,
 )
-from sediment_derive import (
-    AttributionSource,
-    Provenance,
-    RepositoryIdentity,
-    SessionAbandonment,
-)
+from sediment_derive import Provenance, RepositoryIdentity, SessionAbandonment
+from sediment_derive.attribution import AttributionSource
 
 from sediment_export import (
     ExportRow,
     LabelConfidencePolicy,
     SFTPolicy,
     project_sft as _project_sft,
-    sft_to_export_rows,
 )
+from sediment_export.sft import to_export_rows as sft_to_export_rows
 from sediment_export.attributed_completions import AttributedCompletion
 from export_factories import inference_call, message
 
@@ -844,7 +840,7 @@ def test_sft_nested_non_finite_completion_declines_once(recipe):
 def test_sft_repository_qualified_tie_is_byte_deterministic(tmp_path):
     from dataclasses import replace
     from itertools import permutations
-    from sediment_derive import CIResolutionPolicy
+    from sediment_derive.ci_resolution import CIResolutionPolicy
     from sediment_export import write_jsonl
 
     decision = _decision(accepted=True)

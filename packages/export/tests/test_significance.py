@@ -7,9 +7,8 @@ import math
 
 import pytest
 from sediment_derive import Provenance
-from sediment_export import (
-    CIGrain,
-    ModelOutcomeReport,
+from sediment_export.outcome_report import CIGrain, ModelOutcomeReport
+from sediment_export.significance import (
     bootstrap_median_difference,
     cohens_h,
     compare_models,

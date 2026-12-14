@@ -8,6 +8,11 @@
 
 ### Breaking
 
+- Import specialized Python helpers from their modules in `sediment_export`
+  and `sediment_derive`. Use `assemble_attributed_completions_result` for
+  both assembly paths and read `AttributedCompletionResult.rows`. Bundle v4
+  files and schemas are unchanged (#465).
+
 - Delete speculative future-review and retired policy-v3 diagnostic modules,
   CLI subcommands, and standalone scripts (#460):
   - Remove `sediment_export.interrater`, `sediment_export.calibration`,

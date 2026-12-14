@@ -191,18 +191,18 @@ def test_nemo_public_parser_roundtrips_real_projection_and_rejects_loss(tmp_path
 
 
 def test_swe_real_projection_loads_and_builds_runtime(tmp_path, postgres_store_factory):
-    from test_rlvr import _scenario, ORG
     from export_factories import inference_call, message
-    from sediment_export.derived_bundle import build_derived_bundle
     from sediment_export import VerifierCommands
-    from sediment_export.rlvr import project_swe_bench_tasks
     from sediment_export.consumer_rlvr import (
         ConsumerSettings,
         adapt_swe_rows,
         export_rlvr_profile,
         validate_rlvr_consumer_rows,
     )
-    from swebench.harness.constants import START_TEST_OUTPUT, END_TEST_OUTPUT
+    from sediment_export.derived_bundle import build_derived_bundle
+    from sediment_export.rlvr import project_swe_bench_tasks
+    from swebench.harness.constants import END_TEST_OUTPUT, START_TEST_OUTPUT
+    from test_rlvr import ORG, _scenario
 
     profile = get_profile("swe-bench-tasks-v1")
     require_dependencies(profile)
@@ -282,12 +282,11 @@ def test_swe_real_projection_loads_and_builds_runtime(tmp_path, postgres_store_f
 def canary_uses_installed_upstream_without_changing_product_pins(monkeypatch):
     if not os.environ.get("SEDIMENT_COMPAT_CANARY"):
         return
-    import sediment_export.compatibility as compatibility
-    from importlib.metadata import version
-
     # Test-process-only override: unchanged adapters exercise actual latest APIs.
     # An installer failure (including Python incompatibility) is canary drift too.
-    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import PackageNotFoundError, version
+
+    import sediment_export.compatibility as compatibility
 
     profiles = []
     for profile in compatibility.PROFILES:

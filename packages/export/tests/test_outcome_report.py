@@ -19,57 +19,55 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from sediment_core import (
+    AgentHarness,
     CIOutcome,
     CIProvider,
     CIResult,
-    AgentHarness,
     DeveloperDecision,
-    InteractionMode,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
+    InteractionMode,
+    SessionCommitObservation,
     TextPart,
     ToolCallPart,
-    SessionCommitObservation,
 )
 from sediment_derive import (
-    AttributionShareAlert,
-    AttributionShareAlertKind,
-    AttributionSource,
-    EditFate,
-    Fate,
-    FateResult,
     Provenance,
-    RecoveryResult,
     RecoverySample,
-    RepoAttributionShare,
     RepositoryIdentity,
     SessionAbandonment,
 )
-
-from sediment_export import (
-    AbandonmentSummary,
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.attribution_share import (
+    AttributionShareAlert,
+    AttributionShareAlertKind,
+    RepoAttributionShare,
+)
+from sediment_derive.recovery import RecoveryResult
+from sediment_derive.stats import wilson_score_interval
+from sediment_derive.survival import EditFate, Fate, FateResult
+from sediment_export import AttributedCompletion
+from sediment_export.attributed_completions import AbandonmentSummary
+from sediment_export.operational_scope import OperationalReportScope
+from sediment_export.outcome_report import (
+    UNNAMED_WORKFLOW_LABEL,
     CIGrain,
     DiffSizeStats,
     ModelOutcomeReport,
     OutcomeReportPolicy,
-    OperationalReportScope,
     RecoveryDiffSizeDistribution,
     RecoveryYieldReport,
     SignalFunnelReport,
     StratificationMetric,
     StratificationStatus,
-    UNNAMED_WORKFLOW_LABEL,
-    AttributedCompletion,
     build_model_report,
     build_model_report_result,
     build_recovery_yield_report,
     build_signal_funnel_report,
     build_stratification_checks,
     scope_model_report_evidence,
-    wilson_score_interval,
 )
 
 ORG = "acme-corp"
