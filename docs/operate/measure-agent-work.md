@@ -7,14 +7,16 @@ Text reports use the same field names as JSON. Short lists of records appear as 
 
 ## Compare model outcomes
 Run `sediment report model --org acme`.
-For each model, the report counts captured and attributed Inference calls, explicit Developer decisions, CI outcomes, final Fate, and training eligibility. A CI outcome counts only when a Session-to-commit observation links the call to the commit.
+For each model, the report counts captured and attributed Inference calls, explicit Developer decisions, CI outcomes, and final Fate. Each repository commit contributes at most one CI trial per model, even when multiple files or calls link to it. A trial requires a Session-to-commit observation and a resolved CI verdict.
 ```bash
 sediment report model \
   --org acme \
   --since-days 30 \
   --compare model-a model-b
 ```
-Read `significant_after_bonferroni` alongside `significant_at_alpha`. The adjustment covers the two metrics in this comparison. Repeated tests across windows can still produce false positives. Check sample sizes and repository groups for CI pass rate and Attribution rate. The latter measures observed links. Keep `repository_skipped` and `ci_skipped` separate. Without `--since-days`, the report reads all history. The limit is 50,000 Inference calls.
+Read `significant_after_bonferroni` alongside `significant_at_alpha`. The adjustment covers the two metrics in this comparison. Repeated tests across windows can still produce false positives. Check sample sizes and repository groups for CI pass rate and Attribution rate. The latter measures observed links. Keep `repository_skipped` and `ci_skipped` separate. The limit is 50,000 Inference calls.
+
+With `--since-days`, the CLI includes calls at both the start of the window and the report time. Without it, the CLI includes all calls through the report time. When you specify a cohort through the HTTP API, the report includes `cohort_start` and excludes `cohort_end`. Supporting evidence can arrive through `as_of` without extending that cohort.
 
 ## Find where accepted work stops
 Run `sediment report lifecycle --org acme --json > lifecycle.json`.

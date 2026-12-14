@@ -491,10 +491,8 @@ def test_dataset_generator_preserves_identified_ci_confidence(tmp_path, postgres
         dpo_policy=DPOPolicy(recipe_id="dpo_outcome"),
         sft_policy=SFTPolicy(min_confidence=0.8),
     )
-    assert result.dpo_bucket_sparsity[0].total_candidates == 1
     # A resolved CI failure excludes the accept before the Confidence floor.
     assert result.model_balance == []
-    assert result.confidence_floor_exclusions == []
     postgres_store.quarantine_fact(ORG, "pushes", first.push_id, reason="source absent")
     declined = generate_dataset_diagnostics(
         postgres_store,
@@ -503,7 +501,6 @@ def test_dataset_generator_preserves_identified_ci_confidence(tmp_path, postgres
         dpo_policy=DPOPolicy(recipe_id="dpo_outcome"),
         sft_policy=SFTPolicy(min_confidence=0.8),
     )
-    assert declined.dpo_bucket_sparsity[0].total_candidates == 0
     assert declined.model_balance == []
 
 

@@ -87,7 +87,7 @@ sediment report dataset-diagnostics \
   --json > "$HOME/sediment-exports/dataset-diagnostics.json"
 ```
 
-This report reads live Facts and mirrors. It doesn't accept `--from`, bundle cohort filters, or a Derivation policy file. Its counts don't certify a saved export. It reports model balance, Confidence, duplicate prompts, DPO bucket sparsity, SFT Confidence-floor exclusions, abandonment, and diagnostic Fate. Use [Measure agent work](../operate/measure-agent-work.md) for operational and merge-retention reports; those reports don't determine training eligibility.
+This report reads live Facts and mirrors. It doesn't accept `--from`, bundle cohort filters, or a Derivation policy file. Its counts don't certify a saved export. It summarizes the projected rows by recipe, version, and evidence source. Check model balance, Confidence distributions, and duplicate prompts across train and eval splits. The duplicate check ignores case and surrounding whitespace. Use [Measure agent work](../operate/measure-agent-work.md) for operational and merge-retention reports; those reports don't determine training eligibility.
 
 Confidence and CI reliability don't set trainer weights. If you use either for weighting, define and version that mapping. Confidence isn't a calibrated probability of correctness. Fate and merge retention don't enter training rows.
 

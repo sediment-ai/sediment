@@ -485,7 +485,7 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
         AbandonmentPolicy: "6",
         MergeRetentionPolicy: "3",
         LifecycleReportPolicy: "3",
-        OutcomeReportPolicy: "4",
+        OutcomeReportPolicy: "5",
         CIResolutionPolicy: "2",
         LabelConfidencePolicy: "4",
         FatePolicy: "1",

@@ -9,10 +9,6 @@ Options:
                                   SFT evidence recipe (default: sft_curated)
   --max-examples INTEGER          maximum examples per diagnostics section
                                   (default: 5)
-  --dpo-near-duplicate-threshold FLOAT
-                                  minimum token Jaccard similarity for DPO
-                                  near-duplicate prompt bucket flags
-                                  [default: 0.8]
   --json                          Emit the canonical JSON artifact.
   --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
                                   required]

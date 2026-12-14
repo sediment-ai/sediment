@@ -25,7 +25,7 @@ from sediment_core import (
 )
 
 from .attribution import Attribution, AttributionSource, derive_attribution_result
-from .diff import DiffParseResult, parse_diff_sections
+from .diff import DiffParseResult, DiffSkipReason, parse_diff_sections
 from .mirror import (
     AbsentFile,
     BinaryFile,
@@ -36,22 +36,52 @@ from .mirror import (
     RepoMirror,
 )
 from .provenance import Provenance
+from .repository_context import resolve_derivation_context
 from .repository_identity import (
-    RepositoryIdentity,
-    RepositoryContext,
-    RepositoryKey,
     CommitKey,
+    RepositoryContext,
+    RepositoryIdentity,
+    RepositoryIdentitySkipReason,
+    RepositoryKey,
     commit_sort_key,
     repository_sort_key,
 )
-from .repository_context import resolve_derivation_context
-from .survival_scoring import four_gram_containment
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
+from .survival_scoring import four_gram_containment
 
 logger = logging.getLogger("sediment.derive.merge_retention")
 
 MERGE_RETENTION_IMPLEMENTATION_VERSION = "3"
 
+MergeMembershipReason = Literal[
+    "attribution_without_merge",
+    "ambiguous_pr_membership",
+    "ancestry_check_failed",
+]
+MergeFileSkipReason = Literal[
+    "mirror_absent",
+    "source_commit_absent",
+    "head_commit_absent",
+    "merge_commit_absent",
+    "source_diff_unavailable",
+    "source_file_diff_absent",
+    "source_text_empty",
+    "head_path_unresolved",
+    "merge_path_unresolved",
+    "head_file_absent",
+    "merge_file_absent",
+    "binary_file",
+    "file_oversized",
+    "file_read_failed",
+    "scorer_error",
+    "invalid_score",
+]
+MergeScoringSkipReason = Literal[
+    RepositoryIdentitySkipReason,
+    "session_commit_unobserved",
+    DiffSkipReason,
+    MergeFileSkipReason,
+]
 
 RetentionScorer = Callable[[str, str], float]
 

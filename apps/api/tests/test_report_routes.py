@@ -318,7 +318,7 @@ def test_model_report_preserves_policy_and_writes_no_state(
     row = response.json()["report"]["rows"][0]
     assert row["model"] == "claude-sonnet-5"
     assert row["provenance"] == {
-        "policy_version": "4",
+        "policy_version": "5",
         "quarantine_revision": 0,
         "policy_digest": None,
     }
@@ -453,3 +453,29 @@ def test_representative_bounded_payload_meets_regression_ceilings(
     # benchmark the maximum 50,000-call cohort or a 64 MiB response.
     assert elapsed < 10.0
     assert len(response.content) < 64 * 1024 * 1024
+
+
+def test_lifecycle_route_rejects_invalid_nested_count(client, monkeypatch, tmp_path):
+    from dataclasses import replace
+    from sediment_api.config import settings
+    from sediment_api.services import operational_reports
+
+    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
+    generate = operational_reports.generate_accepted_work_lifecycle_report
+
+    def invalid_report(*args, **kwargs):
+        report = generate(*args, **kwargs)
+        return replace(
+            report, accepted_work=replace(report.accepted_work, accepted_calls="12")
+        )
+
+    _patch_report_service(
+        monkeypatch, "generate_accepted_work_lifecycle_report", invalid_report
+    )
+    response = client.get(
+        "/v1/reports/accepted-work-lifecycle",
+        params=_params(),
+        headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
+    )
+    assert response.status_code == 500
+    assert response.json() == {"detail": "work failed"}

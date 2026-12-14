@@ -146,11 +146,9 @@ async def accepted_work_lifecycle_report(
         request,
         "lifecycle-report",
         scope,
-        lambda store, mirrors: asdict(
-            operational_reports.generate_lifecycle_report(
-                store,
-                mirrors,
-                operational_reports.LifecycleReportRequest(settings.org_id, scope),
-            ).report
-        ),
+        lambda store, mirrors: operational_reports.generate_lifecycle_report(
+            store,
+            mirrors,
+            operational_reports.LifecycleReportRequest(settings.org_id, scope),
+        ).payload(),
     )

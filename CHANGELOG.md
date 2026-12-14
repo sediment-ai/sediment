@@ -20,6 +20,13 @@
 
 ### Breaking
 
+- Count CI once per repository commit per model in outcome policy v5 (#464).
+  Remove `--ci-grain`, `signal_funnel`, and `stratification`. Use
+  `sediment report lifecycle` for accepted work progression.
+- Limit `sediment report dataset-diagnostics` to model balance, Confidence
+  distributions, and cross-split prompt duplicates (#464). Remove
+  `--dpo-near-duplicate-threshold`. Use `sediment report model` for Fate
+  and abandonment counts.
 - Import specialized Python helpers from their modules in `sediment_export`
   and `sediment_derive`. Use `assemble_attributed_completions_result` for
   both assembly paths and read `AttributedCompletionResult.rows`. Bundle v4

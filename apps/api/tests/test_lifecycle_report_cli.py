@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -27,29 +28,56 @@ def test_lifecycle_report_accepts_json() -> None:
     assert args.params["as_json"] is True
 
 
-@dataclass(frozen=True)
-class _Report:
-    org_id: str
-
-
-def test_lifecycle_report_prints_one_json_object(monkeypatch, capsys) -> None:
-    @contextmanager
-    def store(*args, **kwargs):
-        yield SimpleNamespace()
-
-    monkeypatch.setattr(_common, "one_shot_fact_store", store)
-    monkeypatch.setattr(_common, "MirrorManager", lambda path: object())
-    report = _Report("acme")
-    monkeypatch.setattr(
-        lifecycle_report,
-        "generate_accepted_work_lifecycle_report",
-        lambda *args, **kwargs: report,
-    )
-
-    assert lifecycle_report.main(["--org", "acme", "--json"]) == 0
+def test_lifecycle_report_prints_one_json_object(
+    postgres_database_url, tmp_path, capsys
+) -> None:
+    args = [
+        "--org",
+        "acme",
+        "--json",
+        "--database-url",
+        postgres_database_url,
+        "--mirror-path",
+        str(tmp_path / "mirrors"),
+    ]
+    assert lifecycle_report.main(args) == 0
     captured = capsys.readouterr()
-    assert captured.out == '{"org_id": "acme"}\n'
+    payload = json.loads(captured.out)
+    assert payload["org_id"] == "acme"
+    assert payload["policy"]["policy_version"] == "3"
+    assert payload["accepted_work"]["accepted_calls"] == 0
+    assert captured.out == json.dumps(payload, sort_keys=True) + "\n"
     assert captured.err == ""
+
+
+def test_lifecycle_cli_rejects_invalid_payload_without_echoing_values(
+    postgres_database_url, tmp_path, monkeypatch, capsys
+) -> None:
+    generate = lifecycle_report.generate_accepted_work_lifecycle_report
+
+    def malformed(*args):
+        report = generate(*args)
+        return replace(report, stratum_skips={"private-value": 1})
+
+    monkeypatch.setattr(
+        lifecycle_report, "generate_accepted_work_lifecycle_report", malformed
+    )
+    args = [
+        "--org",
+        "acme",
+        "--json",
+        "--database-url",
+        postgres_database_url,
+        "--mirror-path",
+        str(tmp_path / "mirrors"),
+    ]
+    assert lifecycle_report.main(args) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "error: couldn't generate lifecycle report: invalid lifecycle report\n"
+    )
 
 
 def test_lifecycle_report_sends_generation_error_to_stderr(monkeypatch, capsys) -> None:

@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
+from sediment_export.accepted_work_lifecycle import lifecycle_report_payload
 from sediment_core import FactStore, OrgId
 from sediment_derive import MirrorManager
 from sediment_export import (
@@ -43,10 +44,13 @@ class LifecycleReportEnvelope:
     scope: OperationalReportScope | None
     report: AcceptedWorkLifecycleReport
 
+    def payload(self) -> dict[str, object]:
+        return lifecycle_report_payload(self.report)
+
     def to_json(self) -> str:
         """Serialize the canonical report payload without delivery-side state."""
 
-        return json.dumps(asdict(self.report), sort_keys=True)
+        return json.dumps(self.payload(), sort_keys=True)
 
 
 def generate_lifecycle_report(
