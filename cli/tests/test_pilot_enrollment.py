@@ -70,9 +70,8 @@ def git(repo, *args):
 
 
 def run(repo, *args, env=None):
-    entrypoint = Path(__file__).parents[2] / "scripts" / "sediment_attribution.py"
     return subprocess.run(
-        [sys.executable, str(entrypoint), *args],
+        [sys.executable, "-I", "-m", "sediment_cli.capture", *args],
         cwd=repo,
         capture_output=True,
         text=True,

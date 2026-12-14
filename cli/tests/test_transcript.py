@@ -24,11 +24,11 @@ from pathlib import Path
 
 import pytest
 
-CHECKOUT_SHIM = Path(__file__).parent.parent / "sediment_transcript.py"
-TRANSCRIPT_FIXTURES = Path(__file__).parent / "fixtures" / "transcripts"
+from sediment_cli import transcript as mod
+from sediment_core import AgentHarness
 
-from sediment_cli import transcript as mod  # noqa: E402
-from sediment_core import AgentHarness  # noqa: E402
+TRANSCRIPT = [str(Path(sys.executable).with_name("sediment")), "transcript"]
+TRANSCRIPT_FIXTURES = Path(__file__).parent / "fixtures" / "transcripts"
 
 
 def test_rejected_configured_endpoint_reports_credential_safe_diagnostic(
@@ -744,7 +744,7 @@ def capture_server():
 
 def _run_hook(payload: dict, env: dict, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(CHECKOUT_SHIM), *args],
+        [*TRANSCRIPT, *args],
         input=json.dumps(payload),
         capture_output=True,
         text=True,
@@ -753,9 +753,7 @@ def _run_hook(payload: dict, env: dict, *args: str) -> subprocess.CompletedProce
     )
 
 
-def test_checkout_shim_runs_session_end_and_snapshot(
-    tmp_path: Path, capture_server
-) -> None:
+def test_cli_runs_session_end_and_snapshot(tmp_path: Path, capture_server) -> None:
     target = tmp_path / "app.py"
     target.write_text("survived", encoding="utf-8")
     transcript = _write_transcript(
@@ -773,7 +771,7 @@ def test_checkout_shim_runs_session_end_and_snapshot(
         "SEDIMENT_DELTA_CACHE": str(cache),
     }
     session_end = subprocess.run(
-        [sys.executable, str(CHECKOUT_SHIM), "--agent", "claude-code"],
+        [*TRANSCRIPT, "--agent", "claude-code"],
         input=json.dumps(
             {"session_id": "sess-shim", "transcript_path": str(transcript)}
         ),
@@ -788,8 +786,7 @@ def test_checkout_shim_runs_session_end_and_snapshot(
 
     snapshot = subprocess.run(
         [
-            sys.executable,
-            str(CHECKOUT_SHIM),
+            *TRANSCRIPT,
             "snapshot",
             "--agent",
             "claude-code",
@@ -909,7 +906,7 @@ def test_unconfigured_or_broken_paths_always_exit_zero(tmp_path: Path) -> None:
         == 0
     )
     proc = subprocess.run(
-        [sys.executable, str(CHECKOUT_SHIM), "--agent", "claude-code"],
+        [*TRANSCRIPT, "--agent", "claude-code"],
         input="not json",
         capture_output=True,
         text=True,

@@ -33,8 +33,10 @@ from starlette.concurrency import run_in_threadpool
 from ..config import settings
 from ..deps import get_store, verify_ingest_token
 from ..ingest_envelopes import EventsIngestResponse
+from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
 logger = logging.getLogger("sediment.api.events")
+
 router = APIRouter(tags=["events"])
 
 
@@ -74,28 +76,6 @@ def attach_events_openapi_schema(spec: dict[str, object]) -> None:
             }
         },
     }
-    responses = post_op.get("responses")
-    if isinstance(responses, dict):
-        responses.setdefault(
-            "413",
-            {
-                "description": (
-                    "Body over 25 MiB. The cap is enforced pre-auth, on every "
-                    "door that reads a body."
-                )
-            },
-        )
-        responses.setdefault(
-            "422",
-            {
-                "description": "Validation Error",
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": "#/components/schemas/HTTPValidationError"}
-                    }
-                },
-            },
-        )
 
 
 def _store_native_facts(
@@ -141,21 +121,25 @@ def _store_native_facts(
 
 @router.post(
     "/v1/events",
-    responses={
-        413: {
-            "description": (
-                "Body over 25 MiB. The cap is enforced pre-auth, on every door "
-                "that reads a body."
-            )
-        }
-    },
+    summary="Native typed batch ingest for first-party Sediment clients.",
+    description=(
+        "Ingest a strict versioned batch of first-party Sediment Fact events."
+        "\n\n"
+        '`{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`. '
+        "Accepts `schema_version: 1` and a bounded `events` list discriminated by "
+        "`kind` (`developer_decision`, `edit_observation`, `rejected_edit`, "
+        "`retry_linkage`, or `session_commit_observation`). Malformed envelopes "
+        "return 422; individual invalid or conflicting items fail soft and count "
+        "under the closed `EventSkipReason` vocabulary without dropping valid "
+        "siblings. Tenancy binds to `SEDIMENT_ORG_ID`, never to the request."
+    ),
+    responses=BODY_TOO_LARGE | DATABASE_UNAVAILABLE,
 )
 async def ingest_events(
     request: Request,
     _: None = Depends(verify_ingest_token),
     store: FactStore = Depends(get_store),
 ) -> EventsIngestResponse:
-    """Ingest a strict versioned batch of first-party Sediment Fact events."""
     raw_body = await request.body()
     try:
         payload = json.loads(raw_body)

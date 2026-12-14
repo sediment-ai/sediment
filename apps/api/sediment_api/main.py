@@ -235,6 +235,10 @@ def _custom_openapi() -> dict[str, object]:
 app.openapi = _custom_openapi
 
 
-@app.get("/health")
+@app.get(
+    "/health",
+    summary="Liveness and version.",
+    description=('`{"status": "ok", "version": "<api version>"}`.'),
+)
 async def health() -> dict:
     return {"status": "ok", "version": app.version}

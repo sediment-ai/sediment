@@ -20,7 +20,7 @@ from sediment_core.postgres_migrations import RevisionState, inspect_revision
 
 
 def _load_test_database_module() -> ModuleType:
-    path = Path(__file__).parents[2] / "conftest.py"
+    path = Path(__file__).parents[3] / "conftest.py"
     spec = spec_from_file_location("sediment_root_conftest", path)
     if spec is None or spec.loader is None:  # pragma: no cover - import invariant
         raise RuntimeError("could not load root conftest.py")

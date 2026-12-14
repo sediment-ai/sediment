@@ -39,6 +39,7 @@ from sediment_core import (
 from ..config import settings
 from ..deps import get_store, verify_ingest_token
 from ..ingest_envelopes import IngestReceipt
+from . import BODY_TOO_LARGE, INGEST_UNAVAILABLE, REPOSITORY_CONFLICT
 
 router = APIRouter(tags=["ci-vendor"])
 
@@ -101,7 +102,16 @@ class VendorCIRequest(BaseModel):
         return v
 
 
-@router.post("/ci")
+@router.post(
+    "/ci",
+    summary="CI outcome facts from any non-GitHub pipeline.",
+    description=(
+        '`{"fact_id": "<uuid>", "stored": <bool>}`. The envelope forbids unknown '
+        "fields: a caller naming an org or inventing a field is rejected at the "
+        "door, not ignored."
+    ),
+    responses=BODY_TOO_LARGE | INGEST_UNAVAILABLE | REPOSITORY_CONFLICT,
+)
 def ingest_ci_vendor(
     body: VendorCIRequest,
     _: None = Depends(verify_ingest_token),

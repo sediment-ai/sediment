@@ -9,6 +9,9 @@
 
 ### Changed
 
+- Generate the HTTP reference from FastAPI route metadata in OpenAPI. Use
+  the installed `sediment` command for transcript, attribution, delivery, and
+  Mirror garbage collection. The checkout wrappers have been removed (#468).
 - Generate command help and the CLI reference from Click. Reports now show
   structured fields and tables in text mode. The JSON format is unchanged.
   Claude Code hooks extract observations, refusals, and retries in one pass (#467).
@@ -415,7 +418,7 @@
 ### Contributor checks
 
 - Enforce a minimal-comments policy: ruff selects `ERA`, `FIX`, `PGH003`, and
-  `PGH004`; `scripts/check_comments.py` fails on excuse phrases and a
+  `PGH004`; `check_comments.py` fails on excuse phrases and a
   repository comment-density budget. CI and the opt-in pre-commit hook run
   the script. Prefer fixing the problem over annotating it; keep only
   comments the code cannot express (or a `# ponytail:` that names a measured

@@ -407,9 +407,36 @@ def check_changelog_touch(problems: list[str], root: Path, base: str) -> int:
     return len(triggers)
 
 
+_RETIRED_TERM = re.compile(
+    r"\b(GatewayEvent|DeveloperSignal|CICDEvent|survival_rate|survival_window_ms|quarantine_state)\b",
+    re.ASCII,
+)
+
+
+def check_glossary(problems: list[str], root: Path) -> None:
+    for pattern in (
+        "AGENTS.md",
+        "docs/agents/*.md",
+        "docs/explanation/*.md",
+        ONBOARDING,
+        ".github/PULL_REQUEST_TEMPLATE.md",
+    ):
+        for path in sorted(root.glob(pattern)):
+            if not path.is_file():
+                continue
+            for number, line in enumerate(_read(path).splitlines(), 1):
+                if any(word in line.lower() for word in ("avoid", "retired", "do not")):
+                    continue
+                for token in _RETIRED_TERM.findall(line):
+                    problems.append(
+                        f"{path.relative_to(root)}:{number} retired term {token}"
+                    )
+
+
 def main(root: Path = ROOT, base: str | None = None) -> int:
     problems: list[str] = []
     source = _source_files(root)
+    check_glossary(problems, root)
     routes = check_router(problems, root)
     citations = check_agent_docs(problems, root, source)
     navigation = check_navigation(problems, root)

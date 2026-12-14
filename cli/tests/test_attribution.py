@@ -23,7 +23,8 @@ import pytest
 from sediment_cli import attribution, capture, client, delivery
 from sediment_cli.client import validate_server_url
 
-SCRIPT = Path(__file__).parents[2] / "scripts" / "sediment_attribution.py"
+SEDIMENT = str(Path(sys.executable).with_name("sediment"))
+CAPTURE = [sys.executable, "-I", "-m", "sediment_cli.capture"]
 
 
 @pytest.fixture(autouse=True)
@@ -65,11 +66,10 @@ def run_cli(
         "SEDIMENT_ATTRIBUTION_LOG": str(attribution_log(cwd)),
         **(extra_env or {}),
     }
-    command = (
-        [str(Path(sys.executable).with_name("sediment"))]
-        if "--fleet" in args
-        else [sys.executable, str(SCRIPT)]
-    )
+    # Exercise the module fallback without an installed command on PATH.
+    command = [SEDIMENT]
+    if args[0] in {"install", "doctor", "uninstall"} and "--fleet" not in args:
+        command = CAPTURE
     return subprocess.run(
         [*command, *args],
         cwd=cwd,
@@ -3210,8 +3210,7 @@ def test_doctor_verifies_sourced_capture_credentials_behind_a_user_agent_filter(
                 "-ec",
                 '. "$HOME/.sediment/env.sh"; exec "$@"',
                 "capture-doctor",
-                sys.executable,
-                str(SCRIPT),
+                *CAPTURE,
                 "doctor",
                 str(repo),
             ],

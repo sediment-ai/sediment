@@ -31,8 +31,8 @@ and record deployed versions.
 
 The release workflow audits third-party dependencies resolved from the six
 release wheels with pip-audit and checks the pi production lockfile with npm
-audit. Findings and scanner errors block publication. Ruff and local Semgrep
-rules check Python source. Dependabot proposes daily dependency updates.
+audit. Findings and scanner errors block publication. Ruff security rules
+check Python source. Dependabot proposes daily dependency updates.
 
 Trivy checks the final API and PostgreSQL images on amd64 and arm64. A high
 or critical vulnerability with a fix blocks publication unless a reviewed

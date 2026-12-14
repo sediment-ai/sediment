@@ -160,10 +160,10 @@ retrieval with a safe configuration diagnostic.
 - `OTEL_RESOURCE_ATTRIBUTES` — `user.id` is forwarded as resource identity.
 - `SEDIMENT_SCRIPT_DIR` — fallback directory containing `sediment-hooks.pyz`
   (the stdlib `zipapp` bundle built by `sediment install --fleet`) or the
-  source-checkout shims `sediment_attribution.py`, `sediment_transcript.py`, and
+  legacy scripts `sediment_attribution.py`, `sediment_transcript.py`, and
   `sediment_delivery.py`. The shim prefers an installed `sediment` executable on
   `PATH`. Without the CLI, the archive supplies only `mark`. Transcript extraction
-  and delivery need their respective checkout scripts.
+  and delivery require the CLI or their respective legacy scripts.
 - `SEDIMENT_PYTHON` — interpreter for the Python clients (default
   `python3`; stdlib-only, any 3.12+ works).
 - `SEDIMENT_DELIVERY_DIR` — opt-in private prepared-payload storage. Run

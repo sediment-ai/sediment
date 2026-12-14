@@ -30,6 +30,7 @@ from sediment_core import (
 from ..config import settings
 from ..deps import get_store, verify_ingest_token
 from ..ingest_envelopes import IngestReceipt
+from . import BODY_TOO_LARGE, INGEST_UNAVAILABLE
 
 router = APIRouter(tags=["compute"])
 
@@ -83,7 +84,17 @@ class ComputeAllocationRequest(BaseModel):
         return self
 
 
-@router.post("/compute")
+@router.post(
+    "/compute",
+    summary="Compute allocation Facts from the platform that runs a coding agent.",
+    description=(
+        '`{"fact_id": "<uuid>", "stored": <bool>}`. Send one request when a '
+        "Session's environment starts and one on every resize. The envelope requires "
+        "at least one limit and forbids unknown fields; a redelivery of the same "
+        "allocation returns `stored: false`."
+    ),
+    responses=BODY_TOO_LARGE | INGEST_UNAVAILABLE,
+)
 def ingest_compute_allocation(
     body: ComputeAllocationRequest,
     _: None = Depends(verify_ingest_token),

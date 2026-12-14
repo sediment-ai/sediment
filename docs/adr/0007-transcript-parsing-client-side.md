@@ -25,8 +25,7 @@ version happened to run. A later metric change cannot re-score that history.
 
 Parsing runs **client-side**, in a SessionEnd hook
 (`sediment transcript`, installed opt-in via
-`sediment install --transcripts`). The source-checkout
-`scripts/sediment_transcript.py` path is a compatibility shim. What ships is the
+`sediment install --transcripts`). What ships is the
 **`(applied_text, observed_file_text)` text pair per applied edit** — the
 `EditObservation` fact, joined to its `DeveloperDecision` by `call_id` —
 through the existing OTLP `/v1/logs` door. The edit retention score is a pure

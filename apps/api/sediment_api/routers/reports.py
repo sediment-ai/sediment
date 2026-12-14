@@ -17,8 +17,28 @@ from sediment_export.operational_scope import OperationalReportScope
 from ..config import settings
 from ..deps import verify_operator_token
 from ..services import operational_reports
+from . import validation_error
 
 router = APIRouter(tags=["reports"])
+
+_REPORT_ERRORS = {
+    409: {
+        "description": (
+            "The cohort, supporting Fact population, or serialized response exceeds its "
+            "fixed cap."
+        )
+    },
+    503: {
+        "description": (
+            "The bounded read worker is busy, exceeds its deadline or result limit, or "
+            "cannot access PostgreSQL."
+        )
+    },
+    422: validation_error(
+        "A bound is absent or invalid, or the half-open cohort exceeds 31 days."
+    ),
+}
+
 
 _MAX_COHORT_DAYS = 31
 _MAX_INFERENCE_CALLS = 50_000
@@ -76,11 +96,13 @@ async def _run_report(
 @router.get(
     "/model-outcomes",
     response_model=ReportEnvelope,
-    responses={
-        503: {
-            "description": "Database unavailable, or work capacity or execution budget exceeded."
-        }
-    },
+    summary="Bounded model-outcome evidence for operational decisions.",
+    description=(
+        "A version 1 envelope containing the explicit report scope and the "
+        "canonical base model-outcome report. The route uses the deployment org "
+        "and doesn't persist Derivation output."
+    ),
+    responses=_REPORT_ERRORS,
 )
 async def model_outcomes_report(
     cohort_start: AwareDatetime,
@@ -89,7 +111,6 @@ async def model_outcomes_report(
     request: Request,
     _: None = Depends(verify_operator_token),
 ) -> Response:
-    """Return a bounded model-outcome report."""
 
     scope = _build_scope(cohort_start, cohort_end, as_of)
     return await _run_report(
@@ -126,11 +147,13 @@ def _build_scope(
 @router.get(
     "/accepted-work-lifecycle",
     response_model=ReportEnvelope,
-    responses={
-        503: {
-            "description": "Database unavailable, or work capacity or execution budget exceeded."
-        }
-    },
+    summary="Bounded accepted-work lifecycle evidence for operational decisions.",
+    description=(
+        "A version 1 envelope containing the explicit report scope and the "
+        "canonical accepted-work lifecycle report. The route uses the deployment "
+        "org and doesn't persist Derivation output."
+    ),
+    responses=_REPORT_ERRORS,
 )
 async def accepted_work_lifecycle_report(
     cohort_start: AwareDatetime,
@@ -139,7 +162,6 @@ async def accepted_work_lifecycle_report(
     request: Request,
     _: None = Depends(verify_operator_token),
 ) -> Response:
-    """Return a bounded accepted-work lifecycle report."""
 
     scope = _build_scope(cohort_start, cohort_end, as_of)
     return await _run_report(

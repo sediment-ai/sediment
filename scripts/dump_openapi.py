@@ -175,6 +175,16 @@ def build_spec() -> str:
                 for p in op.get("parameters", [])
                 if p["name"].lower() not in AUTH_HEADERS
             ]
+            # FastAPI infers a validation response from the auth headers alone.
+            validation = op["responses"].get("422", {})
+            if validation.get("description") == "Validation Error":
+                if not params and not op.get("requestBody"):
+                    del op["responses"]["422"]
+                else:
+                    validation["description"] = (
+                        "A required header, parameter, or body field failed validation. "
+                        "The response carries `type`/`loc`/`msg` and never echoes the input."
+                    )
             if params:
                 op["parameters"] = params
             else:
