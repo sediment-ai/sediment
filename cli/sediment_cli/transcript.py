@@ -343,6 +343,17 @@ def _claude_edit_parts(
     return []
 
 
+def _record_result(results, key, nanos, status):
+    # Undated results sorted last in the original transcript. Contradictory
+    # results at the same time prove neither application nor a human refusal.
+    stamp = nanos if nanos is not None else 2**63 - 1
+    previous = results.get(key)
+    if previous is None or stamp > previous[0]:
+        results[key] = (stamp, status)
+    elif stamp == previous[0] and status != previous[1]:
+        results[key] = (stamp, "error")
+
+
 def _parse_claude_transcript(entries, session_id: str | None):
     """Read each entry once. Retain edit parts, outcomes and retry metadata only.
 
@@ -372,7 +383,8 @@ def _parse_claude_transcript(entries, session_id: str | None):
         content = message.get("content")
         if not isinstance(content, list):
             continue
-        for block in content:
+        message_ids = None
+        for position, block in enumerate(content):
             if not isinstance(block, dict):
                 continue
             if entry.get("type") == "assistant" and block.get("type") == "tool_use":
@@ -391,27 +403,37 @@ def _parse_claude_transcript(entries, session_id: str | None):
                 parts = _claude_edit_parts(name, tool_input, tool_use_id, nanos)
                 calls.extend(parts)
                 if sid and name in _EDIT_TOOLS and parts:
-                    attempts.append((sid, parts[0]))
+                    # Simultaneous messages need a stable tie-break, but calls
+                    # in a single message follow the author's block order.
+                    if message_ids is None:
+                        message_ids = tuple(
+                            item["id"]
+                            for item in content
+                            if isinstance(item, dict)
+                            and isinstance(item.get("id"), str)
+                        )
+                    attempts.append((sid, parts[0], (message_ids, position)))
             elif entry.get("type") == "user" and block.get("type") == "tool_result":
                 tool_use_id = block.get("tool_use_id")
                 if not isinstance(tool_use_id, str):
                     continue
                 if not block.get("is_error"):
-                    outcome[tool_use_id] = "ok"
+                    status = "ok"
                 elif _is_user_reject(entry, block):
-                    outcome[tool_use_id] = "reject"
+                    status = "reject"
                 else:
-                    outcome[tool_use_id] = "error"
-
+                    status = "error"
+                _record_result(outcome, tool_use_id, nanos, status)
                 if sid:
-                    results[sid, tool_use_id] = (nanos, outcome[tool_use_id])
+                    _record_result(results, (sid, tool_use_id), nanos, status)
     edits = []
     refused = {}
     for call in calls:
         key = call["tool_use_id"]
-        if outcome.get(key) == "ok" and call.get("edit_mode") != "delete":
+        _, status = outcome.get(key, (None, None))
+        if status == "ok" and call.get("edit_mode") != "delete":
             edits.append(call)
-        elif outcome.get(key) == "reject":
+        elif status == "reject":
             refused.setdefault(key, []).append(call)
     return edits, _refusals(refused), _retry_links(attempts, results, corrections)
 
@@ -469,20 +491,20 @@ def _retry_links(attempts, results, corrections):
     """
     retries = defaultdict(list)
     rejected = []
-    for sid, call in attempts:
+    for sid, call, order in attempts:
         key = call["tool_use_id"]
         time, status = results.get((sid, key), (None, None))
         group = (sid, call["tool_name"], call["file_path"])
         if status == "reject" and time is not None:
-            rejected.append((call["time_unix_nano"], key, time, group))
+            rejected.append((call["time_unix_nano"], order, key, time, group))
         elif status == "ok":
-            retries[group].append((call["time_unix_nano"], key))
+            retries[group].append((call["time_unix_nano"], order, key))
     for times in corrections.values():
         times.sort()
     for calls in retries.values():
         calls.sort()
     links = []
-    for _, key, refusal, group in sorted(rejected):
+    for _, _, key, refusal, group in sorted(rejected):
         sid, tool, path = group
         times = corrections[sid]
         correction = bisect_right(times, refusal)
@@ -491,7 +513,7 @@ def _retry_links(attempts, results, corrections):
         calls = retries[group]
         index = bisect_right(calls, times[correction], key=lambda item: item[0])
         if index < len(calls):
-            time, accepted = calls[index]
+            time, _, accepted = calls[index]
             links.append(
                 {
                     "rejected_call_id": key,

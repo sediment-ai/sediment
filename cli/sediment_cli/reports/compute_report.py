@@ -20,6 +20,7 @@ from sediment_export import (
     generate_compute_report_result,
 )
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 
@@ -28,7 +29,7 @@ def _validate(args):
         raise ValueError("--since-days must be a positive integer")
 
 
-@click.command(
+@operator_command(
     "compute", help="Compare Session completion time across final Compute allocations."
 )
 @click.option(

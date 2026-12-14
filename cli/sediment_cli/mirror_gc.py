@@ -24,6 +24,7 @@ from sediment_core import normalize_org_id, one_shot_fact_store
 from sediment_derive import MirrorManager
 from sediment_derive.gc import MirrorGCPolicy, MirrorGCResult, gc_mirrors
 
+from ._commands import operator_command
 from .reports._common import entrypoint, storage_options
 
 
@@ -62,7 +63,7 @@ def _print_table(results: list[MirrorGCResult], *, dry_run: bool) -> None:
         print(f"{repository}\t{result.action.value}{detail}\tlast_push={last_push}")
 
 
-@click.command(
+@operator_command(
     "mirror-gc", help="Reclaim bare mirrors for repos with no recent Push activity."
 )
 @click.option(

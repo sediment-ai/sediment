@@ -16,6 +16,7 @@ from sediment_derive import (
     derive_abandonment,
 )
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 
@@ -23,7 +24,7 @@ def _validate(args):
     args.policy = AbandonmentPolicy(grace_horizon_days=args.grace_horizon_days)
 
 
-@click.command(
+@operator_command(
     "abandonment",
     help="Accepted Session status from captured Session-to-commit observations.",
 )

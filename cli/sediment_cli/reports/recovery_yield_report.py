@@ -10,12 +10,12 @@ from __future__ import annotations
 import sys
 from dataclasses import asdict
 
-import click
 from sediment_export import (
     RecoveryYieldReport,
     generate_recovery_yield_report,
 )
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 
@@ -29,7 +29,7 @@ def _row_dict(row: RecoveryYieldReport) -> dict[str, object]:
     }
 
 
-@click.command(
+@operator_command(
     "recovery-yield",
     help="Recovery-pair yield report: failed CI runs, emitted pairs, skips.",
 )

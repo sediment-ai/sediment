@@ -226,3 +226,52 @@ def test_group_help_keeps_lazy_commands_unloaded(monkeypatch, capsys):
     assert main(["report", "model", "--help"]) == 0
     assert "sediment_cli.reports.model_report" in imported
     assert "--compare" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["quarantine-inference-calls", "--all", "--apply", "--reason", "--help"],
+        ["release", "pushes", "fact", "--reason", "-h"],
+        ["quarantine", "pushes", "fact", "--reason", "-x"],
+        ["db", "upgrade", "--database-url", "--help"],
+        ["report", "compute", "--org", "example", "--rows-out", "--json"],
+        ["report", "model", "--org", "example", "--compare", "a", "--json"],
+        ["export", "dpo", "--out", "--from"],
+        ["mirror-gc", "--org", "--apply"],
+        ["install", "--user-id", "--no-agents"],
+        ["derive", "--out", "bundle", "--users", "--users", "Bob"],
+    ],
+)
+def test_missing_option_value_fails_before_execution(argv, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("command invoked despite missing option value")
+
+    cmd = cli
+    remaining = list(argv)
+    while isinstance(cmd, click.Group):
+        cmd = cmd.get_command(click.Context(cmd), remaining.pop(0))
+    monkeypatch.setattr(cmd, "callback", unexpected)
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    assert exit_info.value.code == 2
+
+
+def test_explicit_option_like_value_is_preserved():
+    cmd = cli.commands["quarantine-inference-calls"]
+    with cmd.make_context(cmd.name, ["--all", "--reason=--help"]) as ctx:
+        assert ctx.params["reason"] == "--help"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["--users", "Alice", "Eve", "--users", "Bob", "Carol"],
+        ["--users", "Alice", "--users", "Bob", "Carol", "--sample", "2"],
+        ["--users=Alice", "--sample", "2", "--users", "Bob", "Carol"],
+    ],
+)
+def test_last_users_group_selects_the_derive_cohort(values):
+    cmd = cli.commands["derive"]
+    with cmd.make_context(cmd.name, ["--out", "bundle", *values]) as ctx:
+        assert ctx.params["users"] == ("Bob", "Carol")

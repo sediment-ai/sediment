@@ -26,6 +26,7 @@ from sediment_export import (
 )
 from sediment_export.outcome_report import row_for_model
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 
@@ -36,7 +37,7 @@ def _validate(args):
         raise ValueError("--compare requires two different model names")
 
 
-@click.command(
+@operator_command(
     "model", help="Per-model outcome report — attribution, CI, and acceptance by model."
 )
 @click.option(

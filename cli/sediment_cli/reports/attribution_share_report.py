@@ -26,6 +26,7 @@ from sediment_export import (
     attribution_share_row_payload,
 )
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 _WORST_CASE_ASSUMED_RATE = 0.5
@@ -42,7 +43,7 @@ def _validate(args):
     )
 
 
-@click.command(
+@operator_command(
     "attribution-share",
     help="Report notes-attribution share per repo and flag a material decline against a trailing baseline window.",
 )

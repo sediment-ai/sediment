@@ -17,10 +17,11 @@ from sediment_export import (
     merge_retention_to_export_rows,
 )
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 
-@click.command(
+@operator_command(
     "merge-retention",
     help="Measure attributed file changes at pull request merge boundaries.",
 )

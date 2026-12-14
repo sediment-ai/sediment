@@ -3443,3 +3443,32 @@ def test_claude_correction_must_precede_retry():
     entries = _retry_fixture()
     entries[2]["timestamp"] = entries[3]["timestamp"]
     assert mod.extract_retry_linkages(entries) == []
+
+
+@pytest.mark.parametrize("same_time", [False, True])
+def test_retry_excludes_later_or_simultaneous_failure_in_any_order(same_time):
+    entries = _retry_fixture()
+    failure = _retry_fixture()[-1]
+    if not same_time:
+        failure["timestamp"] = "2026-08-14T04:47:37.250Z"
+    failure["message"]["content"][0]["is_error"] = True
+    for order in ([failure, *entries], [*entries, failure]):
+        edits, refused, links = mod._parse_claude_transcript(
+            iter(order), entries[0]["sessionId"]
+        )
+        assert not edits and not links
+        assert [call["tool_use_id"] for call in refused] == ["toolu_rejected"]
+
+
+def test_same_message_retries_follow_block_order_instead_of_tool_id():
+    entries = _retry_fixture()
+    call, result = _retry_fixture()[-2:]
+    second = call["message"]["content"][0]
+    second["id"] = "aaa"
+    success = result["message"]["content"][0]
+    success["tool_use_id"] = "aaa"
+    entries[3]["message"]["content"].append(second)
+    entries[4]["message"]["content"].append(success)
+    for order in (iter(entries), reversed(entries)):
+        [link] = mod.extract_retry_linkages(order)
+        assert link["accepted_call_id"] == "toolu_accepted"

@@ -6,13 +6,13 @@ from __future__ import annotations
 import sys
 from dataclasses import asdict
 
-import click
 from sediment_export import generate_accepted_work_lifecycle_report
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 
-@click.command(
+@operator_command(
     "lifecycle", help="Report accepted-work progression and operational evidence."
 )
 @run_report(json_only=True)

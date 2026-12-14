@@ -72,6 +72,7 @@ from sediment_export import (
 )
 
 from . import __version__, ui
+from ._commands import OperatorCommand, OperatorGroup, is_option_token
 from .client import (
     ClientError,
     current_url,
@@ -127,8 +128,10 @@ _REPORTS = {
 }
 
 
-class LazyGroup(click.Group):
+class LazyGroup(OperatorGroup):
     """List lazy commands without importing their implementations for help."""
+
+    group_class = OperatorGroup
 
     def __init__(self, *args, lazy, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1648,20 +1651,32 @@ def quarantine_inference_calls(**kwargs):
     )
 
 
-class DeriveCommand(click.Command):
+class DeriveCommand(OperatorCommand):
     def parse_args(self, ctx, args):
-        # Click accepts repeated options. Also accept the original --users A B.
+        # Expand each space-separated group for Click. Preserve argparse's
+        # last-group-wins behaviour without hiding errors in earlier groups.
         expanded = []
-        users = False
-        for arg in args:
-            if arg.startswith("-"):
-                users = False
-            if users and expanded[-1] != "--users":
-                expanded.append("--users")
+        collecting = False
+        size = 0
+        for index, arg in enumerate(args):
+            if arg == "--":
+                expanded.extend(args[index:])
+                break
+            if is_option_token(arg):
+                collecting = arg == "--users"
+                if collecting:
+                    size = 0
+                elif arg.startswith("--users="):
+                    size = 1
+            elif collecting:
+                if size:
+                    expanded.append("--users")
+                size += 1
             expanded.append(arg)
-            if arg == "--users":
-                users = True
-        return super().parse_args(ctx, expanded)
+        rest = super().parse_args(ctx, expanded)
+        if size:
+            ctx.params["users"] = ctx.params["users"][-size:]
+        return rest
 
 
 @cli.command(
@@ -1811,7 +1826,7 @@ def _export_command(name, handler, recipes, description):
                 help="exact optional consumer compatibility profile",
             )
         )
-    return click.Command(name, params=options, callback=invoke, help=description)
+    return OperatorCommand(name, params=options, callback=invoke, help=description)
 
 
 for name, spec in _FORMATS.items():

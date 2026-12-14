@@ -23,6 +23,7 @@ from uuid import uuid4
 import click
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool, StrictInt
 
+from ._commands import operator_command
 from . import __version__ as _CLI_VERSION
 from . import attribution, client, delivery, ui, version_skew_advice
 from .attribution import (
@@ -2048,7 +2049,7 @@ def cmd_install_fleet(out: str | None, apply: bool, prefix: str | None) -> int:
     return 0 if gitconfig_ok and status not in ("skipped", "failed") else 1
 
 
-@click.command(
+@operator_command(
     "cursor-hook", help="translate one native Cursor hook event", hidden=True
 )
 @click.option(
@@ -2059,13 +2060,13 @@ def cursor_hook(env_file):
     return attribution.cmd_cursor_hook(env_file)
 
 
-@click.command("mark", help="record a session marker (agent hook)", hidden=True)
+@operator_command("mark", help="record a session marker (agent hook)", hidden=True)
 @click.option("--tool", required=True, type=click.Choice(attribution._MARK_TOOLS))
 def mark(tool):
     return attribution.cmd_mark(tool)
 
 
-@click.command(
+@operator_command(
     "stamp",
     help="Send this repository's pending Session markers for HEAD as session_commit_observation events to POST /v1/events through the delivery buffer, then clear the markers that it submitted. The post-commit hook runs this command after each commit. Run it yourself only to recover pending markers while HEAD is still the commit that the markers belong to. The command always exits 0, prints each failure on stderr, and logs it to ~/.sediment/attribution.log.",
 )
@@ -2073,7 +2074,7 @@ def stamp():
     return attribution.cmd_stamp()
 
 
-@click.command(
+@operator_command(
     "doctor",
     help="Check capture configuration or verify one captured Session. Pass repositories to include their Git hooks in the checks.",
 )
@@ -2118,7 +2119,7 @@ def doctor(repos, agent, session_id, transcripts, inference_calls):
     )
 
 
-@click.command("install", help="install hooks for a repo")
+@operator_command("install", help="install hooks for a repo")
 @click.argument("repo", required=False)
 @click.option(
     "--no-agents",
@@ -2217,7 +2218,7 @@ def install(
     )
 
 
-@click.command("uninstall", help="remove hooks from a repo")
+@operator_command("uninstall", help="remove hooks from a repo")
 @click.argument("repo", required=False, default=".")
 @click.option(
     "--agents",

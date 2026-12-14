@@ -18,6 +18,7 @@ from sediment_export import (
     generate_dataset_diagnostics,
 )
 
+from .._commands import operator_command
 from ._common import Report, entrypoint, run_report
 
 
@@ -28,7 +29,7 @@ def _validate(args):
         raise ValueError("--dpo-near-duplicate-threshold must be between 0.0 and 1.0")
 
 
-@click.command("dataset-diagnostics", help="DPO/SFT dataset diagnostics.")
+@operator_command("dataset-diagnostics", help="DPO/SFT dataset diagnostics.")
 @click.option(
     "--dpo-recipe",
     default="dpo_human",
