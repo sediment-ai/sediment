@@ -162,8 +162,8 @@ retrieval with a safe configuration diagnostic.
   (the stdlib `zipapp` bundle built by `sediment install --fleet`) or the
   source-checkout shims `sediment_attribution.py`, `sediment_transcript.py`, and
   `sediment_delivery.py`. The shim prefers an installed `sediment` executable on
-  `PATH`, then `sediment-hooks.pyz`, then individual fallback scripts so a
-  missing transcript client doesn't disable attribution.
+  `PATH`. Without the CLI, the archive supplies only `mark`. Transcript extraction
+  and delivery need their respective checkout scripts.
 - `SEDIMENT_PYTHON` — interpreter for the Python clients (default
   `python3`; stdlib-only, any 3.12+ works).
 - `SEDIMENT_DELIVERY_DIR` — opt-in private prepared-payload storage. Run

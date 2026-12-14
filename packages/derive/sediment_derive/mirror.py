@@ -229,7 +229,7 @@ _GIT_EXCLUDED_ENV_KEYS = frozenset(
     {"DATABASE_URL", "PGPASSWORD", "PGPASSFILE", "PGSERVICEFILE"}
 )
 _ACTIVE_GIT_LOCK = threading.Lock()
-_ACTIVE_GIT: set[subprocess.Popen[str]] = set()
+_ACTIVE_GIT: dict[subprocess.Popen[str], threading.Event | None] = {}
 
 
 def _git_env() -> dict[str, str]:
@@ -243,17 +243,26 @@ def _git_env() -> dict[str, str]:
 
 
 @contextmanager
-def git_timeout_budget(seconds: float) -> Iterator[None]:
-    """Bound Git subprocesses on the current thread to ``seconds``."""
+def git_timeout_budget(
+    seconds: float, *, stopping: threading.Event | None = None
+) -> Iterator[None]:
+    """Nested calls can shorten a worker's budget but cannot escape shutdown."""
     previous = getattr(_GIT_DEADLINE, "value", None)
-    _GIT_DEADLINE.value = time.monotonic() + seconds
+    owner = getattr(_GIT_DEADLINE, "stopping", None)
+    deadline = time.monotonic() + seconds
+    _GIT_DEADLINE.value = deadline if previous is None else min(previous, deadline)
+    _GIT_DEADLINE.stopping = owner or stopping
     try:
         yield
     finally:
         _GIT_DEADLINE.value = previous
+        _GIT_DEADLINE.stopping = owner
 
 
 def _effective_git_timeout(command: str) -> float:
+    stopping = getattr(_GIT_DEADLINE, "stopping", None)
+    if stopping is not None and stopping.is_set():
+        raise MirrorError(f"git {command} cancelled", kind="git_cancelled")
     deadline: float | None = getattr(_GIT_DEADLINE, "value", None)
     if deadline is None:
         return float(_GIT_TIMEOUT_SECONDS)
@@ -281,15 +290,19 @@ def _kill_git_group(process: subprocess.Popen[str]) -> None:
         process.wait()
 
 
-def cancel_active_git_processes() -> None:
-    """Signal every registered Git process group without reaping.
+def cancel_active_git_processes(stopping: threading.Event | None = None) -> None:
+    """Signal registered Git groups, optionally limited to one supervisor.
 
     Another thread may already be blocked in ``Popen.communicate``; a second
     ``communicate``/``wait`` here is not thread-safe and can stall shutdown.
     The owning worker reaps after the signals unblock it.
     """
     with _ACTIVE_GIT_LOCK:
-        processes = tuple(_ACTIVE_GIT)
+        processes = tuple(
+            process
+            for process, owner in _ACTIVE_GIT.items()
+            if stopping is None or owner is stopping
+        )
     for process in processes:
         _signal_git_group(process, signal.SIGTERM)
     for process in processes:
@@ -307,7 +320,7 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     degrade to the jaccard fallback, while paths with no handler still
     surface the failure, just as a ``MirrorError``.
     """
-    timeout = _effective_git_timeout(args[0])
+    _effective_git_timeout(args[0])
     try:
         process = subprocess.Popen(
             ["git", *args],
@@ -332,8 +345,14 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
             f"git {args[0]} could not run: {exc}", kind="git_spawn_failed"
         ) from exc
     with _ACTIVE_GIT_LOCK:
-        _ACTIVE_GIT.add(process)
+        _ACTIVE_GIT[process] = getattr(_GIT_DEADLINE, "stopping", None)
     try:
+        # Shutdown may have taken its snapshot while Popen was starting.
+        try:
+            timeout = _effective_git_timeout(args[0])
+        except MirrorError:
+            _kill_git_group(process)
+            raise
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -347,7 +366,7 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
         )
     finally:
         with _ACTIVE_GIT_LOCK:
-            _ACTIVE_GIT.discard(process)
+            del _ACTIVE_GIT[process]
 
 
 def _git(cwd: Path | None, *args: str) -> str:
@@ -364,7 +383,16 @@ def _git(cwd: Path | None, *args: str) -> str:
 @contextmanager
 def _locked(lock_path: Path) -> Iterator[None]:
     with open(lock_path, "w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if getattr(_GIT_DEADLINE, "value", None) is None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        else:
+            while True:
+                remaining = _effective_git_timeout("lock")
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(min(remaining, 0.05))
         try:
             yield
         finally:

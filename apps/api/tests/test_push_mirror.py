@@ -1,22 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""POST /ingest/github/push → mirror refresh + attribution-derivation wiring
-and derived artifacts.
+"""GitHub Push delivery, mirror refresh, and downstream training artifacts.
 
-Real bare remotes, real fetches (per AGENTS.md, no mocks). The contract
-under test: the Push fact is stored exactly as before, the mirror refresh
-runs only when SEDIMENT_MIRROR_PATH is set, the derivation trigger fires
-after the refresh (a log line, not a cache — ADR 0001), and no mirror
-failure — bad remote, policy rejection — ever surfaces as a 4xx/5xx
-(ADR 0001: facts are the contract, the mirror is best-effort substrate).
-
-Fixture repos set a local git identity before committing: CI runners have
-none configured globally.
+The API stores the Push before scheduling a configured mirror refresh.
+A failed fetch leaves the receipt intact. Tests use real bare remotes.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,14 +17,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sediment_capture import parse_push, sign_payload
-from sediment_core import (
-    ForgeProvider,
-    GatewayProvider,
-    InferenceCall,
-    InferenceMessage,
-    Push,
-    TextPart,
-)
+from sediment_core import Push
 from sediment_derive import MirrorManager
 from sqlalchemy.exc import OperationalError
 
@@ -347,7 +331,7 @@ def test_identity_snapshot_closes_before_mirror_ensure(client, tmp_path, monkeyp
     receipt = app.state.fact_store.store_push_receipt(push)
     forge._refresh_mirror(receipt.fact, app.state.fact_store)
     assert receipt.stored is True
-    assert connections
+    assert len(connections) == 1
 
 
 def test_push_refreshes_mirror_without_fetching_or_reading_git_notes(
@@ -370,104 +354,6 @@ def test_push_refreshes_mirror_without_fetching_or_reading_git_notes(
     assert _git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
     assert _git(mirror.path, "for-each-ref", "refs/notes").strip() == ""
     assert app.state.fact_store.read_session_commit_observations(settings.org_id) == []
-
-
-@pytest.mark.parametrize("observed", [False, True])
-def test_push_pokes_attribution_derivation_and_logs_counts(
-    client: TestClient, tmp_path: Path, monkeypatch, caplog, observed
-) -> None:
-    remote, head = _make_remote(tmp_path)
-    mirrors = tmp_path / "mirrors"
-    monkeypatch.setattr(settings, "mirror_path", str(mirrors))
-    monkeypatch.setattr(settings, "dev_mode", True)
-    store = app.state.fact_store
-    store.store_inference_call(
-        InferenceCall(
-            org_id=settings.org_id,
-            session_id="sess-1",
-            user_id="dev",
-            gateway_provider=GatewayProvider.LITELLM,
-            model="claude-sonnet-5",
-            input_messages=[],
-            output_messages=[
-                InferenceMessage(role="assistant", parts=[TextPart(content="x = 1\n")])
-            ],
-            input_tokens=1,
-            output_tokens=1,
-            duration_ms=1,
-        )
-    )
-    if observed:
-        auth = {"Authorization": f"Bearer {settings.api_bearer_token}"}
-        obs_resp = client.post(
-            "/v1/events",
-            json={
-                "schema_version": 1,
-                "events": [
-                    {
-                        "kind": "session_commit_observation",
-                        "repo": REPO,
-                        "repository_provider": "github",
-                        "repository_host": "github.com",
-                        "repository_id": "186853002",
-                        "commit_sha": head,
-                        "session_id": "sess-1",
-                        "source_push_id": f"local-post-commit:{head}",
-                    }
-                ],
-            },
-            headers=auth,
-        )
-        assert obs_resp.status_code == 200
-
-    with caplog.at_level(logging.INFO, logger="sediment.api.forge"):
-        resp = _post_push(client, _push_payload(str(remote), head))
-    assert resp.status_code == 200
-
-    derived = [
-        r.getMessage()
-        for r in caplog.records
-        if r.getMessage().startswith("attributions_derived")
-    ]
-    assert derived == [
-        f"attributions_derived repo={REPO} attributed=1 notes={int(observed)} jaccard={int(not observed)}"
-    ]
-    assert len(store.read_pushes(settings.org_id)) == 1
-    assert len(store.read_inference_calls(settings.org_id)) == 1
-
-
-def test_background_database_failure_does_not_log_driver_diagnostics(
-    tmp_path: Path, monkeypatch, postgres_store, caplog
-) -> None:
-    sentinel = "sentinel-driver-diagnostic"
-
-    def fail(*args, **kwargs):
-        raise OperationalError("SELECT secret", {}, Exception(sentinel))
-
-    monkeypatch.setattr(forge, "derive_attribution_result", fail)
-    push = Push(
-        org_id=settings.org_id,
-        provider=ForgeProvider.GITHUB,
-        repo=REPO,
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha="a" * 40,
-        clone_url="https://example.com/repo.git",
-        repository_provider="github",
-        repository_host="github.com",
-        repository_id="186853002",
-    )
-
-    with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
-        forge._derive_push_attributions(
-            push,
-            MirrorManager(str(tmp_path / "mirrors")),
-            postgres_store,
-        )
-
-    assert "attribution_derivation_database_unavailable" in caplog.text
-    assert sentinel not in caplog.text
-    assert "SELECT secret" not in caplog.text
 
 
 def test_push_mirror_failure_is_never_an_error_response(

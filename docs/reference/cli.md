@@ -608,7 +608,7 @@ Options:
 
 ## sediment delivery
 
-Deliver prepared capture payloads; OTLP acknowledgment is not a Fact count.
+Deliver prepared gateway and events requests.
 
 ```text
 sediment delivery [-h] {enqueue,status,replay} ...

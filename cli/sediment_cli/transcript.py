@@ -81,7 +81,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import delivery as _delivery
+from . import delivery
 
 EVENT_NAME = "edit_observation"
 # The refused-edit record. Claude Code only: the pi session format
@@ -1760,14 +1760,6 @@ def build_pairs(
     return pairs
 
 
-def _resource_user_id() -> str | None:
-    for part in os.environ.get("OTEL_RESOURCE_ATTRIBUTES", "").split(","):
-        key, sep, value = part.partition("=")
-        if sep and key.strip() == "user.id" and value.strip():
-            return value.strip()
-    return None
-
-
 def _iso_from_ns(time_unix_nano: int) -> str:
     secs, nanos = divmod(time_unix_nano, 1_000_000_000)
     return (
@@ -1791,7 +1783,7 @@ def build_payload(
     ``rejected_edit``; correction retries ship as ``retry_linkage``.
     Publication packs these independent events into bounded requests.
     """
-    user_id = _resource_user_id()
+    user_id = delivery.resource_user_id()
     user_field = {"user_id": user_id} if user_id else {}
 
     events: list[dict] = [
@@ -1852,14 +1844,12 @@ def build_payload(
     return {"schema_version": 1, "events": events}
 
 
-def _validated_endpoint(
-    configured: str | None, *, channel: str = "events"
-) -> str | None:
+def _validated_endpoint(configured: str | None) -> str | None:
     """Validate an explicit capture endpoint without including its value in errors."""
     if not configured:
         return None
-    return _delivery.configured_destination(
-        channel, {"SEDIMENT_OTLP_ENDPOINT": configured}
+    return delivery.configured_destination(
+        "events", {"SEDIMENT_OTLP_ENDPOINT": configured}
     )
 
 
@@ -1876,23 +1866,10 @@ def _endpoint() -> str | None:
         return None
 
 
-def _post(url: str, payload: dict, *, buffered: bool = False) -> None:
-    """Accept one prepared payload; Cursor's existing caller remains direct."""
-    request = _delivery.prepare_request(
-        "events", url, json.dumps(payload, allow_nan=False).encode("utf-8")
-    )
-    if buffered:
-        result = _delivery.deliver(request)
-    else:
-        result = _delivery.send_once(request)
-    if result.status not in {"queued", "acknowledged"}:
-        raise RuntimeError(result.reason)
-
-
 def _prepare_requests(url: str, payload: dict):
     """Pack this client's independent events, encoding each event once.
 
-    Preserve the same JSON encoding as _post, including envelope and separators.
+    Preserve the same JSON encoding as Cursor, including envelope and separators.
     """
     prefix = b'{"schema_version": 1, "events": ['
     suffix = b"]}"
@@ -1905,7 +1882,7 @@ def _prepare_requests(url: str, payload: dict):
     def finish():
         prepared.append(
             (
-                _delivery.prepare_request(
+                delivery.prepare_request(
                     "events", url, prefix + b", ".join(chunk) + suffix
                 ),
                 len(chunk),
@@ -1914,10 +1891,10 @@ def _prepare_requests(url: str, payload: dict):
 
     for event in payload["events"]:
         encoded = json.dumps(event, allow_nan=False).encode("utf-8")
-        if envelope_bytes + len(encoded) > _delivery.MAX_ENTRY_BYTES:
+        if envelope_bytes + len(encoded) > delivery.MAX_ENTRY_BYTES:
             oversized += 1
             continue
-        if chunk and chunk_bytes + 2 + len(encoded) > _delivery.MAX_ENTRY_BYTES:
+        if chunk and chunk_bytes + 2 + len(encoded) > delivery.MAX_ENTRY_BYTES:
             finish()
             chunk = []
             chunk_bytes = envelope_bytes
@@ -1930,7 +1907,6 @@ def _prepare_requests(url: str, payload: dict):
 
 def _publish(url: str, payload: dict) -> bool:
     """Attempt each prepared request once and report publication by unit."""
-    delivery = _delivery
     candidates = Counter(event["kind"] for event in payload["events"])
     prepared, oversized = _prepare_requests(url, payload)
     summary = {

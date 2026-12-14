@@ -8,6 +8,10 @@
 
 ### Breaking
 
+- `sediment db provision` now refuses to transfer existing Sediment tables without
+  `public.alembic_version`. Startup and `sediment db check` inspect relation
+  privileges in one catalog query per role (#471).
+
 - Remove the legacy dual-mode `RepositoryIdentity` compatibility layer across
   `packages/core`, `packages/capture`, `packages/derive`, `packages/export`,
   `apps/api`, and `cli` (#428):
@@ -64,9 +68,10 @@
   holds first-party OTLP batches, drain it with `sediment delivery replay`
   before you upgrade the server.
 - The delivery buffer format is version 2. Stop `sediment delivery replay
-  --watch` before you upgrade the CLI. The CLI upgrades a version-1 buffer when
-  it opens the file. A worker that is still running the previous CLI refuses a
-  version-2 buffer. Update a standalone `sediment-hooks.pyz` bundle or
+  --watch` after draining pending deliveries with the old CLI. The new CLI
+  refuses version 1 buffers and no longer queues OTLP. Use a fresh directory
+  after draining version 1. The fleet archive runs only `mark`, `cursor-hook`,
+  and `stamp`. Use the installed CLI for operator commands (#466). Update a standalone `sediment-hooks.pyz` bundle or
   `sediment_delivery.py` copy in the same upgrade. The pi shim accepts delivery
   receipts at format version 2.
 - Retire `refs/notes/sediment` Git-notes stamping, pushing, and server-side
@@ -293,6 +298,10 @@
   Refs #338.
 
 ### Performance
+
+- GitHub Push webhooks refresh the repository mirror and skip the extra
+  Attribution pass that only produced the `attributions_derived` log line.
+  Queries still compute Attribution on demand (#463).
 
 - Speed up commit investigation and repository-identity population with
   migration `0015_api_lookup_indexes`:

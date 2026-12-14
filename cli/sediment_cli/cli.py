@@ -2019,7 +2019,7 @@ def build_parser() -> argparse.ArgumentParser:
 # store and never construct Settings.
 _REMOTE_VERBS = {"login", "logout", "commit", "facts", "demo", "evidence"}
 
-# Dispatched pre-argparse to the stdlib-only attribution module. The verbs
+# Dispatched pre-argparse to the capture and hook parsers. The verbs
 # that people run by hand (install, uninstall, doctor, stamp) get help stubs;
 # the hook-only verbs (cursor-hook, mark) are execution-only and stay out of --help.
 _ATTRIBUTION_VERBS = {
@@ -2077,10 +2077,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         return _public_status(module.main(argv[1:]))
     if argv[:1] and argv[0] in _ATTRIBUTION_VERBS:
-        # Forwarded verbatim to the attribution module's own parser —
-        # stdlib-only, never constructs Settings. The hook-only verbs
-        # (cursor-hook, mark) get no help stub: hooks invoke them, humans don't.
-        module = importlib.import_module("sediment_cli.attribution")
+        if argv[0] in {"cursor-hook", "mark", "stamp"} and argv[1:] not in (
+            ["-h"],
+            ["--help"],
+        ):
+            from . import attribution
+
+            return _public_status(attribution.main(argv))
+        module = importlib.import_module("sediment_cli.capture")
         if argv[0] in {
             "install",
             "uninstall",

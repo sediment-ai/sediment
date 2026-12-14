@@ -9,9 +9,10 @@ import threading
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 
-from sediment_cli import attribution, cli
+from sediment_cli import capture as enrollment, cli
 from sediment_cli import client as api_client
 
 OPERATOR = "test-operator-token-3a7e-2f6c"
@@ -70,6 +71,7 @@ def configured_home(tmp_path, monkeypatch, entry):
     monkeypatch.delenv("SEDIMENT_URL", raising=False)
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     config = tmp_path / ".sediment/config.json"
+    monkeypatch.setattr(api_client, "CONFIG_PATH", config)
     config.parent.mkdir()
     config.write_text(
         json.dumps(
@@ -100,9 +102,9 @@ def test_install_refuses_unproven_or_operator_capture_credentials(
     configured_home(tmp_path, monkeypatch, entry)
     monkeypatch.setenv("SEDIMENT_SESSION_TOKEN", OPERATOR)
     with pytest.raises(ValueError, match="login.*--capture"):
-        attribution.cmd_install_env(None)
+        enrollment.cmd_install_env(None)
     with pytest.raises(ValueError, match="login.*--capture"):
-        attribution._install_codex_profile("capture")
+        enrollment._install_codex_profile("capture")
     assert not (tmp_path / ".sediment/env.sh").exists()
 
 
@@ -118,8 +120,8 @@ def test_install_uses_only_proven_ingest_in_shell_fish_and_codex(tmp_path, monke
         },
     )
     monkeypatch.setenv("SEDIMENT_SESSION_TOKEN", OPERATOR)
-    attribution.cmd_install_env(None)
-    codex = attribution._install_codex_profile("capture")
+    enrollment.cmd_install_env(None)
+    codex = enrollment._install_codex_profile("capture")
     for path in (
         tmp_path / ".sediment/env.sh",
         tmp_path / ".config/fish/conf.d/sediment.fish",
@@ -162,11 +164,11 @@ def test_explicit_capture_override_requires_live_ingest_authority(
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "explicit-ingest")
     try:
         if authority == "ingest":
-            attribution.cmd_install_env(None)
+            enrollment.cmd_install_env(None)
             assert "explicit-ingest" in (tmp_path / ".sediment/env.sh").read_text()
         else:
             with pytest.raises(ValueError, match="ingest authority"):
-                attribution.cmd_install_env(None)
+                enrollment.cmd_install_env(None)
             assert not (tmp_path / ".sediment/env.sh").exists()
     finally:
         server.shutdown()
@@ -244,23 +246,27 @@ def test_server_migrates_then_runs_only_runtime_database_authority(
     assert (root / "server.env").stat().st_mode & 0o777 == 0o600
 
 
+def _identity_response(monkeypatch, body: bytes):
+    monkeypatch.setattr(
+        api_client,
+        "_transport",
+        httpx.MockTransport(lambda request: httpx.Response(200, content=body)),
+    )
+
+
 def test_doctor_requires_operator_authority_for_saved_read_credentials(
     tmp_path, monkeypatch
 ):
     configured_home(tmp_path, monkeypatch, {"token": INGEST})
-    response = io.BytesIO(
+    _identity_response(
+        monkeypatch,
         json.dumps(
             {"org_id": "org", "authority": "ingest", "client_id": "legacy"}
-        ).encode()
-    )
-    monkeypatch.setattr(
-        attribution.urllib.request,
-        "build_opener",
-        lambda *args: types.SimpleNamespace(open=lambda *a, **k: response),
+        ).encode(),
     )
     findings = []
-    attribution._doctor_server(findings)
-    assert findings[0][0] == attribution.DOCTOR_FAIL
+    enrollment._doctor_server(findings)
+    assert findings[0][0] == enrollment.DOCTOR_FAIL
     assert "operator" in findings[0][2]
 
 
@@ -292,21 +298,16 @@ def test_doctor_names_the_servers_install_command(
     body = {"org_id": "org", "authority": "operator", "client_id": "operator"}
     if version is not None:
         body["version"] = version
-    response = io.BytesIO(json.dumps(body).encode())
-    monkeypatch.setattr(
-        attribution.urllib.request,
-        "build_opener",
-        lambda *args: types.SimpleNamespace(open=lambda *a, **k: response),
-    )
+    _identity_response(monkeypatch, json.dumps(body).encode())
     findings = []
-    attribution._doctor_server(findings)
+    enrollment._doctor_server(findings)
     detail = "reachable, operator token valid (org org)"
     if expected is None:
-        assert findings == [(attribution.DOCTOR_OK, findings[0][1], detail)]
+        assert findings == [(enrollment.DOCTOR_OK, findings[0][1], detail)]
     else:
         assert findings == [
             (
-                attribution.DOCTOR_INFO,
+                enrollment.DOCTOR_INFO,
                 findings[0][1],
                 f"{detail}; {expected.format(client=client)}",
             )
@@ -320,15 +321,10 @@ def test_doctor_rejects_unreadable_identity_without_reproducing_response(
     tmp_path, monkeypatch, body
 ):
     configured_home(tmp_path, monkeypatch, {"token": OPERATOR})
-    response = io.BytesIO(body)
-    monkeypatch.setattr(
-        attribution.urllib.request,
-        "build_opener",
-        lambda *args: types.SimpleNamespace(open=lambda *a, **k: response),
-    )
+    _identity_response(monkeypatch, body)
     findings = []
-    attribution._doctor_server(findings)
-    assert findings[0][0] == attribution.DOCTOR_FAIL
+    enrollment._doctor_server(findings)
+    assert findings[0][0] == enrollment.DOCTOR_FAIL
     assert "private-response" not in str(findings)
 
 

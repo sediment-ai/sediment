@@ -138,14 +138,7 @@ def extract(tmp_path, monkeypatch):
                     "transcript",
                 ]
             else:
-                from sediment_cli import attribution
-
-                fleet = tmp_path / "standalone"
-                fleet.mkdir()
-                bundle = attribution.build_hooks_zipapp(
-                    fleet / attribution.HOOK_BUNDLE_FILENAME
-                )
-                command = [sys.executable, "-I", str(bundle), "transcript"]
+                command = [sys.executable, "-I", "-m", "sediment_cli.transcript"]
             result = subprocess.run(
                 [*command, "--agent", agent],
                 input=hook,
@@ -443,7 +436,7 @@ def test_pi_parent_content_comparison_preserves_json_types(tmp_path, extract, ca
     )
 
 
-@pytest.mark.parametrize("mode", ["cli", "standalone"])
+@pytest.mark.parametrize("mode", ["cli", "module"])
 def test_distributed_extractor_keeps_source_path_and_fork_ownership(
     tmp_path, extract, mode
 ):

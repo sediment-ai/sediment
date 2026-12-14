@@ -42,31 +42,6 @@ Regenerate the sim repo alone:
 uv run python sim/gen_repo.py --out /tmp/sim
 ```
 
-For capacity measurements, `capacity_workload.py` builds one gateway envelope at
-a time from the frozen LiteLLM fixture. Profiles in `sim/profiles/` declare
-developer identities, Sessions, calls, complete repeated histories, and byte
-sizes. They don't infer calls or storage from lines of code. Token and cost
-measurements remain absent because byte sizes don't establish either.
-
-`scripts/capacity_rehearsal.py` seeds the semantic catalog before starting a real
-loopback API and concurrent capture and exact evidence reads. It checks reports,
-canonical builds, positive training exports, receipt conservation, and fixed-input
-determinism. Successful reads and capacity refusals have separate timings.
-The smoke profile contains 24 historical calls; the pilot profile contains
-240,000 calls in 2,400 Sessions: 100 Sessions per week for 24 weeks, with 100 calls
-per Session. A declared target is not a passing qualification. Use `--plan-only`
-to inspect repeated-text estimates and known population and retrieval limits
-without creating a database. The generator permits up to 300,000 calls so that
-the target and explicit runtime-refusal cases can be exercised; production
-limits retain their separate contracts.
-Follow [Rehearse capture alongside batch work](../CONTRIBUTING.md#rehearse-capture-alongside-batch-work)
-for database ownership, commands, profile fields, and measurement limits.
-
-`capacity_push_probe.py` adds one commit and note to the seeded repository. It
-requires a matching Session-to-commit observation after a signed HTTP Push receipt,
-then checks redelivery. This distinguishes stored capture from completed mirror
-work during a Derivation.
-
 Conventions this suite holds to (ADR 0001 — Facts, not derived state):
 Facts enter **only** through
 the ingest doors; reads go only through `FactStore` and the public
