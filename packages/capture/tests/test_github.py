@@ -115,16 +115,15 @@ def test_missing_name_and_path_degrade_to_defaults() -> None:
     assert outcome.workflow_path is None
 
 
-def test_missing_repo_still_produces_fact_but_leaves_a_trail(
+def test_missing_repo_skips_with_closed_reason(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     payload = _payload()
     del payload["repository"]
     with caplog.at_level(logging.WARNING, logger="sediment.capture.github"):
         outcome = parse_workflow_run(payload, org_id="acme-corp")
-    assert outcome is not None
-    assert outcome.repo == ""
-    assert "workflow_run_missing_repo" in caplog.text
+    assert outcome is None
+    assert "repository_identity_declined" in caplog.text
 
 
 def test_pr_number_extracted_when_present() -> None:

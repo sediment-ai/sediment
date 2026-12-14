@@ -79,12 +79,13 @@ def test_non_branch_ref_returns_none() -> None:
         assert parse_push(payload, org_id="acme-corp") is None
 
 
-def test_non_dict_repository_is_coerced_not_rejected() -> None:
+def test_non_dict_repository_skips_fail_soft(caplog: pytest.LogCaptureFixture) -> None:
     payload = _payload()
     payload["repository"] = "corrupted"
-    push = parse_push(payload, org_id="acme-corp")
-    assert push is not None
-    assert push.repo == ""
+    with caplog.at_level(logging.WARNING, logger="sediment.capture.github"):
+        push = parse_push(payload, org_id="acme-corp")
+    assert push is None
+    assert "repository_identity_declined" in caplog.text
 
 
 def test_junk_shas_skip_and_warn(caplog: pytest.LogCaptureFixture) -> None:

@@ -750,6 +750,11 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
     _git(tmp_path, "init", "-q", "--bare", str(remote))
     _git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
 
+    repo_identity = {
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": "101",
+    }
     push = Push(
         org_id=org,
         provider=ForgeProvider.GITHUB,
@@ -758,6 +763,7 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
         ref="refs/heads/main",
         before_sha=base,
         after_sha=after,
+        **repo_identity,
     )
     from sediment_derive import MirrorManager
 
@@ -774,6 +780,7 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
                 session_id=session_id,
                 source_push_id=push.push_id,
                 captured_at=recent,
+                **repo_identity,
             )
         )
     prompt = [InferenceMessage(role="user", parts=[TextPart(content="fix fibonacci")])]
@@ -844,6 +851,7 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
                 result=result,
                 run_url=f"https://ci.example/{run}",
                 captured_at=at,
+                **repo_identity,
             )
         )
     return green
@@ -1833,6 +1841,9 @@ def test_direct_and_offline_rlvr_agree_by_value_and_keep_each_modes_bytes(
             run_url="https://ci.example/r3",
             captured_at=datetime.now(UTC) - timedelta(minutes=3),
             raw={"zz": 1, "aaa": {"q": 2}},
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
     bundle, direct, offline = (tmp_path / name for name in ("derived", "d", "o"))

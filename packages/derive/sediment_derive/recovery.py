@@ -192,9 +192,9 @@ class RecoverySample:
     failed_inference_call_ids: list[str]
     fixed_inference_call_ids: list[str]
     provenance: Provenance
+    repository_identity: RepositoryIdentity
     failed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     fixed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
-    repository_identity: RepositoryIdentity | None = None
 
 
 @dataclass
@@ -589,7 +589,7 @@ def _try_pair(
                 completions_by_commit.get(CommitKey(repository, fixed_sha), [])
             ),
             provenance=provenance,
-            repository_identity=getattr(repository, "identity", None),
+            repository_identity=repository.identity,
         ),
         diff_line_count=line_count,
     )

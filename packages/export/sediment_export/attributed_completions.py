@@ -11,9 +11,9 @@ accepted decision joins uniquely to an inference call.
   (``sediment_derive.attachment.join_decisions_by_call_id`` — the same
   primitive ``rollout.py`` uses, at completion/org scope instead of session
   scope);
-- the CI outcome(s) for ``(repo, commit_sha)``, never ``commit_sha`` alone
-  (``sediment_derive.attachment.index_ci_outcomes_by_repo_commit`` — the same
-  keying ``rollout.py`` uses).
+- the CI outcome(s) for canonical ``CommitKey`` (never ``commit_sha`` alone,
+  using ``sediment_derive.attachment.index_ci_outcomes_by_commit_key_result`` —
+  the same keying ``rollout.py`` uses).
 
 Before the decision join, decisions pass through the transcript-survival
 fill (``sediment_derive.attach_edit_retention`` scored by ``four_gram_containment``):
@@ -93,7 +93,6 @@ from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
     RepositoryIdentity,
-    repository_identity_evidence_of,
     repository_identity_of,
 )
 from sediment_derive.session_commit import bind_session_commit_keys_result
@@ -139,6 +138,7 @@ class AttributedCompletion:
             self.file_path,
             self.similarity_score,
             self.attribution_source,
+            self.repository_identity,
         )
         has_complete_attribution = all(
             value is not None for value in attribution_fields
@@ -147,11 +147,7 @@ class AttributedCompletion:
         if self.abandonment is None:
             valid_variant = has_complete_attribution
         else:
-            valid_variant = (
-                has_no_attribution
-                and self.repository_identity is None
-                and self.source_push_id is None
-            )
+            valid_variant = has_no_attribution and self.source_push_id is None
         if not valid_variant:
             raise ValueError(
                 "AttributedCompletion must carry exactly one evidence variant: "
@@ -499,23 +495,15 @@ def _decline_attribution_reason(
     attribution: Attribution,
     context: RepositoryContext,
     commit: CommitKey | None,
-    *,
-    preloaded_without_context: bool,
 ) -> str | None:
     """Return skip reason when an Attribution cannot bind inside context."""
-    if commit is None or (
-        preloaded_without_context and attribution.repository_identity is not None
-    ):
+    if commit is None:
         return "repository_identity_unresolved"
-    if (
-        attribution.repository_identity is not None
-        or attribution.source_push_id is not None
-    ):
-        source = context.resolve_source(FactTable.PUSHES, attribution.source_push_id)
-        if source.key is None:
-            return source.reason
-        if source.key != commit.repository:
-            return "repository_identity_conflict"
+    source = context.resolve_source(FactTable.PUSHES, attribution.source_push_id)
+    if source.key is None:
+        return source.reason
+    if source.key != commit.repository:
+        return "repository_identity_conflict"
     return None
 
 
@@ -524,7 +512,6 @@ def _emit_attributed_rows(
     *,
     org_id: str,
     context: RepositoryContext,
-    preloaded_without_context: bool,
     decisions_by_completion: dict[str, tuple[DeveloperDecision, ...]],
     outcomes_by_commit: dict[CommitKey, tuple[CIOutcome | CIOutcomeProjection, ...]],
     observation_bindings: dict[
@@ -554,12 +541,7 @@ def _emit_attributed_rows(
             attribution.commit_sha,
             repository_identity=attribution.repository_identity,
         )
-        reason = _decline_attribution_reason(
-            attribution,
-            context,
-            commit,
-            preloaded_without_context=preloaded_without_context,
-        )
+        reason = _decline_attribution_reason(attribution, context, commit)
         if reason is not None or commit is None:
             declined = reason or "repository_identity_unresolved"
             result.skipped[declined] += 1
@@ -743,11 +725,6 @@ def _assemble_attributed_completion_result(
     loaded_ci, selected_ci = _load_and_verify_ci_population(
         store, org_id, ci_population, ci_outcomes, as_of
     )
-    supplements = tuple(
-        repository_identity_evidence_of(item)
-        for item in (*(session_commit_observations or ()), *loaded_ci)
-        if repository_context is None and repository_identity_of(item) is None
-    )
     observation_facts = (
         store.read_session_commit_observations(org_id, as_of=as_of)
         if session_commit_observations is None
@@ -761,13 +738,11 @@ def _assemble_attributed_completion_result(
         decisions = store.read_decision_projections(org_id)
     if edit_observations is None:
         edit_observations = store.read_edit_observation_projections(org_id)
-    preloaded_without_context = attributions is not None and repository_context is None
     context = resolve_derivation_context(
         store,
         org_id,
         as_of=as_of,
         repository_context=repository_context,
-        supplemental_legacy_evidence=supplements,
         implicit_latest=lambda ctx: max(
             ctx.as_of,
             max(
@@ -869,7 +844,6 @@ def _assemble_attributed_completion_result(
         attributions,
         org_id=org_id,
         context=context,
-        preloaded_without_context=preloaded_without_context,
         decisions_by_completion=decisions_by_completion,
         outcomes_by_commit=outcomes_by_commit,
         observation_bindings=observation_bindings,
@@ -972,10 +946,7 @@ def session_commit_observation_ids(
             resolved = repository_context.resolve_fact(item)
             matches = commit is not None and resolved.key == commit.repository
         else:
-            identity = repository_identity_of(item)
-            matches = identity == row.repository_identity and (
-                identity is not None or item.repo == row.repo
-            )
+            matches = repository_identity_of(item) == row.repository_identity
         if matches:
             ids.add(item.observation_id)
     return tuple(sorted(ids))

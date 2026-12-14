@@ -46,19 +46,21 @@ from sediment_core import (
 T0 = datetime(2026, 7, 10, 12, 0, 0, tzinfo=UTC)
 
 
-def test_session_commit_observation_v1_preserves_git_note_edge() -> None:
+def test_session_commit_observation_preserves_edge() -> None:
     observation = SessionCommitObservation(
-        schema_version=1,
         observation_id="observation-1",
         org_id="acme",
         repo="Acme/Service",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="42",
         commit_sha="A" * 40,
         session_id=" session-1 ",
         source_push_id="push-1",
         captured_at=T0,
     )
 
-    assert observation.schema_version == 1
+    assert observation.schema_version == 2
     assert observation.repo == "acme/service"
     assert observation.commit_sha == "a" * 40
     assert observation.session_id == "session-1"
@@ -67,6 +69,7 @@ def test_session_commit_observation_v1_preserves_git_note_edge() -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [
+        ("schema_version", 1),
         ("schema_version", True),
         ("schema_version", 3),
         ("repo", ""),
@@ -82,6 +85,9 @@ def test_session_commit_observation_rejects_invalid_contract(
     payload = {
         "org_id": "acme",
         "repo": "acme/service",
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "42",
         "commit_sha": "a" * 40,
         "session_id": "session-1",
         "source_push_id": "push-1",
@@ -356,6 +362,9 @@ def _ci_outcome(**over) -> CIOutcome:
         provider=CIProvider.GITHUB_ACTIONS,
         run_id="run-1",
         repo="acme/app",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         commit_sha="a1" * 20,
         branch="main",
         result=CIResult.PASSED,
@@ -377,10 +386,9 @@ def test_ci_result_preserves_verdict_and_non_verdict_states() -> None:
     }
 
 
-def test_ci_outcome_keeps_legacy_version_and_defaults_to_identity_contract() -> None:
+def test_ci_outcome_requires_schema_version_2() -> None:
     assert _ci_outcome().schema_version == 2
-    assert _ci_outcome(schema_version=1).model_dump(mode="json")["schema_version"] == 1
-    for value in (3, True, "1"):
+    for value in (1, 3, True, "2"):
         with pytest.raises(ValidationError, match="schema_version"):
             _ci_outcome(schema_version=value)
 
@@ -430,6 +438,9 @@ def _push(**over) -> Push:
         org_id="acme",
         provider=ForgeProvider.GITHUB,
         repo="acme/app",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         clone_url="https://github.com/acme/app.git",
         ref="refs/heads/main",
         before_sha="a1" * 20,
@@ -446,8 +457,14 @@ def test_pull_request_merge_preserves_validated_merge_boundary() -> None:
         org_id="ACME",
         provider=ForgeProvider.GITHUB,
         repo="Acme/App",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         pr_number=17,
         head_repo="Acme/App",
+        head_repository_provider=ForgeProvider.GITHUB,
+        head_repository_host="github.com",
+        head_repository_id="101",
         head_ref="refs/heads/feature/query",
         head_sha="A1" * 20,
         base_ref="refs/heads/main",
@@ -475,8 +492,14 @@ def test_pull_request_revision_preserves_validated_observed_boundary() -> None:
         org_id="ACME",
         provider=ForgeProvider.GITHUB,
         repo="Acme/App",
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         pr_number=17,
         head_repo="Acme/App",
+        head_repository_provider=ForgeProvider.GITHUB,
+        head_repository_host="github.com",
+        head_repository_id="101",
         head_ref="refs/heads/feature/query",
         head_sha="A1" * 20,
         base_ref="refs/heads/main",
@@ -504,8 +527,14 @@ def test_pull_request_revision_rejects_absent_required_identity(field: str) -> N
         "org_id": "acme",
         "provider": ForgeProvider.GITHUB,
         "repo": "acme/app",
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "101",
         "pr_number": 17,
         "head_repo": "acme/app",
+        "head_repository_provider": ForgeProvider.GITHUB,
+        "head_repository_host": "github.com",
+        "head_repository_id": "101",
         "head_ref": "feature/query",
         "head_sha": "a1" * 20,
         "base_ref": "main",
@@ -525,8 +554,14 @@ def test_pull_request_merge_rejects_absent_required_identity(field: str) -> None
         "org_id": "acme",
         "provider": ForgeProvider.GITHUB,
         "repo": "acme/app",
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "101",
         "pr_number": 17,
         "head_repo": "acme/app",
+        "head_repository_provider": ForgeProvider.GITHUB,
+        "head_repository_host": "github.com",
+        "head_repository_id": "101",
         "head_ref": "feature/query",
         "head_sha": "a1" * 20,
         "base_ref": "main",

@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from sediment_core import InferenceCall
-from sediment_derive import Provenance, RecoverySample, split_of
+from sediment_derive import Provenance, RecoverySample, RepositoryIdentity, split_of
 
 from sediment_export import (
     ExportRow,
@@ -22,6 +22,7 @@ from export_factories import inference_call, message
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 BRANCH = "main"
 MODEL = "claude-sonnet-5"
 
@@ -58,6 +59,7 @@ def _sample(
         failed_inference_call_ids=list(failed_inference_call_ids),
         fixed_inference_call_ids=list(fixed_inference_call_ids),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        repository_identity=IDENTITY,
     )
 
 

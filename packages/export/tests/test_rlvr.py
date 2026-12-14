@@ -50,6 +50,7 @@ from sediment_derive import (
     CommitRef,
     MirrorManager,
     Provenance,
+    RepositoryIdentity,
     Rollout,
     RolloutPolicy,
     Turn,
@@ -73,6 +74,27 @@ ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
 WORKFLOW_NAME = "CI"
 WORKFLOW_PATH = ".github/workflows/ci.yml"
+
+
+def _repo_id(repo: str = REPO) -> str:
+    return "101" if repo == REPO else f"repo-{repo.replace('/', '-')}"
+
+
+def _repo_identity_kwargs(repo: str = REPO) -> dict[str, str]:
+    return {
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": _repo_id(repo),
+    }
+
+
+def _repo_identity(repo: str = REPO) -> RepositoryIdentity:
+    return RepositoryIdentity(
+        provider="github",
+        host="github.com",
+        repository_id=_repo_id(repo),
+    )
+
 
 FIB = "def fibonacci(n):\n    return n if n <= 1 else fibonacci(n - 1)\n"
 CART = "class ShoppingCart:\n    def add_item(self, item):\n        pass\n"
@@ -143,6 +165,7 @@ def _observation(
         session_id=session_id,
         source_push_id=source_push_id or f"local-post-commit:{commit_sha}",
         captured_at=_recent(),
+        **_repo_identity_kwargs(repo),
         **kwargs,
     )
 
@@ -187,6 +210,7 @@ def _push_and_mirror(
         ref="refs/heads/main",
         before_sha=before,
         after_sha=after,
+        **_repo_identity_kwargs(REPO),
     )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(push)
@@ -215,6 +239,7 @@ def _store_ci(
         workflow_name=WORKFLOW_NAME,
         workflow_path=WORKFLOW_PATH,
         run_url=run,
+        **_repo_identity_kwargs(repo),
     )
     store.store_ci_outcome(outcome)
     return outcome
@@ -353,6 +378,7 @@ def test_numbered_retry_resolves_semantically_and_exports_zero_reliability(
         result=CIResult.FAILED,
         workflow_name=WORKFLOW_NAME,
         workflow_path=WORKFLOW_PATH,
+        **_repo_identity_kwargs(REPO),
     )
     passed = failed.model_copy(
         update={
@@ -405,7 +431,14 @@ def test_later_non_verdict_commit_does_not_hide_last_resolved_verdict(
     )
     rollout = replace(
         rollout,
-        commits=[*rollout.commits, CommitRef(repo=REPO, commit_sha=later_sha)],
+        commits=[
+            *rollout.commits,
+            CommitRef(
+                repo=REPO,
+                commit_sha=later_sha,
+                repository_identity=_repo_identity(REPO),
+            ),
+        ],
         terminal_outcomes=[*rollout.terminal_outcomes, cancelled],
     )
 
@@ -1368,7 +1401,14 @@ def test_sediment_rollout_identifies_the_selected_resolution_reliability(
             "result": CIResult.PASSED,
         }
     )
-    commits = [*rollout.commits, CommitRef(repo=REPO, commit_sha=later_sha)]
+    commits = [
+        *rollout.commits,
+        CommitRef(
+            repo=REPO,
+            commit_sha=later_sha,
+            repository_identity=_repo_identity(REPO),
+        ),
+    ]
     with_flake = replace(
         rollout,
         commits=commits,
@@ -1556,14 +1596,16 @@ def test_rollout_and_all_rlvr_targets_preserve_only_emitted_commit_observations(
         postgres_store_factory, tmp_path, stamp=False
     )
     boundary = datetime.now(UTC)
+    push_id = store.read_pushes(ORG)[0].push_id
     observed = SessionCommitObservation(
         observation_id="head-observed",
         org_id=ORG,
         session_id="sess-1",
         repo=REPO,
         commit_sha=head,
-        source_push_id="push",
+        source_push_id=push_id,
         captured_at=boundary,
+        **_repo_identity_kwargs(REPO),
     )
     unrelated = observed.model_copy(
         update={

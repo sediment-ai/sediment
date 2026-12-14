@@ -15,6 +15,7 @@ from sediment_core import (
     CIProvider,
     CIResult,
     CommitSha,
+    ForgeProvider,
     NonEmptyId,
     OrgId,
     RepoSlug,
@@ -25,7 +26,9 @@ from sediment_derive import (
     CIResolutionPolicy,
     CIWorkflowResolution,
     Provenance,
+    build_repository_context,
     derive_ci_resolution_result,
+    repository_identity_evidence_of,
 )
 
 ORG = "acme-corp"
@@ -55,6 +58,9 @@ def _outcome(
         run_id=run_id,
         run_attempt=run_attempt,
         repo=repo,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101" if repo == REPO else "202",
         commit_sha=commit_sha,
         branch="main",
         result=result,
@@ -66,8 +72,19 @@ def _outcome(
     )
 
 
+def _context(outcomes: list[CIOutcome]):
+    return build_repository_context(
+        [repository_identity_evidence_of(item) for item in outcomes],
+        (),
+        ORG,
+        as_of=max((item.captured_at for item in outcomes), default=BASE),
+    )
+
+
 def _only(outcomes: list[CIOutcome], policy: CIResolutionPolicy | None = None):
-    result = derive_ci_resolution_result(outcomes, policy)
+    result = derive_ci_resolution_result(
+        outcomes, policy, repository_context=_context(outcomes)
+    )
     assert len(result.resolutions) == 1
     return result, result.resolutions[0]
 
@@ -226,7 +243,9 @@ def test_conflicting_run_identity_is_skipped_and_counted() -> None:
         ),
     ]
 
-    result = derive_ci_resolution_result(outcomes)
+    result = derive_ci_resolution_result(
+        outcomes, repository_context=_context(outcomes)
+    )
 
     assert result.resolutions == []
     assert result.skipped == {"conflicting_run_identity": 1}
@@ -295,7 +314,9 @@ def test_same_commit_sha_in_two_repositories_resolves_in_isolation() -> None:
         ),
     ]
 
-    result = derive_ci_resolution_result(outcomes)
+    result = derive_ci_resolution_result(
+        outcomes, repository_context=_context(outcomes)
+    )
 
     assert [(row.repo, row.verdict) for row in result.resolutions] == [
         (REPO, CIResult.PASSED),
@@ -337,8 +358,12 @@ def test_resolution_is_identical_across_repeated_and_shuffled_runs() -> None:
     shuffled = list(outcomes)
     random.Random(543).shuffle(shuffled)
 
-    first = derive_ci_resolution_result(outcomes)
-    repeated = derive_ci_resolution_result(outcomes)
-    reordered = derive_ci_resolution_result(shuffled)
+    first = derive_ci_resolution_result(outcomes, repository_context=_context(outcomes))
+    repeated = derive_ci_resolution_result(
+        outcomes, repository_context=_context(outcomes)
+    )
+    reordered = derive_ci_resolution_result(
+        shuffled, repository_context=_context(shuffled)
+    )
 
     assert first == repeated == reordered

@@ -112,6 +112,9 @@ def test_postgres_recovery_accepts_projected_ci_enums(
                 result=CIResult.FAILED,
                 workflow_name="tests",
                 captured_at=T0,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id="101",
             )
         )
 

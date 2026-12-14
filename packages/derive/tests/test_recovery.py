@@ -33,6 +33,8 @@ from sediment_derive import (
     Provenance,
     RecoveryPolicy,
     RepoMirror,
+    RepositoryIdentity,
+    RepositoryKey,
     derive_recovery_pairs,
     derive_recovery_result,
 )
@@ -40,8 +42,16 @@ from sediment_derive.recovery import _diff_line_count
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
+REPO_KEY = RepositoryKey(ORG, IDENTITY)
 BRANCH = "main"
 BASE = datetime(2026, 7, 15, 12, 0, 0, tzinfo=UTC)
+
+
+def _repo_id(repo: str) -> str:
+    if repo == REPO:
+        return "101"
+    return str(sum((index + 1) * ord(ch) for index, ch in enumerate(repo)))
 
 
 def _at(minutes: int) -> datetime:
@@ -59,6 +69,9 @@ def _mirror_repo(tmp_path: Path, work: Path) -> MirrorManager:
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -86,6 +99,9 @@ def _outcome(
         run_id=run_id or f"run-{minutes}-{result}-{commit_sha[:8]}",
         run_attempt=run_attempt,
         repo=repo,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id=_repo_id(repo),
         commit_sha=commit_sha,
         branch=branch,
         result=result,
@@ -143,7 +159,7 @@ def test_failed_then_passed_pairs_with_the_fixing_diff(
     assert s.fixed_outcome_id == fixed.outcome_id
     assert "-    return a - b" in s.recovery_diff
     assert "+    return a + b" in s.recovery_diff
-    mirror = mirrors.open(ORG, REPO)
+    mirror = mirrors.open_repository(REPO_KEY)
     assert mirror is not None
     assert s.recovery_diff == mirror.diff_range(failed_sha, fixed_sha)
     assert s.failed_inference_call_ids == []
@@ -302,7 +318,7 @@ def test_non_ancestor_pair_is_skipped(tmp_path: Path, postgres_store) -> None:
     store.store_ci_outcome(_outcome(failed_sha, CIResult.FAILED, minutes=0))
     store.store_ci_outcome(_outcome(fixed_sha, CIResult.PASSED, minutes=1))
 
-    mirror = mirrors.open(ORG, REPO)
+    mirror = mirrors.open_repository(REPO_KEY)
     assert mirror is not None
     assert not mirror.is_ancestor(failed_sha, fixed_sha)
 
@@ -538,7 +554,7 @@ def test_recovery_result_counts_pairs_and_every_skip_reason(
             self.overlay = overlay
 
         def open_repository(self, key) -> RepoMirror | None:
-            if key.repo == diff_unavailable_repo:
+            if key.identity.repository_id == _repo_id(diff_unavailable_repo):
                 return self.overlay
             return self.real.open_repository(key)
 
@@ -684,17 +700,19 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
     fixed_sha = commit_all(work, "fix adder")
     store = postgres_store
     mirrors = _mirror_repo(tmp_path, work)
-    store.store_push(
-        Push(
-            org_id=ORG,
-            provider=ForgeProvider.GITHUB,
-            repo=REPO,
-            clone_url="unused-local-mirror",
-            ref="refs/heads/main",
-            before_sha="0" * 40,
-            after_sha=failed_sha,
-        )
+    failed_push = Push(
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
+        clone_url="unused-local-mirror",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha=failed_sha,
     )
+    store.store_push(failed_push)
     completion = _inference_call("sess-1", "write add", buggy)
     store.store_inference_call(completion)
     store.store_ci_outcome(_outcome(failed_sha, CIResult.FAILED, minutes=0))
@@ -717,9 +735,12 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
         observation_id="enrichment-observation",
         org_id=ORG,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         commit_sha=failed_sha,
         session_id="sess-1",
-        source_push_id="push",
+        source_push_id=failed_push.push_id,
     )
     store.store_session_commit_observation(fact)
     [enriched] = derive_recovery_pairs(store, mirrors, ORG)
@@ -750,17 +771,19 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_fixed_commit(
     fixed_sha = commit_all(work, "fix adder")
     store = postgres_store
     mirrors = _mirror_repo(tmp_path, work)
-    store.store_push(
-        Push(
-            org_id=ORG,
-            provider=ForgeProvider.GITHUB,
-            repo=REPO,
-            clone_url="unused-local-mirror",
-            ref="refs/heads/main",
-            before_sha="0" * 40,
-            after_sha=fixed_sha,
-        )
+    fixed_push = Push(
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
+        clone_url="unused-local-mirror",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha=fixed_sha,
     )
+    store.store_push(fixed_push)
     completion = _inference_call("sess-fix", "fix add", completion_text)
     store.store_inference_call(completion)
     store.store_ci_outcome(_outcome(failed_sha, CIResult.FAILED, minutes=0))
@@ -783,9 +806,12 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_fixed_commit(
         observation_id="enrichment-observation",
         org_id=ORG,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         commit_sha=fixed_sha,
         session_id="sess-fix",
-        source_push_id="push",
+        source_push_id=fixed_push.push_id,
     )
     store.store_session_commit_observation(fact)
     [enriched] = derive_recovery_pairs(store, mirrors, ORG)
@@ -818,6 +844,9 @@ def test_fixed_side_stamping_is_ingest_order_independent(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url="unused-local-mirror",
         ref="refs/heads/main",
         before_sha="0" * 40,

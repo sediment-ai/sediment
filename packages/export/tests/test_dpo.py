@@ -27,7 +27,12 @@ from sediment_core import (
     ReasoningPart,
     TextPart,
 )
-from sediment_derive import AttributionSource, Provenance, SessionAbandonment
+from sediment_derive import (
+    AttributionSource,
+    Provenance,
+    RepositoryIdentity,
+    SessionAbandonment,
+)
 
 from sediment_export import (
     DPOPolicy,
@@ -41,6 +46,12 @@ from export_factories import inference_call, message
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 SHA = "a" * 40
 MODEL = "claude-sonnet-5"
 
@@ -114,6 +125,7 @@ def _ci(
         workflow_name=workflow_name,
         workflow_path=workflow_path,
         run_url=run,
+        **REPO_IDENTITY,
     )
 
 
@@ -140,6 +152,7 @@ def _attributed_completion(
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split=split,
+        repository_identity=IDENTITY,
     )
 
 
@@ -789,8 +802,16 @@ def test_dpo_row_contains_trl_completions_and_metadata_only() -> None:
             "split": "train",
             "schema_id": ("https://sediment.so/schemas/training-rows/dpo-pair/v4.json"),
             "schema_version": 4,
-            "chosen_repository_identity": None,
-            "rejected_repository_identity": None,
+            "chosen_repository_identity": {
+                "provider": "github",
+                "host": "github.com",
+                "repository_id": "101",
+            },
+            "rejected_repository_identity": {
+                "provider": "github",
+                "host": "github.com",
+                "repository_id": "101",
+            },
             "chosen_attribution_source": "git_notes",
             "rejected_attribution_source": "git_notes",
             "chosen_session_commit_observation_ids": (),
@@ -837,7 +858,8 @@ def test_dpo_v2_keeps_both_selected_members_source_metadata(recipe):
         session_id="sess-1",
         repo=REPO,
         commit_sha=SHA,
-        source_push_id="push",
+        source_push_id=f"local-post-commit:{SHA}",
+        **REPO_IDENTITY,
     )
     chosen = replace(
         _attributed_completion(

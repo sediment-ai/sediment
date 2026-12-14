@@ -71,7 +71,6 @@ from sediment_derive.attachment import join_decisions_by_call_id_result
 from sediment_derive.inference_call import model_call_ids
 from sediment_derive.repository_identity import (
     CommitKey,
-    LegacyRepositoryKey,
     RepositoryContext,
     build_repository_context,
     repository_sort_key,
@@ -1510,8 +1509,6 @@ def _implementation_versions() -> BundleImplementationVersions:
 
 
 def _mirror_revision_key(key: object) -> str:
-    if isinstance(key, LegacyRepositoryKey):
-        return key.repo
     return json.dumps(repository_sort_key(key), separators=(",", ":"))
 
 
@@ -1774,17 +1771,13 @@ class _BundleConsistencyState:
                     raise BundleValidationError(
                         f"{identity}: repository identity is unresolved"
                     )
-                if (
-                    row.repository_identity is not None
-                    or row.source_push_id is not None
-                ):
-                    source = self.context.resolve_source(
-                        FactTable.PUSHES, row.source_push_id
+                source = self.context.resolve_source(
+                    FactTable.PUSHES, row.source_push_id
+                )
+                if source.key is None or source.key != commit.repository:
+                    raise BundleValidationError(
+                        f"{identity}: source Push identity is absent or disagrees"
                     )
-                    if source.key is None or source.key != commit.repository:
-                        raise BundleValidationError(
-                            f"{identity}: source Push identity is absent or disagrees"
-                        )
                 commits.add(commit)
             elif row.abandonment.provenance != Provenance(
                 AbandonmentPolicy().policy_version,

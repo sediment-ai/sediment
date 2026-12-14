@@ -103,20 +103,13 @@ def _branch_sql(column: str, *, required: bool = False) -> str:
 
 
 def _repository_columns(
-    table: str, prefix: str = "repository", *, required: bool = False
+    table: str, prefix: str = "repository"
 ) -> list[Column | CheckConstraint]:
     provider, host, identifier = (f"{prefix}_{p}" for p in ("provider", "host", "id"))
-    complete = (
-        f"{provider} IS NOT NULL AND {host} IS NOT NULL AND {identifier} IS NOT NULL"
-    )
-    absent = f"{provider} IS NULL AND {host} IS NULL AND {identifier} IS NULL"
     return [
-        Column(provider, Text, nullable=not required),
-        Column(host, Text, nullable=not required),
-        Column(identifier, Text, nullable=not required),
-        CheckConstraint(
-            f"({absent}) OR ({complete})", name=f"ck_{table}_{prefix}_complete"
-        ),
+        Column(provider, Text, nullable=False),
+        Column(host, Text, nullable=False),
+        Column(identifier, Text, nullable=False),
         CheckConstraint(
             _enum_sql(provider, ForgeProvider), name=f"ck_{table}_{prefix}_provider"
         ),
@@ -158,26 +151,6 @@ def _session_time_index(
     name: str, table: Table, pk: str, time_col: str = "occurred_at"
 ) -> None:
     Index(name, table.c.org_id, table.c.session_id, table.c[time_col], table.c[pk])
-
-
-def _paired_repo_unique_index(
-    table: Table,
-    base_name: str,
-    legacy_cols: tuple[str, ...],
-    identified_cols: tuple[str, ...],
-) -> None:
-    Index(
-        base_name,
-        *(table.c[col] for col in legacy_cols),
-        unique=True,
-        postgresql_where=table.c.repository_id.is_(None),
-    )
-    Index(
-        f"{base_name}_identified",
-        *(table.c[col] for col in identified_cols),
-        unique=True,
-        postgresql_where=table.c.repository_id.is_not(None),
-    )
 
 
 def _pr_table(
@@ -231,20 +204,10 @@ def _pr_table(
             _nullable_non_empty_sql("source_event_id"),
             name=f"ck_{ck_prefix}_source_event_id",
         ),
-        CheckConstraint(
-            "schema_version IN (1, 2)", name=f"ck_{table_name}_schema_version"
-        ),
-        CheckConstraint(
-            "schema_version = 2 OR head_repository_id IS NULL",
-            name=f"ck_{table_name}_head_legacy",
-        ),
+        CheckConstraint("schema_version = 2", name=f"ck_{table_name}_schema_version"),
         CheckConstraint(
             "head_repository_provider = provider",
             name=f"ck_{table_name}_head_provider",
-        ),
-        CheckConstraint(
-            "schema_version = 2 OR repository_id IS NULL",
-            name=f"ck_{table_name}_repository_legacy",
         ),
         CheckConstraint(
             "repository_provider = provider",
@@ -623,7 +586,7 @@ ci_outcomes = Table(
     Column("pr_number", BigInteger),
     Column("captured_at", DateTime(timezone=True), nullable=False),
     Column("raw", Text, nullable=False),
-    CheckConstraint("schema_version IN (1, 2)", name="ck_ci_outcomes_schema_version"),
+    CheckConstraint("schema_version = 2", name="ck_ci_outcomes_schema_version"),
     CheckConstraint(_non_empty_sql("outcome_id"), name="ck_ci_outcomes_outcome_id"),
     CheckConstraint(_org_sql(), name="ck_ci_outcomes_org_id"),
     CheckConstraint(_enum_sql("provider", CIProvider), name="ck_ci_outcomes_provider"),
@@ -647,22 +610,9 @@ ci_outcomes = Table(
         f"pr_number IS NULL OR pr_number BETWEEN 1 AND {_INT64_MAX}",
         name="ck_ci_outcomes_pr_number",
     ),
-    CheckConstraint(
-        "schema_version = 2 OR repository_id IS NULL",
-        name="ck_ci_outcomes_repository_legacy",
-    ),
 )
 Index(
     "uq_ci_run",
-    ci_outcomes.c.org_id,
-    ci_outcomes.c.provider,
-    ci_outcomes.c.run_id,
-    func.coalesce(ci_outcomes.c.run_attempt, 0),
-    unique=True,
-    postgresql_where=ci_outcomes.c.repository_id.is_(None),
-)
-Index(
-    "uq_ci_run_identified",
     ci_outcomes.c.org_id,
     ci_outcomes.c.repository_provider,
     ci_outcomes.c.repository_host,
@@ -670,7 +620,6 @@ Index(
     ci_outcomes.c.run_id,
     func.coalesce(ci_outcomes.c.run_attempt, 0),
     unique=True,
-    postgresql_where=ci_outcomes.c.repository_id.is_not(None),
 )
 Index("ix_ci_org_commit", ci_outcomes.c.org_id, ci_outcomes.c.commit_sha)
 Index(
@@ -718,26 +667,19 @@ pushes = Table(
     CheckConstraint(_non_empty_sql("ref"), name="ck_pushes_ref"),
     CheckConstraint(_sha_sql("before_sha"), name="ck_pushes_before_sha"),
     CheckConstraint(_sha_sql("after_sha"), name="ck_pushes_after_sha"),
-    CheckConstraint("schema_version IN (1, 2)", name="ck_pushes_schema_version"),
-    CheckConstraint(
-        "schema_version = 2 OR repository_id IS NULL",
-        name="ck_pushes_repository_legacy",
-    ),
+    CheckConstraint("schema_version = 2", name="ck_pushes_schema_version"),
     CheckConstraint("repository_provider = provider", name="ck_pushes_forge_agreement"),
 )
-_paired_repo_unique_index(
-    pushes,
+Index(
     "uq_pushes_natural",
-    ("org_id", "repo", "ref", "before_sha", "after_sha"),
-    (
-        "org_id",
-        "repository_provider",
-        "repository_host",
-        "repository_id",
-        "ref",
-        "before_sha",
-        "after_sha",
-    ),
+    pushes.c.org_id,
+    pushes.c.repository_provider,
+    pushes.c.repository_host,
+    pushes.c.repository_id,
+    pushes.c.ref,
+    pushes.c.before_sha,
+    pushes.c.after_sha,
+    unique=True,
 )
 Index(
     "ix_pushes_repo_after",
@@ -762,7 +704,7 @@ session_commit_observations = Table(
     Column("source_push_id", Text, nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
     CheckConstraint(
-        "schema_version IN (1, 2)", name="ck_session_commit_observations_schema_version"
+        "schema_version = 2", name="ck_session_commit_observations_schema_version"
     ),
     CheckConstraint(
         _non_empty_sql("observation_id"),
@@ -780,23 +722,16 @@ session_commit_observations = Table(
         _non_empty_sql("source_push_id"),
         name="ck_session_commit_observations_source_push_id",
     ),
-    CheckConstraint(
-        "schema_version = 2 OR repository_id IS NULL",
-        name="ck_session_commit_observations_repository_legacy",
-    ),
 )
-_paired_repo_unique_index(
-    session_commit_observations,
+Index(
     "uq_session_commit_observations_edge",
-    ("org_id", "repo", "commit_sha", "session_id"),
-    (
-        "org_id",
-        "repository_provider",
-        "repository_host",
-        "repository_id",
-        "commit_sha",
-        "session_id",
-    ),
+    session_commit_observations.c.org_id,
+    session_commit_observations.c.repository_provider,
+    session_commit_observations.c.repository_host,
+    session_commit_observations.c.repository_id,
+    session_commit_observations.c.commit_sha,
+    session_commit_observations.c.session_id,
+    unique=True,
 )
 Index(
     "ix_session_commit_observations_as_of",
@@ -824,11 +759,14 @@ pull_request_merges = _pr_table(
         )
     ],
 )
-_paired_repo_unique_index(
-    pull_request_merges,
+Index(
     "uq_pull_request_merges_natural",
-    ("org_id", "provider", "repo", "pr_number"),
-    ("org_id", "repository_provider", "repository_host", "repository_id", "pr_number"),
+    pull_request_merges.c.org_id,
+    pull_request_merges.c.repository_provider,
+    pull_request_merges.c.repository_host,
+    pull_request_merges.c.repository_id,
+    pull_request_merges.c.pr_number,
+    unique=True,
 )
 Index(
     "ix_pull_request_merges_org_repo",
@@ -849,19 +787,16 @@ pull_request_revisions = _pr_table(
         )
     ],
 )
-_paired_repo_unique_index(
-    pull_request_revisions,
+Index(
     "uq_pull_request_revisions_natural",
-    ("org_id", "provider", "repo", "pr_number", "head_sha", "base_sha"),
-    (
-        "org_id",
-        "repository_provider",
-        "repository_host",
-        "repository_id",
-        "pr_number",
-        "head_sha",
-        "base_sha",
-    ),
+    pull_request_revisions.c.org_id,
+    pull_request_revisions.c.repository_provider,
+    pull_request_revisions.c.repository_host,
+    pull_request_revisions.c.repository_id,
+    pull_request_revisions.c.pr_number,
+    pull_request_revisions.c.head_sha,
+    pull_request_revisions.c.base_sha,
+    unique=True,
 )
 Index(
     "ix_pull_request_revisions_org_repo_pr",
@@ -876,7 +811,7 @@ repository_renames = Table(
     Column("schema_version", BigInteger, nullable=False),
     Column("rename_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
-    *_repository_columns("repository_renames", required=True),
+    *_repository_columns("repository_renames"),
     Column("old_repo", Text, nullable=False),
     Column("new_repo", Text, nullable=False),
     Column("source_event_id", Text),

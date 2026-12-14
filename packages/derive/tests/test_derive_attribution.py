@@ -36,7 +36,10 @@ from sediment_core.store import FactStore
 from sediment_derive import (
     AttributionSource,
     AttributionPolicy,
+    CommitKey,
     MirrorManager,
+    RepositoryIdentity,
+    RepositoryKey,
     SimilarityPolicy,
     derive_attribution_result,
     derive_attributions,
@@ -45,6 +48,7 @@ from sediment_derive.attribution import _scope_candidates
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
 
 # Shares 6 of CART's 9 token types (jaccard 0.6): above the notes floor
 # (0.3), below the org-wide jaccard threshold (0.7) — the "weaker but noted"
@@ -63,6 +67,9 @@ def _observe(
             SessionCommitObservation(
                 org_id=ORG,
                 repo=push.repo,
+                repository_provider=push.repository_provider,
+                repository_host=push.repository_host,
+                repository_id=push.repository_id,
                 commit_sha=commit_sha,
                 session_id=session_id,
                 source_push_id=push.push_id,
@@ -84,6 +91,9 @@ def _mirror_and_store(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=before,
@@ -274,7 +284,9 @@ def test_explicit_observation_map_overrides_stored_observations(
         store,
         mirrors,
         ORG,
-        note_sessions_by_commit={(REPO, head): frozenset({"sess-earlier"})},
+        note_session_ids_by_commit={
+            CommitKey(RepositoryKey(ORG, IDENTITY), head): frozenset({"sess-earlier"})
+        },
     )
 
     assert len(result.attributions) == 1
@@ -457,6 +469,9 @@ def test_scoped_pushes_derive_only_that_push(tmp_path: Path, postgres_store) -> 
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url="unused",
         ref="refs/heads/main",
         before_sha=first_head,
@@ -467,6 +482,7 @@ def test_scoped_pushes_derive_only_that_push(tmp_path: Path, postgres_store) -> 
 
     full = derive_attributions(store, mirrors, ORG)
     assert {c.file_path for c in full} == {"math_utils.py", "cart.py"}
+    store.store_push(second_push)
     scoped = derive_attributions(store, mirrors, ORG, pushes=[second_push])
     assert {(c.commit_sha, c.file_path) for c in scoped} == {(second_head, "cart.py")}
 

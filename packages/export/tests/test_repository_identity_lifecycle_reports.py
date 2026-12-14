@@ -42,9 +42,7 @@ IDENTITY = dict(
 )
 
 
-def _setup(
-    tmp_path, store, *, head_id="101", mirror_head=True, legacy_observation=False
-):
+def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
     work = make_work_repo(tmp_path)
     (work / "README.md").write_text("base\n")
     base = commit_all(work, "base")
@@ -103,7 +101,7 @@ def _setup(
         commit_sha=source,
         source_push_id="first",
         captured_at=AT,
-        **({} if legacy_observation else IDENTITY),
+        **IDENTITY,
     )
     red = CIOutcome(
         org_id=ORG,
@@ -198,13 +196,10 @@ def _setup(
 
 
 @pytest.mark.parametrize("scoped", [False, True])
-@pytest.mark.parametrize("legacy_observation", [False, True])
 def test_lifecycle_and_merge_report_keep_renamed_factual_chain(
-    tmp_path, postgres_store, scoped, legacy_observation
+    tmp_path, postgres_store, scoped
 ):
-    mirrors, context, _, _, observation, *_ = _setup(
-        tmp_path, postgres_store, legacy_observation=legacy_observation
-    )
+    mirrors, context, _, _, observation, *_ = _setup(tmp_path, postgres_store)
     scope = (
         OperationalReportScope(AT - timedelta(hours=1), AT + timedelta(minutes=1), END)
         if scoped
@@ -270,23 +265,6 @@ def test_lifecycle_renamed_ci_retry_and_foreign_host_run_stay_separate(
     assert report.accepted_work.ci_linked.count == report.accepted_work.ci_passed == 1
     assert report.accepted_work.ci_failed == 0
     assert "ambiguous_ci_verdict" not in report.accepted_work.skips
-
-
-def test_missing_head_identity_keeps_membership_and_visible_scoring_loss(
-    tmp_path, postgres_store
-):
-    mirrors, context, *_ = _setup(tmp_path, postgres_store, head_id=None)
-    report = generate_accepted_work_lifecycle_report(
-        postgres_store, mirrors, ORG, repository_context=context
-    )
-    assert report.accepted_work.pull_request_membership.count == 1
-    assert report.merge_durability.scored_rows == 0
-    assert report.merge_durability.scoring_skips["repository_identity_unresolved"] == 1
-    merge = generate_merge_retention_report_result(
-        postgres_store, mirrors, ORG, repository_context=context
-    )
-    assert merge.report.candidates_joined_to_merge == 1
-    assert merge.report.scored_rows == len(merge.rows) == 0
 
 
 def test_merge_report_pure_population_separates_same_slug_and_pr_lifetimes(
@@ -383,7 +361,7 @@ def test_merge_report_pure_population_separates_same_slug_and_pr_lifetimes(
     missing = build_merge_retention_report(ORG, combined, **arguments)
     assert missing.attributed_file_candidates == missing.scored_rows == 0
     assert (
-        missing.repository_skipped["candidate_edges"]["repository_identity_unresolved"]
+        missing.repository_skipped["session_observations"]["repository_source_absent"]
         == 2
     )
 
@@ -423,13 +401,10 @@ def test_lifecycle_run_conflict_outside_selected_commit_declines_verdict(
     assert report.accepted_work.skips["ambiguous_ci_verdict"] == 1
 
 
-@pytest.mark.parametrize("legacy_observation", [False, True])
 def test_lifecycle_missing_source_preserves_acceptance_and_counts_observation_loss(
-    tmp_path, postgres_store, legacy_observation
+    tmp_path, postgres_store
 ):
-    mirrors, _, first, *_ = _setup(
-        tmp_path, postgres_store, legacy_observation=legacy_observation
-    )
+    mirrors, _, first, *_ = _setup(tmp_path, postgres_store)
     postgres_store.quarantine_fact(ORG, "pushes", first.push_id, reason="synthetic")
     report = generate_accepted_work_lifecycle_report(
         postgres_store, mirrors, ORG, as_of=END
@@ -441,11 +416,7 @@ def test_lifecycle_missing_source_preserves_acceptance_and_counts_observation_lo
         == 0
     )
     assert (
-        report.repository_skipped["session_observations"][
-            "repository_identity_unresolved"
-            if legacy_observation
-            else "repository_source_absent"
-        ]
+        report.repository_skipped["session_observations"]["repository_source_absent"]
         == 1
     )
     assert report.session_attrition.attribution_unavailable == 1

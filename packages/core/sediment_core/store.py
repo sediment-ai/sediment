@@ -84,7 +84,6 @@ from .models import (
     PullRequestRevision,
     Push,
     RepoSlug,
-    RequiredRepoSlug,
     RepositoryRename,
     QuarantineAction,
     QuarantineRecord,
@@ -162,7 +161,7 @@ class RepositoryFactReceipt:
 
 @dataclass(frozen=True)
 class RepositoryIdentityEvidence:
-    """A captured repository role, including explicit identity absence."""
+    """One captured repository role and its exact source Fact."""
 
     source_table: Literal[
         FactTable.PUSHES,
@@ -175,9 +174,9 @@ class RepositoryIdentityEvidence:
     role: Literal["repo", "head_repo"]
     org_id: OrgId
     repo: RepoSlug
-    repository_provider: ForgeProvider | None
-    repository_host: ForgeHost | None
-    repository_id: ProviderRepositoryId | None
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
     captured_at: AwareDatetime
     source_push_id: NonEmptyId | None = None
 
@@ -233,8 +232,8 @@ _REPO_FACT_CONFLICT_FIELDS: dict[type, tuple[str, ...]] = {
 _REPO_FACT_NATURAL_COLS: dict[type, tuple[str, ...]] = {
     Push: ("ref", "before_sha", "after_sha"),
     SessionCommitObservation: ("commit_sha", "session_id"),
-    PullRequestMerge: ("provider", "pr_number"),
-    PullRequestRevision: ("provider", "pr_number", "head_sha", "base_sha"),
+    PullRequestMerge: ("pr_number",),
+    PullRequestRevision: ("pr_number", "head_sha", "base_sha"),
 }
 
 
@@ -247,18 +246,12 @@ def _repository_natural_conditions(table: Table, fact: object) -> list[object]:
             else ("repository_provider", "repository_host", "source_event_id")
         )
         return [*conditions, *(table.c[c] == getattr(fact, c) for c in cols)]
-    if fact.repository_id is None:
-        conditions.append(table.c.repository_id.is_(None))
-        if not isinstance(fact, CIOutcome):
-            conditions.append(table.c.repo == fact.repo)
-    else:
-        components = (
-            _REPOSITORY_COMPONENTS[:2]
-            if isinstance(fact, CIOutcome)
-            else _REPOSITORY_COMPONENTS
-        )
-        conditions.extend(table.c[c] == getattr(fact, c) for c in components)
-        conditions.append(table.c.repository_id.is_not(None))
+    components = (
+        _REPOSITORY_COMPONENTS[:2]
+        if isinstance(fact, CIOutcome)
+        else _REPOSITORY_COMPONENTS
+    )
+    conditions.extend(table.c[c] == getattr(fact, c) for c in components)
     if isinstance(fact, CIOutcome):
         conditions.extend(
             (
@@ -318,13 +311,6 @@ def _repository_receipt(
         *_REPOSITORY_COMPONENTS,
         *_REPO_FACT_CONFLICT_FIELDS.get(type(fact), ()),
     ]
-    if not isinstance(fact, RepositoryRename) and fact.repository_id is None:
-        fields.append("repo")
-    if (
-        isinstance(fact, (PullRequestMerge, PullRequestRevision))
-        and fact.head_repository_id is None
-    ):
-        fields.append("head_repo")
     if any(getattr(fact, name) != getattr(retained, name) for name in fields):
         raise RepositoryIdentityConflict(
             "repository Fact identity conflicts with retained evidence"
@@ -338,9 +324,7 @@ COMPOSITE_FILTER_KEY_LIMIT = 30_000
 # Identified composite filters bind four values per key, with headroom for
 # tenant, capture bounds, and optional filters under PostgreSQL's 65,535 cap.
 REPOSITORY_FILTER_KEY_LIMIT = 15_000
-RepositoryReadKey = (
-    RequiredRepoSlug | tuple[ForgeProvider, ForgeHost, ProviderRepositoryId]
-)
+RepositoryReadKey = tuple[ForgeProvider, ForgeHost, ProviderRepositoryId]
 RepositoryCommitReadKey = tuple[RepositoryReadKey, CommitSha]
 RepositoryPRReadKey = tuple[
     RepositoryReadKey, Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]
@@ -355,14 +339,11 @@ class RepositoryReadAmbiguous(ValueError):
     """A read selector identifies more than one retained repository namespace."""
 
 
-def _repository_selector_condition(table, key):
+def _repository_selector_condition(table, key: RepositoryReadKey):
     try:
-        key = _REPOSITORY_READ_KEY.validate_python(key)
+        provider, host, repository_id = _REPOSITORY_READ_KEY.validate_python(key)
     except (ValueError, TypeError):
         raise ValueError("invalid repository selector") from None
-    if isinstance(key, str):
-        return and_(table.c.repository_id.is_(None), table.c.repo == key)
-    provider, host, repository_id = key
     return and_(
         table.c.repository_provider == provider,
         table.c.repository_host == host,
@@ -371,60 +352,36 @@ def _repository_selector_condition(table, key):
 
 
 def _repository_composite_condition(
-    table, value_column, *, literal_keys, qualified_keys, pr=False, extra_bindings=0
+    table, value_column, *, qualified_keys, pr: bool = False, extra_bindings: int = 0
 ):
-    """One SQL owner for literal compatibility and explicit qualified branches."""
-    if literal_keys is not None and qualified_keys is not None:
-        raise ValueError("literal and qualified repository filters cannot be combined")
+    """One SQL owner for canonical repository composite filters."""
     if qualified_keys is None:
-        if literal_keys is None:
-            return None
-        validate_composite_filter_keys(literal_keys)
-        if 2 * len(literal_keys) + extra_bindings > 60_000:
-            raise OperationalReportLimitExceeded(
-                "Repository filter exceeds parameter bound"
-            )
-        return _repository_membership(
-            (table.c.repo, value_column), sorted(literal_keys)
-        )
+        return None
     if len(qualified_keys) > REPOSITORY_FILTER_KEY_LIMIT:
         raise OperationalReportLimitExceeded("Repository filter exceeds 15000 keys")
-    legacy, identified = set(), set()
+    rows: set[tuple[object, ...]] = set()
     adapter = _REPOSITORY_PR_READ_KEY if pr else _REPOSITORY_COMMIT_READ_KEY
     for raw in qualified_keys:
         try:
             key, value = adapter.validate_python(raw)
         except (ValueError, TypeError):
             raise ValueError("invalid qualified repository filter") from None
-        if isinstance(key, str):
-            legacy.add((key, value))
-        else:
-            identified.add((*key, value))
-    if 2 * len(legacy) + 4 * len(identified) + extra_bindings > 60_000:
+        rows.add((*key, value))
+    if 4 * len(rows) + extra_bindings > 60_000:
         raise OperationalReportLimitExceeded(
             "Repository filter exceeds parameter bound"
         )
-    clauses = []
-    if legacy:
-        clauses.append(
-            and_(
-                table.c.repository_id.is_(None),
-                _repository_membership((table.c.repo, value_column), sorted(legacy)),
-            )
-        )
-    if identified:
-        clauses.append(
-            _repository_membership(
-                (
-                    table.c.repository_provider,
-                    table.c.repository_host,
-                    table.c.repository_id,
-                    value_column,
-                ),
-                sorted(identified),
-            )
-        )
-    return or_(*clauses) if clauses else false()
+    if not rows:
+        return false()
+    return _repository_membership(
+        (
+            table.c.repository_provider,
+            table.c.repository_host,
+            table.c.repository_id,
+            value_column,
+        ),
+        sorted(rows),
+    )
 
 
 def _repository_membership(columns, rows):
@@ -669,9 +626,9 @@ class CIOutcomeProjection:
     source_event_id: str | None
     pr_number: int | None
     captured_at: datetime
-    repository_provider: ForgeProvider | None = None
-    repository_host: ForgeHost | None = None
-    repository_id: ProviderRepositoryId | None = None
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
 
 
 @dataclass(frozen=True)
@@ -735,9 +692,9 @@ class AttributionPush:
     after_sha: CommitSha
     forced: bool
     captured_at: AwareDatetime
-    repository_provider: ForgeProvider | None
-    repository_host: ForgeHost | None
-    repository_id: ProviderRepositoryId | None
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
 
 
 @dataclass(frozen=True)
@@ -752,9 +709,9 @@ class PushProjection:
     after_sha: str
     forced: bool
     captured_at: datetime
-    repository_provider: ForgeProvider | None = None
-    repository_host: ForgeHost | None = None
-    repository_id: ProviderRepositoryId | None = None
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
 
 
 @dataclass(frozen=True)
@@ -763,9 +720,9 @@ class PushGCRow:
 
     repo: str
     captured_at: datetime
-    repository_provider: ForgeProvider | None = None
-    repository_host: ForgeHost | None = None
-    repository_id: ProviderRepositoryId | None = None
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
 
 
 @dataclass(frozen=True)
@@ -1527,8 +1484,7 @@ class _FactReadMixin:
         self,
         org_id: str,
         *,
-        repo: str | None = None,
-        repository_key: RepositoryReadKey | None = None,
+        repository_key: RepositoryReadKey,
         result: CIResult,
         captured_between: tuple[datetime, datetime],
         limit: int,
@@ -1540,12 +1496,6 @@ class _FactReadMixin:
         with self._conn() as connection:
             if not 1 <= limit <= 101:
                 raise ValueError("limit must be between 1 and 101")
-            if repo is not None and repository_key is not None:
-                raise ValueError(
-                    "literal and qualified repository filters cannot be combined"
-                )
-            if repo is None and repository_key is None:
-                raise ValueError("CI summaries require a repository selector")
             captured_after, captured_before = captured_between
             _validate_bounded_fact_read(captured_after, None, "CI outcome")
             _validate_bounded_fact_read(captured_before, None, "CI outcome")
@@ -1553,9 +1503,7 @@ class _FactReadMixin:
                 raise ValueError("captured_after must precede captured_before")
             conditions = [
                 *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
-                _repository_selector_condition(ci_outcomes, repository_key)
-                if repository_key is not None
-                else ci_outcomes.c.repo == repo,
+                _repository_selector_condition(ci_outcomes, repository_key),
                 ci_outcomes.c.result == result.value,
                 ci_outcomes.c.captured_at >= captured_after,
                 ci_outcomes.c.captured_at < captured_before,
@@ -1593,7 +1541,6 @@ class _FactReadMixin:
         *,
         captured_through: datetime | None = None,
         commit_sha: CommitSha | None = None,
-        repo_commits: set[tuple[str, str]] | None = None,
         repository_commits: set[RepositoryCommitReadKey] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
@@ -1605,7 +1552,6 @@ class _FactReadMixin:
                 include_quarantined,
                 captured_through=captured_through,
                 commit_sha=commit_sha,
-                repo_commits=repo_commits,
                 repository_commits=repository_commits,
                 limit=limit,
             )
@@ -1627,7 +1573,6 @@ class _FactReadMixin:
             repository_condition = _repository_composite_condition(
                 pushes,
                 pushes.c.after_sha,
-                literal_keys=None,
                 qualified_keys=repository_commits,
             )
             conditions = []
@@ -1679,7 +1624,14 @@ class _FactReadMixin:
                 statement.execution_options(yield_per=256)
             ) as rows:
                 for row in rows.mappings():
-                    yield AttributionPush(**row)
+                    yield AttributionPush(
+                        **{
+                            **row,
+                            "repository_provider": ForgeProvider(
+                                row["repository_provider"]
+                            ),
+                        }
+                    )
 
     def read_session_commit_observations(
         self,
@@ -1687,7 +1639,6 @@ class _FactReadMixin:
         *,
         as_of: datetime | None = None,
         commit_sha: CommitSha | None = None,
-        repo_commits: set[tuple[str, str]] | None = None,
         repository_commits: set[RepositoryCommitReadKey] | None = None,
         session_ids: set[str] | None = None,
         limit: int | None = None,
@@ -1701,7 +1652,6 @@ class _FactReadMixin:
             repository_condition = _repository_composite_condition(
                 session_commit_observations,
                 session_commit_observations.c.commit_sha,
-                literal_keys=repo_commits,
                 qualified_keys=repository_commits,
                 pr=False,
                 extra_bindings=len(session_ids or ()) + (commit_sha is not None),
@@ -1783,9 +1733,8 @@ class _FactReadMixin:
     def read_delivery_summaries(
         self,
         org_id: str,
-        repo_commits: set[tuple[str, str]] | None = None,
         *,
-        repository_commits: set[RepositoryCommitReadKey] | None = None,
+        repository_commits: set[RepositoryCommitReadKey],
         captured_through: datetime | None = None,
         limit: int = 500,
     ) -> tuple[list[PushProjection], list[CIOutcomeProjection]]:
@@ -1793,24 +1742,17 @@ class _FactReadMixin:
             if not 1 <= limit <= 1000:
                 raise ValueError("delivery summary limit must be between 1 and 1000")
             _validate_bounded_fact_read(captured_through, None, "delivery summary")
-            if repo_commits is None and repository_commits is None:
-                raise ValueError("delivery summaries require repository commit keys")
             push_condition = _repository_composite_condition(
                 pushes,
                 pushes.c.after_sha,
-                literal_keys=repo_commits,
                 qualified_keys=repository_commits,
             )
             ci_condition = _repository_composite_condition(
                 ci_outcomes,
                 ci_outcomes.c.commit_sha,
-                literal_keys=repo_commits,
                 qualified_keys=repository_commits,
             )
-            if (
-                len(repo_commits if repo_commits is not None else repository_commits)
-                > limit
-            ):
+            if len(repository_commits) > limit:
                 raise ValueError("Session exceeds the delivery summary limit")
             push_bounds, ci_bounds = [], []
             if captured_through is not None:
@@ -1857,7 +1799,7 @@ class _FactReadMixin:
                     PushProjection(
                         **{
                             **row,
-                            "repository_provider": _coerce_repository_provider(
+                            "repository_provider": ForgeProvider(
                                 row["repository_provider"]
                             ),
                         }
@@ -1873,7 +1815,6 @@ class _FactReadMixin:
         *,
         captured_through: datetime | None = None,
         merged_through: datetime | None = None,
-        repo_prs: set[tuple[str, int]] | None = None,
         repository_prs: set[RepositoryPRReadKey] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
@@ -1885,7 +1826,6 @@ class _FactReadMixin:
             repository_condition = _repository_composite_condition(
                 pull_request_merges,
                 pull_request_merges.c.pr_number,
-                literal_keys=repo_prs,
                 qualified_keys=repository_prs,
                 pr=True,
                 extra_bindings=0,
@@ -1919,7 +1859,6 @@ class _FactReadMixin:
         org_id: str,
         *,
         captured_through: datetime | None = None,
-        repo_prs: set[tuple[str, int]] | None = None,
         repository_prs: set[RepositoryPRReadKey] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
@@ -1931,7 +1870,6 @@ class _FactReadMixin:
             repository_condition = _repository_composite_condition(
                 pull_request_revisions,
                 pull_request_revisions.c.pr_number,
-                literal_keys=repo_prs,
                 qualified_keys=repository_prs,
                 pr=True,
                 extra_bindings=0,
@@ -2529,7 +2467,7 @@ class _FactReadMixin:
                     yield PushGCRow(
                         **{
                             name: (
-                                _coerce_repository_provider(value)
+                                ForgeProvider(value)
                                 if name == "repository_provider"
                                 else value
                             )
@@ -3094,7 +3032,7 @@ class FactStore(_FactReadMixin):
         with self._engine.begin() as connection:
             source_cache: dict[tuple[str, str], Mapping[str, object] | None] = {}
             for observation in observations:
-                if observation.repository_id is not None:
+                if not observation.source_push_id.startswith("local-post-commit:"):
                     key = (observation.org_id, observation.source_push_id)
                     if key not in source_cache:
                         source_cache[key] = (
@@ -4008,15 +3946,6 @@ def _validate_bounded_fact_read(
         raise ValueError(f"{label} limit must be positive")
 
 
-def validate_composite_filter_keys(keys: set[tuple[object, object]]) -> None:
-    """Reject a composite filter that cannot fit safely in one PostgreSQL query."""
-
-    if len(keys) > COMPOSITE_FILTER_KEY_LIMIT:
-        raise OperationalReportLimitExceeded(
-            f"composite filter exceeds {COMPOSITE_FILTER_KEY_LIMIT} keys"
-        )
-
-
 def _bounded_fact_rows(connection, statement, limit: int | None, label: str):
     if limit is not None:
         statement = statement.limit(limit + 1)
@@ -4117,7 +4046,6 @@ def _read_ci_outcomes(
     outcome_ids: set[str] | None = None,
     captured_through: datetime | None = None,
     commit_sha: CommitSha | None = None,
-    repo_commits: set[tuple[str, str]] | None = None,
     repository_commits: set[RepositoryCommitReadKey] | None = None,
     limit: int | None = None,
 ) -> list[CIOutcome]:
@@ -4125,7 +4053,6 @@ def _read_ci_outcomes(
     repository_condition = _repository_composite_condition(
         ci_outcomes,
         ci_outcomes.c.commit_sha,
-        literal_keys=repo_commits,
         qualified_keys=repository_commits,
         pr=False,
         extra_bindings=len(outcome_ids or ()) + (commit_sha is not None),
@@ -4184,9 +4111,7 @@ def _repository_projection_columns(fact_table, role):
 
 def _repository_evidence(row, fact_table, role):
     values = dict(row)
-    values["repository_provider"] = _coerce_repository_provider(
-        values["repository_provider"]
-    )
+    values["repository_provider"] = ForgeProvider(values["repository_provider"])
     return RepositoryIdentityEvidence(source_table=fact_table, role=role, **values)
 
 
@@ -4359,19 +4284,13 @@ def _session_dossier_timeline(
     return timeline
 
 
-def _coerce_repository_provider(value: str | None) -> ForgeProvider | None:
-    return ForgeProvider(value) if value is not None else None
-
-
 def _ci_outcome_projection(row: Mapping[str, object]) -> CIOutcomeProjection:
     return CIOutcomeProjection(
         **{
             **row,
             "provider": CIProvider(row["provider"]),
             "result": CIResult(row["result"]),
-            "repository_provider": _coerce_repository_provider(
-                row["repository_provider"]
-            ),
+            "repository_provider": ForgeProvider(row["repository_provider"]),
         }
     )
 

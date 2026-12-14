@@ -47,10 +47,8 @@ def evidence(source_id, *, repo=SLUG_A, repository_id="101", **changes):
             role="repo",
             org_id=ORG,
             repo=repo,
-            repository_provider=(
-                ForgeProvider.GITHUB if repository_id is not None else None
-            ),
-            repository_host="github.com" if repository_id is not None else None,
+            repository_provider=ForgeProvider.GITHUB,
+            repository_host="github.com",
             repository_id=repository_id,
             captured_at=T0,
         ),
@@ -85,27 +83,7 @@ def test_same_slug_and_commit_never_join_distinct_repository_ids(identity_api):
     assert identity_api.CommitKey(original.key, SHA) != identity_api.CommitKey(
         fork.key, SHA
     )
-    assert (
-        context.resolve_reference(ORG, SLUG_A).reason
-        == "repository_identity_unresolved"
-    )
-
-
-def test_legacy_only_island_remains_literal_and_never_promotes(identity_api):
-    legacy = evidence("legacy", repository_id=None)
-    context = identity_api.build_repository_context((legacy,), (), ORG, as_of=T1)
-    result = context.resolve_source(FactTable.PUSHES, "legacy")
-    assert result.key == identity_api.LegacyRepositoryKey(ORG, SLUG_A)
-    assert result.evidence == (legacy,)
-    assert context.commit_key(ORG, SLUG_A, SHA).repository == result.key
-
-    mixed = identity_api.build_repository_context(
-        (legacy, evidence("identified")), (), ORG, as_of=T1
-    )
-    assert mixed.resolve_source(FactTable.PUSHES, "legacy").reason == (
-        "repository_identity_unresolved"
-    )
-    assert dict(mixed.skipped) == {"repository_identity_unresolved": 1}
+    assert context.resolve_reference(ORG, SLUG_A).reason == "repository_identity_absent"
 
 
 def rename(rename_id, old_repo=SLUG_A, new_repo=SLUG_B, **changes):
@@ -164,12 +142,11 @@ def test_exact_fact_projection_must_agree_with_declared_source(identity_api):
     assert context.resolve_fact(push("absent")).reason == "repository_source_absent"
 
 
-@pytest.mark.parametrize("identified", [False, True])
-def test_observation_uses_exact_identified_source_push(identity_api, identified):
+def test_observation_uses_exact_identified_source_push(identity_api):
     source = evidence("push", repo=SLUG_B)
     observation = evidence(
         "observation",
-        repository_id="101" if identified else None,
+        repository_id="101",
         source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
         source_push_id="push",
     )
@@ -185,22 +162,19 @@ def test_observation_uses_exact_identified_source_push(identity_api, identified)
 
 
 @pytest.mark.parametrize(
-    ("source", "identified", "reason"),
+    ("source", "reason"),
     [
-        (None, True, "repository_source_absent"),
-        (evidence("push", repository_id=None), True, "repository_identity_unresolved"),
-        (evidence("push", repository_id="202"), True, "repository_identity_conflict"),
-        (evidence("push", org_id="other-corp"), True, "repository_source_absent"),
+        (None, "repository_source_absent"),
+        (evidence("push", repository_id="202"), "repository_identity_conflict"),
+        (evidence("push", org_id="other-corp"), "repository_source_absent"),
     ],
 )
-def test_identified_observation_declines_unproved_sources(
-    identity_api, source, identified, reason
-):
+def test_identified_observation_declines_unproved_sources(identity_api, source, reason):
     observation = evidence(
         "observation",
         source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
         source_push_id="push",
-        repository_id="101" if identified else None,
+        repository_id="101",
     )
     rows = (observation,) if source is None else (observation, source)
     context = identity_api.build_repository_context(rows, (), ORG, as_of=T1)
@@ -210,36 +184,13 @@ def test_identified_observation_declines_unproved_sources(
         ).reason
         == reason
     )
-    expected_count = 2 if source is not None and source.repository_id is None else 1
-    assert context.skipped == {reason: expected_count}
+    assert context.skipped == {reason: 1}
 
 
-def test_legacy_observation_preserves_absent_source_semantics(identity_api):
-    observation = evidence(
-        "observation",
-        source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
-        source_push_id="missing",
-        repository_id=None,
-    )
-    context = identity_api.build_repository_context((observation,), (), ORG, as_of=T1)
-    assert context.resolve_source(
-        FactTable.SESSION_COMMIT_OBSERVATIONS, "observation"
-    ).key == (identity_api.LegacyRepositoryKey(ORG, SLUG_A))
-    context = identity_api.build_repository_context(
-        (observation, evidence("different-source")), (), ORG, as_of=T1
-    )
-    assert context.resolve_source(
-        FactTable.SESSION_COMMIT_OBSERVATIONS, "observation"
-    ).reason == ("repository_identity_unresolved")
-
-
-def test_conflicting_source_copies_never_select_a_winner_or_unblock_legacy(
-    identity_api,
-):
+def test_conflicting_source_copies_never_select_a_winner(identity_api):
     rows = (
         evidence("same"),
         evidence("same", repository_id="202"),
-        evidence("legacy", repository_id=None),
     )
     for population in permutations(rows):
         context = identity_api.build_repository_context(population, (), ORG, as_of=T1)
@@ -247,14 +198,7 @@ def test_conflicting_source_copies_never_select_a_winner_or_unblock_legacy(
             context.resolve_source(FactTable.PUSHES, "same").reason
             == "repository_identity_conflict"
         )
-        assert (
-            context.resolve_source(FactTable.PUSHES, "legacy").reason
-            == "repository_identity_unresolved"
-        )
-        assert context.skipped == {
-            "repository_identity_conflict": 1,
-            "repository_identity_unresolved": 1,
-        }
+        assert context.skipped == {"repository_identity_conflict": 1}
     context = identity_api.build_repository_context(
         (rows[0], rows[0]), (), ORG, as_of=T1
     )
@@ -262,12 +206,11 @@ def test_conflicting_source_copies_never_select_a_winner_or_unblock_legacy(
     assert context.skipped == {}
 
 
-def test_conflicting_source_push_cannot_be_ignored_by_legacy_observation(identity_api):
+def test_conflicting_source_push_declines_observation(identity_api):
     observation = evidence(
         "observation",
         source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
         source_push_id="push",
-        repository_id=None,
     )
     rows = (observation, evidence("push"), evidence("push", repository_id="202"))
     context = identity_api.build_repository_context(rows, (), ORG, as_of=T1)
@@ -294,7 +237,7 @@ def test_rename_chain_cycle_is_claim_evidence_not_current_name(identity_api):
         assert context.observed_repo_slugs(result.key) == (SLUG_A, SLUG_B, slug_c)
         assert (
             context.resolve_reference(ORG, SLUG_B).reason
-            == "repository_identity_unresolved"
+            == "repository_identity_absent"
         )
         assert (
             context.resolve_reference(
@@ -329,7 +272,7 @@ def test_conflicting_rename_copies_do_not_authorize_new_labels(
         ).reason == ("repository_identity_unresolved")
         assert (
             context.resolve_reference(ORG, SLUG_B).reason
-            == "repository_identity_unresolved"
+            == "repository_identity_absent"
         )
         assert context.rename_skipped == {
             "repository_identity_conflict": 1 if same_primary else 2
@@ -337,13 +280,13 @@ def test_conflicting_rename_copies_do_not_authorize_new_labels(
 
 
 def test_boundary_and_tenancy_filter_claims_before_resolution(identity_api):
-    legacy = evidence("legacy", repository_id=None)
+    early = evidence("early")
     typed = evidence("typed", captured_at=T1)
     foreign = evidence("foreign", org_id="other-corp")
     before = identity_api.build_repository_context(
-        (legacy, typed, foreign), (), ORG, as_of=T0
+        (early, typed, foreign), (), ORG, as_of=T0
     )
-    assert before.resolve_source(FactTable.PUSHES, "legacy").key
+    assert before.resolve_source(FactTable.PUSHES, "early").key
     assert (
         before.resolve_source(FactTable.PUSHES, "typed").reason
         == "repository_source_absent"
@@ -356,11 +299,6 @@ def test_boundary_and_tenancy_filter_claims_before_resolution(identity_api):
         before.resolve_reference("other-corp", SLUG_A).reason
         == "repository_identity_unresolved"
     )
-    at = identity_api.build_repository_context((legacy, typed), (), ORG, as_of=T1)
-    assert (
-        at.resolve_source(FactTable.PUSHES, "legacy").reason
-        == "repository_identity_unresolved"
-    )
 
 
 def test_boundary_compares_dst_instants_and_rejects_naive_datetime(identity_api):
@@ -368,7 +306,7 @@ def test_boundary_compares_dst_instants_and_rejects_naive_datetime(identity_api)
     first = datetime(2026, 11, 1, 1, 30, tzinfo=zone, fold=0)
     second = first.replace(fold=1)
     rows = (
-        evidence("early", repository_id=None, captured_at=first),
+        evidence("early", captured_at=first),
         evidence("late", captured_at=second),
     )
     context = identity_api.build_repository_context(rows, (), ORG, as_of=first)
@@ -412,13 +350,12 @@ def test_identity_namespace_includes_host_and_tenant_and_sort_is_total(identity_
         ForgeProvider.GITHUB, "forge.example.com", "101"
     )
     keys = (
-        identity_api.IdentifiedRepositoryKey(ORG, original),
-        identity_api.IdentifiedRepositoryKey(ORG, enterprise),
-        identity_api.IdentifiedRepositoryKey("other-corp", original),
-        identity_api.LegacyRepositoryKey(ORG, SLUG_A),
+        identity_api.RepositoryKey(ORG, original),
+        identity_api.RepositoryKey(ORG, enterprise),
+        identity_api.RepositoryKey("other-corp", original),
     )
-    assert len(set(keys)) == 4
-    assert len({identity_api.repository_sort_key(key) for key in keys}) == 4
+    assert len(set(keys)) == 3
+    assert len({identity_api.repository_sort_key(key) for key in keys}) == 3
     expected = sorted(keys, key=identity_api.repository_sort_key)
     for ordering in permutations(keys):
         assert sorted(ordering, key=identity_api.repository_sort_key) == expected
@@ -432,7 +369,7 @@ def test_resolution_cannot_register_unknown_identity_or_mutate_diagnostics(
     identity_api,
 ):
     context = identity_api.build_repository_context(
-        (evidence("legacy", repository_id=None), evidence("push")), (), ORG, as_of=T1
+        (evidence("push"),), (), ORG, as_of=T1
     )
     unknown = identity_api.RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "404")
     before = dict(context.skipped)
@@ -440,7 +377,6 @@ def test_resolution_cannot_register_unknown_identity_or_mutate_diagnostics(
         assert context.resolve_reference(
             ORG, SLUG_A, repository_identity=unknown
         ).reason == ("repository_identity_unresolved")
-        context.resolve_source(FactTable.PUSHES, "legacy")
     assert context.skipped == before
     with pytest.raises(TypeError):
         context.skipped["repository_identity_conflict"] = 100
@@ -510,6 +446,9 @@ def test_real_ci_and_observation_facts_share_projection_owner(identity_api):
         observation_id="observation",
         org_id=ORG,
         repo=SLUG_A,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         commit_sha=SHA,
         session_id="session",
         source_push_id="push",
@@ -521,7 +460,6 @@ def test_real_ci_and_observation_facts_share_projection_owner(identity_api):
         evidence(
             "observation",
             source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
-            repository_id=None,
             source_push_id="push",
         ),
     )
@@ -550,25 +488,28 @@ def test_fold_equivalent_fact_matches_but_distinct_fold_copies_conflict(identity
     )
 
 
-def test_future_rename_does_not_poison_legacy_and_input_mutation_cannot_change_context(
+def test_future_rename_boundary_and_input_mutation_cannot_change_context(
     identity_api,
 ):
     event = rename("rename")
     event.captured_at = T1
-    legacy = evidence("legacy", repository_id=None)
-    before = identity_api.build_repository_context((legacy,), (event,), ORG, as_of=T0)
-    assert before.resolve_source(FactTable.PUSHES, "legacy").key
-    at = identity_api.build_repository_context((legacy,), (event,), ORG, as_of=T1)
+    row = evidence("push")
+    identity = identity_api.repository_identity_of(row)
+    before = identity_api.build_repository_context((row,), (event,), ORG, as_of=T0)
     assert (
-        at.resolve_source(FactTable.PUSHES, "legacy").reason
+        before.resolve_reference(ORG, SLUG_B, repository_identity=identity).reason
         == "repository_identity_unresolved"
     )
+    at = identity_api.build_repository_context((row,), (event,), ORG, as_of=T1)
+    assert at.resolve_reference(ORG, SLUG_B, repository_identity=identity).key
     event.old_repo = "acme-corp/mutated"
+    assert at.resolve_reference(ORG, SLUG_B, repository_identity=identity).key
     assert (
-        at.resolve_source(FactTable.PUSHES, "legacy").reason
+        at.resolve_reference(
+            ORG, "acme-corp/mutated", repository_identity=identity
+        ).reason
         == "repository_identity_unresolved"
     )
-    assert at.resolve_reference(ORG, "acme-corp/mutated").key
 
 
 @pytest.mark.parametrize(
@@ -597,11 +538,15 @@ def test_malformed_projection_rejects_population_without_error_content(
         lambda api: api.RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "001"),
         lambda api: api.RepositoryIdentity(ForgeProvider.GITHUB, "github.com:443", "1"),
         lambda api: api.RepositoryIdentity("invented-provider", "github.com", "1"),
-        lambda api: api.LegacyRepositoryKey(ORG, ""),
-        lambda api: api.IdentifiedRepositoryKey(
+        lambda api: api.RepositoryKey(
             "", api.RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "1")
         ),
-        lambda api: api.CommitKey(api.LegacyRepositoryKey(ORG, SLUG_A), "not-a-sha"),
+        lambda api: api.CommitKey(
+            api.RepositoryKey(
+                ORG, api.RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "1")
+            ),
+            "not-a-sha",
+        ),
     ],
 )
 def test_repository_keys_validate_join_components(identity_api, factory):
@@ -624,13 +569,10 @@ def test_empty_repo_is_counted_absence_and_unknown_label_is_not_registered(
     ).reason == ("repository_identity_unresolved")
 
 
-def test_mirror_refresh_allows_proved_legacy_and_refuses_absent_source(identity_api):
+def test_mirror_refresh_refuses_absent_source(identity_api):
     context = identity_api.build_repository_context(
-        (evidence("legacy", repository_id=None),), (), ORG, as_of=T1
+        (evidence("push"),), (), ORG, as_of=T1
     )
-    assert context.mirror_refresh_resolution(
-        FactTable.PUSHES, "legacy", repo=SLUG_A
-    ).key == identity_api.LegacyRepositoryKey(ORG, SLUG_A)
     assert (
         context.mirror_refresh_resolution(
             FactTable.PUSHES, "absent", repo=SLUG_A
@@ -717,32 +659,11 @@ def test_ci_projection_and_fact_resolve_identically(identity_api):
     assert context.resolve_fact(malformed).reason == "repository_identity_conflict"
 
 
-def test_legacy_observation_cannot_ignore_present_different_slug_source(identity_api):
-    rows = (
-        evidence("push", repo=SLUG_B, repository_id=None),
-        evidence(
-            "observation",
-            repository_id=None,
-            source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
-            source_push_id="push",
-        ),
-    )
-    context = identity_api.build_repository_context(rows, (), ORG, as_of=T1)
-    assert (
-        context.resolve_source(
-            FactTable.SESSION_COMMIT_OBSERVATIONS, "observation"
-        ).reason
-        == "repository_identity_conflict"
-    )
-
-
 def test_package_exports_frozen_resolver_contract(identity_api):
     import sediment_derive
 
     names = (
         "RepositoryIdentity",
-        "IdentifiedRepositoryKey",
-        "LegacyRepositoryKey",
         "RepositoryKey",
         "CommitKey",
         "RepositoryContext",
@@ -774,12 +695,12 @@ def test_package_exports_frozen_resolver_contract(identity_api):
 
 
 @pytest.mark.parametrize("repo", [SLUG_A.upper(), f"  {SLUG_A}  "])
-def test_reference_normalization_cannot_bypass_an_identified_claim(identity_api, repo):
+def test_reference_without_identity_is_absent(identity_api, repo):
     declared = identity_api.build_repository_context(
         (evidence("push"),), (), ORG, as_of=T1
     )
     result = declared.resolve_reference(ORG, repo)
-    assert result.key is None and result.reason == "repository_identity_unresolved"
+    assert result.key is None and result.reason == "repository_identity_absent"
     assert declared.commit_key(ORG, repo, SHA) is None
 
 
@@ -849,15 +770,3 @@ def test_public_evidence_helper_uses_the_exact_validated_projection(identity_api
     assert projected == evidence("push")
     with pytest.raises(ValueError, match="repository role"):
         identity_api.repository_identity_evidence_of(push(), role="unsupported")
-
-
-def test_valid_legacy_reference_label_does_not_invent_captured_names(identity_api):
-    declared = identity_api.build_repository_context((), (), ORG, as_of=T1)
-    key = declared.resolve_reference(ORG, SLUG_B).key
-    assert declared.repo_for(key) == SLUG_B
-    assert declared.observed_repo_slugs(key) == ()
-    claimed = identity_api.build_repository_context(
-        (evidence("push", repo=SLUG_B),), (), ORG, as_of=T1
-    )
-    with pytest.raises(KeyError):
-        claimed.repo_for(key)

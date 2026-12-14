@@ -66,8 +66,8 @@ def test_composite_filter_key_limit_allows_maximum_and_rejects_before_execute() 
 
     connection = Connection()
     maximum = {
-        (f"acme/repo-{index}", f"{index:040x}")
-        for index in range(store_module.COMPOSITE_FILTER_KEY_LIMIT)
+        ((ForgeProvider.GITHUB, "github.com", str(index + 1)), f"{index:040x}")
+        for index in range(store_module.REPOSITORY_FILTER_KEY_LIMIT)
     }
 
     assert (
@@ -75,32 +75,39 @@ def test_composite_filter_key_limit_allows_maximum_and_rejects_before_execute() 
             connection,
             "acme",
             False,
-            repo_commits=maximum,
+            repository_commits=maximum,
             limit=1,
         )
         == []
     )
     assert connection.executions == 1
 
-    with pytest.raises(ValueError, match="composite filter exceeds"):
+    with pytest.raises(
+        store_module.OperationalReportLimitExceeded, match="exceeds 15000"
+    ):
         store_module._read_ci_outcomes(
             connection,
             "acme",
             False,
-            repo_commits=maximum | {("acme/overflow", "f" * 40)},
+            repository_commits=maximum
+            | {((ForgeProvider.GITHUB, "github.com", "999999"), "f" * 40)},
             limit=1,
         )
     assert connection.executions == 1
 
 
 def _session_commit_observation(**overrides) -> SessionCommitObservation:
+    commit_sha = str(overrides.get("commit_sha", "a" * 40))
     values = {
         "observation_id": "session-commit-observation-1",
         "org_id": "acme",
         "repo": "acme/service",
-        "commit_sha": "a" * 40,
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "101",
+        "commit_sha": commit_sha,
         "session_id": "session-from-note",
-        "source_push_id": "push-1",
+        "source_push_id": f"local-post-commit:{commit_sha}",
         "captured_at": T0,
     }
     values.update(overrides)
@@ -129,7 +136,7 @@ def test_postgres_session_commit_observation_preserves_first_natural_key_row(
     first = _session_commit_observation()
     duplicate = _session_commit_observation(
         observation_id="session-commit-observation-2",
-        source_push_id="push-2",
+        source_push_id="local-post-commit:" + "b" * 40,
         captured_at=T0 + timedelta(hours=1),
     )
 
@@ -237,7 +244,18 @@ def test_postgres_session_commit_observations_bound_edges_and_cardinality(
     postgres_store.store_session_commit_observation(unrelated)
 
     assert postgres_store.read_session_commit_observations(
-        "acme", repo_commits={(selected.repo, selected.commit_sha)}, limit=1
+        "acme",
+        repository_commits={
+            (
+                (
+                    selected.repository_provider,
+                    selected.repository_host,
+                    selected.repository_id,
+                ),
+                selected.commit_sha,
+            )
+        },
+        limit=1,
     ) == [selected]
     with pytest.raises(ValueError, match="exceeds 1"):
         postgres_store.read_session_commit_observations("acme", limit=1)
@@ -363,7 +381,9 @@ def test_postgres_supporting_fact_reads_apply_scope_boundary_and_exact_keys(
             for outcome in snapshot.read_ci_outcomes(
                 "acme",
                 captured_through=T0,
-                repo_commits={("acme/service", "a" * 40)},
+                repository_commits={
+                    ((ForgeProvider.GITHUB, "github.com", "101"), "a" * 40)
+                },
                 limit=1,
             )
         ] == [included_ci.outcome_id]
@@ -545,6 +565,9 @@ def _ci_outcome(**overrides) -> CIOutcome:
         "run_id": "run-1",
         "run_attempt": None,
         "repo": "acme/backend",
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "101",
         "commit_sha": "b" * 40,
         "branch": "main",
         "result": CIResult.ERROR,
@@ -572,6 +595,9 @@ def _push(**overrides) -> Push:
         "org_id": "acme",
         "provider": ForgeProvider.GITHUB,
         "repo": "acme/backend",
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "101",
         "clone_url": "https://example.test/acme/backend.git",
         "ref": "refs/heads/main",
         "before_sha": "a" * 40,
@@ -604,8 +630,14 @@ def _pull_request_merge(**overrides) -> PullRequestMerge:
         "org_id": "acme",
         "provider": ForgeProvider.GITHUB,
         "repo": "acme/backend",
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "101",
         "pr_number": 7,
         "head_repo": "acme/backend",
+        "head_repository_provider": ForgeProvider.GITHUB,
+        "head_repository_host": "github.com",
+        "head_repository_id": "101",
         "head_ref": "feature/query",
         "head_sha": "a" * 40,
         "base_ref": "main",
@@ -625,8 +657,14 @@ def _pull_request_revision(**overrides) -> PullRequestRevision:
         "org_id": "acme",
         "provider": ForgeProvider.GITHUB,
         "repo": "acme/backend",
+        "repository_provider": ForgeProvider.GITHUB,
+        "repository_host": "github.com",
+        "repository_id": "101",
         "pr_number": 7,
         "head_repo": "acme/backend",
+        "head_repository_provider": ForgeProvider.GITHUB,
+        "head_repository_host": "github.com",
+        "head_repository_id": "101",
         "head_ref": "feature/query",
         "head_sha": "d" * 40,
         "base_ref": "main",
@@ -1177,14 +1215,14 @@ def test_postgres_ci_failure_search_is_bounded_and_keyset_paginated(
 
     first_page = store.read_ci_outcome_summaries(
         "acme",
-        repo="acme/backend",
+        repository_key=(ForgeProvider.GITHUB, "github.com", "101"),
         result=CIResult.FAILED,
         captured_between=(T0, T0 + timedelta(hours=1)),
         limit=1,
     )
     second_page = store.read_ci_outcome_summaries(
         "acme",
-        repo="acme/backend",
+        repository_key=(ForgeProvider.GITHUB, "github.com", "101"),
         result=CIResult.FAILED,
         captured_between=(T0, T0 + timedelta(hours=1)),
         before=(first_page[0].captured_at, first_page[0].outcome_id),
@@ -1336,13 +1374,13 @@ def test_postgres_pull_request_reads_apply_boundaries_and_exact_pr_keys(
             "acme",
             captured_through=T0,
             merged_through=T0,
-            repo_prs={("acme/backend", 7)},
+            repository_prs={((ForgeProvider.GITHUB, "github.com", "101"), 7)},
             limit=1,
         ) == [selected_merge]
         assert snapshot.read_pull_request_revisions(
             "acme",
             captured_through=T0,
-            repo_prs={("acme/backend", 7)},
+            repository_prs={((ForgeProvider.GITHUB, "github.com", "101"), 7)},
             limit=1,
         ) == [selected_revision]
 
@@ -1362,8 +1400,8 @@ def test_postgres_pull_request_reads_empty_filters_overflow_and_validation(
     )
 
     with postgres_store.read_snapshot() as snapshot:
-        assert snapshot.read_pull_request_merges("acme", repo_prs=set()) == []
-        assert snapshot.read_pull_request_revisions("acme", repo_prs=set()) == []
+        assert snapshot.read_pull_request_merges("acme", repository_prs=set()) == []
+        assert snapshot.read_pull_request_revisions("acme", repository_prs=set()) == []
         for read in (
             snapshot.read_pull_request_merges,
             snapshot.read_pull_request_revisions,

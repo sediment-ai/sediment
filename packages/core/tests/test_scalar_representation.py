@@ -116,8 +116,8 @@ INVENTORY = {
     "ci_outcomes": {
         "Integer": ["schema_version", "run_attempt?", "pr_number?"],
         "Identity": [
-            "repository_host?",
-            "repository_id?",
+            "repository_host",
+            "repository_id",
             "outcome_id",
             "org_id",
             "run_id",
@@ -128,7 +128,7 @@ INVENTORY = {
             "workflow_path?",
             "source_event_id?",
         ],
-        "Closed vocabulary": ["repository_provider?", "provider", "result"],
+        "Closed vocabulary": ["repository_provider", "provider", "result"],
         "Descriptive content": [
             "workflow_name",
             "run_url?",
@@ -144,8 +144,8 @@ INVENTORY = {
     "pushes": {
         "Integer": ["schema_version"],
         "Identity": [
-            "repository_host?",
-            "repository_id?",
+            "repository_host",
+            "repository_id",
             "push_id",
             "org_id",
             "repo",
@@ -153,7 +153,7 @@ INVENTORY = {
             "before_sha",
             "after_sha",
         ],
-        "Closed vocabulary": ["repository_provider?", "provider"],
+        "Closed vocabulary": ["repository_provider", "provider"],
         "Descriptive content": ["clone_url"],
         "Boolean": ["forced"],
         "Aware timestamp": ["captured_at"],
@@ -161,8 +161,8 @@ INVENTORY = {
     "session_commit_observations": {
         "Integer": ["schema_version"],
         "Identity": [
-            "repository_host?",
-            "repository_id?",
+            "repository_host",
+            "repository_id",
             "observation_id",
             "org_id",
             "repo",
@@ -170,15 +170,15 @@ INVENTORY = {
             "session_id",
             "source_push_id",
         ],
-        "Closed vocabulary": ["repository_provider?"],
+        "Closed vocabulary": ["repository_provider"],
         "Aware timestamp": ["captured_at"],
     },
     "pull_request_merges": {
         "Identity": [
-            "head_repository_host?",
-            "head_repository_id?",
-            "repository_host?",
-            "repository_id?",
+            "head_repository_host",
+            "head_repository_id",
+            "repository_host",
+            "repository_id",
             "merge_id",
             "org_id",
             "repo",
@@ -191,8 +191,8 @@ INVENTORY = {
             "source_event_id?",
         ],
         "Closed vocabulary": [
-            "head_repository_provider?",
-            "repository_provider?",
+            "head_repository_provider",
+            "repository_provider",
             "provider",
         ],
         "Integer": ["schema_version", "pr_number"],
@@ -200,10 +200,10 @@ INVENTORY = {
     },
     "pull_request_revisions": {
         "Identity": [
-            "head_repository_host?",
-            "head_repository_id?",
-            "repository_host?",
-            "repository_id?",
+            "head_repository_host",
+            "head_repository_id",
+            "repository_host",
+            "repository_id",
             "revision_id",
             "org_id",
             "repo",
@@ -216,8 +216,8 @@ INVENTORY = {
             "source_event_id?",
         ],
         "Closed vocabulary": [
-            "head_repository_provider?",
-            "repository_provider?",
+            "head_repository_provider",
+            "repository_provider",
             "provider",
         ],
         "Integer": ["schema_version", "pr_number"],
@@ -291,6 +291,12 @@ def fact(table, **changes):
         rejected_call_id="rejected-1",
         accepted_call_id="accepted-1",
         provider="github_actions" if table == "ci_outcomes" else "github",
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="123",
+        head_repository_provider="github",
+        head_repository_host="github.com",
+        head_repository_id="123",
         run_id="run-1",
         repo="acme/service",
         commit_sha="a" * 40,
@@ -446,7 +452,7 @@ def test_descriptive_content_roundtrips_full_and_projected_reads(
         assert snapshot.read_ci_outcomes("acme") == [outcome]
     rows = postgres_store.read_ci_outcome_summaries(
         "acme",
-        repo="acme/service",
+        repository_key=(models.ForgeProvider.GITHUB, "github.com", "123"),
         result=models.CIResult.PASSED,
         captured_between=(T0, T0 + timedelta(seconds=1)),
         limit=10,
@@ -554,7 +560,6 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
         for index, value in enumerate([None, "", 'é\\u0000"\n', "é" * 4096]):
             outcome = fact(
                 "ci_outcomes",
-                schema_version=1,
                 outcome_id=f"old-ci-{index}",
                 run_id=f"old-run-{index}",
                 workflow_name=value or "",
@@ -567,7 +572,6 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
             )
             push = fact(
                 "pushes",
-                schema_version=1,
                 push_id=f"old-push-{index}",
                 clone_url=value or "",
                 after_sha=str(index) * 40,
@@ -586,12 +590,16 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
                 table = old_tables.tables.get(table_name)
                 if table is None:
                     table = Table(table_name, old_tables, autoload_with=engine)
-                # Freeze the pre-identity physical columns; no uncaptured identity enters migration.
                 values = {
-                    name: value
-                    for name, value in record.model_dump(mode="python").items()
+                    name: val
+                    for name, val in record.model_dump(mode="python").items()
                     if name in table.c
                 }
+                if "schema_version" in table.c and table_name in {
+                    "ci_outcomes",
+                    "pushes",
+                }:
+                    values["schema_version"] = 1
                 if "raw" in values:
                     values["raw"] = json.dumps(values["raw"], ensure_ascii=True)
                 with engine.begin() as connection:
@@ -603,10 +611,10 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
                 before[table.name] = [
                     dict(row) for row in connection.execute(select(table)).mappings()
                 ]
-        upgrade_database(url)
-        upgrade_database(url)
-        assert inspect_revision(url).state is RevisionState.AT_HEAD
-        # Compare every physical column after decoding only the migrated fields.
+        with engine.connect() as connection:
+            config = _alembic_config()
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0015_api_lookup_indexes")
         with engine.connect() as connection:
             for table in old_tables.tables.values():
                 decoded = []
@@ -620,6 +628,19 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
                             values[name] = json.loads(values[name])
                     decoded.append(values)
                 assert decoded == before[table.name]
+        with engine.begin() as connection:
+            for table_name in ("ci_outcomes", "pushes"):
+                connection.execute(
+                    text(
+                        f"UPDATE {table_name} SET schema_version = 2, "
+                        "repository_provider = 'github', "
+                        "repository_host = 'github.com', "
+                        "repository_id = '123'"
+                    )
+                )
+        upgrade_database(url)
+        upgrade_database(url)
+        assert inspect_revision(url).state is RevisionState.AT_HEAD
         store = FactStore(engine)
         readers = {
             "ci_outcomes": store.read_ci_outcomes,
@@ -631,13 +652,11 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
         with engine.connect() as connection:
             config = _alembic_config()
             config.attributes["connection"] = connection
-            # Head may include index-only revisions that downgrade; the chain
-            # still stops at the forward-only EditObservation identity change.
             with pytest.raises(RuntimeError, match="forward-only"):
                 command.downgrade(config, "0008_session_commit_observations")
         inspection = inspect_revision(url)
-        assert inspection.database_revision == "0014_edit_obs_part_index"
-        assert inspection.state is RevisionState.BEHIND
+        assert inspection.database_revision == "0016_require_repository_identity"
+        assert inspection.state is RevisionState.AT_HEAD
     finally:
         engine.dispose()
 

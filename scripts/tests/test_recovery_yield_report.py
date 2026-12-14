@@ -46,6 +46,9 @@ def _outcome(commit_sha: str, result: CIResult, *, minutes: int) -> CIOutcome:
         workflow_name="tests",
         workflow_id="workflow-tests",
         captured_at=BASE + timedelta(minutes=minutes),
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
 
 

@@ -43,11 +43,10 @@ from urllib.parse import quote, unquote, urlparse
 from sediment_core import CommitSha, FactTable, ForgeProvider, Push, normalize_org_id
 
 from .repository_identity import (
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
     RepositoryKey,
+    repository_identity_of,
     repository_sort_key,
 )
 
@@ -672,26 +671,14 @@ class MirrorManager:
         self.policy = policy or MirrorPolicy()
         self._read_snapshot_state = threading.local()
 
-    def _mirror_path(self, org_id: str, repo: str) -> Path:
-        # One flat directory per (org, repo): percent-quoting makes "/" (and
-        # anything else path-hostile in webhook-controlled names) inert, so a
-        # crafted repo name cannot traverse outside the base dir.
-        return self.base / quote(f"{org_id}/{repo}", safe="")
-
     def _lock_file(self, mirror_dir_name: str) -> Path:
-        # Locks live in a subdir so a lock file can never collide with a mirror
-        # directory: a dirname always contains "%2F" (the quoted "/"), so it can
-        # never equal ".locks" — whereas "base/{dirname}.lock" collides with the
-        # mirror dir of a repo literally named "….lock".
         locks = self.base / ".locks"
         path = locks / mirror_dir_name
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
     def _repository_path(self, key: RepositoryKey) -> Path:
-        if isinstance(key, LegacyRepositoryKey):
-            return self._mirror_path(key.org_id, key.repo)
-        if not isinstance(key, IdentifiedRepositoryKey):
+        if not isinstance(key, RepositoryKey):
             raise ValueError("mirror requires a validated repository key")
         identity = key.identity
         # Validated components each fit one filesystem leaf. Combining them
@@ -718,11 +705,9 @@ class MirrorManager:
         repo = push.repo if fetch_repo is None else fetch_repo
         clone_url = push.clone_url if fetch_clone_url is None else fetch_clone_url
         if repository_context is None:
-            if push.repository_id is not None:
-                raise MirrorPolicyError("repository_source_absent")
             if repo != push.repo:
                 raise MirrorPolicyError("repository_mirror_identity_unresolved")
-            key = LegacyRepositoryKey(push.org_id, push.repo)
+            key = RepositoryKey(push.org_id, repository_identity_of(push))
         else:
             source = repository_context.resolve_fact(push)
             if source.key is None:
@@ -752,21 +737,6 @@ class MirrorManager:
             },
         )
         raise MirrorPolicyError(f"clone_url rejected: {reason}")
-
-    @contextmanager
-    def read_snapshot(
-        self, org_id: str, repos: list[str] | tuple[str, ...]
-    ) -> Iterator[MirrorManager]:
-        """Hold every requested mirror stable for a derivation run.
-
-        Locks use the same files as create, fetch, remove, and rename. Sorted
-        acquisition gives multi-repository runs the same deadlock-free order.
-        """
-
-        with self.read_repository_snapshot(
-            LegacyRepositoryKey(org_id, repo) for repo in repos
-        ):
-            yield self
 
     @contextmanager
     def read_repository_snapshot(
@@ -804,15 +774,6 @@ class MirrorManager:
     def _snapshot_lacks_base(self) -> bool:
         held = getattr(self._read_snapshot_state, "held", None)
         return held is not None and held[0] == os.getpid() and not held[2]
-
-    def open(self, org_id: str, repo: str) -> RepoMirror | None:
-        """Legacy-only accessor: the existing mirror for (org, repo), or None
-        when the repo was never mirrored. Never fetches — derivations must
-        not touch the network."""
-        path = self._mirror_path(org_id, repo)
-        if self._snapshot_lacks_base() or not (path / "HEAD").exists():
-            return None
-        return RepoMirror(path)
 
     def open_repository(self, key: RepositoryKey) -> RepoMirror | None:
         """Open one exact repository lifetime without fetching or inferring it."""
@@ -900,35 +861,10 @@ class MirrorManager:
             )
             yield RepoMirror(path)
 
-    def list_mirrored_repos(self, org_id: str) -> list[str]:
-        """Legacy repos mirrored under ``org_id``, recovered from the
-        directory names this manager itself created
-        (``quote(f"{org_id}/{repo}", safe="")``) — never a fact-store read.
-        GC uses this to enumerate what exists on disk before deciding
-        what the fact store says should survive. Skips ``.locks`` and any
-        entry without a ``HEAD`` file (not a mirror — a stray or
-        half-created directory)."""
-        if not self.base.exists():
-            return []
-        prefix = f"{org_id}/"
-        repos: list[str] = []
-        for entry in self.base.iterdir():
-            if entry.name == ".locks" or not (entry / "HEAD").exists():
-                continue
-            decoded = unquote(entry.name)
-            if decoded.startswith(prefix):
-                repos.append(decoded[len(prefix) :])
-        return repos
-
     def list_mirrored_repositories(self, org_id: str) -> list[RepositoryKey]:
-        """Enumerate stable keys and separate legacy mirrors; never infer names."""
+        """Enumerate mirrored repository keys under the canonical namespace."""
         org_id = normalize_org_id(org_id)
         keys: set[RepositoryKey] = set()
-        for repo in self.list_mirrored_repos(org_id):
-            try:
-                keys.add(LegacyRepositoryKey(org_id, repo))
-            except ValueError:
-                logger.warning("mirror_directory_invalid", extra={"org_id": org_id})
         org_root = self.base / _IDENTIFIED_MIRROR_NAMESPACE / quote(org_id, safe="")
         if org_root.exists():
             for entry in org_root.glob("*/*/*"):
@@ -938,7 +874,7 @@ class MirrorManager:
                     provider, host, repository_id = (
                         unquote(part) for part in entry.relative_to(org_root).parts
                     )
-                    key = IdentifiedRepositoryKey(
+                    key = RepositoryKey(
                         org_id,
                         RepositoryIdentity(
                             ForgeProvider(provider), host, repository_id
@@ -953,52 +889,11 @@ class MirrorManager:
         return sorted(keys, key=repository_sort_key)
 
     def remove_repository(self, key: RepositoryKey) -> bool:
-        """Remove one exact mirror under its stable lock; legacy stays separate."""
+        """Remove one exact mirror under its stable lock."""
         path = self._repository_path(key)
-        if isinstance(key, LegacyRepositoryKey):
-            return self.remove(key.org_id, key.repo)
         name = str(path.relative_to(self.base))
         with _locked(self._lock_file(name)):
             if not path.exists():
                 return False
             shutil.rmtree(path)
-        return True
-
-    def remove(self, org_id: str, repo: str) -> bool:
-        """Delete a mirror's entire directory tree. Destructive and, short of
-        a fresh clone, irreversible — callers (``gc_mirrors``) own the
-        dry-run/``--apply`` posture; this method has none of its own. Returns
-        ``False`` when there was nothing to remove."""
-        path = self._mirror_path(org_id, repo)
-        with _locked(self._lock_file(path.name)):
-            if not path.exists():
-                return False
-            shutil.rmtree(path)
-        return True
-
-    def rename(self, org_id: str, old_repo: str, new_repo: str) -> bool:
-        """Move a legacy mirror between literal paths. Identified capture
-        never calls this method; names cannot establish repository identity.
-
-        Returns ``False`` (no-op) when no mirror exists under ``old_repo``
-        (the eventual first push under the new name just clones fresh via
-        ``ensure()``) or when a mirror already exists under ``new_repo``
-        (never clobber an existing mirror — a double-rename or a race against
-        a concurrent ``ensure()`` under the new name). Does not touch
-        ``remote.origin.url``: ``ensure()`` already reconciles that
-        idempotently via ``git config`` on the next push under the new name.
-
-        Locks both the old and new mirror's lock files, in sorted order, so a
-        concurrent ``ensure()``/``remove()`` on either name cannot deadlock
-        against this."""
-        if old_repo == new_repo:
-            return False
-        old_path = self._mirror_path(org_id, old_repo)
-        new_path = self._mirror_path(org_id, new_repo)
-        first, second = sorted((old_path.name, new_path.name))
-        with _locked(self._lock_file(first)), _locked(self._lock_file(second)):
-            if not old_path.exists() or new_path.exists():
-                return False
-            new_path.parent.mkdir(parents=True, exist_ok=True)
-            old_path.rename(new_path)
         return True

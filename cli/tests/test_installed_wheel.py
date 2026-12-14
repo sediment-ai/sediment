@@ -729,6 +729,18 @@ def test_installed_wheel_zipapp_post_commit_delivers_via_wal_outside_checkout(
     )
     assert mark.returncode == 0, mark.stderr
 
+    for key, value in (
+        ("sediment.repositoryProvider", "github"),
+        ("sediment.repositoryHost", "github.com"),
+        ("sediment.repositoryId", "101"),
+    ):
+        subprocess.run(
+            ["git", "config", key, value],
+            cwd=repo,
+            env=base_env,
+            check=True,
+            capture_output=True,
+        )
     (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
     subprocess.run(
         ["git", "add", "app.py"],
@@ -795,6 +807,9 @@ def test_installed_wheel_zipapp_post_commit_delivers_via_wal_outside_checkout(
             {
                 "kind": "session_commit_observation",
                 "repo": "acme/widget",
+                "repository_provider": "github",
+                "repository_host": "github.com",
+                "repository_id": "101",
                 "commit_sha": head,
                 "session_id": "sess-zipapp",
                 "source_push_id": f"local-post-commit:{head}",

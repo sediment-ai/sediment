@@ -177,6 +177,11 @@ def training_corpus(client, captured_calls, tmp_path, monkeypatch):
     remote = make_remote(tmp_path, work)
     mirror_path = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirror_path))
+    repo_identity = {
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": "101",
+    }
     push = Push(
         push_id="evidence-push",
         org_id=ORG,
@@ -187,6 +192,7 @@ def training_corpus(client, captured_calls, tmp_path, monkeypatch):
         before_sha=base,
         after_sha=head,
         captured_at=T0 + timedelta(minutes=10),
+        **repo_identity,
     )
     mirrors = MirrorManager(mirror_path)
     mirrors.ensure(push)
@@ -201,6 +207,7 @@ def training_corpus(client, captured_calls, tmp_path, monkeypatch):
             session_id=SESSION,
             source_push_id=push.push_id,
             captured_at=push.captured_at,
+            **repo_identity,
         )
     )
     store.store_decision(

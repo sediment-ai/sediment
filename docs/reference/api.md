@@ -211,9 +211,9 @@ Request body — `VendorCIRequest` (`application/json`):
 | `run_id` | string | yes | The CI provider's pipeline-run ID. Identified runs also carry a forge provider and host; run_attempt distinguishes attempts.; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `run_attempt` | integer or null | no | minimum `1.0`; maximum `9.223372036854776e+18` |
 | `repo` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `repository_provider` | string or null | no | one of `github` |
-| `repository_host` | string or null | no | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `repository_id` | string or null | no | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `repository_provider` | string | yes | one of `github` |
+| `repository_host` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `repository_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `commit_sha` | string | yes | — |
 | `branch` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `workflow_name` | string | no | default `""` |
@@ -1002,6 +1002,6 @@ Fields:
 | `repo` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `commit_sha` | string | yes | — |
 | `source_push_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `repository_provider` | string or null | no | default `null`; one of `github` |
-| `repository_host` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `repository_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `repository_provider` | string | yes | one of `github` |
+| `repository_host` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `repository_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |

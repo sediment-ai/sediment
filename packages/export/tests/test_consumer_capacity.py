@@ -182,23 +182,30 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
     )
     segments, _, _ = project_session_turns(calls, [])
     assert len(segments) == 20
+    commit = base.rollouts[0].commits[0]
     outcome = CIOutcome(
         outcome_id="outcome",
         org_id=base.org_id,
         provider=CIProvider.GITHUB_ACTIONS,
         run_id="run",
-        repo=base.rollouts[0].commits[0].repo,
-        commit_sha=base.rollouts[0].commits[0].commit_sha,
+        repo=commit.repo,
+        commit_sha=commit.commit_sha,
         branch="main",
         result=CIResult.PASSED,
         captured_at=base.as_of,
         raw={"content": "x" * 20_000},
+        repository_provider=commit.repository_identity.provider,
+        repository_host=commit.repository_identity.host,
+        repository_id=commit.repository_identity.repository_id,
     )
     bundle = replace(
         base,
         attributed_completions=(),
         inference_calls=calls,
-        repository_identities=(repository_identity_evidence_of(outcome),),
+        repository_identities=(
+            *base.repository_identities,
+            repository_identity_evidence_of(outcome),
+        ),
         rollouts=(
             replace(base.rollouts[0], segments=segments, terminal_outcomes=[outcome]),
         ),

@@ -37,6 +37,14 @@ from sediment_export import derived_bundle as derived_bundle_module
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+MIRROR_REVISION_KEY = json.dumps(
+    [ORG, "github", "github.com", "101"], separators=(",", ":")
+)
 T0 = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
 FIB = "def fibonacci(n):\n    return n if n <= 1 else fibonacci(n - 1)\n"
 
@@ -124,6 +132,7 @@ def _scenario(
         before_sha="0" * 40,
         after_sha=head,
         captured_at=T0 + timedelta(minutes=10),
+        **REPO_IDENTITY,
     )
     for call in inference_calls:
         store.store_inference_call(call)
@@ -138,6 +147,7 @@ def _scenario(
                 session_id=inference_calls[0].session_id,
                 source_push_id=push.push_id,
                 captured_at=T0,
+                **REPO_IDENTITY,
             )
         )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
@@ -166,7 +176,7 @@ def test_complete_bundle_defaults_to_every_user_in_the_organization(
     assert bundle.excluded == {}
     assert bundle.as_of == T0 + timedelta(minutes=10)
     assert (
-        bundle.mirror_revisions[REPO]["refs/heads/main"]
+        bundle.mirror_revisions[MIRROR_REVISION_KEY]["refs/heads/main"]
         == bundle.attributed_completions[0].commit_sha
     )
     assert bundle.attributed_completions[0].provenance.policy_version == "5"
@@ -181,19 +191,32 @@ def test_complete_bundle_defaults_to_every_user_in_the_organization(
 def test_mirror_revisions_and_rollout_share_locked_disk_truth_after_rename(
     tmp_path: Path, postgres_store, monkeypatch
 ) -> None:
+    from sediment_core import RepositoryRename
+    from sediment_derive.repository_identity import repository_sort_key
+
     completion = _inference_call(
         "session-1", "alice", inference_call_id="completion-1", captured_at=T0
     )
     store, mirrors = _scenario(tmp_path, postgres_store, [completion])
     renamed = "acme-corp/backend-renamed"
-    assert mirrors.rename(ORG, REPO, renamed) is True
+    store.store_repository_rename(
+        RepositoryRename(
+            org_id=ORG,
+            old_repo=REPO,
+            new_repo=renamed,
+            captured_at=T0 + timedelta(minutes=15),
+            **REPO_IDENTITY,
+        )
+    )
 
     original_snapshot = mirrors.read_repository_snapshot
-    locked_repos: list[tuple[str, ...]] = []
+    locked_repos: list[tuple[tuple[str, ...], ...]] = []
 
     @contextmanager
     def read_observed_snapshot(repositories):
-        locked_repos.append(tuple(sorted(key.repo for key in repositories)))
+        locked_repos.append(
+            tuple(sorted(repository_sort_key(key) for key in repositories))
+        )
         with original_snapshot(repositories) as snapshot:
             yield snapshot
 
@@ -201,14 +224,10 @@ def test_mirror_revisions_and_rollout_share_locked_disk_truth_after_rename(
 
     bundle = build_derived_bundle(store, mirrors, ORG)
 
-    # The mirror snapshot lock set and the manifest's
-    # mirror_revisions enumerate disk truth. The push-derived set would still
-    # hold the pre-rename name, which opens to nothing after the directory
-    # move; disk truth keeps the renamed mirror locked and reported.
-    assert set(bundle.mirror_revisions) == {renamed}
-    assert locked_repos == [tuple(sorted((REPO, renamed)))]
+    assert set(bundle.mirror_revisions) == {MIRROR_REVISION_KEY}
+    assert locked_repos == [((ORG, "github", "github.com", "101"),)]
     assert (
-        bundle.mirror_revisions[renamed]["refs/heads/main"]
+        bundle.mirror_revisions[MIRROR_REVISION_KEY]["refs/heads/main"]
         == store.read_pushes(ORG)[0].after_sha
     )
 
@@ -467,6 +486,7 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v4(
         source_event_id="delivery-9",
         captured_at=T0 + timedelta(minutes=11),
         raw={"conclusion": "startup_failure"},
+        **REPO_IDENTITY,
     )
     store.store_ci_outcome(outcome)
 
@@ -536,6 +556,7 @@ def test_bundle_boundary_includes_carried_session_observation_capture(
         commit_sha=push.after_sha,
         source_push_id=push.push_id,
         captured_at=T0 + timedelta(days=20),
+        **REPO_IDENTITY,
     )
     store.store_session_commit_observation(fact)
     bundle = build_derived_bundle(store, mirrors, ORG)
@@ -565,6 +586,7 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
         session_id="session-1",
         source_push_id=push.push_id,
         captured_at=T0 + timedelta(days=5),
+        **REPO_IDENTITY,
     )
     store.store_session_commit_observation(observation)
     observed = []

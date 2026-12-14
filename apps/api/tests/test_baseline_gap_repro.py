@@ -159,6 +159,9 @@ def _build_scenario(
             before_sha=before,
             after_sha=after,
             captured_at=spec["captured_at"],
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
         mirrors.ensure(push)
         store.store_push(push)
@@ -171,6 +174,9 @@ def _build_scenario(
                     session_id=spec["note_session"],
                     source_push_id=push.push_id,
                     captured_at=spec["captured_at"],
+                    repository_provider="github",
+                    repository_host="github.com",
+                    repository_id="101",
                 )
             )
         store.store_inference_call(

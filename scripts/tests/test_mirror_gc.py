@@ -71,6 +71,7 @@ def _seed_mirrored_repo(
     database_url, store = postgres_store_factory()
     mirror_path = str(tmp_path / "mirrors")
     repo = f"{ORG}/{name}"
+    repository_id = str(sum(ord(ch) for ch in name) + 100)
     push = Push(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
@@ -79,6 +80,9 @@ def _seed_mirrored_repo(
         ref="refs/heads/main",
         before_sha="0" * 40,
         after_sha=head,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id=repository_id,
     )
     MirrorManager(mirror_path).ensure(push)
     if pushed_days_ago is not None:
@@ -87,6 +91,15 @@ def _seed_mirrored_repo(
         )
         store.store_push(push)
     return database_url, mirror_path
+
+
+def _open_seeded_mirror(mirror_path: str, name: str):
+    from sediment_derive import RepositoryIdentity, RepositoryKey
+
+    repository_id = str(sum(ord(ch) for ch in name) + 100)
+    return MirrorManager(mirror_path).open_repository(
+        RepositoryKey(ORG, RepositoryIdentity("github", "github.com", repository_id))
+    )
 
 
 def test_dry_run_by_default_leaves_stale_mirror_in_place(
@@ -99,7 +112,7 @@ def test_dry_run_by_default_leaves_stale_mirror_in_place(
     assert _gc(database_url, mirror_path) == 0
     out = capsys.readouterr().out
     assert "dry-run" in out
-    assert MirrorManager(mirror_path).open(ORG, f"{ORG}/stale") is not None
+    assert _open_seeded_mirror(mirror_path, "stale") is not None
 
 
 def test_apply_removes_stale_mirror(tmp_path, postgres_store_factory, capsys) -> None:
@@ -108,7 +121,7 @@ def test_apply_removes_stale_mirror(tmp_path, postgres_store_factory, capsys) ->
     )
 
     assert _gc(database_url, mirror_path, "--apply") == 0
-    assert MirrorManager(mirror_path).open(ORG, f"{ORG}/stale") is None
+    assert _open_seeded_mirror(mirror_path, "stale") is None
 
 
 def test_recent_push_is_kept(tmp_path, postgres_store_factory) -> None:
@@ -117,7 +130,7 @@ def test_recent_push_is_kept(tmp_path, postgres_store_factory) -> None:
     )
 
     assert _gc(database_url, mirror_path, "--apply") == 0
-    assert MirrorManager(mirror_path).open(ORG, f"{ORG}/fresh") is not None
+    assert _open_seeded_mirror(mirror_path, "fresh") is not None
 
 
 def test_custom_retention_days(tmp_path, postgres_store_factory) -> None:
@@ -126,7 +139,7 @@ def test_custom_retention_days(tmp_path, postgres_store_factory) -> None:
     )
 
     assert _gc(database_url, mirror_path, "--retention-days", "5", "--apply") == 0
-    assert MirrorManager(mirror_path).open(ORG, f"{ORG}/mid") is None
+    assert _open_seeded_mirror(mirror_path, "mid") is None
 
 
 def test_json_output_reports_quarantine_ambiguous_for_orphan_mirror(
@@ -159,7 +172,7 @@ def test_json_output_marks_dry_run_so_removed_is_not_misread_as_deleted(
     assert row["dry_run"] is True
     assert row["retention_days"] == 90
     assert row["policy_version"] == "1"
-    assert MirrorManager(mirror_path).open(ORG, f"{ORG}/stale") is not None
+    assert _open_seeded_mirror(mirror_path, "stale") is not None
 
     assert _gc(database_url, mirror_path, "--json", "--apply") == 0
     [applied_row] = json.loads(capsys.readouterr().out)

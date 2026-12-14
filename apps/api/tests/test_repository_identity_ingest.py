@@ -230,34 +230,38 @@ def test_neutral_ci_url_does_not_supply_absent_identity(client):
         client,
         {**_vendor_payload(), "run_url": "https://github.com/acme/new/actions/runs/42"},
     )
-    assert response.status_code == 200
-    [fact] = _facts("workflow_run")
-    assert (
-        fact.repository_provider is fact.repository_host is fact.repository_id is None
-    )
+    assert response.status_code == 422
+    assert _facts("workflow_run") == []
 
 
 @pytest.mark.parametrize(
     "kind", ["push", "workflow_run", "pull_request_merge", "pull_request_revision"]
 )
-def test_signed_invalid_repository_id_retains_valid_fact(
-    client, monkeypatch, kind, caplog
+@pytest.mark.parametrize(
+    "bad_id, expected_reason",
+    [
+        (None, "repository_identity_absent"),
+        ({"private": "malformed-id-content"}, "repository_identity_invalid"),
+    ],
+)
+def test_signed_missing_or_invalid_repository_id_skips_with_closed_reason(
+    client, monkeypatch, kind, bad_id, expected_reason, caplog
 ):
     from sediment_api.config import settings
 
     monkeypatch.setattr(settings, "mirror_path", None)
     payload = _payload(kind)
-    payload["repository"]["id"] = {"private": "malformed-id-content"}
+    if bad_id is None:
+        payload["repository"].pop("id", None)
+    else:
+        payload["repository"]["id"] = bad_id
     response = _post(client, kind, payload)
     assert response.status_code == 200
-    assert response.json()["stored"] is True
-    [fact] = _facts(kind)
-    assert (
-        fact.repository_provider is fact.repository_host is fact.repository_id is None
-    )
+    assert response.json() == {"skipped": True, "reason": expected_reason}
+    assert _facts(kind) == []
     losses = [r for r in caplog.records if r.message == "repository_identity_declined"]
     assert len(losses) == 1
-    assert losses[0].reason == "repository_identity_invalid"
+    assert losses[0].reason == expected_reason
     assert losses[0].count == 1
     assert "malformed-id-content" not in caplog.text
 

@@ -11,6 +11,8 @@ from sediment_core import (
     CIProvider,
     CIResult,
     FactTable,
+    ForgeProvider,
+    Push,
     SessionCommitObservation,
 )
 
@@ -24,22 +26,46 @@ def test_exact_commit_filter_precedes_limits_and_preserves_visibility(
     postgres_store, snapshot_read, kind
 ):
     for identifier, overrides in (
-        ("first", {"repo": "acme/a"}),
-        ("second", {"repo": "acme/b"}),
-        ("unrelated", {"commit_sha": "b" * 40}),
-        ("foreign", {"org_id": "elsewhere"}),
-        ("future", {"captured_at": BOUNDARY + timedelta(microseconds=1)}),
-        ("quarantined", {}),
+        ("first", {"repo": "acme/a", "repository_id": "1"}),
+        ("second", {"repo": "acme/b", "repository_id": "2"}),
+        ("unrelated", {"commit_sha": "b" * 40, "repository_id": "3"}),
+        ("foreign", {"org_id": "elsewhere", "repository_id": "4"}),
+        (
+            "future",
+            {"captured_at": BOUNDARY + timedelta(microseconds=1), "repository_id": "5"},
+        ),
+        ("quarantined", {"repository_id": "6"}),
     ):
         common = dict(
-            org_id="acme", repo="acme/repo", commit_sha=SHA, captured_at=BOUNDARY
+            org_id="acme",
+            repo="acme/repo",
+            repository_provider=ForgeProvider.GITHUB,
+            repository_host="github.com",
+            repository_id="1",
+            commit_sha=SHA,
+            captured_at=BOUNDARY,
         )
         common.update(overrides)
         if kind == "observations":
+            source_push = Push(
+                push_id=f"push-{identifier}",
+                org_id=common["org_id"],
+                provider=ForgeProvider.GITHUB,
+                repo=common["repo"],
+                repository_provider=common["repository_provider"],
+                repository_host=common["repository_host"],
+                repository_id=common["repository_id"],
+                clone_url="",
+                ref=f"refs/heads/{identifier}",
+                before_sha="0" * 40,
+                after_sha=common["commit_sha"],
+                captured_at=common["captured_at"],
+            )
+            postgres_store.store_push(source_push)
             fact = SessionCommitObservation(
                 observation_id=identifier,
                 session_id=identifier,
-                source_push_id="push",
+                source_push_id=source_push.push_id,
                 **common,
             )
             postgres_store.store_session_commit_observation(fact)

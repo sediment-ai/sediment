@@ -69,14 +69,14 @@ def _context(*pushes):
     )
 
 
-def test_identified_push_requires_evidence_before_filesystem_changes(tmp_path, remote):
+def test_unproved_context_push_declines_before_filesystem_changes(tmp_path, remote):
     manager = MirrorManager(str(tmp_path / "mirrors"))
     with pytest.raises(MirrorPolicyError, match="repository_source_absent"):
-        manager.ensure(_push(remote))
+        manager.ensure(_push(remote), repository_context=_context())
     assert not manager.base.exists()
 
 
-def test_rename_keeps_stable_mirror_and_legacy_namespace_separate(tmp_path, remote):
+def test_rename_keeps_stable_mirror_keyed_by_identity(tmp_path, remote):
     first = _push(remote)
     renamed = _push(remote, repo="acme-corp/beta")
     context = _context(first, renamed)
@@ -86,9 +86,6 @@ def test_rename_keeps_stable_mirror_and_legacy_namespace_separate(tmp_path, remo
     key = context.resolve_fact(first).key
     assert original.path == after.path
     assert manager.open_repository(key).refs() == original.refs()
-    assert manager.open(ORG, first.repo) is None
-    assert manager.open(ORG, renamed.repo) is None
-    assert manager.list_mirrored_repos(ORG) == []
     assert manager.list_mirrored_repositories(ORG) == [key]
     assert "101" in str(original.path)
     assert "alpha" not in str(original.path)
@@ -171,20 +168,6 @@ def test_origin_mutation_cannot_change_identity_or_enumeration(tmp_path, remote)
     run_git(mirror.path, "config", "remote.origin.url", "https://example.com/foreign")
     assert manager.list_mirrored_repositories(ORG) == keys
     assert manager.open_repository(context.resolve_fact(push).key).refs() == refs
-    assert manager.open(ORG, push.repo) is None
-
-
-def test_legacy_mirror_is_not_promoted_when_identity_appears(tmp_path, remote):
-    legacy = _push(remote, repository_id=None)
-    identified = _push(remote)
-    manager = MirrorManager(str(tmp_path / "mirrors"))
-    legacy_mirror = manager.ensure(legacy)
-    stable = manager.ensure(identified, repository_context=_context(identified))
-    assert stable.path != legacy_mirror.path
-    assert manager.open(ORG, legacy.repo).path == legacy_mirror.path
-    assert len(manager.list_mirrored_repositories(ORG)) == 2
-    with pytest.raises(MirrorPolicyError, match="repository_identity_unresolved"):
-        manager.ensure(legacy, repository_context=_context(legacy, identified))
 
 
 @pytest.mark.parametrize("operation", ["ensure", "refresh_snapshot"])
@@ -280,9 +263,9 @@ def test_process_exit_releases_stable_repository_lock(tmp_path, remote):
 import json, sys
 from sediment_core import ForgeProvider
 from sediment_derive.mirror import MirrorManager
-from sediment_derive.repository_identity import IdentifiedRepositoryKey, RepositoryIdentity
+from sediment_derive.repository_identity import RepositoryIdentity, RepositoryKey
 base, org, host, repo_id = json.loads(sys.argv[1])
-key = IdentifiedRepositoryKey(org, RepositoryIdentity(ForgeProvider.GITHUB, host, repo_id))
+key = RepositoryKey(org, RepositoryIdentity(ForgeProvider.GITHUB, host, repo_id))
 with MirrorManager(base).read_repository_snapshot([key]):
     print('locked', flush=True)
     sys.stdin.read()
@@ -327,20 +310,17 @@ with MirrorManager(base).read_repository_snapshot([key]):
             process.communicate(timeout=5)
 
 
-def test_remove_stable_repository_preserves_legacy_and_fork(tmp_path, remote):
+def test_remove_stable_repository_preserves_fork(tmp_path, remote):
     original = _push(remote)
     fork = _push(remote, repository_id="202", repo="acme-corp/fork")
-    legacy = _push(remote, repository_id=None)
     context = _context(original, fork)
     manager = MirrorManager(str(tmp_path / "mirrors"))
     for push in (original, fork):
         manager.ensure(push, repository_context=context)
-    manager.ensure(legacy)
     key = context.resolve_fact(original).key
     assert manager.remove_repository(key)
     assert not manager.remove_repository(key)
     assert manager.open_repository(context.resolve_fact(fork).key) is not None
-    assert manager.open(ORG, legacy.repo) is not None
 
 
 def test_gc_retains_renamed_identity_without_retaining_reused_name(
@@ -406,11 +386,12 @@ def test_gc_json_and_text_distinguish_repositories_with_same_label(
 def test_nested_repository_snapshots_retain_outer_locks_and_reject_expansion(tmp_path):
     code = """
 import fcntl, sys, threading
+from sediment_core import ForgeProvider
 from sediment_derive.mirror import MirrorManager
-from sediment_derive.repository_identity import LegacyRepositoryKey
+from sediment_derive.repository_identity import RepositoryIdentity, RepositoryKey
 manager = MirrorManager(sys.argv[1])
-key = LegacyRepositoryKey("acme-corp", "acme-corp/alpha")
-other = LegacyRepositoryKey("acme-corp", "acme-corp/beta")
+key = RepositoryKey("acme-corp", RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101"))
+other = RepositoryKey("acme-corp", RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "202"))
 started, entered = threading.Event(), threading.Event()
 def concurrent_read():
     started.set()

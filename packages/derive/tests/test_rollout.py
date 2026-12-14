@@ -46,14 +46,19 @@ from sediment_derive import (
     AttributionSource,
     CommitRef,
     MirrorManager,
+    RepositoryIdentity,
     RolloutPolicy,
+    build_repository_context,
     derive_rollouts,
     derive_rollout_result,
+    repository_identity_evidence_of,
     split_of,
 )
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
+FORK_IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "202")
 BASE = datetime(2026, 7, 15, 12, 0, 0, tzinfo=UTC)
 
 FIB_OUT = "def fibonacci(n):\n    return n if n <= 1 else fibonacci(n - 1)\n"
@@ -477,6 +482,9 @@ def _push_and_mirror(
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=before,
@@ -514,18 +522,27 @@ def _observe(
     commit_sha: str,
     *session_ids: str,
     repo: str = REPO,
-    source_push_id: str = "push",
+    repository_id: str = "101",
+    source_push_id: str | None = None,
 ) -> None:
     from sediment_core import SessionCommitObservation
 
+    push_id = (
+        source_push_id
+        if source_push_id is not None
+        else f"local-post-commit:{commit_sha}"
+    )
     for session_id in session_ids:
         store.store_session_commit_observation(
             SessionCommitObservation(
                 org_id=ORG,
                 repo=repo,
+                repository_provider=ForgeProvider.GITHUB,
+                repository_host="github.com",
+                repository_id=repository_id,
                 commit_sha=commit_sha,
                 session_id=session_id,
-                source_push_id=source_push_id,
+                source_push_id=push_id,
             )
         )
 
@@ -546,7 +563,9 @@ def test_observations_bind_commits_with_attribution_source_notes(
     )
 
     r = _only(derive_rollouts(store, mirrors, ORG), "sess-noted")
-    assert r.commits == [CommitRef(repo=REPO, commit_sha=head)]
+    assert r.commits == [
+        CommitRef(repo=REPO, commit_sha=head, repository_identity=IDENTITY)
+    ]
     assert r.attribution_source == AttributionSource.GIT_NOTES
     assert r.terminal_outcomes == []
 
@@ -566,7 +585,9 @@ def test_unstamped_repo_falls_back_to_jaccard_binding(
     )
 
     r = _only(derive_rollouts(store, mirrors, ORG), "sess-1")
-    assert r.commits == [CommitRef(repo=REPO, commit_sha=head)]
+    assert r.commits == [
+        CommitRef(repo=REPO, commit_sha=head, repository_identity=IDENTITY)
+    ]
     assert r.attribution_source == AttributionSource.JACCARD
 
 
@@ -592,6 +613,9 @@ def test_terminal_outcomes_carry_every_ci_result_for_bound_commits(
                 provider=CIProvider.GITHUB_ACTIONS,
                 run_id=run,
                 repo=REPO,
+                repository_provider=IDENTITY.provider,
+                repository_host=IDENTITY.host,
+                repository_id=IDENTITY.repository_id,
                 commit_sha=head,
                 branch="main",
                 result=result,
@@ -625,6 +649,9 @@ def test_same_sha_in_a_different_repo_does_not_contaminate_the_reward(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="ours/1",
             repo=REPO,
+            repository_provider=IDENTITY.provider,
+            repository_host=IDENTITY.host,
+            repository_id=IDENTITY.repository_id,
             commit_sha=head,
             branch="main",
             result=CIResult.PASSED,
@@ -637,6 +664,9 @@ def test_same_sha_in_a_different_repo_does_not_contaminate_the_reward(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="theirs/1",
             repo="other-corp/fork",
+            repository_provider=FORK_IDENTITY.provider,
+            repository_host=FORK_IDENTITY.host,
+            repository_id=FORK_IDENTITY.repository_id,
             commit_sha=head,
             branch="main",
             result=CIResult.FAILED,
@@ -660,12 +690,15 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
     remote = make_remote(tmp_path, work)
     store = postgres_store
     mirrors = _mirrors(tmp_path)
-    repos = (REPO, "acme-corp/backend-fork")
-    for repo in repos:
+    repos = ((REPO, IDENTITY), ("acme-corp/backend-fork", FORK_IDENTITY))
+    for repo, repo_identity in repos:
         push = Push(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=repo,
+            repository_provider=repo_identity.provider,
+            repository_host=repo_identity.host,
+            repository_id=repo_identity.repository_id,
             clone_url=str(remote),
             ref="refs/heads/main",
             before_sha="0" * 40,
@@ -673,7 +706,14 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
         )
         mirrors.ensure(push)
         store.store_push(push)
-        _observe(store, head, "sess-noted", repo=repo, source_push_id=push.push_id)
+        _observe(
+            store,
+            head,
+            "sess-noted",
+            repo=repo,
+            repository_id=repo_identity.repository_id,
+            source_push_id=push.push_id,
+        )
     store.store_inference_call(
         _inference_call(
             "sess-noted", [_msg("user", "write fib")], FIB, captured_at=_recent()
@@ -683,7 +723,8 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
     rollout = _only(derive_rollouts(store, mirrors, ORG), "sess-noted")
 
     assert rollout.commits == [
-        CommitRef(repo=repo, commit_sha=head) for repo in sorted(repos)
+        CommitRef(repo=repo, commit_sha=head, repository_identity=repo_identity)
+        for repo, repo_identity in sorted(repos, key=lambda item: item[1].repository_id)
     ]
 
 
@@ -743,6 +784,9 @@ def test_determinism_same_facts_and_policy_yield_identical_rollouts(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="run/1",
             repo=REPO,
+            repository_provider=IDENTITY.provider,
+            repository_host=IDENTITY.host,
+            repository_id=IDENTITY.repository_id,
             commit_sha=head,
             branch="main",
             result=CIResult.PASSED,
@@ -779,18 +823,21 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     remote = make_remote(tmp_path, work)
-    repos = (REPO, "acme-corp/backend-fork")
+    repos = ((REPO, IDENTITY), ("acme-corp/backend-fork", FORK_IDENTITY))
     pushes = [
         Push(
             org_id=ORG,
             provider=ForgeProvider.GITHUB,
             repo=repo,
+            repository_provider=repo_identity.provider,
+            repository_host=repo_identity.host,
+            repository_id=repo_identity.repository_id,
             clone_url=str(remote),
             ref="refs/heads/main",
             before_sha="0" * 40,
             after_sha=head,
         )
-        for repo in repos
+        for repo, repo_identity in repos
     ]
     calls = [
         _inference_call(
@@ -819,12 +866,15 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id=f"run/{repo}",
             repo=repo,
+            repository_provider=repo_identity.provider,
+            repository_host=repo_identity.host,
+            repository_id=repo_identity.repository_id,
             commit_sha=head,
             branch="main",
             result=CIResult.PASSED,
             run_url=f"run/{repo}",
         )
-        for repo in repos
+        for repo, repo_identity in repos
     ]
 
     observations = [
@@ -832,12 +882,15 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
             observation_id=f"obs-{repo}",
             org_id=ORG,
             repo=repo,
+            repository_provider=repo_identity.provider,
+            repository_host=repo_identity.host,
+            repository_id=repo_identity.repository_id,
             commit_sha=head,
             session_id="sess-noted",
             source_push_id=push.push_id,
             captured_at=_recent(),
         )
-        for repo, push in zip(repos, pushes, strict=True)
+        for (repo, repo_identity), push in zip(repos, pushes, strict=True)
     ]
 
     rollouts_by_order = []
@@ -869,9 +922,12 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
     assert rollouts_by_order[0] == rollouts_by_order[1]
     rollout = _only(rollouts_by_order[0], "sess-noted")
     assert rollout.commits == [
-        CommitRef(repo=repo, commit_sha=head) for repo in sorted(repos)
+        CommitRef(repo=repo, commit_sha=head, repository_identity=repo_identity)
+        for repo, repo_identity in sorted(repos, key=lambda item: item[1].repository_id)
     ]
-    assert [o.repo for o in rollout.terminal_outcomes] == sorted(repos)
+    assert [o.repo for o in rollout.terminal_outcomes] == [
+        repo for repo, _ in sorted(repos, key=lambda item: item[1].repository_id)
+    ]
 
 
 # ── eval holdout split ────────────────────────────────────────────────────
@@ -929,6 +985,9 @@ def test_eval_fraction_flips_only_the_split_leaving_the_rollout_byte_identical(
             provider=CIProvider.GITHUB_ACTIONS,
             run_id="run/1",
             repo=REPO,
+            repository_provider=IDENTITY.provider,
+            repository_host=IDENTITY.host,
+            repository_id=IDENTITY.repository_id,
             commit_sha=head,
             branch="main",
             result=CIResult.PASSED,
@@ -1186,8 +1245,11 @@ def test_public_rollout_observation_identity_boundary_and_permutation(
         org_id=ORG,
         session_id="sess-noted",
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         commit_sha=head,
-        source_push_id="push",
+        source_push_id=f"local-post-commit:{head}",
         captured_at=boundary,
     )
     earlier = exact.model_copy(
@@ -1208,6 +1270,18 @@ def test_public_rollout_observation_identity_boundary_and_permutation(
             ]
         ],
     ]
+    context = build_repository_context(
+        [
+            *[
+                repository_identity_evidence_of(p)
+                for p in postgres_store.read_pushes(ORG)
+            ],
+            *[repository_identity_evidence_of(o) for o in observations],
+        ],
+        (),
+        ORG,
+        as_of=boundary,
+    )
     results = []
     for seed in range(4):
         shuffled = list(observations)
@@ -1217,10 +1291,13 @@ def test_public_rollout_observation_identity_boundary_and_permutation(
             mirrors,
             ORG,
             session_commit_observations=shuffled,
+            repository_context=context,
             as_of=boundary,
         )
         rollout = _only(result.rollouts, "sess-noted")
-        assert rollout.commits == [CommitRef(repo=REPO, commit_sha=head)]
+        assert rollout.commits == [
+            CommitRef(repo=REPO, commit_sha=head, repository_identity=IDENTITY)
+        ]
         assert rollout.session_commit_observations == (earlier, exact)
         results.append(result)
     assert all(result == results[0] for result in results)
@@ -1247,6 +1324,9 @@ def test_rollout_sink_receives_final_facts_and_preserves_materialized_output(
         provider=CIProvider.GITHUB_ACTIONS,
         run_id="run/1",
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         commit_sha=head,
         branch="main",
         result=CIResult.PASSED,

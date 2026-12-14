@@ -124,13 +124,6 @@ def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
         "uq_pull_request_merges_natural",
         "uq_pull_request_revisions_natural",
         "uq_session_commit_observations_edge",
-    }
-    expected |= {
-        "uq_ci_run_identified",
-        "uq_pushes_natural_identified",
-        "uq_pull_request_merges_natural_identified",
-        "uq_pull_request_revisions_natural_identified",
-        "uq_session_commit_observations_edge_identified",
         "uq_repository_renames_delivery",
         "uq_compute_allocations_natural",
     }

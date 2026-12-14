@@ -125,11 +125,11 @@ class RecoveryRow:
     fixed_inference_call_ids: list[str]
     provenance: Provenance
     split: Split
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
     failed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     fixed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     schema_id: Literal[RECOVERY_ROW_SCHEMA_ID] = RECOVERY_ROW_SCHEMA_ID
-    schema_version: Literal[3] = RECOVERY_ROW_SCHEMA_VERSION
+    schema_version: Literal[4] = RECOVERY_ROW_SCHEMA_VERSION
 
 
 @dataclass

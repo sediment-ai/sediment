@@ -17,7 +17,7 @@ collapses redeliveries; ``stored: false`` means success, not an error.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sediment_core import (
     BranchName,
     CIOutcome,
@@ -73,9 +73,9 @@ class VendorCIRequest(BaseModel):
     )
     run_attempt: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     repo: RepoSlug
-    repository_provider: ForgeProvider | None = None
-    repository_host: ForgeHost | None = None
-    repository_id: ProviderRepositoryId | None = None
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
     commit_sha: CommitSha
     branch: BranchName
     # Workflow names preserve descriptive content; paths identify definitions.
@@ -90,20 +90,6 @@ class VendorCIRequest(BaseModel):
     source_event_type: NonEmptyContent | None = None
     source_spec_version: NonEmptyContent | None = None
     source_event_id: NonEmptyId | None = None
-
-    @model_validator(mode="after")
-    def _complete_repository_identity(self):
-        present = tuple(
-            value is not None
-            for value in (
-                self.repository_provider,
-                self.repository_host,
-                self.repository_id,
-            )
-        )
-        if any(present) and not all(present):
-            raise ValueError("repository identity must be wholly present or absent")
-        return self
 
     @field_validator("repo")
     @classmethod

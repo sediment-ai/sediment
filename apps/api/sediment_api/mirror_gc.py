@@ -62,11 +62,8 @@ def _print_table(results: list[MirrorGCResult], *, dry_run: bool) -> None:
         )
         detail = f" ({result.skip_reason})" if result.skip_reason else ""
         repository = result.repo if result.repo is not None else "name absent"
-        if result.repository_identity is not None:
-            identity = result.repository_identity
-            repository += (
-                f" [{identity.provider}:{identity.host}/{identity.repository_id}]"
-            )
+        identity = result.repository_identity
+        repository += f" [{identity.provider}:{identity.host}/{identity.repository_id}]"
         print(f"{repository}\t{result.action.value}{detail}\tlast_push={last_push}")
 
 

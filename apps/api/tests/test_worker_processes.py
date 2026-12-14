@@ -24,6 +24,9 @@ def _push(index: int):
         ref="refs/heads/main",
         before_sha="0" * 40,
         after_sha=f"{index + 1:040x}",
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
 
 

@@ -27,7 +27,6 @@ from sediment_derive.attribution import tokenize
 from sediment_derive.inference_call import render_scoring_text
 from sediment_derive.repository_identity import (
     CommitKey,
-    IdentifiedRepositoryKey,
     RepositoryContext,
     repository_read_key,
 )
@@ -197,9 +196,7 @@ def load_operational_cohort(
             CommitRef(
                 repo=repository_context.repo_for(commit.repository),
                 commit_sha=commit.commit_sha,
-                repository_identity=commit.repository.identity
-                if isinstance(commit.repository, IdentifiedRepositoryKey)
-                else None,
+                repository_identity=commit.repository.identity,
             )
         )
     return OperationalCohort(

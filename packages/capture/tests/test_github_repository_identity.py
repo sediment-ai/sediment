@@ -24,9 +24,17 @@ def payload_for(kind):
     return payload
 
 
+def parse_result(kind, payload, **kwargs):
+    fn_name = (
+        "parse_pull_request_revision"
+        if kind == "pull_request_revision"
+        else f"parse_{kind}_result"
+    )
+    return getattr(capture, fn_name)(payload, org_id="identity", **kwargs)
+
+
 def parse(kind, payload, **kwargs):
-    result = getattr(capture, f"parse_{kind}")(payload, org_id="identity", **kwargs)
-    return result[0] if kind == "pull_request_revision" else result
+    return parse_result(kind, payload, **kwargs)[0]
 
 
 @pytest.mark.parametrize("kind", PARSERS)
@@ -73,41 +81,33 @@ def test_provider_id_is_captured_in_its_trusted_namespace(kind, repository_id):
         [],
     ],
 )
-def test_invalid_optional_identity_keeps_otherwise_valid_fact(
-    kind, repository_id, caplog
-):
+def test_missing_or_invalid_identity_skips_fact(kind, repository_id, caplog):
     payload = payload_for(kind)
     payload["repository"]["id"] = repository_id
-    fact = parse(kind, payload)
-    assert fact is not None
-    assert (
-        fact.repository_provider is fact.repository_host is fact.repository_id is None
-    )
-    losses = [r for r in caplog.records if r.message == "repository_identity_declined"]
-    assert len(losses) == 1
-    assert losses[0].role == "repo"
-    assert losses[0].count == 1
-    assert losses[0].reason == (
+    expected_reason = (
         "repository_identity_absent"
         if repository_id is None
         else "repository_identity_invalid"
     )
-    if kind.startswith("pull_request"):
-        assert fact.head_repository_id == "186853003"
+    fact, reason = parse_result(kind, payload)
+    assert fact is None
+    assert reason is not None
+    assert reason.value == expected_reason
+    losses = [r for r in caplog.records if r.message == "repository_identity_declined"]
+    assert len(losses) == 1
+    assert losses[0].role == "repo"
+    assert losses[0].count == 1
+    assert losses[0].reason == expected_reason
 
 
 @pytest.mark.parametrize("kind", ["pull_request_merge", "pull_request_revision"])
-def test_invalid_head_identity_does_not_inherit_target(kind, caplog):
+def test_invalid_head_identity_skips_fact_without_inheriting_target(kind, caplog):
     payload = payload_for(kind)
     payload["pull_request"]["head"]["repo"]["id"] = "invalid-head-secret"
-    fact = parse(kind, payload)
-    assert fact.repository_id == "186853002"
-    assert (
-        fact.head_repository_provider
-        is fact.head_repository_host
-        is fact.head_repository_id
-        is None
-    )
+    fact, reason = parse_result(kind, payload)
+    assert fact is None
+    assert reason is not None
+    assert reason.value == "repository_identity_invalid"
     assert "invalid-head-secret" not in caplog.text
     [loss] = [r for r in caplog.records if r.message == "repository_identity_declined"]
     assert loss.role == "head_repo"

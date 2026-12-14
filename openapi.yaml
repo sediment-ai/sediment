@@ -3486,20 +3486,14 @@ components:
           pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: Repo
         repository_provider:
-          anyOf:
-          - $ref: '#/components/schemas/ForgeProvider'
-          - type: 'null'
+          $ref: '#/components/schemas/ForgeProvider'
         repository_host:
-          anyOf:
-          - type: string
-            pattern: ^[^\u0000\uD800-\uDFFF]*$
-          - type: 'null'
+          type: string
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: Repository Host
         repository_id:
-          anyOf:
-          - type: string
-            pattern: ^[^\u0000\uD800-\uDFFF]*$
-          - type: 'null'
+          type: string
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: Repository Id
         commit_sha:
           type: string
@@ -3569,6 +3563,9 @@ components:
       - provider
       - run_id
       - repo
+      - repository_provider
+      - repository_host
+      - repository_id
       - commit_sha
       - branch
       - result
@@ -3877,30 +3874,24 @@ components:
           title: Source Push Id
           type: string
         repository_provider:
-          anyOf:
-          - $ref: '#/components/schemas/ForgeProvider'
-          - type: 'null'
-          default: null
+          $ref: '#/components/schemas/ForgeProvider'
         repository_host:
-          anyOf:
-          - pattern: ^[^\u0000\uD800-\uDFFF]*$
-            type: string
-          - type: 'null'
-          default: null
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: Repository Host
+          type: string
         repository_id:
-          anyOf:
-          - pattern: ^[^\u0000\uD800-\uDFFF]*$
-            type: string
-          - type: 'null'
-          default: null
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: Repository Id
+          type: string
       required:
       - session_id
       - kind
       - repo
       - commit_sha
       - source_push_id
+      - repository_provider
+      - repository_host
+      - repository_id
       title: SessionCommitObservationEvent
       type: object
     NativeEventBatch:

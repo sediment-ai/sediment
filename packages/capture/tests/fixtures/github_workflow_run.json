@@ -25,6 +25,7 @@
     "state": "active"
   },
   "repository": {
+    "id": 186853002,
     "full_name": "acme-corp/backend-service",
     "name": "backend-service",
     "private": true,

@@ -264,6 +264,8 @@ def test_diff_sft_processes_complete_commits_then_restores_global_order(
                 file_path=None,
                 similarity_score=None,
                 attribution_source=None,
+                repository_identity=None,
+                source_push_id=None,
                 decisions=[
                     member.decisions[0].model_copy(
                         update={

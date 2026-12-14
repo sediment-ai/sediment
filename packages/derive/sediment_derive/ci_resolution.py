@@ -29,7 +29,6 @@ from .provenance import Provenance
 from .repository_identity import (
     REPOSITORY_IDENTITY_SKIP_REASONS,
     CommitKey,
-    IdentifiedRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
     RepositoryIdentitySkipReason,
@@ -120,7 +119,7 @@ class CIResolution:
     verdict_outcome_ids: tuple[NonEmptyId, ...]
     non_verdict_outcome_ids: tuple[NonEmptyId, ...]
     provenance: Provenance
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
 
 
 @dataclass
@@ -221,12 +220,12 @@ def derive_ci_resolution_result(
 
     for commit in sorted(by_commit, key=commit_sort_key):
         repository = commit.repository
-        repository_identity = None
-        if isinstance(repository, IdentifiedRepositoryKey):
-            repository_identity = repository.identity
-            repo = repository_context.repo_for(repository)
-        else:
-            repo = repository.repo
+        repository_identity = repository.identity
+        repo = (
+            repository_context.repo_for(repository)
+            if repository_context is not None
+            else min(item.repo for item in result.outcomes_by_commit[commit])
+        )
         workflows = tuple(sorted(by_commit[commit], key=_workflow_key))
         verdicts = {item.verdict for item in workflows if item.verdict is not None}
         if len(verdicts) > 1:
@@ -321,16 +320,13 @@ def _run_identity(
 def _run_key(outcome: CIOutcome | CIOutcomeProjection) -> tuple[str, ...]:
     # CI provider and repository provider are distinct captured namespaces. ID
     # stays outside this key: one run cannot claim two repository lifetimes.
-    if outcome.repository_provider is not None:
-        return (
-            outcome.org_id,
-            outcome.provider.value,
-            "identified",
-            str(outcome.repository_provider),
-            outcome.repository_host or "",
-            outcome.run_id,
-        )
-    return (outcome.org_id, outcome.provider.value, "legacy", "", "", outcome.run_id)
+    return (
+        outcome.org_id,
+        outcome.provider.value,
+        str(outcome.repository_provider),
+        outcome.repository_host,
+        outcome.run_id,
+    )
 
 
 def _resolve_workflow(

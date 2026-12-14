@@ -47,6 +47,7 @@ from sediment_derive import (
     AttributionPolicy,
     MirrorManager,
     Provenance,
+    RepositoryIdentity,
     SessionAbandonment,
     SimilarityPolicy,
     split_of,
@@ -64,6 +65,28 @@ from export_factories import inference_call, message
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
 OTHER_REPO = "other-corp/fork"
+_REPO_IDS = {
+    REPO: "101",
+    OTHER_REPO: "202",
+    "other/repo": "303",
+}
+
+
+def _repo_identity_kwargs(repo: str = REPO) -> dict[str, str]:
+    return {
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": _REPO_IDS.get(repo, f"repo-{repo.replace('/', '-')}"),
+    }
+
+
+def _repo_identity(repo: str = REPO) -> RepositoryIdentity:
+    return RepositoryIdentity(
+        provider="github",
+        host="github.com",
+        repository_id=_REPO_IDS.get(repo, f"repo-{repo.replace('/', '-')}"),
+    )
+
 
 FIB = "def fibonacci(n):\n    return n if n <= 1 else fibonacci(n - 1)\n"
 
@@ -129,6 +152,7 @@ def _observation(
         session_id=session_id,
         source_push_id=source_push_id or f"local-post-commit:{commit_sha}",
         captured_at=captured_at if captured_at is not None else _recent(),
+        **_repo_identity_kwargs(repo),
     )
 
 
@@ -226,6 +250,7 @@ def _push_and_mirror(
         ref="refs/heads/main",
         before_sha=before,
         after_sha=after,
+        **_repo_identity_kwargs(repo),
     )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(push)
@@ -246,6 +271,7 @@ def _store_ci(
             branch="main",
             result=result,
             run_url=run,
+            **_repo_identity_kwargs(repo),
         )
     )
 
@@ -327,6 +353,7 @@ def _attributed_completion_variant(
         provenance=_provenance("3"),
         split="train",
         abandonment=abandonment,
+        repository_identity=_repo_identity(REPO) if attributed else None,
     )
 
 
@@ -372,6 +399,7 @@ def test_abandonment_evidence_requires_matching_identity_and_no_ci() -> None:
                     branch="main",
                     result=CIResult.PASSED,
                     run_url="run/variant",
+                    **_repo_identity_kwargs(REPO),
                 )
             ],
         )
@@ -794,6 +822,7 @@ def test_attribution_with_decision_and_ci_becomes_one_fully_populated_attributed
         branch="main",
         result=CIResult.PASSED,
         run_url="run/1",
+        **_repo_identity_kwargs(REPO),
     )
     store.store_ci_outcome(outcome)
 
@@ -872,6 +901,7 @@ def test_ci_outcome_for_same_sha_in_a_different_repo_is_not_attached(
         branch="main",
         result=CIResult.PASSED,
         run_url="ours/1",
+        **_repo_identity_kwargs(REPO),
     )
     theirs = CIOutcome(
         org_id=ORG,
@@ -882,6 +912,7 @@ def test_ci_outcome_for_same_sha_in_a_different_repo_is_not_attached(
         branch="main",
         result=CIResult.FAILED,
         run_url="theirs/1",
+        **_repo_identity_kwargs(OTHER_REPO),
     )
     store.store_ci_outcome(ours)
     store.store_ci_outcome(theirs)
@@ -1051,6 +1082,7 @@ def test_rerunning_over_the_same_facts_is_byte_identical(
             branch="main",
             result=CIResult.PASSED,
             run_url="run/1",
+            **_repo_identity_kwargs(REPO),
         )
     )
     policy = AttributedCompletionPolicy()
@@ -1239,14 +1271,31 @@ def test_canonical_assembly_carries_only_eligible_captured_observation_facts(
     from sediment_derive import Attribution
 
     boundary = datetime(2026, 9, 6, tzinfo=UTC)
+    postgres_store.store_push(
+        Push(
+            push_id="push",
+            org_id=ORG,
+            provider=ForgeProvider.GITHUB,
+            repo=REPO,
+            clone_url="https://github.com/acme-corp/backend-service.git",
+            ref="refs/heads/main",
+            before_sha="0" * 40,
+            after_sha="a" * 40,
+            captured_at=boundary,
+            **_repo_identity_kwargs(REPO),
+        )
+    )
+    obs_repo = "other/repo" if case == "other_repo" else REPO
+    obs_sha = ("b" if case == "other_commit" else "a") * 40
     observation = SessionCommitObservation(
         observation_id="captured",
         org_id="other" if case == "other_org" else ORG,
-        repo="other/repo" if case == "other_repo" else REPO,
-        commit_sha=("b" if case == "other_commit" else "a") * 40,
+        repo=obs_repo,
+        commit_sha=obs_sha,
         session_id="other" if case == "other_session" else "candidate",
-        source_push_id="push",
+        source_push_id=f"local-post-commit:{obs_sha}",
         captured_at=boundary + timedelta(microseconds=1 if case == "late" else 0),
+        **_repo_identity_kwargs(obs_repo),
     )
     postgres_store.store_session_commit_observation(observation)
     if case == "quarantined":
@@ -1263,6 +1312,8 @@ def test_canonical_assembly_carries_only_eligible_captured_observation_facts(
         similarity_score=1.0,
         attribution_source=AttributionSource.JACCARD,
         provenance=_provenance("1"),
+        repository_identity=_repo_identity(REPO),
+        source_push_id="push",
     )
     result = attributed_completions_module.assemble_attributed_completions_result(
         postgres_store,
@@ -1310,6 +1361,7 @@ def test_public_observation_defaults_keep_both_fold_instants(
         before_sha=base,
         after_sha=head,
         captured_at=early.astimezone(UTC),
+        **_repo_identity_kwargs(REPO),
     )
     mirrors = MirrorManager(tmp_path / "mirrors")
     mirrors.ensure(push)
@@ -1330,6 +1382,9 @@ def test_public_observation_defaults_keep_both_fold_instants(
             repo=REPO,
             pr_number=1,
             head_repo=REPO,
+            head_repository_provider="github",
+            head_repository_host="github.com",
+            head_repository_id=_REPO_IDS[REPO],
             head_ref="feature",
             head_sha=head,
             base_ref="main",
@@ -1337,6 +1392,7 @@ def test_public_observation_defaults_keep_both_fold_instants(
             merge_commit_sha=head,
             merged_at=late,
             captured_at=late,
+            **_repo_identity_kwargs(REPO),
         )
     )
     observations = [
@@ -1348,6 +1404,7 @@ def test_public_observation_defaults_keep_both_fold_instants(
             session_id=session_name,
             source_push_id="push",
             captured_at=when,
+            **_repo_identity_kwargs(REPO),
         )
         for identifier, sha, session_name, when in (
             ("early", base, "other-session", early),
@@ -1417,6 +1474,20 @@ def test_assembly_preserves_shared_repeated_hour_decision_order(
             update={"decision_id": "a-later"}
         ),
     ]
+    postgres_store.store_push(
+        Push(
+            push_id="push",
+            org_id=ORG,
+            provider=ForgeProvider.GITHUB,
+            repo=REPO,
+            clone_url="https://github.com/acme-corp/backend-service.git",
+            ref="refs/heads/main",
+            before_sha="0" * 40,
+            after_sha="a" * 40,
+            captured_at=early.astimezone(UTC),
+            **_repo_identity_kwargs(REPO),
+        )
+    )
     postgres_store.store_inference_call(call)
     for decision in decisions:
         postgres_store.store_decision(decision)
@@ -1430,6 +1501,8 @@ def test_assembly_preserves_shared_repeated_hour_decision_order(
         similarity_score=1.0,
         attribution_source=AttributionSource.GIT_NOTES,
         provenance=_provenance("2"),
+        repository_identity=_repo_identity(REPO),
+        source_push_id="push",
     )
     abandonment = AbandonmentResult()
     if abandoned:

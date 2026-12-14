@@ -45,6 +45,7 @@ from sediment_derive import (
     RecoveryResult,
     RecoverySample,
     RepoAttributionShare,
+    RepositoryIdentity,
     SessionAbandonment,
 )
 
@@ -77,6 +78,28 @@ NOW = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
 WORKFLOW_CI = "CI"
 WORKFLOW_LINT = "Lint"
 WORKFLOW_TESTS = "Tests"
+
+
+def _repo_id(repo: str = REPO) -> str:
+    if repo == REPO:
+        return "101"
+    return str(int(hashlib.sha1(repo.encode()).hexdigest()[:8], 16) + 1)
+
+
+def _repo_identity_kwargs(repo: str = REPO) -> dict[str, str]:
+    return {
+        "repository_provider": "github",
+        "repository_host": "github.com",
+        "repository_id": _repo_id(repo),
+    }
+
+
+def _repo_identity(repo: str = REPO) -> RepositoryIdentity:
+    return RepositoryIdentity(
+        provider="github",
+        host="github.com",
+        repository_id=_repo_id(repo),
+    )
 
 
 def test_outcome_metrics_use_attribution_rate_vocabulary_only() -> None:
@@ -244,6 +267,7 @@ def _ci_outcome(
         workflow_name=workflow_name,
         run_url=f"run/{commit_sha}",
         captured_at=NOW,
+        **_repo_identity_kwargs(repo),
     )
 
 
@@ -271,6 +295,7 @@ def _attributed_completion(
         ci_outcomes=ci_outcomes or [],
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",
+        repository_identity=_repo_identity(repo),
         session_commit_observations=(
             SessionCommitObservation(
                 observation_id=f"observation/{repo}/{commit_sha}",
@@ -278,8 +303,9 @@ def _attributed_completion(
                 repo=repo,
                 commit_sha=commit_sha,
                 session_id=session_id,
-                source_push_id="push",
+                source_push_id=f"local-post-commit:{commit_sha}",
                 captured_at=NOW,
+                **_repo_identity_kwargs(repo),
             ),
         )
         if observed
@@ -612,6 +638,7 @@ def test_model_report_result_carries_attribution_share_and_alerts() -> None:
         git_notes_share=0.0,
         git_notes_share_ci=(0.0, 0.4899),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
+        repository_identity=_repo_identity(REPO),
     )
     alert = AttributionShareAlert(
         org_id=ORG,
@@ -620,6 +647,7 @@ def test_model_report_result_carries_attribution_share_and_alerts() -> None:
         current=share,
         baseline=None,
         reason="4 agent-plausible commits with zero git-notes attribution",
+        repository_identity=_repo_identity(REPO),
     )
 
     result = build_model_report_result(
@@ -649,6 +677,7 @@ def _recovery_sample() -> RecoverySample:
         failed_inference_call_ids=[],
         fixed_inference_call_ids=[],
         provenance=Provenance(policy_version="2", quarantine_revision=0),
+        repository_identity=_repo_identity(REPO),
     )
 
 
@@ -1683,7 +1712,10 @@ def test_all_public_model_outcome_builders_enforce_qualified_observation_boundar
     changes = {
         "late": {"captured_at": NOW + timedelta(microseconds=1)},
         "wrong_org": {"org_id": "other"},
-        "wrong_repo": {"repo": "other/repo"},
+        "wrong_repo": {
+            "repo": "other/repo",
+            "repository_id": _repo_id("other/repo"),
+        },
         "wrong_commit": {"commit_sha": "b" * 40},
         "wrong_session": {"session_id": "other"},
     }

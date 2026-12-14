@@ -1,6 +1,7 @@
 {
   "action": "closed",
   "repository": {
+    "id": 186853002,
     "full_name": "Acme-Corp/Backend-Service"
   },
   "pull_request": {
@@ -12,6 +13,7 @@
       "ref": "feature/query",
       "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "repo": {
+        "id": 186853002,
         "full_name": "Acme-Corp/Backend-Service"
       }
     },

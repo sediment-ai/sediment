@@ -198,13 +198,18 @@ def test_repository_rename_receipt_does_not_wait_for_mirror_lock(
 ):
     import fcntl
     from sediment_api.config import settings
-    from sediment_derive import MirrorManager
+    from sediment_derive import MirrorManager, RepositoryIdentity, RepositoryKey
     from test_push_mirror import _post_repository, _repo_rename_payload
 
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     manager = MirrorManager(settings.mirror_path)
     lock = manager._lock_file(
-        manager._mirror_path(settings.org_id, "acme-corp/old-service").name
+        manager._repository_path(
+            RepositoryKey(
+                settings.org_id,
+                RepositoryIdentity("github", "github.com", "186853002"),
+            )
+        ).name
     )
     responses = []
     with lock.open("w") as held:

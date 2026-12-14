@@ -45,7 +45,7 @@ from .repository_identity import (
     commit_sort_key,
     repository_sort_key,
 )
-from .repository_context import legacy_supplements_from, resolve_derivation_context
+from .repository_context import resolve_derivation_context
 from .survival_scoring import four_gram_containment
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
 
@@ -135,8 +135,8 @@ class MergeRetention:
     attribution_source: AttributionSource
     attribution_similarity_score: float
     provenance: Provenance
+    repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
-    repository_identity: RepositoryIdentity | None = None
 
 
 @dataclass(frozen=True)
@@ -155,8 +155,8 @@ class MergeMembershipOutcome:
     pr_number: int | None
     merge_id: NonEmptyId | None
     provenance: Provenance
+    repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
-    repository_identity: RepositoryIdentity | None = None
 
     def __post_init__(self) -> None:
         has_merge_identity = self.pr_number is not None or self.merge_id is not None
@@ -233,8 +233,6 @@ def _qualify_merge_attributions(
     context: RepositoryContext,
     bindings: dict[tuple[CommitKey, str], tuple[SessionCommitObservation, ...]],
     *,
-    supplied_attributions: bool,
-    explicit_context: bool,
     skipped: Counter[str],
 ) -> list[tuple[Attribution, CommitKey]]:
     """Bind Attributions to resolved commits that have SessionCommitObservations."""
@@ -247,13 +245,7 @@ def _qualify_merge_attributions(
             org_id, item.repo, repository_identity=item.repository_identity
         )
         reason, key = resolved.reason, resolved.key
-        if (
-            supplied_attributions
-            and not explicit_context
-            and item.repository_identity is not None
-        ):
-            key, reason = None, "repository_identity_unresolved"
-        if key is not None and item.repository_identity is not None:
+        if key is not None:
             anchor = context.resolve_source(FactTable.PUSHES, item.source_push_id)
             if anchor.key != key:
                 key, reason = None, anchor.reason or "repository_identity_conflict"
@@ -294,17 +286,6 @@ def _index_merge_population(
     set[str],
 ]:
     """Index eligible merges, revisions, head keys, and CI PR memberships."""
-    # ponytail: `merges_by_repo`/`revisions_by_pull_request` key on the
-    # resolved `RepositoryKey`, not on `merge.provider`/`revision.provider`
-    # directly. `IdentifiedRepositoryKey` carries provider inside its
-    # identity, so an identified join stays provider-qualified. A
-    # `LegacyRepositoryKey` carries only `(org_id, repo)`, matching every
-    # other legacy join in this resolver (pushes, CI outcomes, session-commit
-    # observations). Two providers sharing one legacy repo slug would
-    # collide here. `ForgeProvider` has exactly one member today, so no Fact
-    # can carry a second provider value; this path stays unexercisable until
-    # a second forge exists. That forge needs `LegacyRepositoryKey` to carry
-    # provider (a resolver change, not a local one) before this join is safe.
     merges_by_repo: dict[RepositoryKey, list[PullRequestMerge]] = {}
     revisions_by_pull_request: dict[
         tuple[RepositoryKey, int], list[PullRequestRevision]
@@ -397,12 +378,6 @@ def _derive_merge_retention_result(
         if session_commit_observations is None
         else tuple(session_commit_observations)
     )
-    preloaded = tuple(
-        item
-        for values in (merges, revisions, ci_outcomes, session_commit_observations)
-        if values is not None
-        for item in values
-    )
     merge_facts = store.read_pull_request_merges(org_id) if merges is None else merges
     revision_facts = (
         store.read_pull_request_revisions(org_id) if revisions is None else revisions
@@ -413,13 +388,11 @@ def _derive_merge_retention_result(
         if session_commit_observations is None
         else session_commit_observations
     )
-    supplements = legacy_supplements_from(preloaded)
     context = resolve_derivation_context(
         store,
         org_id,
         as_of=as_of,
         repository_context=repository_context,
-        supplemental_legacy_evidence=supplements,
         implicit_latest=(
             (
                 lambda ctx: max(
@@ -436,38 +409,19 @@ def _derive_merge_retention_result(
     )
     boundary = context.as_of
     result.as_of = boundary
-    preloaded_identified = {
-        id(item)
-        for item in preloaded
-        if item.repository_id is not None
-        or getattr(item, "head_repository_id", None) is not None
-    }
 
     def resolve(item, role="repo"):
-        if repository_context is None and id(item) in preloaded_identified:
-            reason, key = "repository_identity_unresolved", None
-        else:
-            resolution = context.resolve_fact(item, role=role)
-            reason, key = resolution.reason, resolution.key
-        if key is None:
-            _skip(result.skipped, reason)
-            logger.warning("merge_repository_declined reason=%s count=1", reason)
-        return key
+        resolution = context.resolve_fact(item, role=role)
+        if resolution.key is None:
+            _skip(result.skipped, resolution.reason)
+            logger.warning(
+                "merge_repository_declined reason=%s count=1", resolution.reason
+            )
+        return resolution.key
 
     def eligible(item):
         return item.org_id == org_id and item.captured_at.astimezone(UTC) <= boundary
 
-    if repository_context is None:
-        rejected = [
-            item
-            for item in observation_facts
-            if id(item) in preloaded_identified and eligible(item)
-        ]
-        for item in rejected:
-            resolve(item)
-        observation_facts = [
-            item for item in observation_facts if id(item) not in preloaded_identified
-        ]
     binding_result = bind_session_commit_keys_result(
         observation_facts, org_id, as_of=boundary, repository_context=context
     )
@@ -476,7 +430,6 @@ def _derive_merge_retention_result(
     result.session_commit_observations = tuple(
         item for values in bindings.values() for item in values
     )
-    supplied_attributions = attributions is not None
     if attributions is None:
         attribution_result = derive_attribution_result(
             store, mirrors, org_id, repository_context=context, as_of=boundary
@@ -487,8 +440,6 @@ def _derive_merge_retention_result(
         org_id,
         context,
         bindings,
-        supplied_attributions=supplied_attributions,
-        explicit_context=repository_context is not None,
         skipped=result.skipped,
     )
     result.attributed_candidates = len(qualified)
@@ -797,6 +748,7 @@ def _score_joined_candidate(
         attribution_source=attribution.attribution_source,
         attribution_similarity_score=attribution.similarity_score,
         provenance=provenance,
+        repository_identity=attribution.repository_identity,
     )
 
 

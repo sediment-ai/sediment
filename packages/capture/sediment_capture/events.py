@@ -193,20 +193,9 @@ class SessionCommitObservationEvent(_EventModel):
     repo: RequiredRepoSlug
     commit_sha: CommitSha
     source_push_id: NonEmptyId
-    repository_provider: ForgeProvider | None = None
-    repository_host: ForgeHost | None = None
-    repository_id: ProviderRepositoryId | None = None
-
-    @model_validator(mode="after")
-    def _require_complete_repository_identity(self) -> SessionCommitObservationEvent:
-        present = (
-            self.repository_provider is not None,
-            self.repository_host is not None,
-            self.repository_id is not None,
-        )
-        if any(present) and not all(present):
-            raise ValueError("repository identity must be wholly present or absent")
-        return self
+    repository_provider: ForgeProvider
+    repository_host: ForgeHost
+    repository_id: ProviderRepositoryId
 
 
 NativeEvent = Annotated[

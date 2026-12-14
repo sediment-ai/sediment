@@ -14,7 +14,12 @@ from sediment_core import (
     InferenceMessage,
     TextPart,
 )
-from sediment_derive import AttributionSource, Provenance, SessionAbandonment
+from sediment_derive import (
+    AttributionSource,
+    Provenance,
+    RepositoryIdentity,
+    SessionAbandonment,
+)
 from sediment_export import (
     DecisionLatencyReport,
     AttributedCompletion,
@@ -23,6 +28,7 @@ from sediment_export import (
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
 
 
@@ -87,6 +93,7 @@ def _attributed_completion(
         ci_outcomes=[],
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",
+        repository_identity=IDENTITY,
     )
 
 

@@ -147,8 +147,8 @@ COMMON: dict[str, str] = {
     "head_repository_provider": "Captured head repository provider, independent of the target identity.",
     "head_repository_host": "Captured head repository host, independent of the target identity.",
     "head_repository_id": "Captured immutable head repository ID, independent of the target identity.",
-    "repository_identity": "Qualified provider, host, and repository ID; null for an unambiguous legacy repository.",
-    "chosen_repository_identity": "Qualified repository identity of the chosen member; null for an unambiguous legacy repository.",
+    "repository_identity": "Qualified provider, host, and repository ID.",
+    "chosen_repository_identity": "Qualified repository identity of the chosen member.",
     "rejected_repository_identity": "Qualified repository identity of the rejected member; independent of the chosen member.",
     "accepted_work": "Inference-call progression for human-explicit accepts.",
     "accepted_calls": "Uniquely attached Inference calls with a human-explicit accept.",
@@ -408,6 +408,15 @@ COMMON: dict[str, str] = {
 
 # Per-shape overrides, where a name genuinely means something else here.
 FIELDS: dict[str, str] = {
+    "LifecycleStratum.repository_identity": (
+        "Qualified provider, host, and repository ID; null for an unambiguous legacy repository."
+    ),
+    "SFTMetadata.repository_identity": (
+        "Qualified provider, host, and repository ID; null for an unambiguous legacy repository."
+    ),
+    "DPOMetadata.chosen_repository_identity": (
+        "Qualified repository identity of the chosen member; null for an unambiguous legacy repository."
+    ),
     "PriceManifest.version": "The supported price-manifest contract version.",
     "PriceManifest.manifest_id": "The operator-assigned immutable price-policy identifier.",
     "PriceManifest.prices": "The model price entries in this policy.",
@@ -1094,6 +1103,15 @@ def _describe(cls: type, name: str) -> str:
 # Published JSON Schema annotations are immutable. These clarifications affect
 # the human reference without changing an existing wire-contract version.
 REFERENCE_FIELDS = {
+    "LifecycleStratum.repository_identity": (
+        "Qualified provider, host, and repository ID, or null when the stratum dimension isn't repository."
+    ),
+    "SFTMetadata.repository_identity": (
+        "Qualified provider, host, and repository ID, or null when unattributed."
+    ),
+    "DPOMetadata.chosen_repository_identity": (
+        "Qualified repository identity of the chosen member, or null when unattributed."
+    ),
     "CIOutcome.run_id": (
         "The CI provider's pipeline-run ID. Identified runs also carry a "
         "forge provider and host; run_attempt distinguishes attempts."

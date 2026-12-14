@@ -41,17 +41,21 @@ The configured forge host supplies the instance namespace; a clone URL or
 request Host header cannot supply it.
 
 Push, CIOutcome, SessionCommitObservation, PullRequestMerge, and
-PullRequestRevision carry the flat nullable fields `repository_provider`,
-`repository_host`, and `repository_id`. Each triple is either wholly present
-or wholly absent. PR Facts carry an independent `head_repository_*` triple.
-A fork's head identity never inherits the target identity. CI provider and
-repository provider remain distinct concepts.
+PullRequestRevision require the flat fields `repository_provider`,
+`repository_host`, and `repository_id`. PR Facts also require an independent
+`head_repository_*` triple. A fork's head identity never inherits the target
+identity. CI provider and repository provider remain distinct concepts.
 
 The Fact schema owns validated provider, host, repository ID, and required
-repository-name types. GitHub capture uses the repository ID from the signed
-payload. Vendor-neutral CI identity is an assertion by its authenticated
-sender, like its existing provider and run identity. Malformed or absent
-identity leaves an otherwise valid Fact available with counted absence.
+repository-name types. GitHub capture reads the repository ID from the signed
+payload and fails soft with a counted skip (`repository_identity_absent` or
+`repository_identity_invalid`) when the ID is missing or malformed.
+Vendor-neutral CI (`POST /ingest/ci`) requires the complete identity triple at
+the HTTP boundary as an assertion by its authenticated sender, like its
+provider and run identity. Local `sediment stamp` reads
+`sediment.repositoryProvider`, `sediment.repositoryHost`, and
+`sediment.repositoryId` from Git configuration and skips with
+`stamp_repository_identity_unresolved` when absent.
 
 A RepositoryRename Fact records its own ID, organization, required identity
 triple, old and new normalized repository names, optional source event ID,
@@ -67,26 +71,35 @@ the rename happened.
 
 ### Storage and historical evidence
 
-PostgreSQL remains the deduplication authority. Identified Push, observation,
-and PR keys use provider repository identity instead of the repository name.
-Legacy NULL-identity rows retain their separate existing natural-key branch.
-CI run identity retains provider, run, and attempt semantics and gains the
-forge-instance namespace. A conflicting repository claim for the same run is
-an identity conflict, not another successful run receipt.
+PostgreSQL remains the deduplication authority. Push, observation, and PR
+UNIQUE indexes use `(org_id, repository_provider, repository_host,
+repository_id, ...)` instead of the repository name. CI run identity retains
+provider, run, and attempt semantics within the forge-instance namespace. A
+conflicting repository claim for the same run is an identity conflict, not
+another successful run receipt.
 
 Repository rename delivery IDs deduplicate within organization and forge
 instance. A missing provider delivery ID is keyless. A conflicting retained
-primary or natural key cannot return a foreign identity or silently accept
-a different rename edge. Repeated receipts preserve the first captured Fact
-and its time. Identity-bearing Session observations require their exact
-retained source Push to agree on organization and repository identity. Legacy
-observations retain their existing source-absence semantics.
+primary or natural key can't return a foreign identity or silently accept a
+different rename edge. Repeated receipts preserve the first captured Fact and
+its time. Push-anchored Session observations require their exact retained
+source Push to agree on organization and repository identity; local
+`local-post-commit:` observations carry their own captured repository identity.
 
-A forward-only migration adds the identity columns and marks the preserved
-legacy payload contract. It does not populate identities from names, URLs,
-raw payloads, or provider queries. The Fact models read versions 1 and 2; version 1 has absent identity. Capture
-writes version 2. Published
-schema versions advance independently under ADR 0015.
+Alembic revision `0010_repository_identity` added the nullable identity columns
+and paired partial indexes for the transition period. Revision
+`0016_require_repository_identity` is forward-only: it verifies that zero
+legacy rows (`schema_version = 1` or null repository identity columns) exist
+across `pushes`, `ci_outcomes`, `pull_request_merges`,
+`pull_request_revisions`, and `session_commit_observations`, failing with
+`MigrationError` and per-table counts if any remain. When clean, it enforces
+`NOT NULL` on every repository identity column, restricts `schema_version = 2`,
+and replaces the paired partial UNIQUE indexes with single canonical UNIQUE
+indexes. Neither migration infers identity from names, URLs, raw payloads, or
+provider queries. Tightening the five repository-scoped Fact models and
+downstream derived artifacts and training rows bumped 23 canonical JSON Schema
+versions while keeping all earlier published `v*.json` schemas immutable under
+ADR 0015.
 
 Repository identity projections and rename Facts obey the same organization,
 quarantine, repeatable-read snapshot, and inclusive capture boundary as their
@@ -116,14 +129,11 @@ carried CI Facts; it cannot discover an omitted external run sibling.
 
 Equal captured provider identities establish repository equality even if a
 rename receipt is missing. Different identities remain distinct when names
-or Git objects coincide. A rename receipt establishes the named transition;
-it does not assign identity to historical Facts that lack it.
-
-Legacy references can retain literal-name matching only when no eligible
-identified evidence claims that name. Mixed legacy/identified references
-decline visibly. An exact recorded source-Push relationship can supply
-identity when that Push carries it; a name-based inference cannot. Missing
-identity cannot prove abandonment, CI failure, or failure to merge. Direct
+or Git objects coincide. A rename receipt establishes the named transition.
+`RepositoryKey` is a single canonical key carrying `(org_id, identity)`; the
+retired dual-mode `LegacyRepositoryKey` branch and slug-only fallback joins are
+removed. Missing or unresolved identity declines visibly under closed skip
+reasons and can't prove abandonment, CI failure, or failure to merge. Direct
 Decision, usage, and Edit retention measurements remain available.
 
 The derived repository label is the smallest normalized name in the complete
@@ -133,11 +143,11 @@ names alongside it. Captured Facts retain their own names unchanged.
 
 ### Mirrors and source limits
 
-Identified mirrors and locks use stable provider identity in a separate
-versioned namespace. A rename does not move that directory. Legacy mirrors
-remain separate and never acquire an ID from shared objects or origin URLs.
-Derivations read mirrors without fetching and record refs under the resolved
-repository key.
+Mirrors and locks use stable provider identity under the `repositories-v1`
+namespace (`repositories-v1/<org>/<provider>/<host>/<repository_id>`). A rename
+doesn't move that directory, and slug-based mirror wrappers (`open`, `rename`,
+`remove`) are retired. Derivations read mirrors through `open_repository(key)`
+without fetching and record refs under the resolved `RepositoryKey`.
 
 A stable path does not authenticate what a remote URL serves. Git transport
 does not return a GitHub repository ID. Capture declines a known competing
@@ -185,20 +195,14 @@ and every training target. Training rows retain the selected repository
 identity and observation metadata. Existing recipe eligibility, categorical
 labels, CI reliability, and numeric Reward rules remain unchanged.
 
-Historical Facts without captured provider identity remain readable. Some
-cross-era relationships become explicit unknowns because their source cannot
-prove a repository lifetime. Recomputing cannot restore uncaptured identity.
-The implementation must demonstrate both valid rename continuity and counted
+Every `RepositoryKey` carries organization, provider, host, and provider
+repository ID, so multi-forge namespaces are isolated without a slug-only
+fallback path. Deployments with pre-identity rows (`schema_version = 1` or null
+identity columns) must archive or backfill verified provider IDs before
+applying migration `0016_require_repository_identity`; see
+[Prepare for migration 0016](../operate/maintain.md#prepare-for-migration-0016).
+The implementation demonstrates both valid rename continuity and counted
 refusal across forks, reused names, historical boundaries, and offline exports.
-
-`LegacyRepositoryKey` — the join key for every Fact without captured
-identity, across pushes, CI outcomes, session-commit observations, and pull
-request merges and revisions — carries `(org_id, repo)` only, not provider.
-Two forges sharing one organization and one legacy repository slug without
-either side capturing identity would join as one repository. `ForgeProvider`
-has one member, so no stored Fact can carry a second provider value.
-This path stays unexercisable until a second forge exists. Adding one needs
-`LegacyRepositoryKey` to carry provider before that join is safe.
 
 ## Contract checks
 

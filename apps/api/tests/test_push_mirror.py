@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sediment_capture import sign_payload
+from sediment_capture import parse_push, sign_payload
 from sediment_core import (
     ForgeProvider,
     GatewayProvider,
@@ -69,7 +69,11 @@ def _make_remote(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _push_payload(
-    clone_url: str, after: str, repo: str = REPO, *, repository_id: int | None = None
+    clone_url: str,
+    after: str,
+    repo: str = REPO,
+    *,
+    repository_id: int | None = 186853002,
 ) -> dict[str, Any]:
     payload = {
         "ref": "refs/heads/main",
@@ -97,10 +101,17 @@ def _post_push(client: TestClient, payload: dict[str, Any]) -> httpx.Response:
     )
 
 
-def _mirror(mirrors: Path):
+def _mirror(mirrors: Path, *, repository_id: str = "186853002"):
     """The refreshed mirror via the package's public read-only accessor —
     not a re-derivation of MirrorManager's on-disk layout."""
-    return MirrorManager(str(mirrors)).open(settings.org_id, REPO)
+    from sediment_derive import RepositoryIdentity, RepositoryKey
+
+    return MirrorManager(str(mirrors)).open_repository(
+        RepositoryKey(
+            settings.org_id,
+            RepositoryIdentity("github", "github.com", repository_id),
+        )
+    )
 
 
 def _identified_mirror(mirrors: Path, push: Push):
@@ -141,7 +152,6 @@ def test_identified_refresh_copies_retained_source_and_keeps_first_time(
     mirror = _identified_mirror(mirrors, source)
     assert mirror is not None
     assert _git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
-    assert _mirror(mirrors) is None
     second = _post_push(client, payload)
     assert second.json() == {"fact_id": source.push_id, "stored": False}
     assert app.state.fact_store.read_pushes(settings.org_id) == [source]
@@ -224,10 +234,9 @@ def test_known_competing_lifetime_keeps_existing_refs(
     assert refresh.json()["stored"] is True
     assert _git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
     assert "repository_mirror_identity_unresolved" in caplog.text
-    assert _mirror(mirrors) is None
 
 
-def test_missing_identity_cannot_create_legacy_mirror_at_identified_name(
+def test_missing_identity_skips_push_without_touching_mirror(
     client, tmp_path, monkeypatch, caplog
 ):
     remote, head = _make_remote(tmp_path)
@@ -235,10 +244,14 @@ def test_missing_identity_cannot_create_legacy_mirror_at_identified_name(
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
     _post_push(client, _push_payload(str(remote), head, repository_id=186853002))
-    response = _post_push(client, _push_payload(str(remote), head))
-    assert response.json()["stored"] is True
-    assert _mirror(mirrors) is None
-    assert "repository_identity_unresolved" in caplog.text
+    response = _post_push(client, _push_payload(str(remote), head, repository_id=None))
+    assert response.json() == {"skipped": True, "reason": "repository_identity_absent"}
+    assert len(app.state.fact_store.read_pushes(settings.org_id)) == 1
+    assert any(
+        r.message == "repository_identity_declined"
+        and getattr(r, "reason", None) == "repository_identity_absent"
+        for r in caplog.records
+    )
 
 
 def test_forks_with_equal_git_objects_use_separate_identified_mirrors(
@@ -286,7 +299,7 @@ def test_context_read_failure_preserves_push_receipt_without_git(
         )
 
     monkeypatch.setattr(_FactSnapshot, "read_repository_identities", fail)
-    push = forge.parse_push(
+    push = parse_push(
         _push_payload(str(remote), head, repository_id=186853002),
         org_id=settings.org_id,
         github_host=settings.github_host,
@@ -326,7 +339,7 @@ def test_identity_snapshot_closes_before_mirror_ensure(client, tmp_path, monkeyp
 
     monkeypatch.setattr(_FactSnapshot, "read_repository_identities", read)
     monkeypatch.setattr(MirrorManager, "ensure", ensure)
-    push = forge.parse_push(
+    push = parse_push(
         _push_payload(str(remote), head, repository_id=186853002),
         org_id=settings.org_id,
         github_host=settings.github_host,
@@ -394,6 +407,9 @@ def test_push_pokes_attribution_derivation_and_logs_counts(
                     {
                         "kind": "session_commit_observation",
                         "repo": REPO,
+                        "repository_provider": "github",
+                        "repository_host": "github.com",
+                        "repository_id": "186853002",
                         "commit_sha": head,
                         "session_id": "sess-1",
                         "source_push_id": f"local-post-commit:{head}",
@@ -437,6 +453,9 @@ def test_background_database_failure_does_not_log_driver_diagnostics(
         before_sha="0" * 40,
         after_sha="a" * 40,
         clone_url="https://example.com/repo.git",
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="186853002",
     )
 
     with caplog.at_level(logging.ERROR, logger="sediment.api.forge"):
@@ -516,7 +535,7 @@ def test_repo_less_push_stores_fact_but_skips_mirror(
         "after": "a" * 40,
         "deleted": False,
         "forced": False,
-        # no "repository" key → parse_push yields repo="" / clone_url=""
+        "repository": {"id": 186853002},
     }
     resp = _post_push(client, payload)
     assert resp.status_code == 200
@@ -554,17 +573,17 @@ def _post_repository(
     )
 
 
-def test_repository_rename_preserves_legacy_mirror_without_aliasing(
+def test_repository_rename_preserves_canonical_mirror_path(
     client: TestClient, tmp_path: Path, monkeypatch
 ) -> None:
-    """A captured rename never assigns provider identity to legacy Git objects."""
+    """A captured rename records the name change while keeping the mirror under repository_id."""
     remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
     monkeypatch.setattr(settings, "dev_mode", True)
     response = _post_push(client, _push_payload(str(remote), head, OLD_REPO))
     assert response.json()["stored"] is True
-    original = MirrorManager(str(mirrors)).open(settings.org_id, OLD_REPO)
+    original = _mirror(mirrors)
     assert original is not None
     response = _post_repository(
         client, _repo_rename_payload("Old-Service", "Acme-Corp/New-Service")
@@ -574,11 +593,9 @@ def test_repository_rename_preserves_legacy_mirror_without_aliasing(
     assert (rename.old_repo, rename.new_repo) == (OLD_REPO, NEW_REPO)
     assert original.path.exists()
     assert _git(original.path, "rev-parse", "refs/heads/main").strip() == head
-    assert MirrorManager(str(mirrors)).open(settings.org_id, NEW_REPO) is None
-    # A later legacy-shaped Push cannot inherit the rename's identity.
     later = _post_push(client, _push_payload(str(remote), head, NEW_REPO))
-    assert later.json()["stored"] is True
-    assert MirrorManager(str(mirrors)).open(settings.org_id, NEW_REPO) is None
+    assert later.json()["stored"] is False
+    assert _mirror(mirrors).path == original.path
 
 
 def test_repository_rename_stores_without_existing_mirror(
@@ -716,6 +733,9 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                 {
                     "kind": "session_commit_observation",
                     "repo": REPO,
+                    "repository_provider": "github",
+                    "repository_host": "github.com",
+                    "repository_id": "186853002",
                     "commit_sha": head,
                     "session_id": session_id,
                     "source_push_id": push.json()["fact_id"],
@@ -728,13 +748,17 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     merge_body = json.dumps(
         {
             "action": "closed",
-            "repository": {"full_name": REPO},
+            "repository": {"full_name": REPO, "id": 186853002},
             "pull_request": {
                 "number": 1,
                 "merged": True,
                 "merged_at": first_call.observed_at.isoformat(),
                 "merge_commit_sha": head,
-                "head": {"ref": "feature", "sha": head, "repo": {"full_name": REPO}},
+                "head": {
+                    "ref": "feature",
+                    "sha": head,
+                    "repo": {"full_name": REPO, "id": 186853002},
+                },
                 "base": {"ref": "main", "sha": base},
             },
         }
@@ -758,6 +782,9 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
             "provider": "jenkins",
             "run_id": "corpus-run",
             "repo": REPO,
+            "repository_provider": "github",
+            "repository_host": "github.com",
+            "repository_id": "186853002",
             "commit_sha": head,
             "branch": "main",
             "result": "passed",
@@ -803,9 +830,9 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         reversed_store.store_decision(decision)
         for fact in reversed(store.read_ci_outcomes(settings.org_id)):
             reversed_store.store_ci_outcome(fact)
-        reversed_store.store_session_commit_observation(observation)
         for fact in reversed(store.read_pushes(settings.org_id)):
             reversed_store.store_push(fact)
+        reversed_store.store_session_commit_observation(observation)
         # Bundle identity evidence includes PR roles outside the artifact cohort.
         for fact in reversed(store.read_pull_request_merges(settings.org_id)):
             reversed_store.store_pull_request_merge(fact)
@@ -879,8 +906,15 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         "matching": {"captured_at": scope.as_of},
         "absent": None,
         "late": {"captured_at": scope.as_of + timedelta(microseconds=1)},
-        "wrong_org": {"org_id": "other"},
-        "wrong_repo": {"repo": "other/repo"},
+        "wrong_org": {
+            "org_id": "other",
+            "source_push_id": f"local-post-commit:{head}",
+        },
+        "wrong_repo": {
+            "repo": "other/repo",
+            "repository_id": "202",
+            "source_push_id": f"local-post-commit:{head}",
+        },
         "wrong_commit": {"commit_sha": "b" * 40},
         "wrong_session": {"session_id": "other"},
         "quarantined": {},
@@ -915,7 +949,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                     reason="synthetic corpus",
                 )
             observed = case == "matching"
-            session_observed = case in {"matching", "wrong_commit"}
+            session_observed = case in {"matching", "wrong_commit", "wrong_repo"}
             for report_scope in (scope,) if case == "late" else (None, scope):
                 lifecycle = generate_accepted_work_lifecycle_report(
                     population, mirrors, settings.org_id, scope=report_scope
@@ -943,10 +977,6 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                     == 0
                 ), case
                 assert lifecycle.provenance.lifecycle.policy_version == "3"
-                if case == "wrong_repo":
-                    assert lifecycle.repository_skipped["session_observations"] == {
-                        "repository_identity_conflict": 1
-                    }
             report = generate_operational_model_report(
                 population, mirrors, settings.org_id, scope
             )

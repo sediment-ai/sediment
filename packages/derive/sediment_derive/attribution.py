@@ -55,12 +55,10 @@ from .provenance import Provenance
 from .repository_context import read_repository_context
 from .repository_identity import (
     CommitKey,
-    IdentifiedRepositoryKey,
     RepositoryContext,
     RepositoryKey,
     RepositoryIdentity,
     RepositoryResolution,
-    repository_identity_evidence_of,
     repository_identity_of,
     repository_read_key,
 )
@@ -165,7 +163,7 @@ class Attribution:
     similarity_score: float
     attribution_source: AttributionSource
     provenance: Provenance
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
     source_push_id: NonEmptyId | None = None
 
 
@@ -395,7 +393,6 @@ def derive_attributions(
     scorer: Scorer | None = None,
     policy_digest: str | None = None,
     candidates: list[_Candidate] | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
@@ -434,7 +431,6 @@ def derive_attributions(
         scorer=scorer,
         policy_digest=policy_digest,
         candidates=candidates,
-        note_sessions_by_commit=note_sessions_by_commit,
         note_session_ids_by_commit=note_session_ids_by_commit,
         repository_context=repository_context,
         as_of=as_of,
@@ -451,7 +447,6 @@ def derive_attribution_result(
     scorer: Scorer | None = None,
     policy_digest: str | None = None,
     candidates: list[_Candidate] | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
@@ -468,7 +463,6 @@ def derive_attribution_result(
             scorer=scorer,
             policy_digest=policy_digest,
             candidates=candidates,
-            note_sessions_by_commit=note_sessions_by_commit,
             note_session_ids_by_commit=note_session_ids_by_commit,
             repository_context=repository_context,
             as_of=as_of,
@@ -490,16 +484,8 @@ def _resolve_push_scope(
         raise ValueError("as_of must be an aware datetime")
     if as_of is None and repository_context is not None:
         as_of = repository_context.as_of
-    preloaded_without_context = pushes is not None and repository_context is None
     repository_context = repository_context or read_repository_context(
-        store,
-        org_id,
-        as_of=as_of,
-        supplemental_legacy_evidence=(
-            repository_identity_evidence_of(push)
-            for push in pushes or ()
-            if push.repository_id is None
-        ),
+        store, org_id, as_of=as_of
     )
     if repository_context.org_id != org_id or (
         as_of is not None and repository_context.as_of != as_of.astimezone(UTC)
@@ -524,11 +510,7 @@ def _resolve_push_scope(
     )
     resolved_pushes: list[tuple[Push, RepositoryResolution]] = []
     for push in ordered_pushes:
-        resolved = (
-            RepositoryResolution(reason="repository_identity_unresolved")
-            if preloaded_without_context and push.repository_id is not None
-            else repository_context.resolve_fact(push)
-        )
+        resolved = repository_context.resolve_fact(push)
         if resolved.key is None:
             skipped[resolved.reason] += 1
             log.warning(
@@ -543,16 +525,9 @@ def _resolve_note_bindings(
     store: FactStore,
     org_id: OrgId,
     repository_context: RepositoryContext,
-    legacy_notes: Mapping[tuple[str, str], frozenset[str]] | None,
     notes: Mapping[CommitKey, frozenset[str]] | None,
     skipped: Counter[str],
 ) -> Mapping[CommitKey, frozenset[str]]:
-    if legacy_notes is not None:
-        qualified, note_skips = _qualify_legacy_note_sessions(
-            legacy_notes, repository_context, org_id
-        )
-        skipped.update(note_skips)
-        return qualified
     if notes is not None:
         return notes
     captured_sets: dict[CommitKey, set[str]] = {}
@@ -578,15 +553,12 @@ def _derive_attribution_result(
     scorer: Scorer | None = None,
     policy_digest: str | None = None,
     candidates: list[_Candidate] | None = None,
-    note_sessions_by_commit: dict[tuple[str, str], frozenset[str]] | None = None,
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
 ) -> AttributionResult:
     """Derive attributions inside the caller's fact snapshot."""
 
-    if note_sessions_by_commit is not None and note_session_ids_by_commit is not None:
-        raise ValueError("choose one repository-qualified note map")
     result = AttributionResult()
     repository_context, as_of, resolved_pushes = _resolve_push_scope(
         store,
@@ -632,7 +604,6 @@ def _derive_attribution_result(
         store,
         org_id,
         repository_context,
-        note_sessions_by_commit,
         note_session_ids_by_commit,
         result.skipped,
     )
@@ -670,38 +641,6 @@ def _derive_attribution_result(
                 note_session_ids=note_bindings.get(commit_key, frozenset()),
             )
     return result
-
-
-def _qualify_legacy_note_sessions(
-    notes: Mapping[tuple[str, str], frozenset[str]],
-    repository_context: RepositoryContext,
-    org_id: OrgId,
-) -> tuple[dict[CommitKey, frozenset[str]], Counter[str]]:
-    """Resolve legacy map entries once, declining every conflicting alias entry."""
-    grouped: dict[CommitKey, list[frozenset[str]]] = {}
-    skipped = Counter()
-    for (repo, sha), sessions in notes.items():
-        resolution = repository_context.resolve_reference(org_id, repo)
-        if resolution.key is None:
-            skipped[resolution.reason] += 1
-            continue
-        try:
-            key = CommitKey(resolution.key, sha)
-        except ValueError:
-            skipped["repository_identity_unresolved"] += 1
-            continue
-        grouped.setdefault(key, []).append(sessions)
-    qualified = {}
-    for key, entries in grouped.items():
-        if any(sessions != entries[0] for sessions in entries[1:]):
-            skipped["repository_identity_conflict"] += len(entries)
-        else:
-            qualified[key] = entries[0]
-    for reason, count in sorted(skipped.items()):
-        logger.warning(
-            "Attribution note map declined reason=%s count=%d", reason, count
-        )
-    return qualified, skipped
 
 
 def _attribute_commit(
@@ -776,11 +715,7 @@ def _attribute_commit(
                 similarity_score=score,
                 attribution_source=source,
                 provenance=provenance,
-                repository_identity=(
-                    repository_resolution.key.identity
-                    if isinstance(repository_resolution.key, IdentifiedRepositoryKey)
-                    else None
-                ),
+                repository_identity=repository_resolution.key.identity,
                 source_push_id=push.push_id,
             )
         )

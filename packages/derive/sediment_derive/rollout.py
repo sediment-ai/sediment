@@ -62,14 +62,11 @@ from .inference_call import (
 from .mirror import MirrorError, MirrorManager, RepoMirror, _git
 from .provenance import Provenance
 from .repository_context import (
-    decline_preloaded_identified,
-    legacy_supplements_from,
     resolve_derivation_context,
     validate_context_boundary,
 )
 from .repository_identity import (
     CommitKey,
-    IdentifiedRepositoryKey,
     RepositoryContext,
     RepositoryIdentity,
     commit_sort_key,
@@ -109,7 +106,7 @@ class CommitRef:
 
     repo: RepoSlug
     commit_sha: CommitSha
-    repository_identity: RepositoryIdentity | None = None
+    repository_identity: RepositoryIdentity
 
 
 @dataclass(frozen=True)
@@ -244,9 +241,6 @@ def _derive_rollout_result(
     """Derive rollouts inside the caller's fact snapshot."""
 
     result = RolloutResult()
-    preloaded_without_context = (
-        session_commit_observations is not None and repository_context is None
-    )
     validated_as_of = validate_context_boundary(org_id, as_of, repository_context)
     call_summaries = store.read_inference_call_summaries(
         org_id, limit=INFERENCE_REPORT_ROW_LIMIT
@@ -257,9 +251,6 @@ def _derive_rollout_result(
         org_id,
         as_of=validated_as_of,
         repository_context=repository_context,
-        supplemental_legacy_evidence=legacy_supplements_from(
-            session_commit_observations or ()
-        ),
         implicit_latest=lambda ctx: max(
             ctx.as_of,
             max(
@@ -288,15 +279,6 @@ def _derive_rollout_result(
         if session_commit_observations is None
         else session_commit_observations
     )
-    if preloaded_without_context:
-        observation_facts = decline_preloaded_identified(
-            observation_facts,
-            org_id,
-            repository_context.as_of,
-            result.skipped,
-            log=logger,
-            message="Rollout observations declined reason=repository_identity_unresolved count=%d",
-        )
     binding_result = bind_session_commit_keys_result(
         observation_facts,
         org_id,
@@ -571,9 +553,7 @@ def _commit_ref(commit: CommitKey, context: RepositoryContext) -> CommitRef:
     return CommitRef(
         repo=context.repo_for(commit.repository),
         commit_sha=commit.commit_sha,
-        repository_identity=commit.repository.identity
-        if isinstance(commit.repository, IdentifiedRepositoryKey)
-        else None,
+        repository_identity=commit.repository.identity,
     )
 
 

@@ -281,13 +281,14 @@ def test_repository_projections_do_not_drop_lifetime_identity(postgres_store):
     postgres_store.store_push(push())
     postgres_store.store_ci_outcome(ci())
     pushes, outcomes = postgres_store.read_delivery_summaries(
-        "acme", {("acme/old", "a" * 40)}
+        "acme",
+        repository_commits={
+            ((core.ForgeProvider.GITHUB, "github.com", "12345"), "a" * 40)
+        },
     )
     assert pushes[0].repository_id == outcomes[0].repository_id == "12345"
     gc_row = next(postgres_store.iter_push_gc_rows("acme"))
     assert gc_row.repository_id == "12345"
-    # Projections read straight from a database row, not `model_validate`.
-    # The enum contract only holds if the store coerces it explicitly.
     for projected in (pushes[0], outcomes[0], gc_row):
         assert projected.repository_provider is core.ForgeProvider.GITHUB
         assert projected.repository_provider.value == "github"
@@ -358,7 +359,7 @@ def test_pr_merge_duplicate_uses_lifetime_and_retains_original_head(postgres_sto
         )
 
 
-def test_identity_migration_preserves_all_legacy_repository_facts(
+def test_identity_migration_0016_preserves_identified_repository_facts(
     postgres_database_factory,
 ):
     import json
@@ -368,27 +369,20 @@ def test_identity_migration_preserves_all_legacy_repository_facts(
 
     url = postgres_database_factory(migrated=False)
     engine = create_engine(url)
-    absent = dict(repository_provider=None, repository_host=None, repository_id=None)
-    prior_push = push(schema_version=1, push_id="source", **absent)
-    prior_ci = ci(schema_version=1, **absent)
-    prior_revision = revision(
-        schema_version=1,
-        head_repository_provider=None,
-        head_repository_host=None,
-        head_repository_id=None,
-        **absent,
-    )
+    prior_push = push(push_id="source")
+    prior_ci = ci()
+    prior_revision = revision()
     prior_merge = core.PullRequestMerge(
         **{**prior_revision.model_dump(), "merge_commit_sha": "c" * 40, "merged_at": T0}
     )
     prior_observation = core.SessionCommitObservation(
-        schema_version=1,
         org_id="acme",
         repo="acme/old",
         commit_sha="a" * 40,
         session_id="session",
         source_push_id="source",
         captured_at=T0,
+        **IDENTITY,
     )
     originals = dict(
         pushes=prior_push,
@@ -401,7 +395,7 @@ def test_identity_migration_preserves_all_legacy_repository_facts(
         with engine.connect() as connection:
             config = _alembic_config()
             config.attributes["connection"] = connection
-            command.upgrade(config, "0009_descriptive_text_encoding")
+            command.upgrade(config, "0015_api_lookup_indexes")
         old = MetaData()
         for name, fact in originals.items():
             table = Table(name, old, autoload_with=engine)
@@ -432,7 +426,7 @@ def test_identity_migration_preserves_all_legacy_repository_facts(
             assert getattr(store, "read_" + name)("acme") == [original]
         population = store.read_repository_identities("acme", captured_through=T0)
         assert len(population) == 7
-        assert all(item.repository_id is None for item in population)
+        assert all(item.repository_id is not None for item in population)
     finally:
         engine.dispose()
 

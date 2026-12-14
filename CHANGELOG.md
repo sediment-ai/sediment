@@ -4,6 +4,32 @@
 
 ### Breaking
 
+- Remove the legacy dual-mode `RepositoryIdentity` compatibility layer across
+  `packages/core`, `packages/capture`, `packages/derive`, `packages/export`,
+  `apps/api`, and `cli` (#428):
+  - Retire `LegacyRepositoryKey`, `IdentifiedRepositoryKey`,
+    `supplemental_legacy_evidence`, `legacy_supplements_from`,
+    `decline_preloaded_identified`, `MirrorManager.open`/`rename`/`remove`, and
+    legacy slug-only fallback joins; standardize on one canonical
+    `RepositoryKey(org_id, RepositoryIdentity(provider, host, repository_id))`.
+  - Require canonical `repository_provider`, `repository_host`, and
+    `repository_id` (plus `head_repository_*` on pull request Facts) on
+    `Push`, `CIOutcome`, `PullRequestMerge`, `PullRequestRevision`, and
+    `SessionCommitObservation`, on `POST /ingest/ci`, and on local
+    `sediment stamp` checkouts (`sediment.repositoryProvider`,
+    `sediment.repositoryHost`, `sediment.repositoryId`). Signed GitHub
+    webhooks with missing or malformed `repository.id` skip with
+    `repository_identity_absent` or `repository_identity_invalid`.
+  - Add forward-only Alembic migration `0016_require_repository_identity`,
+    which fails with `MigrationError` and per-table counts if any
+    `schema_version <> 2` or NULL-identity row exists before enforcing
+    `NOT NULL` and `schema_version = 2` and collapsing paired partial UNIQUE
+    indexes into single canonical UNIQUE indexes. See
+    [Prepare for migration 0016](docs/operate/maintain.md#prepare-for-migration-0016).
+  - Bump 23 canonical JSON Schema contract versions (`schemas/`) so published
+    Fact, derived-artifact, bundle-evidence, and training-row schemas enforce
+    required repository identity on the wire while keeping all earlier
+    published `v*.json` files immutable.
 - Move the ten batch operator report CLI modules out of
   `sediment_api.reports` into `cli/sediment_cli/reports/` with shared
   argument parsing in `cli/sediment_cli/reports/_common.py`, and remove the six

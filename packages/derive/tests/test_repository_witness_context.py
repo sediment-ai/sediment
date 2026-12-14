@@ -32,7 +32,6 @@ T0 = datetime(2026, 9, 20, tzinfo=UTC)
 IDENTITY = dict(
     repository_provider="github", repository_host="github.com", repository_id="101"
 )
-LEGACY = dict.fromkeys(IDENTITY)
 
 
 def _push(identifier, **changes):
@@ -119,7 +118,7 @@ def test_all_roles_renames_and_reused_slugs_preserve_metadata(postgres_store):
     store = postgres_store
     store.store_push(_push("first"))
     store.store_push(_push("second", repo="acme/second"))
-    observed = _observation("observed", "second", repo="acme/inherited", **LEGACY)
+    observed = _observation("observed", "second", repo="acme/inherited")
     store.store_session_commit_observation(observed)
     requested = CIOutcome(
         outcome_id="z-requested",
@@ -209,17 +208,13 @@ def test_observation_source_visibility_preserves_claims_names_and_reasons(
         source = source.model_copy(update={"captured_at": T0 + timedelta(seconds=1)})
     store.store_push(source)
     identified = _observation("identified", "source", repo="acme/claim")
-    legacy = _observation("legacy", "source", repo="acme/inherited", **LEGACY)
-    no_source = _observation("no-source", "absent", repo="acme/claim", **LEGACY)
-    for row in (identified, legacy, no_source):
-        store.store_session_commit_observation(row)
+    store.store_session_commit_observation(identified)
     if source_state in ("quarantined", "released"):
         store.quarantine_fact(ORG, FactTable.PUSHES, source.push_id, reason="test")
     if source_state == "released":
         store.release_fact(ORG, FactTable.PUSHES, source.push_id, reason="test")
-    full, compact = _contexts(store, [identified, legacy, no_source])
-    _assert_parity(full, compact, [identified, legacy, no_source])
-    assert compact.resolve_fact(no_source).reason == "repository_identity_unresolved"
+    full, compact = _contexts(store, [identified])
+    _assert_parity(full, compact, [identified])
     assert compact.resolve_fact(identified).reason == (
         "repository_source_absent"
         if source_state in ("future", "quarantined")
@@ -227,9 +222,7 @@ def test_observation_source_visibility_preserves_claims_names_and_reasons(
     )
     if source_state == "future":
         later = source.captured_at
-        _assert_parity(
-            *_contexts(store, [identified, legacy], later), [identified, legacy]
-        )
+        _assert_parity(*_contexts(store, [identified], later), [identified])
 
 
 def test_observation_representatives_do_not_merge_invalid_and_valid_sources(
@@ -237,18 +230,11 @@ def test_observation_representatives_do_not_merge_invalid_and_valid_sources(
 ):
     store = postgres_store
     store.store_push(_push("identified"))
-    store.store_push(_push("legacy", **LEGACY))
     variants = [
         _observation("a-missing", "absent", repo="acme/edge"),
         _observation("b-valid", "identified", repo="acme/edge"),
-        _observation("c-invalid", "legacy", repo="acme/edge"),
         _observation("d-conflict", "identified", repo="acme/edge", repository_id="202"),
-        _observation("e-legacy-conflict", "legacy", repo="acme/edge", **LEGACY),
-        _observation("f-inherited", "identified", repo="acme/edge", **LEGACY),
     ]
-    # Existing validated legacy/substrate rows may carry unusable source proofs.
-    # Capture rejects identified contradictions; read-side resolver must still
-    # preserve their claims and declined-source states instead of repairing them.
     with store._engine.begin() as connection:
         connection.execute(
             insert(session_commit_observations), [row.model_dump() for row in variants]
@@ -258,9 +244,6 @@ def test_observation_representatives_do_not_merge_invalid_and_valid_sources(
     expected = [
         "repository_source_absent",
         None,
-        "repository_identity_unresolved",
         "repository_identity_conflict",
-        "repository_identity_conflict",
-        None,
     ]
     assert [compact.resolve_fact(row).reason for row in variants] == expected

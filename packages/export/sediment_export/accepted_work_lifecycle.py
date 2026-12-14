@@ -9,7 +9,6 @@ from sediment_derive.repository_identity import (
     RepositoryContext,
     RepositoryIdentity,
     RepositoryIdentitySkipReason,
-    IdentifiedRepositoryKey,
     repository_read_key,
     repository_sort_key,
 )
@@ -978,9 +977,7 @@ def _build_strata(
             else value,
             count,
             repo=repository_context.repo_for(repository) if repository else None,
-            repository_identity=repository.identity
-            if isinstance(repository, IdentifiedRepositoryKey)
-            else None,
+            repository_identity=repository.identity if repository else None,
         )
         for (dimension, repository, value), count in sorted(
             strata_counts.items(),

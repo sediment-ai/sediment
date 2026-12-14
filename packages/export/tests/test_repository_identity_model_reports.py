@@ -35,7 +35,6 @@ def _evidence(
     ci_repo=NEW,
     suffix="",
     model="model",
-    legacy_observation=False,
 ):
     push = Push(
         push_id=f"push{suffix}",
@@ -57,7 +56,7 @@ def _evidence(
         session_id=f"session{suffix}",
         source_push_id=push.push_id,
         captured_at=AT,
-        **({} if legacy_observation else identity),
+        **identity,
     )
     ci = CIOutcome(
         outcome_id=f"ci{suffix}",
@@ -108,11 +107,8 @@ def _context(*facts, as_of=LATER):
     )
 
 
-@pytest.mark.parametrize("legacy_observation", [False, True])
-def test_model_inputs_keep_renamed_ci_and_original_source_observation(
-    legacy_observation,
-):
-    call, row, push, observation, ci = _evidence(legacy_observation=legacy_observation)
+def test_model_inputs_keep_renamed_ci_and_original_source_observation():
+    call, row, push, observation, ci = _evidence()
     other_ci = ci.model_copy(
         update={"outcome_id": "fork-ci", "run_id": "fork-run", "repository_id": "202"}
     )
@@ -206,54 +202,6 @@ def test_report_refuses_mismatched_push_source_despite_equal_commit():
     assert report.rows[0].ci_linked == 0
     assert (
         report.repository_skipped["attribution_edges"]["repository_identity_conflict"]
-        == 1
-    )
-
-
-def test_complete_context_outside_cohort_claim_declines_legacy_join():
-    from sediment_core import DeveloperDecision, InferenceMessage, ToolCallPart
-
-    call, row, push, observation, ci = _evidence(identity={}, ci_repo=OLD)
-    call = call.model_copy(
-        update={
-            "output_messages": [
-                InferenceMessage(
-                    role="assistant",
-                    parts=[ToolCallPart(id="tool", name="Edit", arguments={})],
-                )
-            ]
-        }
-    )
-    decision = DeveloperDecision(
-        decision_id="decision",
-        org_id=ORG,
-        session_id=call.session_id,
-        user_id="developer",
-        agent_harness="codex",
-        interaction_mode="agent",
-        call_id="tool",
-        accepted=True,
-        explicit=True,
-        file_path="code.py",
-        occurred_at=AT,
-        captured_at=AT,
-    )
-    claim = push.model_copy(
-        update={"push_id": "outside-cohort", **IDENTITY, "captured_at": LATER}
-    )
-    legacy_context = _context(push, observation, ci)
-    claimed_context = _context(push, observation, ci, claim)
-    before = build_model_report_result(
-        [call], [row], decisions=[decision], repository_context=legacy_context
-    )
-    after = build_model_report_result(
-        [call], [row], decisions=[decision], repository_context=claimed_context
-    )
-    assert before.rows[0].ci_linked == 1 and after.rows[0].ci_linked == 0
-    assert before.rows[0].explicit_accepts == after.rows[0].explicit_accepts == 1
-    assert before.rows[0].completions == after.rows[0].completions == 1
-    assert (
-        after.repository_skipped["attribution_edges"]["repository_identity_unresolved"]
         == 1
     )
 

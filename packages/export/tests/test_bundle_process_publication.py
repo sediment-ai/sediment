@@ -69,7 +69,7 @@ def _assert_complete_private_bundle(path: Path, expected: dict[str, bytes]) -> N
         "rollouts": 1,
         "inference_calls": 1,
         "inference_call_identities": 1,
-        "repository_identities": 0,
+        "repository_identities": 2,
         "repository_renames": 0,
     }
 

@@ -30,12 +30,16 @@ from sediment_derive import (
     Attribution,
     MirrorManager,
     Provenance,
+    RepositoryIdentity,
+    build_repository_context,
     derive_abandonment,
+    repository_identity_evidence_of,
 )
 from sediment_derive.rollout import CommitRef
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
 BASE = datetime(2026, 7, 15, 12, 0, 0, tzinfo=UTC)
 
 
@@ -103,6 +107,7 @@ def _attribution(session_id: str, inference_call_id: str) -> Attribution:
     return Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha="a" * 40,
         file_path="math_utils.py",
         inference_call_id=inference_call_id,
@@ -161,6 +166,9 @@ def _stamped_world(tmp_path: Path, store: FactStore, session_id: str) -> MirrorM
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha="0" * 40,
@@ -182,9 +190,12 @@ def _observation(
         observation_id=observation_id,
         org_id=ORG,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         commit_sha="a" * 40,
         session_id=session_id,
-        source_push_id="push",
+        source_push_id="local-post-commit:" + "a" * 40,
         captured_at=captured_at,
     )
 
@@ -203,7 +214,7 @@ def test_perfect_similarity_never_proves_committed_or_abandoned(
         attributions=[
             replace(_attribution("candidate", "call"), attribution_source=source)
         ],
-        session_commits={"candidate": [CommitRef(REPO, "a" * 40)]},
+        session_commits={"candidate": [CommitRef(REPO, "a" * 40, IDENTITY)]},
         as_of=_at(60 * 24 * 40),
     )
     assert result.sessions == []
@@ -376,9 +387,12 @@ def test_factual_session_status_requires_eligible_observation(
         observation_id="observation",
         org_id="other" if case == "other_org" else ORG,
         repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
         commit_sha="a" * 40,
         session_id="other" if case == "other_session" else "observed",
-        source_push_id="push",
+        source_push_id="local-post-commit:" + "a" * 40,
         captured_at=_at(3 if case == "late" else 2),
     )
     store.store_session_commit_observation(observation)
@@ -448,13 +462,22 @@ def test_default_session_boundary_has_one_spelling_for_equal_instants(
             observation_id=identifier,
             org_id=ORG,
             repo=REPO,
+            repository_provider=IDENTITY.provider,
+            repository_host=IDENTITY.host,
+            repository_id=IDENTITY.repository_id,
             commit_sha=sha * 40,
             session_id="session",
-            source_push_id="push",
+            source_push_id=f"local-post-commit:{sha * 40}",
             captured_at=when,
         )
         for identifier, sha, when in (("local", "a", local), ("utc", "b", utc))
     ]
+    context = build_repository_context(
+        [repository_identity_evidence_of(item) for item in observations],
+        (),
+        ORG,
+        as_of=utc,
+    )
     for facts in (observations, list(reversed(observations))):
         result = derive_abandonment(
             postgres_store,
@@ -464,6 +487,7 @@ def test_default_session_boundary_has_one_spelling_for_equal_instants(
             completions=[],
             pushes=[],
             session_commit_observations=facts,
+            repository_context=context,
         )
         assert result.as_of.isoformat() == utc.isoformat()
         assert result.outcomes[0].as_of.isoformat() == utc.isoformat()

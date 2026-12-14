@@ -290,7 +290,7 @@ def test_postgres_baseline_revision_is_frozen_from_live_metadata() -> None:
 
 
 def test_cursor_agent_harness_migration_replaces_all_four_checks() -> None:
-    assert postgres_migrations.HEAD_REVISION == "0015_api_lookup_indexes"
+    assert postgres_migrations.HEAD_REVISION == "0016_require_repository_identity"
     constraints = {
         "developer_decisions": "ck_decisions_agent_harness",
         "edit_observations": "ck_edit_observations_agent_harness",
@@ -324,11 +324,126 @@ def test_postgres_baseline_accepts_empty_branch_sentinel(
                 text(
                     "INSERT INTO ci_outcomes "
                     "(schema_version, outcome_id, org_id, provider, run_id, repo, "
+                    "repository_provider, repository_host, repository_id, "
                     "commit_sha, branch, result, workflow_name, captured_at, raw) "
-                    "VALUES (1, 'outcome-absent-branch', 'acme', 'github_actions', "
-                    "'run-1', '', :sha, '', 'passed', '', now(), '{}')"
+                    "VALUES (2, 'outcome-absent-branch', 'acme', 'github_actions', "
+                    "'run-1', '', 'github', 'github.com', '42', :sha, '', "
+                    "'passed', '', now(), '{}')"
                 ),
                 {"sha": "a" * 40},
             )
+    finally:
+        engine.dispose()
+
+
+def _upgrade_to_revision(database_url: str, revision: str) -> None:
+    from alembic import command
+
+    config = postgres_migrations._alembic_config()
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, revision)
+    finally:
+        engine.dispose()
+
+
+def test_migration_0016_upgrades_identified_0015_rows(
+    postgres_database_factory,
+) -> None:
+    database_url = postgres_database_factory(migrated=False)
+    _upgrade_to_revision(database_url, "0015_api_lookup_indexes")
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO pushes "
+                    "(schema_version, push_id, org_id, provider, repo, "
+                    "repository_provider, repository_host, repository_id, "
+                    "clone_url, ref, before_sha, after_sha, forced, captured_at) "
+                    "VALUES (2, 'push-1', 'acme', 'github', 'acme/app', "
+                    "'github', 'github.com', '101', '', 'refs/heads/main', "
+                    ":before, :after, false, now())"
+                ),
+                {"before": "a" * 40, "after": "b" * 40},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO pull_request_merges "
+                    "(schema_version, merge_id, org_id, provider, repo, "
+                    "repository_provider, repository_host, repository_id, "
+                    "pr_number, head_repo, head_repository_provider, "
+                    "head_repository_host, head_repository_id, head_ref, "
+                    "head_sha, base_ref, base_sha, merge_commit_sha, "
+                    "merged_at, captured_at) "
+                    "VALUES (2, 'merge-1', 'acme', 'github', 'acme/app', "
+                    "'github', 'github.com', '101', 1, 'acme/app', 'github', "
+                    "'github.com', '101', 'feat', :head, 'main', :base, "
+                    ":merge, now(), now())"
+                ),
+                {"head": "a" * 40, "base": "b" * 40, "merge": "c" * 40},
+            )
+        upgrade_database(database_url)
+        assert inspect_revision(database_url).state is RevisionState.AT_HEAD
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT count(*) FROM pushes")).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM pull_request_merges")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+
+def test_migration_0016_fails_loudly_on_unmigrated_legacy_rows(
+    postgres_database_factory,
+) -> None:
+    database_url = postgres_database_factory(migrated=False)
+    _upgrade_to_revision(database_url, "0015_api_lookup_indexes")
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO pushes "
+                    "(schema_version, push_id, org_id, provider, repo, "
+                    "clone_url, ref, before_sha, after_sha, forced, captured_at) "
+                    "VALUES (1, 'legacy-push', 'acme', 'github', 'acme/app', "
+                    "'', 'refs/heads/main', :before, :after, false, now())"
+                ),
+                {"before": "a" * 40, "after": "b" * 40},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO pull_request_merges "
+                    "(schema_version, merge_id, org_id, provider, repo, "
+                    "repository_provider, repository_host, repository_id, "
+                    "pr_number, head_repo, head_ref, head_sha, base_ref, "
+                    "base_sha, merge_commit_sha, merged_at, captured_at) "
+                    "VALUES (2, 'partial-pr-head', 'acme', 'github', 'acme/app', "
+                    "'github', 'github.com', '101', 1, 'acme/app', 'feat', "
+                    ":head, 'main', :base, :merge, now(), now())"
+                ),
+                {"head": "a" * 40, "base": "b" * 40, "merge": "c" * 40},
+            )
+        try:
+            upgrade_database(database_url)
+        except MigrationError as exc:
+            message = str(exc)
+            assert "pushes=1" in message
+            assert "pull_request_merges=1" in message
+            assert "docs/operate/maintain.md" in message
+        else:  # pragma: no cover - assertion branch
+            raise AssertionError("0016 did not reject unmigrated legacy rows")
+        inspection = inspect_revision(database_url)
+        assert inspection.state is RevisionState.BEHIND
+        assert inspection.database_revision == "0015_api_lookup_indexes"
     finally:
         engine.dispose()

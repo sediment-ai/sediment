@@ -25,6 +25,7 @@ from sediment_derive import (
     AttributionSource,
     CIResolutionPolicy,
     Provenance,
+    RepositoryIdentity,
     SessionAbandonment,
 )
 
@@ -42,6 +43,12 @@ from sediment_export.attributed_completions import AttributedCompletion
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 SHA = "a" * 40
 
 
@@ -90,6 +97,7 @@ def _ci(
         workflow_name=workflow_name,
         workflow_path=workflow_path,
         run_url=run,
+        **REPO_IDENTITY,
     )
 
 
@@ -113,6 +121,7 @@ def _attributed_completion(
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",
+        repository_identity=IDENTITY,
     )
 
 

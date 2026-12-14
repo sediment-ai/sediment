@@ -25,6 +25,7 @@ from sediment_derive import attribution
 from sediment_derive.mirror import RepoMirror
 from sediment_derive.repository_context import read_repository_context
 from sediment_derive.repository_identity import (
+    RepositoryKey,
     build_repository_context,
     repository_identity_of,
 )
@@ -65,6 +66,9 @@ def _history(tmp_path, store, *, older_commit=False):
         org_id=ORG,
         provider=ForgeProvider.GITHUB,
         repo=REPO,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
         clone_url=str(remote),
         ref="refs/heads/main",
         before_sha=base,
@@ -93,7 +97,7 @@ def test_old_push_batches_preserve_owner_without_per_push_git(
     from sediment_derive import mirror as mirror_module
 
     mirrors, first, _, target = _history(tmp_path, postgres_store, older_commit=True)
-    mirror = mirrors.open(ORG, REPO)
+    mirror = mirrors.open_repository(RepositoryKey(ORG, repository_identity_of(first)))
     before = run_git(mirror.path, "rev-parse", f"{first.before_sha}^").strip()
     for index in reversed(range(count)):
         postgres_store.store_push(
@@ -362,6 +366,7 @@ def test_owner_diagnostics_stop_before_later_absent_repository_name(
     owner = first.model_copy(
         update={
             "push_id": "identified-owner",
+            "repo": "commit-target/identified",
             "repository_provider": ForgeProvider.GITHUB,
             "repository_host": "github.com",
             "repository_id": "123",
@@ -408,6 +413,7 @@ def test_owner_diagnostics_stop_before_later_absent_repository_name(
             note_session_ids_by_commit={},
         )
         if row.commit_sha == target
+        and row.repository_identity == repository_identity_of(owner)
     ]
     caplog.clear()
     caplog.set_level(logging.DEBUG, logger="sediment.derive.attribution")
@@ -472,6 +478,7 @@ def test_note_population_and_multiple_disjoint_owner_windows(
         update={
             "push_id": "twin",
             "repo": "commit-target/twin",
+            "repository_id": "202",
             "captured_at": second.captured_at,
         }
     )
@@ -580,6 +587,7 @@ def test_stored_identified_owners_work_with_compact_source_representatives(
     identified = first.model_copy(
         update={
             "push_id": "identified-owner",
+            "repo": "commit-target/identified",
             "repository_provider": ForgeProvider.GITHUB,
             "repository_host": "github.com",
             "repository_id": "123",
@@ -622,11 +630,19 @@ def test_stored_identified_owners_work_with_compact_source_representatives(
     postgres_store.store_inference_call(_call("fork-call", FIB, fork.captured_at))
     boundary = fork.captured_at
     expected = _target_and_oracle(postgres_store, mirrors, target, boundary=boundary)
-    assert {row.source_push_id for row in expected} == {"identified-owner", "fork"}
-    assert {row.repository_identity.repository_id for row in expected} == {"123", "999"}
+    assert {row.source_push_id for row in expected} == {
+        "first",
+        "identified-owner",
+        "fork",
+    }
+    assert {row.repository_identity.repository_id for row in expected} == {
+        "101",
+        "123",
+        "999",
+    }
     assert (
         next(row.repo for row in expected if row.source_push_id == "identified-owner")
-        == "commit-target/renamed"
+        == "commit-target/identified"
     )
     with postgres_store.read_snapshot() as snapshot:
         evidence = snapshot.read_repository_identities(ORG, captured_through=boundary)

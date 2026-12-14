@@ -10,7 +10,6 @@ import pytest
 from sediment_core import CIOutcome, FactTable, Push, SessionCommitObservation
 from sediment_derive import (
     Attribution,
-    AttributionSource,
     MirrorManager,
     read_repository_context,
 )
@@ -239,83 +238,3 @@ def test_diff_sft_declines_each_unproved_member_without_joining_lifetimes(
         assert len(result.rows) == 1
         assert "second.py" not in result.rows[0].completion[0]["content"]
     assert result.skipped["repository_identity_unresolved"] == 1
-
-
-@pytest.mark.parametrize("supplied_observations", [False, True])
-def test_mixed_assembly_keeps_native_legacy_notes_and_distinct_loss_units(
-    tmp_path, postgres_store, supplied_observations
-):
-    from sediment_core import SessionCommitObservation
-    from test_derived_bundle import _repository
-
-    _, mirrors, push, _, _, _ = _identified_scenario(tmp_path, postgres_store)
-    later = Push.model_validate(
-        {
-            **push.model_dump(),
-            "push_id": "later-push",
-            "ref": "refs/heads/other",
-            "captured_at": T0 + timedelta(seconds=30),
-        }
-    )
-    postgres_store.store_push(later)
-    postgres_store.quarantine_fact(
-        ORG, FactTable.PUSHES, push.push_id, reason="source isolation"
-    )
-    legacy_root = tmp_path / "legacy-source"
-    legacy_root.mkdir()
-    remote, head = _repository(legacy_root, "legacy-session")
-    legacy = Push(
-        org_id=ORG,
-        push_id="legacy-push",
-        provider="github",
-        repo="acme/legacy",
-        clone_url=str(remote),
-        ref="refs/heads/main",
-        before_sha="0" * 40,
-        after_sha=head,
-        captured_at=T0,
-    )
-    postgres_store.store_push(legacy)
-    legacy_observation = SessionCommitObservation(
-        observation_id="legacy-observation",
-        org_id=ORG,
-        repo=legacy.repo,
-        commit_sha=head,
-        session_id="legacy-session",
-        source_push_id=legacy.push_id,
-        captured_at=T0,
-    )
-    postgres_store.store_session_commit_observation(legacy_observation)
-    postgres_store.store_inference_call(
-        _inference_call(
-            "legacy-session", "alice", inference_call_id="legacy-call", captured_at=T0
-        )
-    )
-    absent_repo = Push.model_validate(
-        {**legacy.model_dump(), "push_id": "absent-repo", "repo": ""}
-    )
-    postgres_store.store_push(absent_repo)
-    mirrors.ensure(legacy)
-    kwargs = {"session_commit_observations": []} if supplied_observations else {}
-    result = assemble_attributed_completion_result(
-        postgres_store, mirrors, ORG, **kwargs
-    )
-    [legacy_row] = [
-        row for row in result.attributed_completions if row.repo == legacy.repo
-    ]
-    assert legacy_row.attribution_source == (
-        AttributionSource.JACCARD
-        if supplied_observations
-        else AttributionSource.GIT_NOTES
-    )
-    assert legacy_row.inference_call_id == (
-        "identified-call" if supplied_observations else "legacy-call"
-    )
-    assert legacy_row.repository_identity is None
-    assert result.skipped["repository_identity_absent"] == 1
-    assert result.skipped["repository_source_absent"] == (
-        0 if supplied_observations else 1
-    )
-    assert legacy_row.session_commit_observations == (
-        () if supplied_observations else (legacy_observation,)
-    )

@@ -142,13 +142,22 @@ def git(repo: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
-def make_repo(path: Path, *, repo_slug: str = "acme/widget") -> Path:
+def make_repo(
+    path: Path,
+    *,
+    repo_slug: str = "acme/widget",
+    repository_id: str | None = "101",
+) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     git(path, "init", "-q")
     git(path, "config", "user.email", "t@local")
     git(path, "config", "user.name", "t")
     if repo_slug:
         git(path, "config", "sediment.repo", repo_slug)
+    if repository_id is not None:
+        git(path, "config", "sediment.repositoryProvider", "github")
+        git(path, "config", "sediment.repositoryHost", "github.com")
+        git(path, "config", "sediment.repositoryId", repository_id)
     (path / "a.py").write_text("x = 1\n")
     git(path, "add", "-A")
     git(path, "commit", "-qm", "init")
@@ -291,6 +300,9 @@ def test_cursor_native_workspace_write_reaches_commit_observation(
             {
                 "kind": "session_commit_observation",
                 "repo": "acme/widget",
+                "repository_provider": "github",
+                "repository_host": "github.com",
+                "repository_id": "101",
                 "commit_sha": head,
                 "session_id": payload["conversation_id"],
                 "source_push_id": f"local-post-commit:{head}",
@@ -712,6 +724,9 @@ def test_stamp_delivers_session_commit_observations_and_clears_markers(
             {
                 "kind": "session_commit_observation",
                 "repo": "acme/billing",
+                "repository_provider": "github",
+                "repository_host": "github.com",
+                "repository_id": "101",
                 "commit_sha": head,
                 "session_id": "sess-1",
                 "source_push_id": f"local-post-commit:{head}",
@@ -719,6 +734,9 @@ def test_stamp_delivers_session_commit_observations_and_clears_markers(
             {
                 "kind": "session_commit_observation",
                 "repo": "acme/billing",
+                "repository_provider": "github",
+                "repository_host": "github.com",
+                "repository_id": "101",
                 "commit_sha": head,
                 "session_id": "sess-2",
                 "source_push_id": f"local-post-commit:{head}",
@@ -1683,12 +1701,34 @@ def test_end_to_end_commit_delivers_observation(
         {
             "kind": "session_commit_observation",
             "repo": "acme/widget",
+            "repository_provider": "github",
+            "repository_host": "github.com",
+            "repository_id": "101",
             "commit_sha": head,
             "session_id": "sess-e2e",
             "source_push_id": f"local-post-commit:{head}",
         }
     ]
     assert not marker_file(repo).exists()
+
+
+def test_stamp_skips_when_repository_identity_is_unconfigured(
+    tmp_path: Path, cursor_decision_endpoint: str
+) -> None:
+    repo = make_repo(tmp_path / "r", repository_id=None)
+    mark(repo)
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={
+            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_INGEST_TOKEN": "cursor-token",
+        },
+    )
+    assert result.returncode == 0
+    assert "stamp_repository_identity_unresolved" in result.stderr
+    assert _CursorDecisionCapture.requests == []
+    assert marker_file(repo).exists()
 
 
 def test_reinstall_hook_block_with_backslash_command_does_not_crash(

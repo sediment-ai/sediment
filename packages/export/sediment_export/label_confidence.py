@@ -305,10 +305,6 @@ def resolve_ci_resolution(
             for resolution in result.resolutions
             if resolution.repository_identity
             == attributed_completion.repository_identity
-            and (
-                resolution.repository_identity is not None
-                or resolution.repo == attributed_completion.repo
-            )
             and resolution.commit_sha == attributed_completion.commit_sha
         ),
         None,

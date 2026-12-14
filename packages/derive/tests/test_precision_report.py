@@ -22,9 +22,8 @@ from sediment_derive.precision_report import (
     GroundTruthRow,
 )
 from sediment_derive import (
-    IdentifiedRepositoryKey,
-    LegacyRepositoryKey,
     RepositoryIdentity,
+    RepositoryKey,
 )
 from sediment_core import ForgeProvider
 
@@ -33,6 +32,7 @@ FIXTURE = (
 )
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
 
 
 def test_load_ground_truth_manifest_jsonl() -> None:
@@ -149,12 +149,12 @@ def test_threshold_sweep_reuses_precision_harness_shape() -> None:
     assert jaccard_sweep[1].false_positives == 0
 
 
-@pytest.mark.parametrize("other_repository", ["fork", "host", "tenant", "legacy"])
+@pytest.mark.parametrize("other_repository", ["fork", "host", "tenant"])
 def test_precision_qualified_repository_prevents_shared_sha_false_positive(
     tmp_path, other_repository
 ):
-    identity = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
-    key = IdentifiedRepositoryKey(ORG, identity)
+    identity = IDENTITY
+    key = RepositoryKey(ORG, identity)
     truth = GroundTruthRow(
         "identified",
         "call",
@@ -184,7 +184,6 @@ def test_precision_qualified_repository_prevents_shared_sha_false_positive(
             matching, repository_identity=replace(identity, host="forge.example")
         ),
         "tenant": replace(matching, org_id="another-org"),
-        "legacy": replace(matching, repository_identity=None),
     }[other_repository]
     path = tmp_path / "identified.jsonl"
     path.write_text(json.dumps(asdict(truth)) + "\n")
@@ -212,7 +211,7 @@ def test_precision_qualified_repository_prevents_shared_sha_false_positive(
     ) == (0, 1, 1)
 
 
-@pytest.mark.parametrize("kind", ["identified", "multiple_legacy", "absent"])
+@pytest.mark.parametrize("kind", ["identified", "absent"])
 def test_unqualified_precision_truth_declines_unproved_repository_scope(kind):
     truth = GroundTruthRow(
         "unqualified",
@@ -231,15 +230,7 @@ def test_unqualified_precision_truth_declines_unproved_repository_scope(kind):
         attribution_source=AttributionSource.GIT_NOTES,
     )
     predictions = {
-        "identified": [
-            replace(
-                prediction,
-                repository_identity=RepositoryIdentity(
-                    ForgeProvider.GITHUB, "github.com", "101"
-                ),
-            )
-        ],
-        "multiple_legacy": [prediction, replace(prediction, repo="acme-corp/fork")],
+        "identified": [prediction],
         "absent": [],
     }[kind]
     source = evaluate_attribution_precision(predictions, [truth]).by_source[
@@ -255,26 +246,18 @@ def test_unqualified_precision_truth_declines_unproved_repository_scope(kind):
     )
 
 
-def test_precision_legacy_qualified_manifest_validation(tmp_path):
-    truth = GroundTruthRow(
-        "legacy",
-        "call",
-        "a" * 40,
-        "code.py",
-        AttributionSource.GIT_NOTES,
-        None,
-        "synthetic",
-        expected_repository=LegacyRepositoryKey(ORG, REPO),
-    )
-    path = tmp_path / "legacy.jsonl"
-    path.write_text(json.dumps(asdict(truth)) + "\n")
-    assert load_ground_truth_manifest(path) == [truth]
-    raw = asdict(truth)
-    raw["expected_repository"]["identity"] = {
-        "provider": "github",
-        "host": "github.com",
-        "repository_id": "101",
+def test_precision_manifest_rejects_legacy_expected_repository(tmp_path):
+    raw = {
+        "scenario": "legacy",
+        "inference_call_id": "call",
+        "expected_commit": "a" * 40,
+        "expected_file": "code.py",
+        "expected_attribution": "git_notes",
+        "expected_reward_min": None,
+        "notes": "synthetic",
+        "expected_repository": {"org_id": ORG, "repo": REPO},
     }
+    path = tmp_path / "legacy.jsonl"
     path.write_text(json.dumps(raw) + "\n")
     with pytest.raises(ValueError, match="expected_repository"):
         load_ground_truth_manifest(path)
@@ -363,6 +346,7 @@ def _attribution(
     return Attribution(
         org_id=ORG,
         repo=REPO,
+        repository_identity=IDENTITY,
         commit_sha=commit_sha,
         file_path=file_path,
         inference_call_id=inference_call_id,

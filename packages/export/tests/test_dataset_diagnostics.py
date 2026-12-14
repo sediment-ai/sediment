@@ -24,6 +24,7 @@ from sediment_derive import (
     Fate,
     FateResult,
     Provenance,
+    RepositoryIdentity,
     SessionAbandonment,
 )
 
@@ -53,6 +54,12 @@ ORG = "acme-corp"
 PROMPT = [{"role": "user", "content": "write fib"}]
 OTHER_PROMPT = [{"role": "user", "content": "write sort"}]
 REPO = "acme-corp/backend-service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 SHA = "a" * 40
 
 
@@ -206,6 +213,7 @@ def _ci(result: CIResult, *, commit_sha: str = SHA) -> CIOutcome:
         branch="main",
         result=result,
         run_url=f"https://ci.example/{commit_sha}",
+        **REPO_IDENTITY,
     )
 
 
@@ -233,6 +241,7 @@ def _attributed_completion(
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",
+        repository_identity=IDENTITY,
     )
 
 

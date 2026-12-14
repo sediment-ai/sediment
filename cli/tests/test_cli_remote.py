@@ -651,6 +651,9 @@ def seeded_attribution(tmp_path, client, monkeypatch) -> str:
         ref="refs/heads/main",
         before_sha=base,
         after_sha=head,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
     )
     MirrorManager(mirror_base).ensure(push)
 
@@ -968,6 +971,9 @@ def test_commit_shows_exact_ci_without_session_observation(remote, capsys, monke
             branch="main",
             result=CIResult.FAILED,
             workflow_name="tests",
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
         )
     )
     assert cli.main(["commit", "a" * 40]) == 0

@@ -28,7 +28,12 @@ from sediment_core import (
     ToolCallPart,
     ToolCallResponsePart,
 )
-from sediment_derive import AttributionSource, Provenance, SessionAbandonment
+from sediment_derive import (
+    AttributionSource,
+    Provenance,
+    RepositoryIdentity,
+    SessionAbandonment,
+)
 
 from sediment_export import (
     ExportRow,
@@ -42,6 +47,12 @@ from export_factories import inference_call, message
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
+REPO_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+IDENTITY = RepositoryIdentity(provider="github", host="github.com", repository_id="101")
 SHA = "a" * 40
 MODEL = "claude-sonnet-5"
 PROMPT = [message("user", "write fib")]
@@ -104,6 +115,7 @@ def _ci(
         workflow_name=workflow_name,
         workflow_path=workflow_path,
         run_url=run,
+        **REPO_IDENTITY,
     )
 
 
@@ -128,6 +140,7 @@ def _attributed_completion(
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split=split,
+        repository_identity=IDENTITY,
     )
 
 
@@ -749,7 +762,8 @@ def test_sft_v1_selected_target_preserves_only_matching_observation_ids(recipe):
         session_id="sess-1",
         repo=REPO,
         commit_sha=SHA,
-        source_push_id="push",
+        source_push_id=f"local-post-commit:{SHA}",
+        **REPO_IDENTITY,
     )
     unrelated = fact.model_copy(
         update={"observation_id": "unrelated", "commit_sha": "b" * 40}
