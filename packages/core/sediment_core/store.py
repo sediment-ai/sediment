@@ -351,14 +351,21 @@ def _repository_selector_condition(table, key: RepositoryReadKey):
     )
 
 
+def check_repository_filter_size(count: int) -> None:
+    """Apply the same key budget to SQL filters and in-memory report joins."""
+    if count > REPOSITORY_FILTER_KEY_LIMIT:
+        raise OperationalReportLimitExceeded(
+            f"Repository filter exceeds {REPOSITORY_FILTER_KEY_LIMIT} keys"
+        )
+
+
 def _repository_composite_condition(
     table, value_column, *, qualified_keys, pr: bool = False, extra_bindings: int = 0
 ):
     """One SQL owner for canonical repository composite filters."""
     if qualified_keys is None:
         return None
-    if len(qualified_keys) > REPOSITORY_FILTER_KEY_LIMIT:
-        raise OperationalReportLimitExceeded("Repository filter exceeds 15000 keys")
+    check_repository_filter_size(len(qualified_keys))
     rows: set[tuple[object, ...]] = set()
     adapter = _REPOSITORY_PR_READ_KEY if pr else _REPOSITORY_COMMIT_READ_KEY
     for raw in qualified_keys:

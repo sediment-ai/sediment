@@ -110,6 +110,7 @@ from .operational_scope import (
     SUPPORTING_FACT_LIMIT,
     OperationalReportScope,
     load_operational_cohort,
+    scoped_attribution_commits,
 )
 
 _DIFF_SIZE_BUCKET_LIMITS = (0, 5, 10, 25, 50, 100, 200, 500, 1000)
@@ -2238,6 +2239,7 @@ def generate_operational_model_report(
                 repository_context=repository_context,
                 as_of=scope.as_of,
             )
+            scoped_attribution_commits(attribution.attributions, repository_context)
             abandonment = derive_abandonment(
                 snapshot,
                 mirrors,
