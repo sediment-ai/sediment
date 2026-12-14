@@ -13,12 +13,8 @@ import sys
 from dataclasses import asdict
 
 from sediment_core import normalize_org_id
-from sediment_derive import (
-    AbandonmentPolicy,
-    AbandonmentResult,
-    MirrorManager,
-    derive_abandonment,
-)
+from sediment_derive import AbandonmentPolicy, MirrorManager, derive_abandonment
+from sediment_derive.abandonment import AbandonmentResult
 
 from ._common import (
     add_json_argument,

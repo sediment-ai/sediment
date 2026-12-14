@@ -10,7 +10,8 @@ import pytest
 
 from sediment_core import InferenceMessage, TextPart, ToolCallPart, GatewayProvider
 from sediment_core.store import InferenceCallIdentity
-from sediment_derive import model_call_ids, project_session_turns
+from sediment_derive import project_session_turns
+from sediment_derive.inference_call import model_call_ids
 from sediment_export import (
     BundleValidationError,
     read_derived_bundle,

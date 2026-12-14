@@ -21,17 +21,12 @@ from sediment_core import (
     DeveloperDecision,
     InteractionMode,
 )
-from sediment_derive import (
-    AttributionSource,
-    CIResolutionPolicy,
-    Provenance,
-    RepositoryIdentity,
-    SessionAbandonment,
-)
+from sediment_derive import Provenance, RepositoryIdentity, SessionAbandonment
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import CIResolutionPolicy
 
-from sediment_export import (
-    LabelConfidencePolicy,
-    LabelConfidenceSettings,
+from sediment_export import LabelConfidencePolicy, LabelConfidenceSettings
+from sediment_export.label_confidence import (
     ci_failed,
     ci_passed,
     decision_branch,

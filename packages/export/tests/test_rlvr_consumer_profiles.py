@@ -1,30 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Native consumer projections use full captured outputs and explicit task inputs."""
 
-from datetime import UTC, datetime, timedelta
 import copy
+from datetime import UTC, datetime, timedelta
 
 import pytest
-
+from export_factories import inference_call, message, tool_call
 from sediment_core import (
-    InferenceMessage,
-    ReasoningPart,
-    ToolCallResponsePart,
     CIOutcome,
     CIProvider,
     CIResult,
+    InferenceMessage,
+    ReasoningPart,
+    ToolCallResponsePart,
 )
-from sediment_derive import (
-    AttributionSource,
-    CommitRef,
-    Provenance,
-    RepositoryIdentity,
-    Rollout,
-)
+from sediment_derive import CommitRef, Provenance, RepositoryIdentity, Rollout
+from sediment_derive.attribution import AttributionSource
 from sediment_derive.rollout import project_session_turns
 from sediment_export import VerifierCommands
 from sediment_export.rlvr import project_nemo_gym_rollouts
-from export_factories import inference_call, message, tool_call
 
 
 def _trajectory(*, reward=True, prefix=""):
@@ -109,7 +103,7 @@ def _trajectory(*, reward=True, prefix=""):
 
 
 def test_nemo_uses_native_output_and_preserves_order_without_scoring_text():
-    from sediment_export.consumer_rlvr import adapt_nemo_rows, ConsumerSettings
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
 
     rows, calls = _trajectory()
     before = copy.deepcopy(rows)
@@ -146,8 +140,8 @@ def test_nemo_uses_native_output_and_preserves_order_without_scoring_text():
 
 
 def test_nemo_missing_configuration_fails_without_fabrication():
-    from sediment_export.consumer_rlvr import adapt_nemo_rows, ConsumerSettings
     from sediment_export.compatibility import CompatibilityError
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
 
     rows, calls = _trajectory()
     with pytest.raises(CompatibilityError, match="response configuration"):
@@ -155,7 +149,7 @@ def test_nemo_missing_configuration_fails_without_fabrication():
 
 
 def test_nemo_missing_call_and_model_conflict_are_counted():
-    from sediment_export.consumer_rlvr import adapt_nemo_rows, ConsumerSettings
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
 
     rows, calls = _trajectory()
     config = ConsumerSettings.model_validate(
@@ -169,7 +163,7 @@ def test_nemo_missing_call_and_model_conflict_are_counted():
 
 
 def test_nemo_shuffled_call_lookup_does_not_change_bytes():
-    from sediment_export.consumer_rlvr import adapt_nemo_rows, ConsumerSettings
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
 
     rows, calls = _trajectory()
     config = ConsumerSettings.model_validate(
@@ -181,8 +175,8 @@ def test_nemo_shuffled_call_lookup_does_not_change_bytes():
 
 
 def test_task_config_rejects_guessed_or_incomplete_runtime():
-    from sediment_export.consumer_rlvr import ConsumerSettings
     from pydantic import ValidationError
+    from sediment_export.consumer_rlvr import ConsumerSettings
 
     with pytest.raises(ValidationError):
         ConsumerSettings.model_validate(
@@ -204,6 +198,7 @@ def test_task_config_rejects_guessed_or_incomplete_runtime():
 @pytest.mark.parametrize("version", [True, 1.0, "1"])
 def test_consumer_config_requires_exact_integer_version(version):
     import json
+
     from pydantic import ValidationError
     from sediment_export.consumer_rlvr import ConsumerSettings
 
@@ -214,7 +209,7 @@ def test_consumer_config_requires_exact_integer_version(version):
 
 
 def test_offline_nemo_profile_counts_absent_reward_without_making_a_label():
-    from sediment_export.consumer_rlvr import adapt_nemo_rows, ConsumerSettings
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
 
     rows, calls = _trajectory(reward=False)
     config = ConsumerSettings.model_validate(
@@ -236,7 +231,7 @@ def test_offline_nemo_profile_counts_absent_reward_without_making_a_label():
     ],
 )
 def test_nemo_enforces_ordered_tool_references(part, reason):
-    from sediment_export.consumer_rlvr import adapt_nemo_rows, ConsumerSettings
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
 
     rows, calls = _trajectory()
     prefix = InferenceMessage(

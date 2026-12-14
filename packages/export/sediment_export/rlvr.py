@@ -48,13 +48,6 @@ from sediment_core import (
     ToolCallPart,
 )
 from sediment_derive import (
-    AttributionSource,
-    CI_RESOLUTION_SKIP_REASONS,
-    CIResolution,
-    CIResolutionPolicy,
-    CIResolutionResult,
-    CIResolutionSkipReason,
-    MirrorError,
     MirrorManager,
     Provenance,
     Rollout,
@@ -62,6 +55,15 @@ from sediment_derive import (
     Turn,
     derive_ci_resolution_result,
 )
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import (
+    CI_RESOLUTION_SKIP_REASONS,
+    CIResolution,
+    CIResolutionPolicy,
+    CIResolutionResult,
+    CIResolutionSkipReason,
+)
+from sediment_derive.mirror import MirrorError
 
 from .environment_manifest import (
     NemoGymRuntimeSettings,

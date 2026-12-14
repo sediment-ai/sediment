@@ -87,7 +87,6 @@ class Fate:
 
 
 FateSkipReason = Literal["scorer_error", "invalid_score"]
-FATE_SKIP_REASONS: tuple[FateSkipReason, ...] = ("scorer_error", "invalid_score")
 
 
 @dataclass

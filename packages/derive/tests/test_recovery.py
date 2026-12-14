@@ -28,16 +28,15 @@ from sediment_core import (
 )
 from sediment_core.store import FactStore
 from sediment_derive import (
-    MirrorError,
     MirrorManager,
     Provenance,
-    RecoveryPolicy,
-    RepoMirror,
     RepositoryIdentity,
     RepositoryKey,
     derive_recovery_pairs,
     derive_recovery_result,
 )
+from sediment_derive.mirror import MirrorError, RepoMirror
+from sediment_derive.recovery import RecoveryPolicy
 from sediment_derive.recovery import _diff_line_count
 
 ORG = "acme-corp"
@@ -725,7 +724,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
     assert samples[0].fixed_inference_call_ids == []
 
     from sediment_core import SessionCommitObservation
-    from sediment_derive import AttributionSource
+    from sediment_derive.attribution import AttributionSource
 
     [evidence] = samples[0].failed_attribution_evidence
     assert evidence.inference_call_id == completion.inference_call_id
@@ -796,7 +795,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_fixed_commit(
     assert samples[0].fixed_inference_call_ids == [completion.inference_call_id]
 
     from sediment_core import SessionCommitObservation
-    from sediment_derive import AttributionSource
+    from sediment_derive.attribution import AttributionSource
 
     [evidence] = samples[0].fixed_attribution_evidence
     assert evidence.inference_call_id == completion.inference_call_id

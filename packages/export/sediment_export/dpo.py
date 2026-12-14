@@ -80,46 +80,44 @@ from __future__ import annotations
 
 import json
 import logging
-from sediment_derive.repository_identity import RepositoryContext, RepositoryIdentity
-
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from itertools import islice
 from typing import Literal, Never
 
-from sediment_core import NonEmptyId
-
-from sediment_derive import (
-    AttributionSource,
+from sediment_core import InferenceCall, NonEmptyId
+from sediment_derive import Provenance, Split
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import (
     CI_RESOLUTION_SKIP_REASONS,
-    CIResolutionSkipReason,
     CIResolutionPolicy,
-    EVAL,
-    InferenceCall,
-    Provenance,
-    Split,
+    CIResolutionSkipReason,
+)
+from sediment_derive.inference_call import (
     inference_model,
     inference_prompt,
     inference_prompt_key,
 )
+from sediment_derive.repository_identity import RepositoryContext, RepositoryIdentity
+from sediment_derive.split import EVAL
 
-from .jsonl import ExportRow
-from .schema_identity import DPO_PAIR_SCHEMA_ID, DPO_PAIR_SCHEMA_VERSION
-from .label_confidence import (
-    LabelConfidencePolicy,
-    ci_failed,
-    ci_passed,
-    decision_branch,
-    resolve_confidence,
-    resolve_ci_resolution,
-    resolve_ci_resolution_result,
-)
 from .attributed_completions import (
     AttributedCompletion,
     _evidence_sort_key,
     session_commit_observation_ids,
 )
+from .jsonl import ExportRow
+from .label_confidence import (
+    LabelConfidencePolicy,
+    ci_failed,
+    ci_passed,
+    decision_branch,
+    resolve_ci_resolution,
+    resolve_ci_resolution_result,
+    resolve_confidence,
+)
+from .schema_identity import DPO_PAIR_SCHEMA_ID, DPO_PAIR_SCHEMA_VERSION
 from .trainer import (
     TRAINER_SKIP_REASONS,
     TRAINING_REPRESENTATION_SKIP_REASONS,

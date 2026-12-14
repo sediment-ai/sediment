@@ -39,6 +39,33 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from pydantic import TypeAdapter
+from sediment_core import (
+    FactStore,
+    FactTable,
+    ForgeProvider,
+    GatewayProvider,
+    NonEmptyId,
+    QuarantineRecord,
+    normalize_org_id,
+)
+from sediment_core.postgres_engine import DatabaseOperationError
+from sediment_derive import MirrorManager, derive_recovery_result
+from sediment_derive.inference_call import inference_fact_id
+from sediment_export import (
+    DerivationPolicy,
+    DerivationScope,
+    DPOPolicy,
+    SFTPolicy,
+    build_derived_bundle_context,
+    export_rlvr,
+    export_rlvr_from_bundle,
+    load_derivation_policy,
+    open_derived_bundle,
+    project_recovery,
+    write_derived_bundle,
+    write_jsonl,
+)
+from sediment_export.recovery import to_export_rows as recovery_to_export_rows
 
 from . import __version__, ui
 from .client import (
@@ -53,37 +80,6 @@ from .client import (
     read_config,
     validate_server_url,
     write_config,
-)
-
-from sediment_core import (
-    FactStore,
-    FactTable,
-    GatewayProvider,
-    ForgeProvider,
-    NonEmptyId,
-    QuarantineRecord,
-    normalize_org_id,
-)
-from sediment_core.postgres_engine import DatabaseOperationError
-from sediment_derive import (
-    MirrorManager,
-    derive_recovery_result,
-    inference_fact_id,
-)
-from sediment_export import (
-    DPOPolicy,
-    DerivationPolicy,
-    DerivationScope,
-    build_derived_bundle_context,
-    open_derived_bundle,
-    SFTPolicy,
-    export_rlvr,
-    export_rlvr_from_bundle,
-    project_recovery,
-    load_derivation_policy,
-    recovery_to_export_rows,
-    write_jsonl,
-    write_derived_bundle,
 )
 
 # The one-line answer to "what is this?", coder-style, shown beside the
@@ -168,9 +164,8 @@ def cmd_db_upgrade(args: argparse.Namespace) -> int:
 
 def _role_url(variable: str, role: str) -> str:
     """A configured PostgreSQL URL whose user must be the named role."""
-    from sqlalchemy.engine import make_url
-
     from sediment_core.postgres_roles import URL_OPTIONS
+    from sqlalchemy.engine import make_url
 
     value = os.environ.get(variable)
     if not value:
@@ -197,13 +192,12 @@ def _role_url(variable: str, role: str) -> str:
 
 def cmd_db_provision(args: argparse.Namespace) -> int:
     """Provision deployment roles, or print the administrator's SQL."""
-    from sqlalchemy.engine import make_url
-
     from sediment_core.postgres_roles import (
         RoleNames,
         administrator_sql,
         provision_database,
     )
+    from sqlalchemy.engine import make_url
 
     roles = RoleNames.from_environment(os.environ)
     if args.print_sql:
@@ -556,13 +550,12 @@ def _run_server(args: argparse.Namespace, stack: ExitStack) -> int:
     """
     import secrets as secrets_module
 
-    from sqlalchemy.engine import make_url
-
     from sediment_core.postgres_roles import (
         RoleNames,
         migrate_database,
         provision_database,
     )
+    from sqlalchemy.engine import make_url
 
     from .local_postgres import managed_postgres, server_root
 

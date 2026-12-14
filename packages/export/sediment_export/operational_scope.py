@@ -21,6 +21,7 @@ from sediment_core.store import (
     InferenceCallSummary,
     ReportInferenceCall,
     _FactSnapshot,
+    check_repository_filter_size,
 )
 from sediment_derive import Attribution, CommitRef, bind_session_commit_keys_result
 from sediment_derive.attribution import tokenize
@@ -222,16 +223,10 @@ def load_operational_cohort(
     )
 
 
-def read_scoped_ci_outcomes(
-    snapshot: _FactSnapshot,
-    org_id: str,
-    attributions: Iterable[Attribution],
-    repository_context: RepositoryContext,
-    as_of: datetime,
-    *,
-    limit: int = SUPPORTING_FACT_LIMIT,
-) -> tuple[set[CommitKey], list[CIOutcome]]:
-    """Read bounded CI outcomes for the commits referenced by scoped Attributions."""
+def scoped_attribution_commits(
+    attributions: Iterable[Attribution], repository_context: RepositoryContext
+) -> set[CommitKey]:
+    """Bound distinct commit keys before resolving scoped CI evidence."""
     commit_keys = {
         key
         for item in attributions
@@ -245,6 +240,21 @@ def read_scoped_ci_outcomes(
         )
         is not None
     }
+    check_repository_filter_size(len(commit_keys))
+    return commit_keys
+
+
+def read_scoped_ci_outcomes(
+    snapshot: _FactSnapshot,
+    org_id: str,
+    attributions: Iterable[Attribution],
+    repository_context: RepositoryContext,
+    as_of: datetime,
+    *,
+    limit: int = SUPPORTING_FACT_LIMIT,
+) -> tuple[set[CommitKey], list[CIOutcome]]:
+    """Read bounded CI outcomes for the commits referenced by scoped Attributions."""
+    commit_keys = scoped_attribution_commits(attributions, repository_context)
     outcomes = snapshot.read_ci_outcomes(
         org_id,
         captured_through=as_of,

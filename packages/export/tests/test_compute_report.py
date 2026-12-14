@@ -16,15 +16,16 @@ from sediment_core import (
     GatewayProvider,
     InferenceCall,
 )
-from sediment_derive import ComputeArm, derive_compute_timing_result
-from sediment_export import (
-    OperationalReportScope,
-    bootstrap_median_difference,
+from sediment_derive import derive_compute_timing_result
+from sediment_derive.compute_timing import ComputeArm
+from sediment_export.compute_report import (
     build_compute_report,
     compute_report_to_json,
     compute_timings_to_export_rows,
     generate_compute_report_result,
 )
+from sediment_export.operational_scope import OperationalReportScope
+from sediment_export.significance import bootstrap_median_difference
 
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 RANDOMIZED = ComputeAllocationSource.RANDOMIZED

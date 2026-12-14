@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from sediment_export import OperationalReportScope
+from sediment_export.operational_scope import OperationalReportScope
 
 
 def test_operational_scope_resolves_trailing_days_to_explicit_bounds() -> None:

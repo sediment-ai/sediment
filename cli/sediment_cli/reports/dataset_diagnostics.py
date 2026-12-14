@@ -14,11 +14,10 @@ from dataclasses import asdict
 
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
-from sediment_export import (
+from sediment_export import DPOPolicy, SFTPolicy
+from sediment_export.dataset_diagnostics import (
     DEFAULT_DPO_NEAR_DUPLICATE_THRESHOLD,
-    DPOPolicy,
     DatasetDiagnostics,
-    SFTPolicy,
     generate_dataset_diagnostics,
 )
 

@@ -4,7 +4,8 @@
 from datetime import UTC, datetime
 
 from sediment_cli.reports.attribution_share_report import _print_row
-from sediment_derive import Provenance, RepoAttributionShare, RepositoryIdentity
+from sediment_derive import Provenance, RepositoryIdentity
+from sediment_derive.attribution_share import RepoAttributionShare
 
 
 def test_text_report_renders_canonical_git_notes_fields(capsys) -> None:
