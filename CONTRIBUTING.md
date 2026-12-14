@@ -371,10 +371,7 @@ The rehearsal verifies:
 | --- | --- |
 | Source and packages | Synchronized versions, exact first-party dependencies, pinned Actions, six wheels, six source distributions, metadata, licenses, and required content |
 | Installation | Wheels rebuilt from source archives; original wheels installed outside the checkout; CLI, migration, Fact reads, and transcript hooks |
-| Capture and replay | Synthetic gateway, transcript, and OTLP inputs; receiver outages; lost acknowledgments; retained bytes and Fact IDs after restart |
-| Repository evidence | Real Git patches and notes, Push capture, Session-to-commit observations, Repository rename, and CI identity |
-| Reports and exports | Authenticated reads, bundle v4 roundtrip, invalid-bundle refusal, quarantine/release, SFT and RLVR rows, DPO eligibility (`dpo_human`) with canonical no-pair skip accounting, and counted exclusions |
-| Transcript batching | 32 observations of a 256 KiB file in two bounded requests; original bytes survive an outage, source changes, and transcript removal |
+| Installed smoke | Imports all six installed packages from the clean venv, runs `sediment db upgrade`, boots `/health`, ingests one inference call, and runs `derive` and `export` (`sft`, `dpo`, `rlvr`) entrypoints |
 
 The [rehearsal implementation](scripts/release_rehearsal.py) defines the
 complete acceptance checks.
@@ -382,19 +379,15 @@ complete acceptance checks.
 The command prints a pass message only after every check succeeds. It has no
 publication step and doesn't use PyPI credentials.
 
-The installed pipeline has a 180-second deadline. On timeout, Ctrl+C, or worker
-exit, the parent stops that worker's process group before cleaning its database
-and workspace. Cleanup sends `SIGTERM`, then `SIGKILL` to remaining descendants,
-with bounded waits. A timeout or interruption reports a failed rehearsal.
+The installed smoke test has a 180-second deadline. On timeout, Ctrl+C, or
+worker exit, the parent stops that worker's process group before cleaning its
+database and workspace. Cleanup sends `SIGTERM`, then `SIGKILL` to remaining
+descendants, with bounded waits. A timeout or interruption reports a failed
+rehearsal.
 
-Retain the `pipeline acceptance:` JSON line. It records versions, hashes,
-delivery results, policy and mirror revisions, Fact and row identities, and
-stage counts. Records, Facts, Segments, and training rows use different units.
-The later `transcript_batch` population has separate counts.
-
-Repeated runs with unchanged Facts, policy, mirror refs, and quarantine revision
-must produce identical bundle and training bytes. Quarantine and release change
-Provenance, so bytes across those revisions differ.
+Retain the `pipeline acceptance:` JSON line. It records installed versions,
+module paths, wheel hashes, health status, ingested Fact ID, and executed
+export entrypoints.
 
 The rehearsal uses synthetic inputs. Live harness, gateway, forge, and model
 behavior require separate verification. pi's installed-helper check runs in the

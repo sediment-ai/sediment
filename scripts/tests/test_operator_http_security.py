@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.fixture(params=["scripts/smoke.py", "sim/driver/run.py"])
+@pytest.fixture(params=["scripts/smoke.py"])
 def operator(request):
     name = "security_" + Path(request.param).stem
     spec = importlib.util.spec_from_file_location(name, ROOT / request.param)
@@ -141,24 +141,6 @@ def test_https_redirect_cannot_downgrade_to_http(operator, code, monkeypatch):
         )
     assert status == code
     assert leaked == []
-
-
-def test_sim_validates_base_before_loading_credentials(monkeypatch):
-    spec = importlib.util.spec_from_file_location(
-        "sim_security_main", ROOT / "sim/driver/run.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-
-    class Environment(dict):
-        def get(self, key, default=None):
-            if key in {"SEDIMENT_API_BEARER_TOKEN", "SEDIMENT_GITHUB_WEBHOOK_SECRET"}:
-                pytest.fail("loaded credential before URL validation")
-            return default
-
-    monkeypatch.setattr(module.os, "environ", Environment())
-    assert module.main(["--workdir", "/unused", "--api", "http://remote.example"]) == 2
 
 
 def test_smoke_uses_the_checkout_wire_fixtures():

@@ -34,7 +34,6 @@ ADR_0017_DELIVERY_BUFFER_FILES = {
     "cli/sediment_cli/delivery.py",
     "cli/tests/test_delivery_transport.py",
     "docs/adr/0017-sender-transport-replay.md",
-    "scripts/release_rehearsal.py",
     "scripts/tests/test_pilot_enrollment.py",
     "scripts/tests/test_transcript.py",
 }
