@@ -39,7 +39,7 @@ The five triage roles are exact GitHub label names:
 - `wontfix`.
 
 Extras are `tracker`, `security`, `legal`, and `enterprise-tier`. The last marks
-the open-core boundary ([Licensing](../../AGENTS.md#licensing)).
+the open-core boundary ([Licensing](../../CONTRIBUTING.md#license-and-contributor-license-agreement)).
 
 An issue earns `ready-for-agent` only when it names design decisions, files,
 tests, and acceptance criteria. If anything is missing, a contributor comments
@@ -56,7 +56,7 @@ these checks before a maintainer enables it:
    integration (CI), review comments, and the contributor-visible failure path.
 3. A maintainer approves a reviewed pull request that changes this flag to `yes`.
 
-The [review contract](review.md#reviewer-isolation-staged-rule) defines the
+The [review contract](../../CONTRIBUTING.md#review-and-merging) defines the
 isolation required for automated review of untrusted code. Until that isolation
 exists, maintainers review external code without an agent on the host.
 

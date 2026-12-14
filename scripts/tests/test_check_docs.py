@@ -21,8 +21,11 @@ def _mini_repo(tmp_path: Path) -> Path:
         (tmp_path / base).mkdir()
     (tmp_path / "packages" / "mod.py").write_text("def real_symbol():\n    pass\n")
     (tmp_path / "AGENTS.md").write_text(
-        "Routes: `docs/agents/derivations.md` and `docs/ghost.md`.\n"
-        "A broken [link](docs/nowhere.md#anchor) and `docs/absent.md`.\n"
+        "`docs/ations.md`\nA broken [link](docs/nowhere.md#anchor) and `docs/absent.md`.\n"
+    )
+    (tmp_path / "docs/onboarding.md").write_text(
+        "[guide](agents/derivations.md#module-map) and [missing](ghost.md).\n"
+        "`ations.md`\n"
     )
     (tmp_path / "CONTEXT.md").write_text("Vocabulary.\n")
     # Deep links: one anchor that names a real heading below, one that does
@@ -36,17 +39,12 @@ def _mini_repo(tmp_path: Path) -> Path:
     # Orphan: exists but never routed by exact path (substring bait included
     # via "derivations.md" being routed — "ations.md" must not save it).
     (tmp_path / "docs" / "ations.md").write_text("orphan\n")
-    # Registered playbook violating: fence, line-cite, dead + fileless
-    # citations, over its (tiny, real-registry) cap is not simulated — cap
-    # violations are covered by the registry check on the real tree.
     (tmp_path / "docs" / "agents" / "derivations.md").write_text(
         "## Module map\n"
         "```\nfence\n```\nsee store.py:42 and `mod.py::gone_symbol` "
         "and `phantom.py::real_symbol`\n"
         "covered_module is documented here.\n"
     )
-    # Unregistered agent doc.
-    (tmp_path / "docs" / "agents" / "rogue.md").write_text("unregistered\n")
     (tmp_path / "sim" / "README.md").parent.mkdir()
     (tmp_path / "sim" / "README.md").write_text(
         "[deleted runbook](../docs/deleted-runbook.md)\n"
@@ -82,9 +80,8 @@ def test_checker_fails_on_each_planted_violation(tmp_path):
     assert "hidden.py" not in text  # docs-exempt marker honored
     assert "_private.py" not in text  # underscore-prefixed excluded
     assert "orphan doc: docs/ations.md" in text  # substring match must not save it
-    assert "dead route in AGENTS.md: docs/ghost.md" in text
-    assert "unregistered agent doc: docs/agents/rogue.md" in text
-    assert "code fence" in text
+    assert "orphan doc: docs/agents/derivations.md" not in text
+    assert "docs/onboarding.md: broken link: ghost.md" in text
     assert "line-number citation" in text
     assert "dead symbol citation mod.py::gone_symbol" in text
     assert "citation names no source file: phantom.py" in text
@@ -103,8 +100,6 @@ def test_checker_fails_on_each_planted_violation(tmp_path):
         "pyproject.toml: referenced doc does not exist: "
         "docs/deleted-package-guide.md" in text
     )
-    # Registered-but-missing docs from the real registry also fire here.
-    assert "registered agent doc missing" in text
     assert check_docs.main(root) == 1
 
 
@@ -144,19 +139,34 @@ def test_navigation_ignores_remote_urls_and_checks_adjacent_local_docs(tmp_path)
     ]
 
 
-def test_router_ignores_upstream_doc_urls(tmp_path):
+def test_router_requires_onboarding_and_covers_nested_pages(tmp_path):
     root = _mini_repo(tmp_path)
-    with (root / "AGENTS.md").open("a") as agents:
-        agents.write(
-            "[upstream](https://github.com/vendor/project/blob/rev/docs/upstream.md) "
-            "and `docs/missing-local.md`.\n"
-        )
-    problems: list[str] = []
-
+    index = root / "docs/onboarding.md"
+    nested = root / "docs/topics"
+    nested.mkdir()
+    (nested / "guide.md").write_text("guide")
+    index.write_text("[remote](https://example.org/docs/topics/guide.md)")
+    problems = []
+    assert check_docs.check_router(problems, root) == 0
+    assert any("orphan doc: docs/topics/guide.md" in p for p in problems)
+    index.unlink()
+    problems.clear()
     check_docs.check_router(problems, root)
+    assert problems == ["docs/onboarding.md missing"]
 
-    assert "dead route in AGENTS.md: docs/upstream.md" not in problems
-    assert "dead route in AGENTS.md: docs/missing-local.md" in problems
+
+def test_instruction_budgets(tmp_path):
+    root = _mini_repo(tmp_path)
+    for name, cap in (
+        ("AGENTS.md", 60),
+        ("CONTEXT.md", 250),
+        ("docs/agents/other.md", 399),
+    ):
+        (root / name).write_text("line\n" * (cap + 1))
+    problems = []
+    check_docs.check_agent_docs(problems, root, {})
+    for name in ("AGENTS.md", "CONTEXT.md", "docs/agents"):
+        assert any(p.startswith(name + ":") and "exceeds cap" in p for p in problems)
 
 
 def _git(cwd, *args):
@@ -307,36 +317,6 @@ def test_published_page_manifest_rejects_invalid_entries(tmp_path):
     assert "invalid published source: docs/operate/../../outside.md" in text
     assert "invalid published source: docs/operate/Upper.md" in text
     assert "required published page missing: docs/quickstart.md" in text
-
-
-def test_agent_load_denylist_rejects_archived_routes(tmp_path):
-    root = tmp_path
-    (root / "docs" / "agents").mkdir(parents=True)
-    expected = {
-        "docs/adr/0028-opt-in-request-transforms.md",
-        "docs/superpowers/specs/2026-09-21-context-evidence-design.md",
-        "docs/superpowers/specs/2026-09-22-session-candidate-discovery-design.md",
-        "docs/superpowers/specs/2026-09-22-shared-evidence-admission-design.md",
-        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
-    }
-    assert expected == check_docs.AGENT_LOAD_DENYLIST
-    denied = "docs/superpowers/specs/2026-09-21-context-evidence-design.md"
-    (root / "AGENTS.md").write_text(f"Read `{denied}` and `docs/agents/domain.md`.\n")
-    (root / "CONTEXT.md").write_text("vocab\n")
-    (root / "README.md").write_text("readme\n")
-    (root / "docs" / "agents" / "domain.md").write_text("domain\n")
-    # Create the denied file so the failure is denylist, not dead-route.
-    target = root / denied
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("archived\n")
-    problems: list[str] = []
-    check_docs.check_agent_load_denylist(problems, root)
-    assert any("archived agent-load path" in p and denied in p for p in problems)
-
-    (root / "AGENTS.md").write_text("Read `docs/agents/domain.md` only.\n")
-    problems.clear()
-    check_docs.check_agent_load_denylist(problems, root)
-    assert problems == []
 
 
 def test_checker_passes_on_the_real_tree_with_honest_floors():

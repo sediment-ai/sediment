@@ -16,7 +16,7 @@ read cannot distinguish a true orphan (a mirror pre-seeded or created
 out-of-band, no Push fact ever existed) from a repo whose entire Push
 history is quarantined. Reaching for ``include_quarantined=True`` here would
 resolve the ambiguity but misuses an escape hatch reserved for audit tooling
-(``docs/agents/derivations.md`` gotchas) — a scheduled deletion job is
+(``docs/agents/domain.md``) — a scheduled deletion job is
 exactly the kind of caller that must not touch it. There is no code path
 that produces a "confirmed orphan" verdict as a result.
 

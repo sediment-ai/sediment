@@ -2,9 +2,7 @@
 """Frozen UNIQUE-index inventory for Fact identity (ADR 0003).
 
 Alembic and ``sediment_core.postgres_schema.metadata`` own the physical
-keys. This allowlist is the contract agents used to read from
-``docs/agents/fact-store.md``; adding or removing a Fact natural-key UNIQUE
-index requires updating the frozen set here.
+keys. When a Fact natural-key UNIQUE index changes, update the frozen set here.
 
 ``uq_quarantine_id`` is a UniqueConstraint on quarantine rows, not Fact
 natural-key dedup — asserted separately. Keep in step with

@@ -17,7 +17,7 @@ target. The agent rarely re-read a file or repeated a command, so little tool
 output was ever superseded. Where erode did apply stubs, each stub forced the
 provider to rewrite the cached prompt after it at 25 times the cache-read
 price, which cost more than the cache reads it saved. The archived
-[gateway pruning design](../superpowers/archive/2026-09-28-gateway-context-pruning-design.md#e1-result-fails-its-gate)
+[gateway pruning design](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/archive/2026-09-28-gateway-context-pruning-design.md#e1-result-fails-its-gate)
 records the measurements.
 
 The accepted Decision body described removed packages (`contrib/erode`, the

@@ -1,14 +1,9 @@
 # What a harness client sends
 
-Implement sections 1–3 only where the harness supplies evidence. Sections 4–5
-cover gateway calls. The pi shim (`shims/pi/`) is the reference client. Its independent `SEDIMENT_RETRIEVAL_ENDPOINT` / `SEDIMENT_RETRIEVAL_TOKEN` opt-in registers `sediment_retrieve_context` under [ADR 0022](../adr/0022-agent-requested-session-context.md); reads never substitute for capture.
-
-Contributor doc. It is not published to the docs site.
-
-ADR 0007 requires client-side transcript parsing. The client sends narrow,
-purpose-built Facts. It never sends prompts, conversations, file reads, tool
-results, environment variables, or raw transcripts. If the client can't know a
-value, it omits the value so the server can log and count the skip.
+Follow the [pi extension](../../shims/pi/README.md). Extract locally (ADR 0007).
+Never send raw transcripts, prompts, file reads, tool results, or environment
+variables from edit hooks. Omit unknown fields. Retrieval uses separate
+`SEDIMENT_RETRIEVAL_ENDPOINT` and `SEDIMENT_RETRIEVAL_TOKEN` credentials.
 
 ## 1. Decisions — `developer_decision`
 
@@ -30,13 +25,8 @@ all other tools. For each edit-tool call, send a native JSON batch to
 | `user_id` | string | no | forwarded from `OTEL_RESOURCE_ATTRIBUTES` (`user.id`) when present. A blank or non-string value is absent |
 | `occurred_at` | string | yes | timezone-aware ISO-8601 source event time. Native Cursor has no execution timestamp; its adapter records hook receipt time instead |
 
-One event carries everything; the shim observes the edit directly.
-Shim decisions remain covered by the natural-key index.
-Native Cursor's implicit successful `Write` events use a deterministic Fact id;
-the PostgreSQL primary key also preserves the first receipt across changing receipt times.
-Other tools and verdicts retain existing behavior. Historical random-ID Facts remain;
-a first later receipt can coexist once after upgrade. The exact tuple and encoding
-live in `apps/api/sediment_api/routers/events.py`.
+For Cursor, preserve the deterministic event identity across receipt times.
+See [decision units](../explanation/how-capture-works.md#developer-decisions-by-agent-harness).
 
 ## 2. Attribution — `sediment mark`
 
@@ -57,68 +47,28 @@ All marker writers use short generation transactions under a worktree-local mark
 
 ## 3. Edit observations — `edit_observation` (opt-in)
 
-At Session end, send the applied text and later observed file text per edit as
-`edit_observation` events in a `POST <endpoint>/v1/events` batch. Extraction
-runs client-side (ADR 0007). The edit retention score stays a re-derivable
-server-side policy.
-See [Edit retention and external deltas](../explanation/how-capture-works.md#edit-retention-and-external-deltas)
-for the pipeline and ceilings, and [Opt in to transcript capture](../capture/local-capture.md#opt-in-to-transcript-capture)
-for installation.
+Use `sediment transcript --agent <name>` or the checkout wrapper
+`scripts/sediment_transcript.py`. Register parsers in `cli/sediment_cli/transcript.py`.
+Split JSON Lines on LF to preserve Unicode separators.
 
-- `kind`: `"edit_observation"`
-- fields: `session_id`, `call_id`, `file_path`, `tool_name`, `applied_text`,
-  `observed_file_text`, `occurred_at`, optional `user_id`, and mandatory
-  `agent_harness` (the same semantics as decisions)
-- `observed_file_text` is the file's content at Session end (`""` when the
-  file is gone). Each text side caps at 256 KiB before shipping. The server
-  re-enforces the cap at the trust boundary and counts violations under
-  `oversized_text`
-- `external_lines_added` / `external_lines_removed` are optional
-  non-negative integer counts: lines changed by something other than the
-  agent between this edit and the next observation of the file. Absent
-  means no window covered the call — a different claim from `0`, which
-  means nothing else touched it. A boolean, non-integer, negative, or
-  past-int64 count is absent, and the server still stores the text pair.
-  Counts only, never text.
-
-The counts need a baseline the transcript can't supply, so a second
-hook produces them. [External edit windows](../explanation/how-capture-works.md#external-edit-windows)
-covers the measurement and its ceilings. A shim emitting this wire shape
-directly may omit them. They are optional precisely so a harness without the
-snapshot hook still sends a valid record.
-
-The sanctioned client, `cli/sediment_cli/transcript.py`, runs as `sediment transcript --agent <name>`;
-`scripts/sediment_transcript.py` is the checkout shim. Harness parsers register in `_PARSERS`;
-the client pairs, caps, and POSTs records. JSONL framing splits on LF, preserving Unicode separators in content.
-A non-Python harness may emit the wire shape directly and owns its privacy contract.
-Pi resolves relative paths from header `cwd` and excludes proven inherited fork messages; [Pi source boundaries](../capture/agents/pi.md#configure-edit-observations) define bounded parent reads and counted declines.
-Codex Add reads `content`; Update reads complete unified-diff hunks. Shell Update patches permit the first hunk without `@@`, including move and end-of-file markers. Shell patches use explicit `workdir` (Session cwd only when absent) and anchored result headers before stdout.
-Codex 0.153.4 `item_completed` / `FileChange` requires matching Session identity,
-an event timestamp, native `item.id`, and `status=completed`; stdout isn't success evidence.
-Codex declines `execution_directory_invalid`, `execution_directory_unknown`, `observation_unreadable`, `unsupported_patch_kind`, `malformed_patch`, `execution_status_unknown`, `execution_status_conflict`, or `execution_failed` once per affected observation.
-
-A missing Session-end event loses its Edit observations; Attribution can still link commits.
-Repeated events collapse first-write-wins on `(org, agent_harness, session, call_id)`.
+- Preserve Session, Agent harness, call ID, file path, and `edit_part_index`.
+  Multiple edits can share a call. A missing file supplies empty observed text.
+- Cap each text side at 256 KiB. Recheck on ingest and count `oversized_text`.
+  Invalid external counts leave the text pair intact. Never send external text.
+- [External edit windows](../explanation/how-capture-works.md#external-edit-windows)
+  require complete coverage. Missing counts differ from zero.
+- [pi](../capture/agents/pi.md#configure-edit-observations) resolves paths from
+  header `cwd`. Exclude proven inherited fork messages.
+- For Codex, use Add `content` and complete Update hunks. Shell updates can omit
+  the first `@@`. Honor explicit `workdir`. Require anchored result headers
+  before stdout. For native `FileChange` require matching Session, timestamp,
+  `item.id`, and `status=completed`. Count each declined observation once.
 
 ### Refused edits — `rejected_edit`
 
-The Session-end POST carries one event per Edit/Write call the developer refused.
-A tool failure emits no refusal: it carries no developer preference signal.
-
-- `kind`: `"rejected_edit"`
-- fields: `session_id`, `call_id`, `file_path`, `tool_name`, `occurred_at`,
-  optional `user_id`, mandatory `agent_harness`, and `proposed` — the denied
-  `new_string`/Write content, capped at 256 KiB and re-capped server-side
-- no `observed_file_text`: a refused edit never reached the file, so there is
-  no file state to observe, and the shim sends none
-
-The client must distinguish developer refusal from tool failure in the transcript.
-The server trusts the event kind. Pi can't distinguish these outcomes and emits
-no refused-edit events.
-
-`call_id` joins the event to the rejecting `DeveloperDecision` (which
-carries `file_path=""` and no content). Dedup is first-write-wins on
-`(org, agent_harness, session, call_id)`. Edit observations add `file_path`.
+Send `proposed` text only for a developer refusal. Apply the 256 KiB cap
+on both sides of the connection. Join the rejecting decision by `call_id`.
+Omit observed text. pi cannot distinguish refusal from failure.
 
 ### Correction retries — `retry_linkage`
 
@@ -130,20 +80,9 @@ PostgreSQL deduplicates the structural tuple.
 
 ## 4. Inference calls — gateway request headers
 
-For harnesses without request metadata, including pi, LiteLLM preserves `x-*`
-headers in the logging payload. `session_identity.py` maps these headers:
-
-- `x-sediment-session` — the harness's real Session id. The pi shim's native
-  `before_provider_headers` hook stamps it per request. The server
-  requires a UUID shape so an invalid header can't create a fake
-  Session (ADR 0002, Session aggregate root).
-- `x-sediment-agent` — the static agent name from the fleet's
-  `models.json` (`docs` → `user_id` `agent:docs`). The server uses this
-  value only when every richer identity source leaves `user_id` blank.
-
-Keep headers consistent across `shims/pi/lib/provider.ts::SESSION_HEADER`,
-`packages/capture/sediment_capture/session_identity.py`, and the fleet's
-`models.json` renderer. Missing identity produces a logged skip, never a placeholder Session.
+In `before_provider_headers`, send the real Session UUID as `x-sediment-session`.
+`x-sediment-agent` supplies `agent:<name>` only when stronger sources lack a user.
+Keep `shims/pi/lib/provider.ts` and fleet `models.json` consistent.
 
 ## 5. Inference calls — gateway envelope
 
@@ -189,17 +128,10 @@ for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 ## Register a harness
 
-Create a harness extension under `shims/<name>/`, or use a packaged child-process
-adapter like Cursor. Implement each of sections 1 through 3 that the harness
-can support with evidence, then add the harness to `AgentHarness` in
-`packages/core/sediment_core/models.py`. Document unsupported evidence instead
-of fabricating its fields. Cursor implements sections 1 and 2 only.
-
-Until registration lands, the server skips the agent's events under `invalid_event`
-and logs each skip instead of storing records under a placeholder. Tests before
-registration expect skips, not errors. A Python extractor needs a parser in
-`_PARSERS` in `cli/sediment_cli/transcript.py`. The decision payload must match
-`DeveloperDecisionEvent` in `apps/api/sediment_api/routers/events.py`.
+Add the client to `AgentHarness` and match `DeveloperDecisionEvent` in
+`apps/api/sediment_api/routers/events.py`. Unregistered events count as
+`invalid_event`. Document unsupported evidence. Cursor implements only
+decisions and markers.
 
 ## Out of contract
 

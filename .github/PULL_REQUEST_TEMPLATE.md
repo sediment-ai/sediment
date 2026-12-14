@@ -27,7 +27,7 @@ unverified checks unchecked and describe the validation that ran.
 - [ ] `uv run ruff check .` and `uv run ruff format --check .` pass
 - [ ] `uv run python scripts/add_spdx.py --check` passes
 - [ ] `uv run pytest -q` passes
-- [ ] Docs synced in this PR per `docs/agents/doc-sync.md` — or N/A
+- [ ] Docs synced in this PR per `CONTRIBUTING.md#documentation` — or N/A
       (doc-only / pure-test PR); `uv run python scripts/check_docs.py`
       passes either way
 - [ ] Generated references pass `dump_openapi.py --check`,

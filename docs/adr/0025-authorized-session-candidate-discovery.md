@@ -13,7 +13,7 @@ fixed single-team authority boundary in
 [ADR 0018](0018-static-credential-authorities.md).
 Implementation tracker: [Issue #82](https://github.com/sediment-ai/sediment/issues/82).
 This ADR is the binding contract for version-1 discovery. The historical
-[implementation specification](../superpowers/archive/2026-09-22-session-candidate-discovery-design.md)
+[implementation specification](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/archive/2026-09-22-session-candidate-discovery-design.md)
 is archived.
 
 ## Context

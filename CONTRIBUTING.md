@@ -6,9 +6,8 @@ documents first.
 
 ## Before you write code
 
-1. **Read [AGENTS.md](AGENTS.md).** It is the router for this repo: the
-   non-negotiable rules (Facts vs Derivations), the package map, and the
-   topical docs. The rules there are enforced in review.
+1. Read [AGENTS.md](AGENTS.md) for architecture rules and the package map.
+   Use [onboarding](docs/onboarding.md) to find the guide for your task.
 2. **Read the ADRs** in `docs/adr/` before changing anything structural.
 
 ## Support and project direction
@@ -35,7 +34,7 @@ request to propose work that the tracker doesn't cover.
 ## Where the code lives
 
 ```text
-AGENTS.md         router: non-negotiable rules, package map, topical docs
+AGENTS.md         architecture rules, package map, and workflow
 CONTEXT.md        the ubiquitous language — use its terms exactly
 packages/core     Fact models + active PostgreSQL Fact store
 packages/capture  translators: gateway adapters, OTLP, forge webhooks
@@ -47,7 +46,7 @@ scripts/          Attribution stamper, report wrappers, repair tools
 shims/            harness-extension shims (the one TypeScript surface)
 litellm/          gateway deployment glue (the logging callback)
 sim/              synthetic scenario suite + live-agent driver
-docs/             see docs/agents/doc-style.md before adding a page
+docs/             see Documentation before adding a page
 ```
 
 Facts flow in through `packages/capture`, land in `packages/core`, and
@@ -197,7 +196,32 @@ chmod +x "$(git rev-parse --git-path hooks)/commit-msg"
 A stub rather than a symlink, for the same reason as the `pre-commit` hook
 above: `.git/hooks` is shared by every worktree.
 
+## Documentation
+
+Use [Google developer style](https://developers.google.com/style) and the exact
+[glossary](CONTEXT.md) terms. Address the reader as you. Name the actor, use
+present tense, and put conditions before actions. Give each sentence one idea.
+Keep warnings next to risky commands. Use sentence case and descriptive links.
+
+Keep the quickstart linear with expected output. Put procedures in the guides
+and rationale in explanations. For diagrams, check both themes and provide
+alt text. Edit generators for reference pages.
+
+In the same pull request, search Markdown for changed names and defaults.
+Link each maintained page from [onboarding](docs/onboarding.md). For published
+guides, update `docs/published-pages.json`. Cite `path::symbol` in contributor
+guides. Run `uv run python scripts/check_docs.py --base origin/main`.
+Check claims and examples against the implementation.
+
 ## Review and merging
+
+For behavior changes, review the full branch diff against the issue. Reproduce
+findings, record decisions, and retest fixes. For an independent review of a
+trusted, secret-free diff, run `uv run python scripts/second_review.py --base origin/main`.
+Exit 0 means the reviewer finished. Inspect the findings before approval.
+The sandbox permits host reads. For untrusted branches, use a confined runner
+without host files or ambient credentials. Never send sensitive diffs to a model.
+
 
 Every PR gets a maintainer review; merging requires maintainer approval.
 Approved pull requests squash-merge once their required checks pass. The
@@ -205,8 +229,7 @@ checks don't require your branch to include the latest `main`. Maintainers
 manage labels, milestones, and issue closure under the
 [issue tracker rules](docs/agents/issue-tracker.md). Architectural decisions
 belong in [ADRs](docs/adr/), and domain vocabulary belongs in
-[CONTEXT.md](CONTEXT.md). Behavior-changing pull requests follow the
-[review contract](docs/agents/review.md).
+[CONTEXT.md](CONTEXT.md).
 
 ## License and Contributor License Agreement
 

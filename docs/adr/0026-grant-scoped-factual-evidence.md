@@ -8,7 +8,7 @@ Extends [ADR 0021](0021-bounded-evidence-access.md),
 [ADR 0022](0022-agent-requested-session-context.md), and
 [ADR 0025](0025-authorized-session-candidate-discovery.md).
 Implementation tracker: [Issue #84](https://github.com/sediment-ai/sediment/issues/84).
-The [implementation specification](../superpowers/specs/2026-09-22-agent-evidence-performance-design.md)
+The [implementation specification](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/specs/2026-09-22-agent-evidence-performance-design.md)
 defines the wire contracts, measurements, and acceptance criteria.
 
 ## Context
