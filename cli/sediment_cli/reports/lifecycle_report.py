@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import asdict
 
 from sediment_export.accepted_work_lifecycle import (
     generate_accepted_work_lifecycle_report,
+    lifecycle_report_payload,
 )
 
 from .._commands import operator_command
@@ -19,9 +19,11 @@ from ._common import Report, entrypoint, run_report
 )
 @run_report(json_only=True)
 def command(store, mirrors, org_id, args):
-    return Report(
-        asdict(generate_accepted_work_lifecycle_report(store, mirrors, org_id))
-    )
+    report = generate_accepted_work_lifecycle_report(store, mirrors, org_id)
+    try:
+        return Report(lifecycle_report_payload(report))
+    except (TypeError, ValueError):
+        raise ValueError("invalid lifecycle report") from None
 
 
 main = entrypoint(command)

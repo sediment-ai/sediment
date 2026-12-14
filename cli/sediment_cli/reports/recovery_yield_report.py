@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 from dataclasses import asdict
 
-from sediment_export.outcome_report import (
+from sediment_export.recovery import (
     RecoveryYieldReport,
     generate_recovery_yield_report,
 )

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for cli/sediment_cli/reports/model_report.py: the CLI wraps
-``sediment_export.generate_model_report_result`` and
-``sediment_export.generate_operational_model_report``.
-"""
+"""CLI tests for the shared model report generator."""
 
 from __future__ import annotations
 
@@ -65,7 +62,7 @@ def test_bounded_model_report_sends_generation_error_to_stderr(
     def fail(*args, **kwargs):
         raise ValueError("bounded evidence overflow")
 
-    monkeypatch.setattr(model_report, "generate_operational_model_report", fail)
+    monkeypatch.setattr(model_report, "generate_model_report_result", fail)
 
     assert main(["--org", ORG, "--json", "--since-days", "30"]) == 1
     captured = capsys.readouterr()
@@ -97,7 +94,6 @@ def test_model_report_table_prints_fate_counts_and_global_skips_once(capsys) -> 
     )
     result = ModelOutcomeReportResult(
         rows=[row],
-        stratification=[],
         fate_skipped={"invalid_score": 3},
         fate_provenance=Provenance(policy_version="1", quarantine_revision=4),
     )
@@ -397,19 +393,6 @@ def test_json_output_reports_the_seeded_model(
     assert row["ci_pass_rate_ci"][1] == 1.0
     assert row["explicit_accepts"] == 1
     assert row["explicit_rejects"] == 0
-    funnel = payload["signal_funnel"]
-    assert len(funnel) == 1
-    assert funnel[0]["model"] == "claude-sonnet-5"
-    assert funnel[0]["completions_total"] == 1
-    assert funnel[0]["attributed"] == 1
-    assert funnel[0]["ci_linked"] == 1
-    assert funnel[0]["has_decision"] == 1
-    assert funnel[0]["training_row_eligible"] == 1
-    assert funnel[0]["training_row_eligible_retention_rate"] == 1.0
-    assert payload["stratification"][0]["metric"] == "ci_pass_rate"
-    assert payload["stratification"][0]["status"] == "not_enough_models"
-    assert payload["stratification"][1]["metric"] == "attribution_rate"
-    assert payload["stratification"][1]["status"] == "not_checkable"
     assert payload["abandonment"] == {
         "abandoned_sessions": 0,
         "grade_eligible_sessions": 0,
@@ -515,8 +498,6 @@ def test_table_output_prints_a_header_and_the_model_row(
         "model: claude-sonnet-5",
         "attribution_rate: 1.0",
         "attribution_rate_ci:",
-        "signal_funnel:",
-        "training_row_eligible_retention_rate:",
         "abandonment:",
         "abandoned_sessions: 0",
         "grade_eligible_sessions: 0",
@@ -526,8 +507,6 @@ def test_table_output_prints_a_header_and_the_model_row(
         "reached_a_commit: 1",
         "policy_version: 6",
         "quarantine_revision: 0",
-        "stratification:",
-        "status: not_enough_models",
     ):
         assert field in out
 
@@ -621,8 +600,6 @@ def test_compare_with_json_includes_comparison_object_without_breaking_rows(
     payload = json.loads(capsys.readouterr().out)
     assert set(payload) == {
         "rows",
-        "stratification",
-        "signal_funnel",
         "abandonment",
         "attribution_share",
         "attribution_alerts",
@@ -633,10 +610,6 @@ def test_compare_with_json_includes_comparison_object_without_breaking_rows(
         "comparison",
     }
     assert {row["model"] for row in payload["rows"]} == {
-        "claude-sonnet-5",
-        "claude-opus-4-8",
-    }
-    assert {row["model"] for row in payload["signal_funnel"]} == {
         "claude-sonnet-5",
         "claude-opus-4-8",
     }

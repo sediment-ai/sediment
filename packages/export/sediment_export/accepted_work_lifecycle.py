@@ -3,6 +3,13 @@
 
 from __future__ import annotations
 
+from sediment_derive.abandonment import AbandonmentSkipReason
+from sediment_derive.survival import FateSkipReason
+from sediment_derive.merge_retention import (
+    MergeFileSkipReason,
+    MergeMembershipReason,
+    MergeScoringSkipReason,
+)
 from sediment_derive.attachment import index_ci_outcomes_by_commit_key_result
 from sediment_derive.repository_identity import (
     CommitKey,
@@ -17,14 +24,15 @@ from sediment_derive.session_commit import (
     SessionCommitBindingResult,
     bind_session_commit_keys_result,
 )
+import json
 from datetime import UTC, datetime
 
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from sediment_core import (
     AgentHarness,
@@ -105,41 +113,6 @@ ProgressionSkipReason = Literal[
     "ci_non_verdict",
     "ambiguous_ci_verdict",
 ]
-FateSkipReason = Literal["scorer_error", "invalid_score"]
-AbandonmentSkipReason = Literal[
-    RepositoryIdentitySkipReason,
-    "session_commit_unobserved",
-    "no_accepted_decision",
-    "reached_a_commit",
-    "within_grace_horizon",
-    "attribution_unavailable",
-]
-MergeMembershipReason = Literal[
-    "attribution_without_merge",
-    "ambiguous_pr_membership",
-    "ancestry_check_failed",
-]
-MergeScoringSkipReason = Literal[
-    RepositoryIdentitySkipReason,
-    "session_commit_unobserved",
-    DiffSkipReason,
-    "mirror_absent",
-    "source_commit_absent",
-    "head_commit_absent",
-    "merge_commit_absent",
-    "source_diff_unavailable",
-    "source_file_diff_absent",
-    "source_text_empty",
-    "head_path_unresolved",
-    "merge_path_unresolved",
-    "head_file_absent",
-    "merge_file_absent",
-    "binary_file",
-    "file_oversized",
-    "file_read_failed",
-    "scorer_error",
-    "invalid_score",
-]
 ReworkName = Literal[
     "explicit_rejects",
     "retry_linkages",
@@ -181,22 +154,7 @@ CoverageMissingReason = Literal[
     "unmatched_decision_call_id",
     "fate_unavailable",
     "attribution_unavailable",
-    "mirror_absent",
-    "source_commit_absent",
-    "head_commit_absent",
-    "merge_commit_absent",
-    "source_diff_unavailable",
-    "source_file_diff_absent",
-    "source_text_empty",
-    "head_path_unresolved",
-    "merge_path_unresolved",
-    "head_file_absent",
-    "merge_file_absent",
-    "binary_file",
-    "file_oversized",
-    "file_read_failed",
-    "scorer_error",
-    "invalid_score",
+    MergeFileSkipReason,
 ]
 CoverageUnsupportedReason = Literal[
     "cursor_human_explicit_inference_capture",
@@ -212,51 +170,6 @@ UnitRate = Annotated[float, Field(ge=0.0, le=1.0)]
 PositiveInt = Annotated[int, Field(ge=1)]
 
 
-def _validate_metrics(value: object) -> None:
-    """Validate count/rate fields on frozen serialized metric objects."""
-
-    for item in fields(value):
-        field_value = getattr(value, item.name)
-        if item.name in {
-            "rate",
-            "initial_rate",
-            "fate_rate",
-            "membership_rate",
-            "scoring_rate",
-            "mean",
-            "median",
-            "p10",
-            "p90",
-            "threshold",
-        }:
-            if field_value is not None and not 0.0 <= field_value <= 1.0:
-                raise ValueError(f"{item.name} must be in [0, 1]")
-        elif isinstance(field_value, int) and not isinstance(field_value, bool):
-            if field_value < 0:
-                raise ValueError(f"{item.name} must be non-negative")
-        elif item.name == "repository_skipped":
-            for counts in field_value.values():
-                _validate_keys(
-                    counts, RepositoryIdentitySkipReason, "repository skip reason"
-                )
-                if any(
-                    type(count) is not int or count < 0 for count in counts.values()
-                ):
-                    raise ValueError(
-                        "repository skip counts must be non-negative integers"
-                    )
-        elif isinstance(field_value, dict) and any(
-            type(count) is not int or count < 0 for count in field_value.values()
-        ):
-            raise ValueError(f"{item.name} counts must be non-negative integers")
-
-
-def _validate_keys(values: dict[str, int], vocabulary: object, name: str) -> None:
-    unknown = set(values) - set(get_args(vocabulary))
-    if unknown:
-        raise ValueError(f"unknown {name}: {sorted(unknown)}")
-
-
 def _rate(numerator: int, denominator: int) -> float | None:
     return numerator / denominator if denominator else None
 
@@ -268,15 +181,6 @@ class LifecycleReportPolicy:
     example_session_limit: PositiveInt = 10
     policy_version: str = "3"
 
-    def __post_init__(self) -> None:
-        if (
-            type(self.example_session_limit) is not int
-            or self.example_session_limit < 1
-        ):
-            raise ValueError("example_session_limit must be a positive integer")
-        if not self.policy_version.strip():
-            raise ValueError("policy_version must be non-empty")
-
 
 @dataclass(frozen=True)
 class LifecycleStage:
@@ -287,9 +191,6 @@ class LifecycleStage:
     rate: UnitRate | None
     initial_denominator: NonNegativeInt
     initial_rate: UnitRate | None
-
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
 
 
 @dataclass(frozen=True)
@@ -305,18 +206,6 @@ class LifecycleCoverage:
         default_factory=dict
     )
 
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        _validate_keys(self.missing, CoverageMissingReason, "coverage missing reason")
-        _validate_keys(
-            self.unsupported_by_integration,
-            CoverageUnsupportedReason,
-            "coverage unsupported reason",
-        )
-        _validate_keys(
-            self.ambiguous, CoverageAmbiguousReason, "coverage ambiguous reason"
-        )
-
 
 @dataclass(frozen=True)
 class LifecycleRetentionDistribution:
@@ -326,9 +215,6 @@ class LifecycleRetentionDistribution:
     p10: UnitRate | None
     p90: UnitRate | None
 
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-
 
 @dataclass(frozen=True)
 class LifecycleRetentionThreshold:
@@ -336,9 +222,6 @@ class LifecycleRetentionThreshold:
     below: NonNegativeInt
     total: NonNegativeInt
     rate: UnitRate | None
-
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
 
 
 @dataclass(frozen=True)
@@ -354,12 +237,6 @@ class SessionExamples:
     population: ExamplePopulation
     session_ids: tuple[str, ...]
 
-    def __post_init__(self) -> None:
-        if self.population not in get_args(ExamplePopulation):
-            raise ValueError("unknown example population")
-        if tuple(sorted(set(self.session_ids))) != self.session_ids:
-            raise ValueError("Session examples must be sorted and unique")
-
 
 @dataclass(frozen=True)
 class AcceptedWorkProgression:
@@ -373,10 +250,6 @@ class AcceptedWorkProgression:
     skips: dict[ProgressionSkipReason, NonNegativeInt]
     coverage: LifecycleCoverage
     examples: tuple[SessionExamples, ...]
-
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        _validate_keys(self.skips, ProgressionSkipReason, "progression skip reason")
 
 
 @dataclass(frozen=True)
@@ -395,10 +268,6 @@ class EditRetentionPanel:
     coverage: LifecycleCoverage
     examples: tuple[SessionExamples, ...]
 
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        _validate_keys(self.skips, FateSkipReason, "Fate skip reason")
-
 
 @dataclass(frozen=True)
 class MergeDurabilityPanel:
@@ -415,13 +284,6 @@ class MergeDurabilityPanel:
     coverage: LifecycleCoverage
     examples: tuple[SessionExamples, ...]
 
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        if self.coverage_qualification != "partial_pull_request_history":
-            raise ValueError("unknown merge-durability coverage qualification")
-        _validate_keys(self.membership, MergeMembershipReason, "membership reason")
-        _validate_keys(self.scoring_skips, MergeScoringSkipReason, "scoring reason")
-
 
 @dataclass(frozen=True)
 class SessionAttritionPanel:
@@ -434,10 +296,6 @@ class SessionAttritionPanel:
     coverage: LifecycleCoverage
     examples: tuple[SessionExamples, ...]
 
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        _validate_keys(self.skips, AbandonmentSkipReason, "abandonment skip reason")
-
 
 @dataclass(frozen=True)
 class ReworkComponent:
@@ -446,13 +304,6 @@ class ReworkComponent:
     count: NonNegativeInt
     denominator: NonNegativeInt
     rate: UnitRate | None
-
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        if self.name not in get_args(ReworkName) or self.grain not in get_args(
-            ReworkGrain
-        ):
-            raise ValueError("unknown rework component contract value")
 
 
 @dataclass(frozen=True)
@@ -464,11 +315,6 @@ class LifecycleStratum:
     accepted_calls: NonNegativeInt
     repo: RepoSlug | None = None
     repository_identity: RepositoryIdentity | None = None
-
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        if self.dimension not in get_args(StratumDimension):
-            raise ValueError("unknown lifecycle stratum dimension")
 
 
 @dataclass(frozen=True)
@@ -497,9 +343,17 @@ class AcceptedWorkLifecycleReport:
         str, dict[RepositoryIdentitySkipReason, NonNegativeInt]
     ] = field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        _validate_metrics(self)
-        _validate_keys(self.stratum_skips, StratumSkipReason, "stratum skip reason")
+
+_REPORT_ADAPTER = TypeAdapter(AcceptedWorkLifecycleReport)
+
+
+def lifecycle_report_payload(report: AcceptedWorkLifecycleReport) -> dict:
+    """Validate nested counts, rates and reason vocabularies at serialization."""
+    # Strict JSON validation accepts arrays for tuples while rejecting coerced counts.
+    validated = _REPORT_ADAPTER.validate_json(
+        json.dumps(asdict(report), allow_nan=False), strict=True
+    )
+    return _REPORT_ADAPTER.dump_python(validated, mode="json")
 
 
 def _stage(count: int, denominator: int, initial: int) -> LifecycleStage:
@@ -631,7 +485,7 @@ def _load_lifecycle_cohort(
         org_id,
         scope,
         repository_context,
-        post_push_grace_period_minutes=attribution_policy.post_push_grace_period_minutes,
+        attribution_policy=attribution_policy,
         supporting_fact_limit=_SUPPORTING_FACT_LIMIT,
     )
     return _LifecycleCohort(

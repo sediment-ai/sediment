@@ -691,7 +691,6 @@ Options:
 | `--dpo-recipe` | `dpo_human` | DPO evidence recipe (default: dpo_human) (choices: `dpo_human`, `dpo_outcome`) |
 | `--sft-recipe` | `sft_curated` | SFT evidence recipe (default: sft_curated) (choices: `sft_curated`, `sft_verified`) |
 | `--max-examples` | `5` | maximum examples per diagnostics section (default: 5) |
-| `--dpo-near-duplicate-threshold` | `0.8` | minimum token Jaccard similarity for DPO near-duplicate prompt bucket flags |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
@@ -745,7 +744,6 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--since-days` | — | window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most 50,000 calls |
-| `--ci-grain` | `commit` | unit of analysis for ci_linked/ci_passed: 'commit' (default, correct) dedups a commit's file-grained attributed completions to one trial before counting; 'attributed_completion' is the legacy per-attributed-completion count, kept only as an escape hatch for explicit comparison — it inflates sample size and is not recommended for inference (choices: `commit`, `attributed_completion`) |
 | `--compare` | — | two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |

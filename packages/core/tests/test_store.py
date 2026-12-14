@@ -2343,6 +2343,40 @@ def test_postgres_snapshot_exact_id_read_hydrates_only_requested_facts(
         assert snapshot.read_inference_calls("acme", inference_call_ids=set()) == []
 
 
+def test_raw_free_session_reads_respect_report_bounds(postgres_engine):
+    store = FactStore(postgres_engine)
+    for i in (1, 2):
+        fields = dict(
+            session_id=f"session-{i}",
+            call_id=f"call-{i}",
+            captured_at=T0 + timedelta(seconds=i),
+        )
+        store.store_decision(_decision(decision_id=f"d-{i}", **fields))
+        store.store_edit_observation(_observation(observation_id=f"o-{i}", **fields))
+
+    with store.read_snapshot() as snapshot:
+        for read in (
+            snapshot.read_decisions,
+            snapshot.read_edit_observations,
+        ):
+            assert len(read("acme", include_raw=False)) == 2
+            assert read("acme", include_raw=False, session_ids=set()) == []
+            assert read("acme", include_raw=False, captured_through=T0) == []
+            [first] = read(
+                "acme",
+                include_raw=False,
+                captured_through=T0 + timedelta(seconds=1),
+                limit=1,
+            )
+            assert first.session_id == "session-1"
+            [second] = read(
+                "acme", include_raw=False, session_ids={"session-2"}, limit=1
+            )
+            assert second.session_id == "session-2"
+            with pytest.raises(store_module.OperationalReportLimitExceeded):
+                read("acme", include_raw=False, limit=1)
+
+
 def test_postgres_snapshot_derivation_projections_omit_unused_raw(
     postgres_engine,
 ) -> None:

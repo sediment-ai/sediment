@@ -79,8 +79,8 @@ from sediment_derive.split import EVAL, is_eval
 from sediment_derive.survival import attach_edit_retention
 from sediment_derive.survival_scoring import four_gram_containment
 from sediment_export import (
-    AttributedCompletionPolicy,
     AttributedCompletion,
+    AttributedCompletionPolicy,
     DPOPolicy,
     assemble_attributed_completions_result,
     export_rlvr,
@@ -89,7 +89,6 @@ from sediment_export import (
 )
 from sediment_export.dataset_diagnostics import (
     build_dataset_diagnostics,
-    build_dpo_bucket_sparsity,
 )
 from sediment_export.label_confidence import resolve_confidence_breakdown
 
@@ -1741,8 +1740,7 @@ def scenario_dpo_retry_loop(world: SimWorld) -> None:
     """The exact-count DPO box: one same-prompt/same-model retry loop
     under explicit ``dpo_outcome`` selection yields pools {2 CI passes} ×
     {2 CI failures} = 4 possible pairs, capped at exactly 3 (per-bucket cap,
-    tallied), with the self-pair guard holding by construction. A second,
-    singleton bucket pins the sparsity report's histogram."""
+    tallied), with the self-pair guard holding by construction."""
     session = "sess-sim-dpo-1"
     prompt = "implement sequential invoice numbering"
     time_ns = _TIME_NS0 + 30_000_000_000
@@ -1824,25 +1822,6 @@ def scenario_dpo_retry_loop(world: SimWorld) -> None:
         assert row.metadata.source_model == "gpt-4o"
         assert row.prompt == [{"role": "user", "content": prompt}]
 
-    # Sparsity ground truth at this point in the run: the numbering
-    # bucket (4 candidates) plus four clean-CI singletons — the portal
-    # completion here and three earlier attributed completions.
-    sparsity = build_dpo_bucket_sparsity(
-        attributed_completions,
-        completions,
-        dpo_policy,
-        repository_context=repository_context,
-    )
-    assert sparsity.bucket_size_histogram == {
-        "1": 4,
-        "2": 0,
-        "3-5": 1,
-        "6-10": 0,
-        "10+": 0,
-    }, sparsity.bucket_size_histogram
-    assert sparsity.singleton_candidates == 4
-    assert sparsity.cap_hit_buckets == 1
-
     for inference_call_id, sha, file, note in (
         (v1, s1, "app/billing/numbering_a.py", "retry 1: CI fail → rejected pool"),
         (v2, s2, "app/billing/numbering_b.py", "retry 2: CI pass → chosen pool"),
@@ -1862,7 +1841,7 @@ def scenario_dpo_retry_loop(world: SimWorld) -> None:
             single,
             s5,
             "app/billing/portal_tokens.py",
-            "singleton bucket (sparsity report)",
+            "singleton bucket",
         ),
     ):
         world.expect(
@@ -1884,7 +1863,7 @@ def scenario_split_and_bulk(world: SimWorld) -> None:
     the same split as the primitive; a same-prompt cross-session DPO pair
     deliberately straddles the holdout and lands in eval (eval-wins); and
     the projected DPO/SFT datasets carry zero cross-split duplicate
-    prompts and zero near-duplicate bucket pairs."""
+    prompts."""
     for i in range(45):
         inference_call_id = world.fire_gateway(
             f"sess-sim-bulk-{i:03d}",
@@ -1946,27 +1925,14 @@ def scenario_split_and_bulk(world: SimWorld) -> None:
     assert xrow.metadata.rejected_completion_id == xa
     assert xrow.metadata.split == EVAL  # eval-wins on a straddling pair
 
-    # No cross-split duplicate prompts, no near-duplicate buckets, in either
-    # projected dataset.
     sft = project_sft(
         attributed_completions, completions, repository_context=repository_context
     )
-    diagnostics = build_dataset_diagnostics(
-        projection.rows,
-        sft.rows,
-        attributed_completions=attributed_completions,
-        inference_calls=completions,
-        repository_context=repository_context,
-    )
+    diagnostics = build_dataset_diagnostics(projection.rows, sft.rows)
     assert all(
         report.duplicate_prompt_count == 0
         for report in diagnostics.cross_split_duplicates
     ), diagnostics.cross_split_duplicates
-    assert all(
-        report.near_miss_pair_count == 0
-        for report in diagnostics.dpo_near_duplicate_buckets
-    )
-
     for inference_call_id, sha, file, note in (
         (xa, y1, "app/billing/sync_a.py", "train-session member of the eval-wins pair"),
         (xb, y2, "app/billing/sync_b.py", "eval-session member of the eval-wins pair"),

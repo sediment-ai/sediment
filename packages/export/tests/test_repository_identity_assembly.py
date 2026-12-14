@@ -304,53 +304,6 @@ def test_explicit_repository_boundary_excludes_later_captured_decision(
     assert result.rows[0].decisions == []
 
 
-def test_dataset_diagnostics_reuse_declared_repository_context(
-    tmp_path, postgres_store
-):
-    from export_factories import inference_call, message
-    from sediment_export import DPOPolicy, SFTPolicy
-    from sediment_export.dataset_diagnostics import (
-        build_dataset_diagnostics,
-        build_dpo_bucket_sparsity,
-    )
-
-    attribution, outcome, _, observation, context = _population(postgres_store)
-    row = _assemble(
-        postgres_store,
-        tmp_path,
-        attribution,
-        [outcome],
-        observation,
-        repository_context=context,
-    ).rows[0]
-    call = inference_call(
-        "call",
-        org_id=ORG,
-        session_id="session",
-        input_messages=[message("user", "write code")],
-        observed_at=AT,
-    )
-    calls = {"call": call}
-    sparsity = build_dpo_bucket_sparsity(
-        [row],
-        calls,
-        DPOPolicy(recipe_id="dpo_outcome"),
-        repository_context=context,
-    )
-    assert sparsity.total_candidates == sparsity.singleton_candidates == 1
-    report = build_dataset_diagnostics(
-        [],
-        [],
-        attributed_completions=[row],
-        inference_calls=calls,
-        sft_policy=SFTPolicy(recipe_id="sft_verified", min_confidence=0.8),
-        repository_context=context,
-    )
-    [floor] = report.confidence_floor_exclusions
-    assert floor.otherwise_eligible_completions == floor.excluded_by_floor == 1
-    assert floor.eligibility_source == "resolved_ci_pass"
-
-
 def test_assembly_exposes_context_at_its_complete_evidence_boundary(
     tmp_path, postgres_store
 ):

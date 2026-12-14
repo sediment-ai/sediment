@@ -15,13 +15,9 @@ from datetime import UTC, datetime
 
 import click
 from sediment_core import INFERENCE_REPORT_ROW_LIMIT
-from sediment_export.operational_scope import OperationalReportScope
 from sediment_export.outcome_report import (
-    CIGrain,
-    OutcomeReportPolicy,
     base_model_report_payload,
     generate_model_report_result,
-    generate_operational_model_report,
     row_for_model,
 )
 from sediment_export.significance import compare_models
@@ -46,12 +42,6 @@ def _validate(args):
     help=f"window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most {INFERENCE_REPORT_ROW_LIMIT:,} calls",
 )
 @click.option(
-    "--ci-grain",
-    default=CIGrain.COMMIT.value,
-    type=click.Choice([g.value for g in CIGrain]),
-    help="unit of analysis for ci_linked/ci_passed: 'commit' (default, correct) dedups a commit's file-grained attributed completions to one trial before counting; 'attributed_completion' is the legacy per-attributed-completion count, kept only as an escape hatch for explicit comparison — it inflates sample size and is not recommended for inference",
-)
-@click.option(
     "--compare",
     nargs=2,
     metavar="MODEL_A MODEL_B",
@@ -59,24 +49,9 @@ def _validate(args):
 )
 @run_report(validate=_validate)
 def command(store, mirrors, org_id, args):
-    report_policy = OutcomeReportPolicy(ci_grain=CIGrain(args.ci_grain))
-    now = datetime.now(UTC)
-    if args.since_days is not None:
-        result = generate_operational_model_report(
-            store,
-            mirrors,
-            org_id,
-            OperationalReportScope.trailing_days(args.since_days, as_of=now),
-            report_policy=report_policy,
-        ).result
-    else:
-        result = generate_model_report_result(
-            store,
-            mirrors,
-            org_id,
-            report_policy=report_policy,
-            now=now,
-        )
+    result = generate_model_report_result(
+        store, mirrors, org_id, since_days=args.since_days, now=datetime.now(UTC)
+    )
 
     payload = base_model_report_payload(result)
     if args.compare:

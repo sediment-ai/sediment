@@ -424,12 +424,11 @@ def test_model_cli_ambiguity_ignores_unrelated_identity_count(
         "one_shot_fact_store",
         lambda *a, **kw: nullcontext(postgres_store),
     )
+    generate = outcome_report.generate_operational_model_report
     monkeypatch.setattr(
-        model_report,
+        outcome_report,
         "generate_operational_model_report",
-        lambda *a, **kw: outcome_report.generate_operational_model_report(
-            *a, supporting_fact_limit=2, **kw
-        ),
+        lambda *a, **kw: generate(*a, supporting_fact_limit=2, **kw),
     )
     args = [
         "--org",
@@ -455,11 +454,7 @@ def test_model_cli_ambiguity_ignores_unrelated_identity_count(
 
     from sediment_core import store as store_module
 
-    monkeypatch.setattr(
-        model_report,
-        "generate_operational_model_report",
-        outcome_report.generate_operational_model_report,
-    )
+    monkeypatch.setattr(outcome_report, "generate_operational_model_report", generate)
     monkeypatch.setattr(store_module, "COMPOSITE_FILTER_KEY_LIMIT", 1)
     postgres_store.store_decision(
         decisions[0].model_copy(

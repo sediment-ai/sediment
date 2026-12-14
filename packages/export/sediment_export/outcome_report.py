@@ -1,23 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-Per-model outcome report — attribution, CI, and acceptance, by model.
+"""Per-model Attribution, CI, and direct Developer decisions.
 
-Per ADR 0005 this ships before any export-destination polish: it is the
-first value a deployment sees and the renewal question ("did the fine-tune
-work?") made answerable. **No router is built** — LiteLLM does weighted
-routing natively; model-call facts arrive stamped with the serving model.
-Sediment only measures what already happened.
-
-``build_model_report`` aggregates canonical Attributed completions for Attribution
-and qualified CI outcomes. Direct Developer decisions use the shared
-unique-or-drop attachment over the caller's Inference-call population, independently
-of commit evidence (ADR 0014). Artifact-only callers retain their supplied
-assembled decisions. ``generate_model_report`` is the
-one-call orchestration (``store`` + ``mirrors`` in, rows out) that
-``sediment report model`` wraps, mirroring ``export_rlvr``'s shape.
-
-The report row (``ModelOutcomeReport``) is a derived report row, not a fact
-(ADR 0001): recomputed fresh on every run, never persisted.
+Resolve CI against the complete evidence population before counting distinct
+commits per model. Attach decisions independently of commit evidence (ADR 0014).
 """
 
 from __future__ import annotations
@@ -28,9 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from itertools import combinations
 from math import ceil
-from statistics import median
 
 from sediment_core import (
     CIOutcome,
@@ -40,7 +23,6 @@ from sediment_core import (
     FactTable,
     InferenceCall,
     NonEmptyId,
-    OrgId,
     Push,
 )
 from sediment_core.store import (
@@ -55,7 +37,6 @@ from sediment_derive import (
     derive_attribution_share,
     derive_ci_resolution_result,
     derive_fate_result,
-    derive_recovery_result,
     read_repository_context,
 )
 from sediment_derive.attachment import (
@@ -78,18 +59,14 @@ from sediment_derive.inference_call import (
     inference_model,
     inference_observed_at,
 )
-from sediment_derive.recovery import RecoveryPolicy, RecoveryResult
 from sediment_derive.repository_identity import (
     REPOSITORY_IDENTITY_SKIP_REASONS,
     CommitKey,
     RepositoryContext,
-    RepositoryIdentity,
     RepositoryKey,
-    commit_sort_key,
     declared_repository_key,
     repository_identity_evidence_of,
     repository_identity_of,
-    repository_sort_key,
     resolve_repository_rows,
 )
 from sediment_derive.session_commit import bind_session_commit_keys_result
@@ -112,7 +89,6 @@ from .operational_scope import (
     scoped_attribution_commits,
 )
 
-_DIFF_SIZE_BUCKET_LIMITS = (0, 5, 10, 25, 50, 100, 200, 500, 1000)
 logger = logging.getLogger(__name__)
 
 # Label for a failed CI run whose sender omitted ``workflow_name``. Keeping the
@@ -134,65 +110,15 @@ def _report_now(now: datetime | None, context: RepositoryContext | None) -> date
 
 
 class CIGrain(StrEnum):
-    """The unit of analysis for ``ci_linked``/``ci_passed``.
-
-    ``AttributedCompletion`` is per ``(repo, commit_sha, file_path, inference_call_id)``, but
-    ``CIOutcome`` is keyed per ``(repo, commit_sha)`` — attributed-completion assembly
-    attaches the *same* outcome list to every attributed completion of a commit, so
-    counting attributed completions pseudo-replicates one CI run once per file it touched
-    (and again per completion attributed to that commit). This enum picks
-    the aggregation's unit of analysis explicitly, as a policy knob
-    (``OutcomeReportPolicy.ci_grain``), rather than silently baking one
-    choice into the aggregation.
-    """
-
-    #: One count per distinct ``commit_sha`` with >=1 attached CI outcome —
-    #: the correct grain, and the default. A commit touching k files
-    #: contributes exactly one trial, matching what actually ran in CI.
     COMMIT = "commit"
-    #: One count per attributed completion with >=1 attached CI outcome — the
-    #: superseded behavior, preserved for explicit opt-in/comparison only.
-    #: **Not recommended**: a commit touching k files contributes k
-    #: identical trials, inflating the sample size fed into any inference
-    #: over these counts (e.g. a two-proportion z-test) and,
-    #: since fan-out is plausibly model-attributed, can manufacture a
-    #: directional "significant" result that isn't real. Kept only because
-    #: it remains a real, previously-shipped code path that some
-    #: caller may need to reproduce or compare against explicitly.
-    ATTRIBUTED_COMPLETION = "attributed_completion"
-
-
-class StratificationMetric(StrEnum):
-    """Outcome-report metrics that can be checked for repo stratification."""
-
-    CI_PASS_RATE = "ci_pass_rate"
-    ATTRIBUTION_RATE = "attribution_rate"
-
-
-class StratificationStatus(StrEnum):
-    """Machine-readable outcome of a repo-stratification check."""
-
-    REVERSAL_DETECTED = "reversal_detected"
-    NO_REVERSAL_DETECTED = "no_reversal_detected"
-    NOT_ENOUGH_REPOS = "not_enough_repos"
-    NOT_ENOUGH_MODELS = "not_enough_models"
-    NOT_CHECKABLE = "not_checkable"
-    NO_COMPARABLE_DATA = "no_comparable_data"
 
 
 @dataclass(frozen=True)
 class OutcomeReportPolicy:
-    """The tunable outcome-report aggregation semantics.
+    """Resolve CI once per repository commit."""
 
-    ``policy_version`` stamps provenance the same way ``AttributedCompletionPolicy``/
-    ``RolloutPolicy`` do; bump it when tuning any knob so derived reports
-    stay distinguishable (ADR 0001)."""
-
-    #: Unit of analysis for ``ci_linked``/``ci_passed``. Defaults to the
-    #: correct, non-inflating grain (``CIGrain.COMMIT``) — see ``CIGrain``.
-    ci_grain: CIGrain = CIGrain.COMMIT
     ci_resolution: CIResolutionPolicy = field(default_factory=CIResolutionPolicy)
-    policy_version: str = "4"
+    policy_version: str = "5"
 
 
 @dataclass(frozen=True)
@@ -235,92 +161,12 @@ class ModelOutcomeReport:
 
 
 @dataclass(frozen=True)
-class SignalFunnelReport:
-    """Per-model completion attrition from capture to training-row eligibility.
-
-    Counts are per completion, not per attributed completion or per commit: a completion with
-    several file-grained attributed completions still contributes one count to each stage it reaches.
-    ``has_decision`` means an explicit developer decision, matching
-    ``CONTEXT.md``'s "Reward signal" definition for training-row eligibility.
-    CI stages require observed Session edges. ``training_row_eligible`` counts
-    that observed outcome population plus direct explicit decisions; it is not
-    the complete yield of version-1 recipes that also permit inferred CI links.
-    """
-
-    model: str
-    since_days: int | None
-    completions_total: int
-    attributed: int
-    attribution_rate: float
-    ci_linked: int
-    ci_linked_retention_rate: float
-    has_decision: int
-    has_decision_retention_rate: float
-    training_row_eligible: int
-    training_row_eligible_retention_rate: float
-    session_commit_unobserved: int = 0
-
-
-@dataclass(frozen=True)
-class StratifiedRate:
-    """One numerator/denominator/rate cell in a stratification comparison."""
-
-    model: str
-    numerator: int
-    denominator: int
-    rate: float
-
-
-@dataclass(frozen=True)
-class StratificationReversal:
-    """A repo where the per-repo direction opposes the aggregate direction."""
-
-    repo: str
-    left: StratifiedRate
-    right: StratifiedRate
-    aggregate_left: StratifiedRate
-    aggregate_right: StratifiedRate
-    aggregate_delta: float
-    repo_delta: float
-    org_id: OrgId | None = None
-    repository_identity: RepositoryIdentity | None = None
-
-
-@dataclass(frozen=True)
-class StratificationComparison:
-    """One pairwise model comparison for one metric."""
-
-    left_model: str
-    right_model: str
-    aggregate_left: StratifiedRate
-    aggregate_right: StratifiedRate
-    aggregate_delta: float
-    compared_repos: int
-    skipped_repos: int
-    reversals: list[StratificationReversal]
-
-
-@dataclass(frozen=True)
-class StratificationCheck:
-    """Repo-stratification result for one metric."""
-
-    metric: StratificationMetric
-    status: StratificationStatus
-    checked_repos: int
-    comparisons: list[StratificationComparison]
-    reason: str
-    session_commit_unobserved: int = 0
-
-
-@dataclass(frozen=True)
 class ModelOutcomeReportResult:
-    """The model report plus auxiliary pure checks for the same inputs."""
+    """Model rows, coverage diagnostics, and Attribution share for one cohort."""
 
     rows: list[ModelOutcomeReport]
-    stratification: list[StratificationCheck]
     attribution_share: list[RepoAttributionShare] = field(default_factory=list)
     attribution_alerts: list[AttributionShareAlert] = field(default_factory=list)
-    signal_funnel: list[SignalFunnelReport] = field(default_factory=list)
     abandonment: AbandonmentSummary = field(default_factory=AbandonmentSummary)
     fate_skipped: dict[str, int] = field(default_factory=dict)
     fate_provenance: Provenance | None = None
@@ -343,8 +189,9 @@ def scope_model_report_evidence(
     scope: OperationalReportScope,
 ) -> tuple[list[InferenceCall], list[AttributedCompletion]]:
     """Select one Inference-call cohort and its evidence through ``as_of``."""
-    cohort_start = scope.cohort_start.astimezone(UTC)
-    cohort_end = scope.cohort_end.astimezone(UTC)
+    cohort_start, cohort_end = (
+        bound.astimezone(UTC) for bound in scope.observed_between
+    )
     as_of = scope.as_of.astimezone(UTC)
     scoped_completions = [
         call
@@ -383,32 +230,19 @@ def scope_model_report_evidence(
 
 
 @dataclass(frozen=True)
-class ReportCITrial:
-    """One qualified report trial, shared with temporal diagnostics."""
-
-    commit: CommitKey
-    resolution: CIResolution
-    first_captured_at: datetime
-    inference_call_id: NonEmptyId | None = None
-    file_path: str | None = None
-
-
-@dataclass(frozen=True)
 class _ReportCIPopulation:
-    outcomes: tuple[CIOutcome, ...]
     result: CIResolutionResult
     resolutions: dict[CommitKey, CIResolution]
-    policy: CIResolutionPolicy
-    first_captured_at: dict[CommitKey, datetime]
 
 
-def prepare_report_ci(population, rows, context, boundary, policy=None):
-    """Resolve and cache one CI population for reuse across a report's stages."""
-    if isinstance(population, _ReportCIPopulation):
-        if policy is None or population.policy == policy:
-            return population
-        population = population.outcomes
-    policy = policy or CIResolutionPolicy()
+def _prepare_report_ci(
+    population: Iterable[CIOutcome] | None,
+    rows: Iterable[AttributedCompletion],
+    context: RepositoryContext | None,
+    boundary: datetime,
+    policy: CIResolutionPolicy | None = None,
+) -> _ReportCIPopulation:
+    """Resolve the full CI population before filtering calls or splitting by model."""
     outcomes = tuple(
         _unique_report_facts(
             (
@@ -419,7 +253,7 @@ def prepare_report_ci(population, rows, context, boundary, policy=None):
                     else (fact for row in rows for fact in row.ci_outcomes)
                 )
                 if (context is None or fact.org_id == context.org_id)
-                and (boundary is None or fact.captured_at.astimezone(UTC) <= boundary)
+                and fact.captured_at.astimezone(UTC) <= boundary
             ),
             "outcome_id",
         )
@@ -442,16 +276,7 @@ def prepare_report_ci(population, rows, context, boundary, policy=None):
         )
         if key is not None:
             resolutions[key] = resolution
-    return _ReportCIPopulation(
-        outcomes,
-        result,
-        resolutions,
-        policy,
-        {
-            key: min(item.captured_at.astimezone(UTC) for item in sources)
-            for key, sources in result.outcomes_by_commit.items()
-        },
-    )
+    return _ReportCIPopulation(result, resolutions)
 
 
 def _report_ci_losses(population: _ReportCIPopulation) -> dict[str, dict[str, int]]:
@@ -468,230 +293,8 @@ def _report_ci_losses(population: _ReportCIPopulation) -> dict[str, dict[str, in
     return units
 
 
-def model_ci_trials(
-    rows: Iterable[AttributedCompletion],
-    grain: CIGrain = CIGrain.COMMIT,
-    policy: CIResolutionPolicy | None = None,
-    *,
-    repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome] | None = None,
-) -> list[ReportCITrial]:
-    """Resolve the factual rows returned by model_report_inputs at one trial grain.
-
-    Union exact CI evidence before resolving a commit. Artifact fan-out cannot
-    select a last-seen verdict or split one lifetime across captured names.
-    Without ci_population, the supplied rows declare their carried CI to be the
-    whole known population; repository_context does not certify CI completeness.
-    """
-    rows = list(rows)
-    ci_population = prepare_report_ci(
-        ci_population,
-        rows,
-        repository_context,
-        repository_context.as_of if repository_context else None,
-        policy,
-    )
-    grouped = defaultdict(list)
-    for index, row in enumerate(rows):
-        commit = _report_commit_key(row, repository_context)
-        if commit is None or not row.session_commit_observations:
-            continue
-        identity = (
-            (commit, row.inference_call_id, row.file_path, index)
-            if grain == CIGrain.ATTRIBUTED_COMPLETION
-            else (commit, "", "", 0)
-        )
-        grouped[identity].append(row)
-    trials = []
-    for (commit, call_id, file_path, _), _members in sorted(
-        grouped.items(), key=lambda pair: (commit_sort_key(pair[0][0]), *pair[0][1:])
-    ):
-        resolution = ci_population.resolutions.get(commit)
-        if resolution is None or resolution.verdict is None:
-            continue
-        trials.append(
-            ReportCITrial(
-                commit,
-                resolution,
-                ci_population.first_captured_at[commit],
-                call_id or None,
-                file_path or None,
-            )
-        )
-    return sorted(
-        trials,
-        key=lambda trial: (
-            trial.first_captured_at,
-            commit_sort_key(trial.commit),
-            trial.inference_call_id or "",
-            trial.file_path or "",
-            trial.resolution.source_outcome_ids,
-            trial.resolution.verdict,
-        ),
-    )
-
-
-def _ci_counts(
-    model_attributed_completions: list[AttributedCompletion],
-    grain: CIGrain,
-    policy: CIResolutionPolicy | None = None,
-    *,
-    repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome] | None = None,
-) -> tuple[int, int]:
-    trials = model_ci_trials(
-        model_attributed_completions,
-        grain,
-        policy,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-    return len(trials), sum(
-        trial.resolution.verdict == CIResult.PASSED for trial in trials
-    )
-
-
-@dataclass(frozen=True)
-class DiffSizeStats:
-    """Distribution stats for candidate recovery diffs in changed lines."""
-
-    count: int
-    min: int | None
-    median: float | None
-    p90: int | None
-    max: int | None
-    histogram: dict[str, int] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class RecoveryDiffSizeDistribution:
-    """Kept-vs-dropped candidate diff-size distribution at the active cap."""
-
-    max_recovery_diff_lines: int
-    kept: DiffSizeStats
-    dropped: DiffSizeStats
-
-
-def _empty_diff_size_stats() -> DiffSizeStats:
-    return DiffSizeStats(
-        count=0,
-        min=None,
-        median=None,
-        p90=None,
-        max=None,
-        histogram={},
-    )
-
-
-def _default_diff_size_distribution() -> RecoveryDiffSizeDistribution:
-    return RecoveryDiffSizeDistribution(
-        max_recovery_diff_lines=RecoveryPolicy().max_recovery_diff_lines,
-        kept=_empty_diff_size_stats(),
-        dropped=_empty_diff_size_stats(),
-    )
-
-
-@dataclass(frozen=True)
-class RecoveryYieldReport:
-    """Recovery-pair yield over CI-outcome facts and the recovery derivation.
-
-    ``total_failed_ci_runs`` is the denominator operators care about: every
-    stored FAILED CI outcome for the org/window the caller passed in. A
-    failed run can be absent from ``skipped`` when it never forms a
-    FAILED->PASSED candidate transition at all (for example, still red at the
-    end of history). ``skipped`` is the derivation's structured gate tally,
-    reason -> count, mirroring the projection skip-counter pattern.
-    ``diff_size_distribution`` summarizes actual changed-line counts for
-    candidates that reached the recovery diff-size gate, split into kept
-    and dropped at the active cap.
-    """
-
-    total_failed_ci_runs: int
-    recovery_pairs: int
-    recovery_yield_rate: float
-    skipped: Counter[str] = field(default_factory=Counter)
-    diff_size_distribution: RecoveryDiffSizeDistribution = field(
-        default_factory=_default_diff_size_distribution
-    )
-
-
-def _diff_size_bucket_label(lower: int, upper: int) -> str:
-    if lower == upper:
-        return str(upper)
-    return f"{lower}-{upper}"
-
-
-def _diff_size_histogram(
-    line_counts: Iterable[int],
-    max_recovery_diff_lines: int,
-) -> dict[str, int]:
-    boundaries = sorted({*_DIFF_SIZE_BUCKET_LIMITS, max(0, max_recovery_diff_lines)})
-    histogram: Counter[str] = Counter()
-    for line_count in line_counts:
-        previous = -1
-        for boundary in boundaries:
-            lower = previous + 1
-            if line_count <= boundary:
-                histogram[_diff_size_bucket_label(lower, boundary)] += 1
-                break
-            previous = boundary
-        else:
-            histogram[f">{boundaries[-1]}"] += 1
-    return dict(histogram)
-
-
-def _diff_size_stats(
-    line_counts: Iterable[int],
-    max_recovery_diff_lines: int,
-) -> DiffSizeStats:
-    ordered = sorted(line_counts)
-    if not ordered:
-        return _empty_diff_size_stats()
-    return DiffSizeStats(
-        count=len(ordered),
-        min=ordered[0],
-        median=median(ordered),
-        p90=ordered[ceil(len(ordered) * 0.9) - 1],
-        max=ordered[-1],
-        histogram=_diff_size_histogram(ordered, max_recovery_diff_lines),
-    )
-
-
-def _recovery_diff_size_distribution(
-    recovery: RecoveryResult,
-) -> RecoveryDiffSizeDistribution:
-    return RecoveryDiffSizeDistribution(
-        max_recovery_diff_lines=recovery.max_recovery_diff_lines,
-        kept=_diff_size_stats(
-            recovery.kept_diff_line_counts,
-            recovery.max_recovery_diff_lines,
-        ),
-        dropped=_diff_size_stats(
-            recovery.dropped_diff_line_counts,
-            recovery.max_recovery_diff_lines,
-        ),
-    )
-
-
 def _ratio(numerator: int, denominator: int) -> float:
     return numerator / denominator if denominator else 0.0
-
-
-def _rate(model: str, numerator: int, denominator: int) -> StratifiedRate:
-    return StratifiedRate(
-        model=model,
-        numerator=numerator,
-        denominator=denominator,
-        rate=_ratio(numerator, denominator),
-    )
-
-
-def _direction(delta: float) -> int:
-    if delta > 0:
-        return 1
-    if delta < 0:
-        return -1
-    return 0
 
 
 def model_report_inputs(
@@ -722,7 +325,7 @@ def model_report_inputs_result(
     now: datetime,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome] | None = None,
+    ci_population: Iterable[CIOutcome] | _ReportCIPopulation | None = None,
 ) -> ModelReportInputsResult:
     """Use complete repository context and the declared CI population.
 
@@ -745,7 +348,10 @@ def model_report_inputs_result(
         if repository_context is None or call.org_id == repository_context.org_id
     ]
     all_rows = list(attributed_completions)
-    ci_population = prepare_report_ci(ci_population, all_rows, repository_context, now)
+    if not isinstance(ci_population, _ReportCIPopulation):
+        ci_population = _prepare_report_ci(
+            ci_population, all_rows, repository_context, now
+        )
     completions_by_id = {inference_fact_id(c): c for c in all_completions}
 
     def _in_window(captured_at: datetime) -> bool:
@@ -770,17 +376,17 @@ def model_report_inputs_result(
     ]
     # Canonical evidence remains available to training. The report projects only
     # CI outcomes whose Session edge has a matching observation at this boundary.
-    observations = _unique_report_facts(
-        (fact for row in all_rows for fact in row.session_commit_observations),
-        "observation_id",
-    )
-    outcomes = _unique_report_facts(
-        (fact for row in all_rows for fact in row.ci_outcomes), "outcome_id"
-    )
-    contexts = (
-        {repository_context.org_id: repository_context}
-        if repository_context is not None
-        else {
+    if repository_context is not None:
+        contexts = {repository_context.org_id: repository_context}
+    else:
+        observations = _unique_report_facts(
+            (fact for row in all_rows for fact in row.session_commit_observations),
+            "observation_id",
+        )
+        outcomes = _unique_report_facts(
+            (fact for row in all_rows for fact in row.ci_outcomes), "outcome_id"
+        )
+        contexts = {
             org_id: resolve_repository_rows(
                 (
                     repository_identity_evidence_of(fact)
@@ -793,7 +399,6 @@ def model_report_inputs_result(
             )
             for org_id in {row.org_id for row in all_rows}
         }
-    )
     observations = _unique_report_facts(
         (
             fact
@@ -897,31 +502,6 @@ def _unique_report_facts(facts: Iterable, identity_field: str) -> list:
     return [fact for key in sorted(grouped) for fact in grouped[key]]
 
 
-def _report_repository_label(
-    key: RepositoryKey,
-    context: RepositoryContext | None,
-    fallback_labels: Mapping[RepositoryKey, str] | None = None,
-) -> str:
-    if context is not None:
-        return context.repo_for(key)
-    if fallback_labels is not None and key in fallback_labels:
-        return fallback_labels[key]
-    raise ValueError("repository label requires complete context")
-
-
-def _unambiguous_repo_labels(
-    attributed_completions: Iterable[AttributedCompletion],
-) -> dict[RepositoryKey, str]:
-    slugs_by_key: dict[RepositoryKey, set[str]] = defaultdict(set)
-    for row in attributed_completions:
-        if row.abandonment is not None or row.repo is None:
-            continue
-        slugs_by_key[declared_repository_key(row)].add(row.repo)
-    return {
-        key: next(iter(slugs)) for key, slugs in slugs_by_key.items() if len(slugs) == 1
-    }
-
-
 def _report_commit_key(
     row: AttributedCompletion, context: RepositoryContext | None
 ) -> CommitKey | None:
@@ -941,448 +521,6 @@ def _report_edge_key(row: AttributedCompletion) -> tuple:
     return (declared_repository_key(row), row.commit_sha, row.session_id)
 
 
-def _unobserved_edges(rows: Iterable[AttributedCompletion]) -> int:
-    return len(
-        {
-            _report_edge_key(row)
-            for row in rows
-            if row.abandonment is None and not row.session_commit_observations
-        }
-    )
-
-
-def _has_explicit_decision(
-    attributed_completions: Iterable[AttributedCompletion],
-) -> bool:
-    return any(
-        d.explicit
-        for attributed_completion in attributed_completions
-        for d in attributed_completion.decisions
-    )
-
-
-def _has_reward_signal(
-    attributed_completions: Iterable[AttributedCompletion],
-    *,
-    repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome] | None = None,
-) -> bool:
-    return bool(
-        model_ci_trials(
-            attributed_completions,
-            repository_context=repository_context,
-            ci_population=ci_population,
-        )
-    )
-
-
-def build_signal_funnel_report(
-    completions: Iterable[InferenceCall],
-    attributed_completions: Iterable[AttributedCompletion],
-    since_days: int | None = None,
-    *,
-    now: datetime | None = None,
-    repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome] | None = None,
-) -> list[SignalFunnelReport]:
-    """Aggregate per-model completion attrition through the signal funnel.
-
-    The windowing and model attribution match ``build_model_report`` exactly:
-    ``since_days`` filters by model-call observation time and attributed completions whose
-    completion is missing or outside the window are omitted rather than
-    guessed at. Rates are stage-retention rates over the prior meaningful
-    denominator: ``attributed / completions_total`` for the first stage, then
-    every signal-bearing stage over ``attributed`` because CI and decisions
-    are parallel signals attached only after attribution. Zero denominators
-    yield ``0.0``.
-    """
-    now = _report_now(now, repository_context)
-    attributed_completions = list(attributed_completions)
-    ci_population = prepare_report_ci(
-        ci_population, attributed_completions, repository_context, now
-    )
-    windowed_completions, windowed_attributed_completions = model_report_inputs(
-        completions,
-        attributed_completions,
-        since_days,
-        now,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-    inference_call_ids = {
-        inference_fact_id(completion) for completion in windowed_completions
-    }
-
-    completions_by_model: dict[str, list[InferenceCall]] = defaultdict(list)
-    for completion in windowed_completions:
-        if (model := inference_model(completion)) is not None:
-            completions_by_model[model].append(completion)
-
-    attributed_completions_by_completion: dict[str, list[AttributedCompletion]] = (
-        defaultdict(list)
-    )
-    for attributed_completion in windowed_attributed_completions:
-        if (
-            attributed_completion.abandonment is None
-            and attributed_completion.inference_call_id in inference_call_ids
-        ):
-            attributed_completions_by_completion[
-                attributed_completion.inference_call_id
-            ].append(attributed_completion)
-
-    rows: list[SignalFunnelReport] = []
-    for model in sorted(completions_by_model):
-        model_inference_call_ids = {
-            inference_fact_id(completion) for completion in completions_by_model[model]
-        }
-        attributed_ids = {
-            inference_call_id
-            for inference_call_id in model_inference_call_ids
-            if attributed_completions_by_completion.get(inference_call_id)
-        }
-        ci_linked_ids = {
-            inference_call_id
-            for inference_call_id in attributed_ids
-            if any(
-                attributed_completion.ci_outcomes
-                for attributed_completion in attributed_completions_by_completion[
-                    inference_call_id
-                ]
-            )
-        }
-        decision_ids = {
-            inference_call_id
-            for inference_call_id in attributed_ids
-            if _has_explicit_decision(
-                attributed_completions_by_completion[inference_call_id]
-            )
-        }
-        eligible_ids = {
-            inference_call_id
-            for inference_call_id in attributed_ids
-            if inference_call_id in decision_ids
-            or _has_reward_signal(
-                attributed_completions_by_completion[inference_call_id],
-                repository_context=repository_context,
-                ci_population=ci_population,
-            )
-        }
-
-        completions_total = len(model_inference_call_ids)
-        attributed = len(attributed_ids)
-        ci_linked = len(ci_linked_ids)
-        has_decision = len(decision_ids)
-        training_row_eligible = len(eligible_ids)
-        rows.append(
-            SignalFunnelReport(
-                model=model,
-                since_days=since_days,
-                completions_total=completions_total,
-                attributed=attributed,
-                attribution_rate=_ratio(attributed, completions_total),
-                ci_linked=ci_linked,
-                ci_linked_retention_rate=_ratio(ci_linked, attributed),
-                has_decision=has_decision,
-                has_decision_retention_rate=_ratio(has_decision, attributed),
-                training_row_eligible=training_row_eligible,
-                training_row_eligible_retention_rate=_ratio(
-                    training_row_eligible, attributed
-                ),
-                session_commit_unobserved=_unobserved_edges(
-                    item
-                    for item in windowed_attributed_completions
-                    if item.inference_call_id in model_inference_call_ids
-                ),
-            )
-        )
-    return rows
-
-
-def _ci_rates_by_repo(
-    completions: Iterable[InferenceCall],
-    attributed_completions: Iterable[AttributedCompletion],
-    since_days: int | None,
-    now: datetime,
-    grain: CIGrain,
-    ci_resolution_policy: CIResolutionPolicy | None = None,
-    *,
-    repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome] | None = None,
-) -> dict[str, dict[RepositoryKey, StratifiedRate]]:
-    attributed_completions = list(attributed_completions)
-    ci_population = prepare_report_ci(
-        ci_population, attributed_completions, repository_context, now
-    )
-    windowed_completions, windowed_attributed_completions = model_report_inputs(
-        completions,
-        attributed_completions,
-        since_days,
-        now,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-    completions_by_id = {inference_fact_id(c): c for c in windowed_completions}
-    attributed_completions_by_model_repo: dict[
-        str, dict[RepositoryKey, list[AttributedCompletion]]
-    ] = defaultdict(lambda: defaultdict(list))
-    for attributed_completion in windowed_attributed_completions:
-        completion = completions_by_id.get(attributed_completion.inference_call_id)
-        if completion is None:
-            continue
-        model = inference_model(completion)
-        if model is None:
-            continue
-        commit = _report_commit_key(attributed_completion, repository_context)
-        if commit is not None:
-            attributed_completions_by_model_repo[model][commit.repository].append(
-                attributed_completion
-            )
-
-    rates: dict[str, dict[RepositoryKey, StratifiedRate]] = {}
-    for (
-        model,
-        attributed_completions_by_repo,
-    ) in attributed_completions_by_model_repo.items():
-        rates[model] = {}
-        for repo, repo_attributed_completions in attributed_completions_by_repo.items():
-            ci_linked, ci_passed = _ci_counts(
-                repo_attributed_completions,
-                grain,
-                ci_resolution_policy,
-                repository_context=repository_context,
-                ci_population=ci_population,
-            )
-            rates[model][repo] = _rate(model, ci_passed, ci_linked)
-    return rates
-
-
-def _aggregate_rate(
-    row: ModelOutcomeReport, metric: StratificationMetric
-) -> StratifiedRate:
-    if metric == StratificationMetric.CI_PASS_RATE:
-        return _rate(row.model, row.ci_passed, row.ci_linked)
-    return _rate(row.model, row.attributed_inference_calls, row.completions)
-
-
-def _build_pairwise_stratification_check(
-    rows: list[ModelOutcomeReport],
-    rates_by_model_repo: dict[str, dict[RepositoryKey, StratifiedRate]],
-    metric: StratificationMetric,
-    *,
-    repository_context: RepositoryContext | None = None,
-    fallback_labels: Mapping[RepositoryKey, str] | None = None,
-) -> StratificationCheck:
-    models = [row.model for row in rows]
-    if len(models) < 2:
-        return StratificationCheck(
-            metric=metric,
-            status=StratificationStatus.NOT_ENOUGH_MODELS,
-            checked_repos=0,
-            comparisons=[],
-            reason="need at least two models to compare aggregate direction",
-        )
-
-    repos = sorted(
-        {
-            repo
-            for rates_by_repo in rates_by_model_repo.values()
-            for repo, rate in rates_by_repo.items()
-            if rate.denominator
-        },
-        key=repository_sort_key,
-    )
-
-    rows_by_model = {row.model: row for row in rows}
-    comparisons_out: list[StratificationComparison] = []
-    for left_model, right_model in combinations(models, 2):
-        left_aggregate = _aggregate_rate(rows_by_model[left_model], metric)
-        right_aggregate = _aggregate_rate(rows_by_model[right_model], metric)
-        if left_aggregate.denominator == 0 or right_aggregate.denominator == 0:
-            continue
-
-        aggregate_delta = left_aggregate.rate - right_aggregate.rate
-        aggregate_direction = _direction(aggregate_delta)
-
-        reversals: list[StratificationReversal] = []
-        compared_repos = 0
-        skipped_repos = 0
-        for repo in repos:
-            left = rates_by_model_repo.get(left_model, {}).get(repo)
-            right = rates_by_model_repo.get(right_model, {}).get(repo)
-            if (
-                left is None
-                or right is None
-                or left.denominator == 0
-                or right.denominator == 0
-            ):
-                skipped_repos += 1
-                continue
-
-            compared_repos += 1
-            repo_delta = left.rate - right.rate
-            if aggregate_direction and _direction(repo_delta) == -aggregate_direction:
-                reversals.append(
-                    StratificationReversal(
-                        repo=_report_repository_label(
-                            repo, repository_context, fallback_labels
-                        ),
-                        org_id=repo.org_id,
-                        repository_identity=repo.identity,
-                        left=left,
-                        right=right,
-                        aggregate_left=left_aggregate,
-                        aggregate_right=right_aggregate,
-                        aggregate_delta=aggregate_delta,
-                        repo_delta=repo_delta,
-                    )
-                )
-
-        if aggregate_direction == 0 or compared_repos < 2:
-            continue
-
-        comparisons_out.append(
-            StratificationComparison(
-                left_model=left_model,
-                right_model=right_model,
-                aggregate_left=left_aggregate,
-                aggregate_right=right_aggregate,
-                aggregate_delta=aggregate_delta,
-                compared_repos=compared_repos,
-                skipped_repos=skipped_repos,
-                reversals=reversals,
-            )
-        )
-
-    if len(repos) < 2:
-        return StratificationCheck(
-            metric=metric,
-            status=StratificationStatus.NOT_ENOUGH_REPOS,
-            checked_repos=len(repos),
-            comparisons=[],
-            reason="need at least two repos with comparable metric data",
-        )
-
-    if not comparisons_out:
-        return StratificationCheck(
-            metric=metric,
-            status=StratificationStatus.NO_COMPARABLE_DATA,
-            checked_repos=len(repos),
-            comparisons=[],
-            reason=(
-                "no model pair had non-zero aggregate denominators, a non-tied "
-                "aggregate direction, and at least two comparable repos"
-            ),
-        )
-
-    reversal_count = sum(len(comparison.reversals) for comparison in comparisons_out)
-    if reversal_count:
-        return StratificationCheck(
-            metric=metric,
-            status=StratificationStatus.REVERSAL_DETECTED,
-            checked_repos=len(repos),
-            comparisons=comparisons_out,
-            reason=f"{reversal_count} repo-level reversal(s) detected",
-        )
-
-    return StratificationCheck(
-        metric=metric,
-        status=StratificationStatus.NO_REVERSAL_DETECTED,
-        checked_repos=len(repos),
-        comparisons=comparisons_out,
-        reason="aggregate direction matched every comparable repo",
-    )
-
-
-def build_stratification_checks(
-    completions: Iterable[InferenceCall],
-    attributed_completions: Iterable[AttributedCompletion],
-    rows: Iterable[ModelOutcomeReport] | None = None,
-    since_days: int | None = None,
-    *,
-    now: datetime | None = None,
-    policy: OutcomeReportPolicy | None = None,
-    repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome] | None = None,
-) -> list[StratificationCheck]:
-    """Check model outcome comparisons for repo-level direction reversals.
-
-    ``ci_pass_rate`` is checkable because both aggregate and per-repo
-    denominators are reward-bearing commits/attributed completions already carried by
-    ``AttributedCompletion.repo``. The check uses the same ``OutcomeReportPolicy.ci_grain``
-    as the aggregate report, so the aggregate and per-repo counts have the
-    same unit of analysis.
-
-    ``attribution_rate`` is reported explicitly as not checkable today:
-    A model-call fact has no canonical repo field, and ``AttributedCompletion.repo`` exists
-    only after a completion has an attribution. Using it for the
-    attribution denominator would silently drop unattributed completions, exactly
-    the population the metric is meant to count.
-    """
-    now = _report_now(now, repository_context)
-    policy = policy if policy is not None else OutcomeReportPolicy()
-    completions_list = list(completions)
-    attributed_completions_list = list(attributed_completions)
-    ci_population = prepare_report_ci(
-        ci_population, attributed_completions_list, repository_context, now
-    )
-    # Recompute aggregates from source artifacts even when a caller supplies
-    # legacy precomputed rows. Those counters carry no qualified Fact evidence.
-    rows_list = build_model_report(
-        completions_list,
-        attributed_completions_list,
-        since_days,
-        now=now,
-        policy=policy,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-
-    ci_rates = _ci_rates_by_repo(
-        completions_list,
-        attributed_completions_list,
-        since_days,
-        now,
-        policy.ci_grain,
-        policy.ci_resolution,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-    ci_check = _build_pairwise_stratification_check(
-        rows_list,
-        ci_rates,
-        StratificationMetric.CI_PASS_RATE,
-        repository_context=repository_context,
-        fallback_labels=(
-            None
-            if repository_context is not None
-            else _unambiguous_repo_labels(attributed_completions_list)
-        ),
-    )
-    attribution_check = StratificationCheck(
-        metric=StratificationMetric.ATTRIBUTION_RATE,
-        status=StratificationStatus.NOT_CHECKABLE,
-        checked_repos=0,
-        comparisons=[],
-        reason=(
-            "InferenceCall has no canonical repo field; AttributedCompletion.repo only exists "
-            "for attributed completions, so per-repo attribution denominators "
-            "would exclude unattributed inference calls"
-        ),
-    )
-    _, source_rows = model_report_inputs(
-        completions_list,
-        attributed_completions_list,
-        since_days,
-        now,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-    return [
-        replace(ci_check, session_commit_unobserved=_unobserved_edges(source_rows)),
-        attribution_check,
-    ]
-
-
 def build_model_report(
     completions: Iterable[InferenceCall],
     attributed_completions: Iterable[AttributedCompletion],
@@ -1399,140 +537,52 @@ def build_model_report(
     repository_context: RepositoryContext | None = None,
     ci_population: Iterable[CIOutcome] | None = None,
 ) -> list[ModelOutcomeReport]:
-    """Aggregate completions + attributed completions into one ``ModelOutcomeReport`` per
-    model, sorted by ``model`` ascending — a pure function of the given
-    facts/derived attributed_completions, ``since_days``, and ``policy`` alone (ADR 0001),
-    so re-running it, or running it over the same inputs read in a different
-    order, reproduces an identical report.
-
-    When ``decisions`` is supplied, ``decision_identities`` defines its attachment population,
-    including when empty; omission uses all supplied completions before cohort
-    filtering. Identity witnesses never enter metric denominators.
-
-    **The window applies to both sides at once.** ``since_days``, when
-    given, filters on the inference call's ``observed_at``: a call outside
-    the window is dropped from the denominator (``completions``), and any
-    attributed_completion whose completion falls outside the window is dropped from every
-    numerator derived from it — never one without the other, or the rates
-    would compare two different populations. ``now`` defaults to
-    ``datetime.now(UTC)``; pass a fixed value to make the window boundary
-    deterministic in tests.
-
-    **Model attribution for a attributed completion** is read off its own completion
-    (``completions_by_id[attributed_completion.inference_call_id].model``) — the attributed-completion layer
-    does not carry ``model`` directly (it is a completion field, not one of
-    the attributed completion's own ADR 0004 fields). The lookup uses the artifact's
-    ``inference_call_id`` — never a re-derivation of the attribution itself. A
-    attributed completion whose ``inference_call_id`` cannot be found among the
-    inference calls
-    (a caller passing a mismatched pair) contributes nothing, rather than
-    guessed at.
-
-    **CI counting is a pluggable grain, commit by default.**
-    ``ci_linked``/``ci_passed`` are computed by ``_ci_counts``, dispatched on
-    ``policy.ci_grain`` (``OutcomeReportPolicy``, default-constructed —
-    i.e. ``CIGrain.COMMIT`` — when ``policy`` is not given). See ``CIGrain``
-    for what each branch counts and why ``COMMIT`` is the default.
-
-    **``ci_failures_by_workflow`` dedups by ``outcome_id``, each failed run
-    counted once.** Assembly attaches the same ``ci_outcomes`` list to
-    *every* attributed completion of a commit — the same pseudo-replication
-    ``ci_linked``/``ci_passed`` guard against above — so counting FAILED
-    outcomes per attributed completion would read a 10-file commit failing Lint once as
-    ``Lint=10``, a 10:1 "failure mode" that is 1:1 in actual CI runs. Every
-    ``CIOutcome`` has a unique ``outcome_id`` regardless of how many attributed completions
-    it got attached to, so keying a dict on it collapses the duplicates
-    before ``workflow_name`` frequencies are counted.
-    A failed run whose sender omitted ``workflow_name`` counts under
-    ``UNNAMED_WORKFLOW_LABEL`` rather than the empty key, so both renderings
-    carry a visible label; the table and the JSON read from this same mapping.
-    ``explicit_rejects_by_agent_harness`` counts explicit
-    rejected decisions keyed by ``DeveloperDecision.agent_harness``.
-
-    **Direct decisions retain their own population.** When ``decisions`` is
-    supplied, it is authoritative for acceptance and Fate keys. The shared
-    attachment checks uniqueness over supplied identity evidence (or every supplied
-    Inference call) before cohort filtering, then requires organization and Session agreement.
-    Only decisions captured through ``now`` (or ``scope.as_of``) qualify.
-    Inference calls or identity projections must retain response tool-call IDs;
-    metadata summaries cannot serve as attachment candidates. When ``decisions`` is omitted, the report retains
-    the supplied canonical artifacts' assembled decision population.
-    Counts deduplicate by ``decision_id`` so artifact fan-out or repeated input
-    cannot multiply a captured decision. ``fate_result`` must already reflect
-    the evidence time boundary; Fate records carry no capture timestamp.
-
-    Every rate is ``0.0`` on a zero denominator — never a crash, never NaN.
-    """
-    if scope is not None and since_days is not None:
-        raise ValueError("scope and since_days are mutually exclusive")
-    now = scope.as_of if scope is not None else _report_now(now, repository_context)
-    policy = policy if policy is not None else OutcomeReportPolicy()
-    provenance = Provenance(
-        policy_version=policy.policy_version,
+    """Return per-model rows for the same population as the full report."""
+    return build_model_report_result(
+        completions,
+        attributed_completions,
+        since_days,
+        scope=scope,
+        decisions=decisions,
+        decision_identities=decision_identities,
+        now=now,
+        policy=policy,
         quarantine_revision=quarantine_revision,
         policy_digest=policy_digest,
-    )
+        fate_result=fate_result,
+        repository_context=repository_context,
+        ci_population=ci_population,
+    ).rows
 
-    all_completions = list(completions)
-    all_attributed_completions = list(attributed_completions)
-    ci_population = prepare_report_ci(
-        ci_population, all_attributed_completions, repository_context, now
-    )
-    decisions_by_completion = (
-        join_decisions_by_call_id_result(
-            all_completions if decision_identities is None else decision_identities,
-            (
-                decision
-                for decision in decisions
-                if decision.captured_at.astimezone(UTC) <= now.astimezone(UTC)
-            ),
-        ).decisions_by_completion
-        if decisions is not None
-        else None
-    )
-    if scope is not None:
-        scoped_completions, scoped_artifacts = scope_model_report_evidence(
-            all_completions, all_attributed_completions, scope
-        )
-        windowed_completions, windowed_attributed_completions = model_report_inputs(
-            scoped_completions,
-            scoped_artifacts,
-            None,
-            now,
-            repository_context=repository_context,
-            ci_population=ci_population,
-        )
-        since_days = max(
-            1, ceil((scope.cohort_end - scope.cohort_start).total_seconds() / 86_400)
-        )
-    else:
-        windowed_completions, windowed_attributed_completions = model_report_inputs(
-            all_completions,
-            all_attributed_completions,
-            since_days,
-            now,
-            repository_context=repository_context,
-            ci_population=ci_population,
-        )
-    completions_by_id = {inference_fact_id(c): c for c in windowed_completions}
 
+def _model_rows(
+    inputs: ModelReportInputsResult,
+    since_days: int | None,
+    provenance: Provenance,
+    decisions_by_completion: Mapping[str, Iterable[DeveloperDecision]] | None,
+    fate_result: FateResult | None,
+    repository_context: RepositoryContext | None,
+    ci_population: _ReportCIPopulation,
+) -> list[ModelOutcomeReport]:
     completions_by_model: dict[str, list[InferenceCall]] = defaultdict(list)
-    for completion in windowed_completions:
-        if (model := inference_model(completion)) is not None:
-            completions_by_model[model].append(completion)
+    models_by_id = {}
+    for call in inputs.completions:
+        if (model := inference_model(call)) is not None:
+            completions_by_model[model].append(call)
+            models_by_id[inference_fact_id(call)] = model
 
     attributed_completions_by_model: dict[str, list[AttributedCompletion]] = (
         defaultdict(list)
     )
-    for attributed_completion in windowed_attributed_completions:
-        completion = completions_by_id.get(attributed_completion.inference_call_id)
-        if completion is None:
-            continue
-        model = inference_model(completion)
-        if model is not None:
-            attributed_completions_by_model[model].append(attributed_completion)
+    for row in inputs.attributed_completions:
+        if (model := models_by_id.get(row.inference_call_id)) is not None:
+            attributed_completions_by_model[model].append(row)
 
-    fates = fate_result.fates if fate_result is not None else []
+    fates_by_call = defaultdict(list)
+    if fate_result is not None:
+        for fate in fate_result.fates:
+            key = (fate.org_id, fate.agent_harness, fate.session_id, fate.call_id)
+            fates_by_call[key].append(fate)
 
     rows: list[ModelOutcomeReport] = []
     for model in sorted(completions_by_model):
@@ -1546,12 +596,17 @@ def build_model_report(
         attribution_rate = _ratio(attributed, total)
         attribution_rate_ci = wilson_score_interval(attributed, total)
 
-        ci_linked, ci_passed = _ci_counts(
-            model_attributed_completions,
-            policy.ci_grain,
-            policy.ci_resolution,
-            repository_context=repository_context,
-            ci_population=ci_population,
+        trials = {
+            commit: resolution
+            for row in attribution_rows
+            if row.session_commit_observations
+            and (commit := _report_commit_key(row, repository_context)) is not None
+            and (resolution := ci_population.resolutions.get(commit)) is not None
+            and resolution.verdict is not None
+        }
+        ci_linked = len(trials)
+        ci_passed = sum(
+            resolution.verdict == CIResult.PASSED for resolution in trials.values()
         )
         ci_pass_rate = _ratio(ci_passed, ci_linked)
         ci_pass_rate_ci = wilson_score_interval(ci_passed, ci_linked)
@@ -1559,21 +614,14 @@ def build_model_report(
         # Count only resolved failing workflow lineages. Earlier failed
         # attempts in a passing retry remain evidence, not report failures.
         failed_workflows: dict[tuple, str] = {}
-        for trial in model_ci_trials(
-            model_attributed_completions,
-            CIGrain.COMMIT,
-            policy.ci_resolution,
-            repository_context=repository_context,
-            ci_population=ci_population,
-        ):
-            resolution = trial.resolution
+        for commit, resolution in trials.items():
             if resolution.verdict != CIResult.FAILED:
                 continue
             for workflow in resolution.workflow_resolutions:
                 if workflow.verdict != CIResult.FAILED:
                     continue
                 workflow_key = (
-                    trial.commit,
+                    commit,
                     workflow.provider,
                     workflow.workflow_id,
                     workflow.workflow_path,
@@ -1620,24 +668,19 @@ def build_model_report(
         model_explicit_accept_fates: Counter[str] = Counter()
         model_external_change_fates: Counter[str] = Counter()
         seen_observations: set[str] = set()
-        for fate in fates:
-            key = (
-                fate.org_id,
-                fate.agent_harness,
-                fate.session_id,
-                fate.call_id,
-            )
-            if key not in decision_keys or fate.observation_id in seen_observations:
-                continue
-            seen_observations.add(fate.observation_id)
-            label = fate.fate.value
-            model_fates[label] += 1
-            if key in explicit_accept_keys:
-                model_explicit_accept_fates[label] += 1
-            if (fate.external_lines_added or 0) > 0 or (
-                fate.external_lines_removed or 0
-            ) > 0:
-                model_external_change_fates[label] += 1
+        for key in sorted(decision_keys):
+            for fate in fates_by_call.get(key, ()):
+                if fate.observation_id in seen_observations:
+                    continue
+                seen_observations.add(fate.observation_id)
+                label = fate.fate.value
+                model_fates[label] += 1
+                if key in explicit_accept_keys:
+                    model_explicit_accept_fates[label] += 1
+                if (fate.external_lines_added or 0) > 0 or (
+                    fate.external_lines_removed or 0
+                ) > 0:
+                    model_external_change_fates[label] += 1
 
         scores = [t.similarity_score for t in attribution_rows]
         mean_similarity = sum(scores) / len(scores) if scores else 0.0
@@ -1674,7 +717,7 @@ def build_model_report(
                 explicit_rejects=explicit_rejects,
                 mean_similarity=mean_similarity,
                 provenance=provenance,
-                grain=policy.ci_grain,
+                grain=CIGrain.COMMIT,
                 ci_failures_by_workflow=dict(sorted(ci_failures_by_workflow.items())),
                 explicit_rejects_by_agent_harness=dict(
                     sorted(explicit_rejects_by_agent_harness.items())
@@ -1687,29 +730,6 @@ def build_model_report(
             )
         )
     return rows
-
-
-def build_recovery_yield_report(
-    ci_outcomes: Iterable[CIOutcome],
-    recovery: RecoveryResult,
-) -> RecoveryYieldReport:
-    """Aggregate CI outcomes + recovery result into one yield summary row.
-
-    Pure over the given facts and derived result: callers decide the org and
-    quarantine/window read policy before passing values in. Rates are ``0.0``
-    on a zero denominator.
-    """
-    total_failed = sum(
-        1 for outcome in ci_outcomes if outcome.result == CIResult.FAILED
-    )
-    recovery_pairs = len(recovery.pairs)
-    return RecoveryYieldReport(
-        total_failed_ci_runs=total_failed,
-        recovery_pairs=recovery_pairs,
-        recovery_yield_rate=recovery_pairs / total_failed if total_failed else 0.0,
-        skipped=Counter(recovery.skipped),
-        diff_size_distribution=_recovery_diff_size_distribution(recovery),
-    )
 
 
 def build_model_report_result(
@@ -1732,7 +752,7 @@ def build_model_report_result(
     repository_context: RepositoryContext | None = None,
     ci_population: Iterable[CIOutcome] | None = None,
 ) -> ModelOutcomeReportResult:
-    """Build the model report and repo-stratification checks together."""
+    """Qualify one population for row metrics and repository loss counts."""
     if scope is not None and since_days is not None:
         raise ValueError("scope and since_days are mutually exclusive")
     if scope is not None and abandonment is not None and not abandonment_is_scoped:
@@ -1741,74 +761,63 @@ def build_model_report_result(
     policy = policy if policy is not None else OutcomeReportPolicy()
     completions_list = list(completions)
     attributed_completions_list = list(attributed_completions)
-    ci_population = prepare_report_ci(
-        ci_population, attributed_completions_list, repository_context, now
-    )
-    rows = build_model_report(
-        completions_list,
+    ci_population = _prepare_report_ci(
+        ci_population,
         attributed_completions_list,
-        since_days,
-        scope=scope,
-        decisions=decisions,
-        decision_identities=decision_identities,
-        now=now,
-        policy=policy,
+        repository_context,
+        now,
+        policy.ci_resolution,
+    )
+    provenance = Provenance(
+        policy_version=policy.policy_version,
         quarantine_revision=quarantine_revision,
         policy_digest=policy_digest,
-        fate_result=fate_result,
-        repository_context=repository_context,
-        ci_population=ci_population,
+    )
+
+    decisions_by_completion = (
+        join_decisions_by_call_id_result(
+            completions_list if decision_identities is None else decision_identities,
+            (
+                decision
+                for decision in decisions
+                if decision.captured_at.astimezone(UTC) <= now.astimezone(UTC)
+            ),
+        ).decisions_by_completion
+        if decisions is not None
+        else None
     )
     if scope is not None:
         completions_list, attributed_completions_list = scope_model_report_evidence(
             completions_list, attributed_completions_list, scope
         )
-        now = scope.as_of
-        # The cohort is selected. A trailing window relative to as_of would
-        # move its lower bound when supporting evidence arrives later.
-    stratification = build_stratification_checks(
-        completions_list,
-        attributed_completions_list,
-        rows,
-        since_days,
-        now=now,
-        policy=policy,
-        repository_context=repository_context,
-        ci_population=ci_population,
-    )
-    signal_funnel = build_signal_funnel_report(
+    inputs = model_report_inputs_result(
         completions_list,
         attributed_completions_list,
         since_days,
-        now=now,
+        now,
         repository_context=repository_context,
         ci_population=ci_population,
     )
-    if scope is not None:
-        cohort_days = max(
-            1, ceil((scope.cohort_end - scope.cohort_start).total_seconds() / 86_400)
-        )
-        signal_funnel = [replace(row, since_days=cohort_days) for row in signal_funnel]
+    rows = _model_rows(
+        inputs,
+        scope.cohort_days if scope else since_days,
+        provenance,
+        decisions_by_completion,
+        fate_result,
+        repository_context,
+        ci_population,
+    )
     return ModelOutcomeReportResult(
         rows=rows,
-        stratification=stratification,
         attribution_share=attribution_share or [],
         attribution_alerts=attribution_alerts or [],
-        signal_funnel=signal_funnel,
         abandonment=abandonment or AbandonmentSummary(),
         fate_skipped=(
             dict(sorted(fate_result.skipped.items())) if fate_result is not None else {}
         ),
         fate_provenance=fate_result.provenance if fate_result is not None else None,
         ci_skipped=_report_ci_losses(ci_population),
-        repository_skipped=model_report_inputs_result(
-            completions_list,
-            attributed_completions_list,
-            since_days,
-            now,
-            repository_context=repository_context,
-            ci_population=ci_population,
-        ).repository_skipped,
+        repository_skipped=inputs.repository_skipped,
     )
 
 
@@ -1967,24 +976,7 @@ def generate_model_report(
     now: datetime | None = None,
     repository_context: RepositoryContext | None = None,
 ) -> list[ModelOutcomeReport]:
-    """Read canonical Attribution and independent direct decision populations.
-
-    ``policy`` is the attributed-completion-assembly policy
-    (``AttributedCompletionPolicy``); ``report_policy`` is this report's own
-    aggregation policy
-    (``OutcomeReportPolicy``, default-constructed — i.e. ``CIGrain.COMMIT``
-    — when not given). Two separate parameters, not one shared ``policy``,
-    since they tune two different derivations that happen to compose in this
-    one orchestration call.
-
-    Inference calls are read without a store-side ``since`` filter on purpose:
-    ``build_model_report`` applies ``since_days`` to inference calls and attributed completions
-    together from the same full read, so the two populations are always
-    windowed identically. Pre-filtering inference calls here (via
-    ``FactStore.read_inference_calls(..., since=...)``) would desync the
-    denominator from the attributed completion lookup, since a attributed completion assembled from a
-    now-excluded inference call would have nothing to resolve its model against.
-    """
+    """Read model rows from the shared report cohort."""
     return generate_model_report_result(
         store,
         mirrors,
@@ -1998,36 +990,12 @@ def generate_model_report(
     ).rows
 
 
-def generate_recovery_yield_report(
-    store: FactStore,
-    mirrors: MirrorManager,
-    org_id: str,
-    policy: RecoveryPolicy | None = None,
-    *,
-    now: datetime | None = None,
-    repository_context: RepositoryContext | None = None,
-) -> RecoveryYieldReport:
-    """The whole recovery-yield report as one call: read CI outcomes, derive
-    recovery pairs with skip reasons, and aggregate the operator-facing
-    summary. ``sediment report recovery-yield`` wraps exactly this.
-    """
-    now = _report_now(now, repository_context)
-    with store.read_snapshot() as snapshot:
-        repository_context = repository_context or read_repository_context(
-            snapshot, org_id, as_of=now
-        )
-        ci_outcomes = snapshot.read_ci_outcomes(
-            org_id, include_raw=False, captured_through=now
-        )
-        recovery = derive_recovery_result(
-            snapshot,
-            mirrors,
-            org_id,
-            policy,
-            repository_context=repository_context,
-            as_of=now,
-        )
-        return build_recovery_yield_report(ci_outcomes, recovery)
+class _TrailingModelScope(OperationalReportScope):
+    """A since_days read includes the report instant, like the pure builder."""
+
+    @property
+    def observed_between(self) -> tuple[datetime, datetime]:
+        return self.cohort_start, self.as_of + timedelta(microseconds=1)
 
 
 def generate_model_report_result(
@@ -2042,65 +1010,24 @@ def generate_model_report_result(
     now: datetime | None = None,
     repository_context: RepositoryContext | None = None,
 ) -> ModelOutcomeReportResult:
-    """Generate the model report plus repo-stratification checks in one pass."""
+    """Convert a trailing window to explicit bounds at the read boundary."""
     now = _report_now(now, repository_context)
-    with store.read_snapshot() as snapshot:
-        repository_context = repository_context or read_repository_context(
-            snapshot, org_id, as_of=now
-        )
-        ci_population = snapshot.read_ci_outcomes(
-            org_id, include_raw=False, captured_through=now, limit=SUPPORTING_FACT_LIMIT
-        )
-        completions = snapshot.read_report_inference_calls(org_id)
-        decisions = snapshot.read_decisions(org_id, include_raw=False)
-        observations = snapshot.read_edit_observations(
-            org_id, include_raw=False, captured_through=now
-        )
-        assembly = assemble_attributed_completions_result(
-            snapshot,
-            mirrors,
-            org_id,
-            policy,
-            ci_population=ci_population,
-            ci_population_includes_raw=False,
-            completions=completions,
-            decisions=decisions,
-            edit_observations=observations,
-            repository_context=repository_context,
-            as_of=now,
-        )
-        attribution_share, attribution_alerts = derive_model_report_attribution_share(
-            snapshot,
-            mirrors,
-            org_id,
-            since_days,
-            now=now,
-            repository_context=repository_context,
-        )
-        quarantine_revision = snapshot.quarantine_revision(org_id)
-        fate_result = derive_fate_result(
-            observations,
-            four_gram_containment,
-            fate_policy,
-            quarantine_revision=quarantine_revision,
-        )
-        result = build_model_report_result(
-            completions,
-            assembly.rows,
-            since_days=since_days,
-            now=now,
-            decisions=decisions,
-            policy=report_policy,
-            attribution_share=attribution_share,
-            attribution_alerts=attribution_alerts,
-            abandonment=build_abandonment_summary(assembly),
-            quarantine_revision=quarantine_revision,
-            fate_result=fate_result,
-            repository_context=repository_context,
-            ci_population=ci_population,
-        )
-
-        return with_model_assembly_diagnostics(result, assembly)
+    scope = (
+        _TrailingModelScope.trailing_days(since_days, as_of=now)
+        if since_days is not None
+        else None
+    )
+    return generate_operational_model_report(
+        store,
+        mirrors,
+        org_id,
+        scope,
+        assembly_policy=policy,
+        report_policy=report_policy,
+        fate_policy=fate_policy,
+        now=now,
+        repository_context=repository_context,
+    ).result
 
 
 def attribution_share_row_payload(row: RepoAttributionShare) -> dict[str, object]:
@@ -2133,8 +1060,6 @@ def attribution_share_alert_payload(
 def base_model_report_payload(result: ModelOutcomeReportResult) -> dict[str, object]:
     return {
         "rows": [asdict(row) for row in result.rows],
-        "stratification": [asdict(check) for check in result.stratification],
-        "signal_funnel": [asdict(row) for row in result.signal_funnel],
         "abandonment": asdict(result.abandonment),
         "fate_skipped": result.fate_skipped,
         "repository_skipped": result.repository_skipped,
@@ -2169,8 +1094,11 @@ def generate_operational_model_report(
     store: FactStore,
     mirrors: MirrorManager,
     org_id: str,
-    scope: OperationalReportScope,
+    scope: OperationalReportScope | None,
     *,
+    now: datetime | None = None,
+    repository_context: RepositoryContext | None = None,
+    fate_policy: FatePolicy | None = None,
     assembly_policy: AttributedCompletionPolicy | None = None,
     report_policy: OutcomeReportPolicy | None = None,
     supporting_fact_limit: int = SUPPORTING_FACT_LIMIT,
@@ -2180,18 +1108,19 @@ def generate_operational_model_report(
     | None = None,
 ) -> OperationalModelReport:
     """Build a scoped model report from one Fact and mirror snapshot."""
+    now = _report_now(scope.as_of if scope else now, repository_context)
     assembly_policy = assembly_policy or AttributedCompletionPolicy()
     share_fn = attribution_share_fn or derive_model_report_attribution_share
     with store.read_snapshot() as snapshot:
-        repository_context = read_repository_context(
-            snapshot, org_id, as_of=scope.as_of
+        repository_context = repository_context or read_repository_context(
+            snapshot, org_id, as_of=now
         )
         cohort = load_operational_cohort(
             snapshot,
             org_id,
             scope,
             repository_context,
-            post_push_grace_period_minutes=assembly_policy.attribution.post_push_grace_period_minutes,
+            attribution_policy=assembly_policy.attribution,
             supporting_fact_limit=supporting_fact_limit,
             share_push_lookback_days=30,
             read_all_commit_observations=True,
@@ -2222,7 +1151,7 @@ def generate_operational_model_report(
             share_bindings = bind_session_commit_keys_result(
                 cohort.all_commit_observations,
                 org_id,
-                as_of=scope.as_of,
+                as_of=now,
                 repository_context=repository_context,
             )
             share_notes: dict[CommitKey, set[str]] = defaultdict(set)
@@ -2241,7 +1170,7 @@ def generate_operational_model_report(
                 candidates=cohort.attribution_candidates,
                 note_session_ids_by_commit=cohort.note_session_ids_by_commit,
                 repository_context=repository_context,
-                as_of=scope.as_of,
+                as_of=now,
             )
             scoped_attribution_commits(attribution.attributions, repository_context)
             abandonment = derive_abandonment(
@@ -2253,7 +1182,7 @@ def generate_operational_model_report(
                 decisions=cohort.decisions,
                 pushes=cohort.pushes,
                 completions=cohort.calls,
-                as_of=scope.as_of,
+                as_of=now,
                 session_commits=cohort.session_commits,
                 session_commit_observations=cohort.commit_observations,
                 repository_context=repository_context,
@@ -2273,19 +1202,16 @@ def generate_operational_model_report(
                 ci_population_includes_raw=False,
                 abandonment=abandonment,
                 session_commit_observations=cohort.commit_observations,
-                as_of=scope.as_of,
+                as_of=now,
                 repository_context=repository_context,
             )
-            since_days = max(
-                1,
-                ceil((scope.cohort_end - scope.cohort_start).total_seconds() / 86_400),
-            )
+            since_days = scope.cohort_days if scope else None
             attribution_share, attribution_alerts = share_fn(
                 snapshot,
                 mirrors,
                 org_id,
                 since_days,
-                now=scope.as_of,
+                now=now,
                 pushes=cohort.share_pushes,
                 candidate_limit=supporting_fact_limit,
                 note_session_ids_by_commit=share_note_session_ids_by_commit,
@@ -2295,6 +1221,7 @@ def generate_operational_model_report(
         fate = derive_fate_result(
             cohort.observations,
             four_gram_containment,
+            fate_policy,
             quarantine_revision=quarantine_revision,
         )
         result = build_model_report_result(
@@ -2302,6 +1229,7 @@ def generate_operational_model_report(
             assembly.rows,
             ci_population=cohort.ci_population,
             scope=scope,
+            now=now,
             repository_context=repository_context,
             decisions=cohort.decisions,
             decision_identities=cohort.decision_identities,
