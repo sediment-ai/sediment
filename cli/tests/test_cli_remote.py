@@ -1052,3 +1052,20 @@ def test_unknown_structured_error_detail_remains_bounded(detail):
         api_client._error_detail(httpx.Response(409, json={"detail": detail}))
         == "server error (409)"
     )
+
+
+@pytest.mark.parametrize("payload", [b"not JSON", b"[" * 8192])
+def test_malformed_session_response_closes_client(monkeypatch, payload):
+    import httpx
+
+    monkeypatch.setenv("SEDIMENT_URL", "https://testserver")
+    monkeypatch.setenv("SEDIMENT_SESSION_TOKEN", "test-token")
+    http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, content=payload)
+        )
+    )
+    monkeypatch.setattr(api_client, "_http", lambda: http)
+    with pytest.raises(api_client.ClientError, match="invalid JSON"):
+        api_client.get_json("/query/session/example", limit=8192)
+    assert http.is_closed

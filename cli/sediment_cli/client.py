@@ -155,13 +155,16 @@ def _request(
             {"User-Agent": "sediment-doctor/1", "Accept-Encoding": "identity"}
         )
     try:
-        with _http().stream(
-            method,
-            _url(base_url, path),
-            headers=headers,
-            json=body,
-            follow_redirects=False,
-        ) as resp:
+        with (
+            _http() as http,
+            http.stream(
+                method,
+                _url(base_url, path),
+                headers=headers,
+                json=body,
+                follow_redirects=False,
+            ) as resp,
+        ):
             if limit is None:
                 resp.read()
                 return resp
@@ -185,7 +188,7 @@ def _error_detail(resp: httpx.Response) -> str:
     # or a scalar has no ``.get``, and the module promises never a traceback.
     try:
         body = resp.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     detail = body.get("detail") if isinstance(body, dict) else None
     if isinstance(detail, dict):
@@ -223,7 +226,7 @@ def probe_me(base_url: str, token: str) -> dict[str, object]:
             or not identity["org_id"]
         ):
             raise ValueError
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         raise ClientError(
             "server did not confirm credential authority; upgrade the API before login"
         ) from None
@@ -246,7 +249,10 @@ def _request_json(
         )
     if resp.status_code >= 300:
         raise ClientError(_error_detail(resp), status=resp.status_code)
-    return resp.json()
+    try:
+        return resp.json()
+    except (ValueError, RecursionError):
+        raise ClientError("invalid JSON response from server") from None
 
 
 def get_json(path: str, *, limit: int | None = None) -> object:
