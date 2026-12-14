@@ -43,6 +43,18 @@ def pytest_addoption(parser):
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_capture_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep host capture settings out of CLI tests and their subprocesses."""
+    for name in (
+        "SEDIMENT_OTLP_ENDPOINT",
+        "SEDIMENT_INGEST_TOKEN",
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "SEDIMENT_DELIVERY_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture()
 def client(postgres_database_url, postgres_engine, monkeypatch):
     """Run the API against the worker's migrated PostgreSQL database."""

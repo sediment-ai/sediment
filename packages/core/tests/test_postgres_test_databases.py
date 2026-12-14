@@ -362,3 +362,25 @@ def test_cleanup_drops_only_stale_sediment_test_databases() -> None:
         assert unrelated in remaining
     finally:
         _drop_databases(_admin_url(), candidates)
+
+
+def test_function_teardown_drops_only_per_test_databases(
+    request: pytest.FixtureRequest, postgres_database_url: str
+) -> None:
+    """Register the check first so pytest runs it after both factories unwind."""
+    worker = make_url(postgres_database_url).database
+    created = set()
+
+    def check_cleanup() -> None:
+        remaining = _database_names(_admin_url())
+        assert created.isdisjoint(remaining)
+        assert worker in remaining
+
+    request.addfinalizer(check_cleanup)
+    database_factory = request.getfixturevalue("postgres_database_factory")
+    store_factory = request.getfixturevalue("postgres_store_factory")
+    store_url, _ = store_factory()
+    created.add(make_url(store_url).database)
+    created.add(make_url(database_factory(migrated=False)).database)
+    assert len(created) == 2
+    assert created <= _database_names(_admin_url())

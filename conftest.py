@@ -201,12 +201,18 @@ def postgres_admin_url() -> str:
 
 
 @pytest.fixture(scope="session")
-def postgres_database_factory(
+def _postgres_template(postgres_admin_url: str) -> str:
+    return _ensure_template_database(
+        postgres_admin_url, digest=_migration_digest(), clean_stale=True
+    )
+
+
+def _database_factory(
     request: pytest.FixtureRequest,
-    postgres_admin_url: str,
+    admin_url: str,
+    template_name: str,
 ) -> Iterator[PostgresDatabaseFactory]:
     """Create and remove exact-name isolated PostgreSQL test databases."""
-    admin_url = postgres_admin_url
     worker_input = getattr(request.config, "workerinput", {})
     worker_id = worker_input.get("workerid", "master")
     started_at = int(time.time())
@@ -216,12 +222,6 @@ def postgres_database_factory(
         admin_url,
         isolation_level="AUTOCOMMIT",
         poolclass=NullPool,
-    )
-    migration_digest = _migration_digest()
-    template_name = _ensure_template_database(
-        admin_url,
-        digest=migration_digest,
-        clean_stale=True,
     )
 
     def create_database(*, migrated: bool = True) -> str:
@@ -241,18 +241,42 @@ def postgres_database_factory(
 
     with created_lock:
         cleanup_names = list(reversed(created))
-    for name in cleanup_names:
-        with admin_engine.connect() as connection:
-            _drop_database(connection, name)
-    admin_engine.dispose()
+    try:
+        for name in cleanup_names:
+            with admin_engine.connect() as connection:
+                _drop_database(connection, name)
+    finally:
+        admin_engine.dispose()
+
+
+@pytest.fixture()
+def postgres_database_factory(
+    request: pytest.FixtureRequest, postgres_admin_url: str, _postgres_template: str
+) -> Iterator[PostgresDatabaseFactory]:
+    """Drop this test's databases after dependent fixtures dispose their engines."""
+    yield from _database_factory(request, postgres_admin_url, _postgres_template)
+
+
+@pytest.fixture(scope="module")
+def module_postgres_database_factory(
+    request: pytest.FixtureRequest, postgres_admin_url: str, _postgres_template: str
+) -> Iterator[PostgresDatabaseFactory]:
+    yield from _database_factory(request, postgres_admin_url, _postgres_template)
+
+
+@pytest.fixture(scope="session")
+def _session_postgres_database_factory(
+    request: pytest.FixtureRequest, postgres_admin_url: str, _postgres_template: str
+) -> Iterator[PostgresDatabaseFactory]:
+    yield from _database_factory(request, postgres_admin_url, _postgres_template)
 
 
 @pytest.fixture(scope="session")
 def postgres_database_url(
-    postgres_database_factory: PostgresDatabaseFactory,
+    _session_postgres_database_factory: PostgresDatabaseFactory,
 ) -> str:
     """One migrated PostgreSQL database isolated to this pytest worker."""
-    return postgres_database_factory()
+    return _session_postgres_database_factory()
 
 
 @pytest.fixture()
