@@ -811,6 +811,15 @@ paths:
           description: Malformed JSON body.
         '413':
           description: The streamed body exceeds 16 KiB before JSON decoding.
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '404':
           description: Retrieval is disabled for this deployment.
         '503':
@@ -828,17 +837,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
         '403':
-          description: Retrieval or operator authority required, or Session outside
-            the configured grant.
-        '401':
-          description: Missing or invalid credentials
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  detail:
-                    type: string
+          description: Retrieval or operator authority required.
       security:
       - retrievalBearerAuth: []
       - operatorBearerAuth: []
@@ -872,14 +871,23 @@ paths:
           description: Malformed JSON body.
         '413':
           description: The streamed body exceeds 16 KiB before JSON decoding.
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '404':
           description: Retrieval is disabled for this deployment.
         '503':
           description: Shared read capacity or database unavailable; the existing
             30-second deadline applies.
         '403':
-          description: The selected Session is outside the configured set, regardless
-            of whether it exists.
+          description: Retrieval or operator authority required. A Session outside
+            the configured grant returns 403 regardless of whether it exists.
         '409':
           description: evidence_unavailable or an existing evidence capacity/representation
             reason in detail.reason.
@@ -890,15 +898,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Missing or invalid credentials
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  detail:
-                    type: string
       security:
       - retrievalBearerAuth: []
       - operatorBearerAuth: []
@@ -946,7 +945,8 @@ paths:
             limit), evidence_source_limit (bytes, limit), evidence_response_limit
             (limit), or non_finite_number. The complete operation is declined.
         '403':
-          description: Session outside the configured grant, regardless of existence.
+          description: Retrieval or operator authority required. A Session outside
+            the configured grant returns 403 regardless of whether it exists.
         '404':
           description: Context retrieval is disabled for this deployment.
         '422':
@@ -1018,7 +1018,8 @@ paths:
             foreign, cross-Session, or quarantined Fact; evidence_source_limit (bytes,
             limit); evidence_response_limit (limit); or non_finite_number.
         '403':
-          description: Session outside the configured grant, regardless of existence.
+          description: Retrieval or operator authority required. A Session outside
+            the configured grant returns 403 regardless of whether it exists.
         '404':
           description: Context retrieval is disabled for this deployment.
         '422':
@@ -1090,7 +1091,8 @@ paths:
           description: Request body exceeds 64 KiB, including when Content-Length
             is absent.
         '403':
-          description: Session outside the configured grant, regardless of existence.
+          description: Retrieval or operator authority required. A Session outside
+            the configured grant returns 403 regardless of whether it exists.
         '404':
           description: Context retrieval is disabled for this deployment.
         '422':

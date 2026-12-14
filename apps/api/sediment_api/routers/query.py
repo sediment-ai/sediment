@@ -156,10 +156,14 @@ _READ_ERRORS = {
         "description": "Request body exceeds 64 KiB, including when Content-Length is absent."
     },
 }
+_GRANT_REQUIRED = {
+    "description": (
+        "Retrieval or operator authority required. A Session outside the configured "
+        "grant returns 403 regardless of whether it exists."
+    )
+}
 _SCOPED_ERRORS = {
-    403: {
-        "description": "Session outside the configured grant, regardless of existence."
-    },
+    403: _GRANT_REQUIRED,
     404: {"description": "Context retrieval is disabled for this deployment."},
     422: validation_error(
         "Invalid exact evidence request; caller-supplied values and field names are "
@@ -171,6 +175,7 @@ _CONTEXT_BODY_ERRORS = {
     413: {"description": "The streamed body exceeds 16 KiB before JSON decoding."},
 }
 _SELECTION_ERRORS = {
+    401: {"description": "Missing or invalid credentials."},
     404: {"description": "Retrieval is disabled for this deployment."},
     503: {
         "description": (
@@ -603,12 +608,7 @@ class ContextSelectedRequest(ContextRetrievalRequest):
             "Invalid version, query, budget, complete commit identity, or undeclared "
             "field."
         ),
-        403: {
-            "description": (
-                "Retrieval or operator authority required, or Session outside the configured "
-                "grant."
-            )
-        },
+        403: {"description": "Retrieval or operator authority required."},
     },
 )
 async def query_context_discover(
@@ -639,12 +639,7 @@ async def query_context_discover(
     responses=_CONTEXT_BODY_ERRORS
     | _SELECTION_ERRORS
     | {
-        403: {
-            "description": (
-                "The selected Session is outside the configured set, regardless of whether "
-                "it exists."
-            )
-        },
+        403: _GRANT_REQUIRED,
         409: {
             "description": (
                 "evidence_unavailable or an existing evidence capacity/representation reason "

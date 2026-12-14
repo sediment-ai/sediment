@@ -439,7 +439,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | Malformed JSON body. |
 | `401` | Missing or invalid credentials |
-| `403` | Retrieval or operator authority required, or Session outside the configured grant. |
+| `403` | Retrieval or operator authority required. |
 | `404` | Retrieval is disabled for this deployment. |
 | `409` | Complete source, selection state, or response exceeds its bound; closed evidence capacity reason in detail.reason. retrieval_state_limit reports limit_bytes without partial counts. |
 | `413` | The streamed body exceeds 16 KiB before JSON decoding. |
@@ -468,7 +468,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | Malformed JSON body. |
 | `401` | Missing or invalid credentials |
-| `403` | The selected Session is outside the configured set, regardless of whether it exists. |
+| `403` | Retrieval or operator authority required. A Session outside the configured grant returns 403 regardless of whether it exists. |
 | `404` | Retrieval is disabled for this deployment. |
 | `409` | evidence_unavailable or an existing evidence capacity/representation reason in detail.reason. |
 | `413` | The streamed body exceeds 16 KiB before JSON decoding. |
@@ -495,7 +495,7 @@ Status codes:
 |---|---|
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
-| `403` | Session outside the configured grant, regardless of existence. |
+| `403` | Retrieval or operator authority required. A Session outside the configured grant returns 403 regardless of whether it exists. |
 | `404` | Context retrieval is disabled for this deployment. |
 | `409` | The closed detail.reason is evidence_inventory_limit (count, limit), evidence_source_limit (bytes, limit), evidence_response_limit (limit), or non_finite_number. The complete operation is declined. |
 | `422` | Invalid exact evidence request; caller-supplied values and field names are omitted. |
@@ -522,7 +522,7 @@ Status codes:
 |---|---|
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
-| `403` | Session outside the configured grant, regardless of existence. |
+| `403` | Retrieval or operator authority required. A Session outside the configured grant returns 403 regardless of whether it exists. |
 | `404` | Context retrieval is disabled for this deployment. |
 | `409` | The closed detail.reason is evidence_unavailable for any absent, foreign, cross-Session, or quarantined Fact; evidence_source_limit (bytes, limit); evidence_response_limit (limit); or non_finite_number. |
 | `422` | Invalid exact evidence request; caller-supplied values and field names are omitted. |
@@ -551,7 +551,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | Malformed JSON body. |
 | `401` | Missing or invalid credentials |
-| `403` | Session outside the configured grant, regardless of existence. |
+| `403` | Retrieval or operator authority required. A Session outside the configured grant returns 403 regardless of whether it exists. |
 | `404` | Context retrieval is disabled for this deployment. |
 | `409` | The closed detail.reason is evidence_unavailable or evidence_part_absent (reference_index), evidence_source_limit (bytes, limit), evidence_response_limit (limit), or non_finite_number. Unavailability does not disclose its cause. Failures decline all items. |
 | `413` | Request body exceeds 64 KiB, including when Content-Length is absent. |
