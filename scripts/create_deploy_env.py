@@ -252,7 +252,13 @@ def main() -> int:
             if args.output == Path(".env")
             else " --env-file " + shlex.quote(str(args.output))
         )
-        print(f"Start: docker compose{env_option} up -d --build --wait")
+        print("Refresh source labels before each build and start from the checkout:")
+        print(
+            'revision="$(git rev-parse HEAD)" && '
+            'digest="$(python3 scripts/create_deploy_env.py --source-digest)" && '
+            'SEDIMENT_SOURCE_REVISION="$revision" SEDIMENT_SOURCE_DIGEST="$digest" '
+            f"docker compose{env_option} up -d --build --wait"
+        )
         print(f"Verify HTTPS: https://{args.domain}/health")
         print(f"Gateway base URL: https://{args.domain}/llm")
     else:

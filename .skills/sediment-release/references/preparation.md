@@ -26,6 +26,9 @@ Follow [the contributor checks](../../../CONTRIBUTING.md#security-verification-a
 Require strict pip-audit on dependencies resolved from the exact release wheels,
 npm audit on pi production dependencies and Trivy on both architectures of each
 image. Review any changes to `security/vex.json` against the affected packages.
+A manual security run produces the same four image SBOMs as a tag build.
+Verify each report identifies its Docker image. Release preparation rejects
+duplicate image IDs, unexpected files and distributions for a different tag.
 
 ## Checks
 
