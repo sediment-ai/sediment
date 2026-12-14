@@ -35,7 +35,7 @@ from .repository_context import (
     resolve_derivation_context,
     validate_context_boundary,
 )
-from .repository_identity import RepositoryContext
+from .repository_identity import RepositoryContext, RepositoryIdentitySkipReason
 
 logger = logging.getLogger("sediment.derive.abandonment")
 
@@ -44,6 +44,15 @@ logger = logging.getLogger("sediment.derive.abandonment")
 # absent observations never prove abandonment.
 SKIP_NO_ACCEPTED_DECISION = "no_accepted_decision"
 SKIP_REACHED_A_COMMIT = "reached_a_commit"
+
+AbandonmentSkipReason = Literal[
+    RepositoryIdentitySkipReason,
+    "session_commit_unobserved",
+    "no_accepted_decision",
+    "reached_a_commit",
+    "within_grace_horizon",
+    "attribution_unavailable",
+]
 
 AcceptedSessionStatus = Literal[
     "committed",
@@ -114,7 +123,7 @@ class AbandonmentResult:
     """Accepted Session outcomes plus compatible abandonment views."""
 
     sessions: list[SessionAbandonment] = field(default_factory=list)
-    skipped: Counter[str] = field(default_factory=Counter)
+    skipped: Counter[AbandonmentSkipReason] = field(default_factory=Counter)
     as_of: datetime | None = None
     provenance: Provenance | None = None
     outcomes: list[AcceptedSessionOutcome] = field(default_factory=list)

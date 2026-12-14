@@ -15,7 +15,6 @@ from dataclasses import asdict
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
 from sediment_export import (
-    DEFAULT_DPO_NEAR_DUPLICATE_THRESHOLD,
     DPOPolicy,
     DatasetDiagnostics,
     SFTPolicy,
@@ -106,111 +105,12 @@ def _print_duplicates(report: DatasetDiagnostics) -> None:
             )
 
 
-def _print_floor_exclusions(report: DatasetDiagnostics) -> None:
-    print("confidence-floor exclusions")
-    if not report.confidence_floor_exclusions:
-        print("  no data")
-        return
-    print(
-        f"{'dataset':<8} {'recipe':<16} {'source':<32} {'model':<28} "
-        f"{'eligible':>10} {'excluded':>10} {'rate':>8}"
-    )
-    for row in report.confidence_floor_exclusions:
-        print(
-            f"{row.dataset:<8} {_recipe_label(row.recipe_id, row.recipe_version):<16} "
-            f"{row.eligibility_source:<32} {row.model:<28} "
-            f"{row.otherwise_eligible_completions:>10} "
-            f"{row.excluded_by_floor:>10} {row.exclusion_rate:>8.3f}"
-        )
-
-
-def _print_dpo_near_duplicates(report: DatasetDiagnostics) -> None:
-    print("dpo near-duplicate prompt buckets")
-    if not report.dpo_near_duplicate_buckets:
-        print("  no data")
-        return
-    for row in report.dpo_near_duplicate_buckets:
-        print(
-            f"  recipe={row.recipe_id} v{row.recipe_version} "
-            f"sources={row.chosen_label_source}/{row.rejected_label_source} "
-            f"buckets={row.bucket_count} compared={row.comparable_pair_count} "
-            f"threshold={row.threshold:.3f} near_misses={row.near_miss_pair_count}"
-        )
-        for example in row.examples:
-            print(
-                f"    org={example.org_id} model={example.model} "
-                f"similarity={example.similarity:.3f}"
-            )
-
-
-def _print_dpo_bucket_sparsity(report: DatasetDiagnostics) -> None:
-    print("dpo prompt-bucket sparsity")
-    if not report.dpo_bucket_sparsity:
-        print("  no data")
-        return
-    for sparsity in report.dpo_bucket_sparsity:
-        print(
-            f"  recipe={sparsity.recipe_id} v{sparsity.recipe_version} "
-            f"sources={sparsity.chosen_label_source}/{sparsity.rejected_label_source}"
-        )
-        print(f"  buckets: {sparsity.total_buckets}")
-        print(f"  candidates: {sparsity.total_candidates}")
-        print(
-            "  singleton candidates: "
-            f"{sparsity.singleton_candidates} "
-            f"({sparsity.singleton_candidate_fraction:.1%})"
-        )
-        print(f"  cap-hit buckets: {sparsity.cap_hit_buckets}")
-
-
-def _format_counts(counts: dict[str, int]) -> str:
-    return ", ".join(f"{key}={value}" for key, value in counts.items()) or "-"
-
-
-def _print_fate_diagnostic(report: DatasetDiagnostics) -> None:
-    print("Fate diagnostic")
-    print(f"  fates: {_format_counts(report.fate.fates)}")
-    print(
-        "  human-explicit accept fates: "
-        f"{_format_counts(report.fate.explicit_accept_fates)}"
-    )
-    print(
-        "  fates with external changes: "
-        f"{_format_counts(report.fate.fates_with_external_changes)}"
-    )
-    print(f"  derivation skipped: {_format_counts(report.fate.skipped)}")
-    print(f"  provenance: {report.fate.provenance or '-'}")
-
-
 def _print_table(report: DatasetDiagnostics) -> None:
     _print_balance(report)
     print()
     _print_distributions(report)
     print()
-    _print_dpo_bucket_sparsity(report)
-    print()
     _print_duplicates(report)
-    print()
-    _print_floor_exclusions(report)
-    print()
-    _print_dpo_near_duplicates(report)
-    print()
-    _print_fate_diagnostic(report)
-    print()
-    print("abandonment")
-    print(f"  abandoned sessions: {report.abandonment.abandoned_sessions}")
-    print(f"  grade-eligible sessions: {report.abandonment.grade_eligible_sessions}")
-    print(f"  implicit-only sessions: {report.abandonment.implicit_only_sessions}")
-    print(f"  negative completions: {report.abandonment.negative_completions}")
-    print(
-        f"  explicit accepts unjoined: {report.abandonment.explicit_accepts_unjoined}"
-    )
-    skipped = ", ".join(
-        f"{reason}={count}"
-        for reason, count in report.abandonment.derivation_skipped.items()
-    )
-    print(f"  derivation skipped: {skipped or '-'}")
-    print(f"  provenance: {report.abandonment.provenance or '-'}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -238,15 +138,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=5,
         help="maximum examples per diagnostics section (default: 5)",
     )
-    parser.add_argument(
-        "--dpo-near-duplicate-threshold",
-        type=float,
-        default=DEFAULT_DPO_NEAR_DUPLICATE_THRESHOLD,
-        help=(
-            "minimum token Jaccard similarity for DPO near-duplicate prompt "
-            f"bucket flags (default: {DEFAULT_DPO_NEAR_DUPLICATE_THRESHOLD})"
-        ),
-    )
     add_storage_arguments(parser)
     return parser
 
@@ -257,13 +148,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_examples < 0:
         print("error: --max-examples must be >= 0", file=sys.stderr)
         return 2
-    if not 0.0 <= args.dpo_near_duplicate_threshold <= 1.0:
-        print(
-            "error: --dpo-near-duplicate-threshold must be between 0.0 and 1.0",
-            file=sys.stderr,
-        )
-        return 2
-
     try:
         org_id = normalize_org_id(args.org)
     except ValueError as exc:
@@ -280,8 +164,6 @@ def main(argv: list[str] | None = None) -> int:
             dpo_policy=DPOPolicy(recipe_id=args.dpo_recipe),
             sft_policy=SFTPolicy(recipe_id=args.sft_recipe),
             max_duplicate_examples=args.max_examples,
-            dpo_near_duplicate_threshold=args.dpo_near_duplicate_threshold,
-            max_near_duplicate_examples=args.max_examples,
         )
 
     if args.json:

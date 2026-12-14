@@ -671,7 +671,7 @@ Read-only reports, forwarded to their own module. An empty result exits 0, never
 Per-model outcome report — attribution, CI, and acceptance by model.
 
 ```text
-sediment report model [-h] --org ORG [--since-days SINCE_DAYS] [--json] [--ci-grain {commit,attributed_completion}] [--compare MODEL_A MODEL_B] [--database-url DATABASE_URL] [--mirror-path MIRROR_PATH]
+sediment report model [-h] --org ORG [--since-days SINCE_DAYS] [--json] [--compare MODEL_A MODEL_B] [--database-url DATABASE_URL] [--mirror-path MIRROR_PATH]
 ```
 
 Options:
@@ -681,7 +681,6 @@ Options:
 | `--org` | — | org id (default: $SEDIMENT_ORG_ID) **(required)** |
 | `--since-days` | — | window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most 50,000 calls |
 | `--json` | `false` | emit JSON rows instead of a table |
-| `--ci-grain` | `commit` | unit of analysis for ci_linked/ci_passed: 'commit' (default, correct) dedups a commit's file-grained attributed completions to one trial before counting; 'attributed_completion' is the legacy per-attributed-completion count, kept only as an escape hatch for explicit comparison — it inflates sample size and is not recommended for inference (choices: `commit`, `attributed_completion`) |
 | `--compare` | — | two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error |
 | `--database-url` | — | PostgreSQL URL (default: $SEDIMENT_DATABASE_URL) |
 | `--mirror-path` | `./mirrors` | base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or './mirrors') |
@@ -691,7 +690,7 @@ Options:
 DPO/SFT dataset diagnostics.
 
 ```text
-sediment report dataset-diagnostics [-h] --org ORG [--json] [--dpo-recipe {dpo_human,dpo_outcome}] [--sft-recipe {sft_curated,sft_verified}] [--max-examples MAX_EXAMPLES] [--dpo-near-duplicate-threshold DPO_NEAR_DUPLICATE_THRESHOLD] [--database-url DATABASE_URL] [--mirror-path MIRROR_PATH]
+sediment report dataset-diagnostics [-h] --org ORG [--json] [--dpo-recipe {dpo_human,dpo_outcome}] [--sft-recipe {sft_curated,sft_verified}] [--max-examples MAX_EXAMPLES] [--database-url DATABASE_URL] [--mirror-path MIRROR_PATH]
 ```
 
 Options:
@@ -703,7 +702,6 @@ Options:
 | `--dpo-recipe` | `dpo_human` | DPO evidence recipe (default: dpo_human) (choices: `dpo_human`, `dpo_outcome`) |
 | `--sft-recipe` | `sft_curated` | SFT evidence recipe (default: sft_curated) (choices: `sft_curated`, `sft_verified`) |
 | `--max-examples` | `5` | maximum examples per diagnostics section (default: 5) |
-| `--dpo-near-duplicate-threshold` | `0.8` | minimum token Jaccard similarity for DPO near-duplicate prompt bucket flags (default: 0.8) |
 | `--database-url` | — | PostgreSQL URL (default: $SEDIMENT_DATABASE_URL) |
 | `--mirror-path` | `./mirrors` | base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or './mirrors') |
 

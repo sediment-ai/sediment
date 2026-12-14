@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-Recovery row projection — ``RecoverySample`` -> ``RecoveryRow``, the
-JSONL training-row shape for red-to-green CI-transition recovery pairs (ADR
-0004). Unlike DPO/SFT/diff-SFT, this is not a
-projection over attributed_completions: ``RecoverySample`` (``sediment_derive.recovery``) is
-itself the fully-vetted training-row candidate — every ancestry check, the
-same-commit guard, and the diff size cap already ran at derivation time — so
-this module's only job is the destination-shape adaptation every other
-format gets: stamp the eval split and hand rows to ``jsonl.py``.
-Every row names ``recovery_ci`` version 1. The projection doesn't reinterpret
-CI facts; the recovery derivation supplies only clean red-to-green lineages.
+"""Recovery training rows and operator yield summaries.
+
+The Recovery derivation owns ancestry, same-commit and diff-size checks.
+The projection stamps the split and recipe. The yield report summarizes
+the resulting pairs and skipped candidates.
 
 **Split lives here, not on ``RecoverySample``.** Every other training-row
 format inherits its split from a canonical artifact that already carries one
@@ -56,35 +50,42 @@ Neither source gap excludes an otherwise eligible row.
 
 from __future__ import annotations
 
-from sediment_derive.repository_identity import RepositoryIdentity
-
 import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from math import ceil
+from statistics import median
 from typing import Literal
 
+from sediment_core import CIOutcome, CIResult, FactStore
 from sediment_derive import (
     EVAL,
     TRAIN,
     InferenceCall,
+    MirrorManager,
     Provenance,
+    RecoveryPolicy,
+    RecoveryResult,
     RecoverySample,
     Split,
+    derive_recovery_result,
+    read_repository_context,
     split_of,
 )
-
 from sediment_derive.recovery import RecoveryAttributionEvidence
+from sediment_derive.repository_context import validate_context_boundary
+from sediment_derive.repository_identity import RepositoryContext, RepositoryIdentity
 
-
-from .trainer import (
-    TRAINING_REPRESENTATION_SKIP_REASONS,
-    TrainingRepresentationSkipReason,
-    TrainerMappingError,
-    validate_training_representation,
-)
 from .jsonl import ExportRow
 from .schema_identity import RECOVERY_ROW_SCHEMA_ID, RECOVERY_ROW_SCHEMA_VERSION
+from .trainer import (
+    TRAINING_REPRESENTATION_SKIP_REASONS,
+    TrainerMappingError,
+    TrainingRepresentationSkipReason,
+    validate_training_representation,
+)
 
 logger = logging.getLogger("sediment.export.recovery")
 
@@ -245,3 +246,183 @@ def to_export_rows(rows: Iterable[RecoveryRow]) -> list[ExportRow]:
     shape — reused, not reforked (ADR 0004): the write path lives exactly
     once in ``jsonl.py``, for every projection."""
     return [ExportRow(split=row.split, body=asdict(row)) for row in rows]
+
+
+_DIFF_SIZE_BUCKET_LIMITS = (0, 5, 10, 25, 50, 100, 200, 500, 1000)
+
+
+@dataclass(frozen=True)
+class DiffSizeStats:
+    """Distribution stats for candidate recovery diffs in changed lines."""
+
+    count: int
+    min: int | None
+    median: float | None
+    p90: int | None
+    max: int | None
+    histogram: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RecoveryDiffSizeDistribution:
+    """Kept-vs-dropped candidate diff-size distribution at the active cap."""
+
+    max_recovery_diff_lines: int
+    kept: DiffSizeStats
+    dropped: DiffSizeStats
+
+
+def _empty_diff_size_stats() -> DiffSizeStats:
+    return DiffSizeStats(
+        count=0,
+        min=None,
+        median=None,
+        p90=None,
+        max=None,
+        histogram={},
+    )
+
+
+def _default_diff_size_distribution() -> RecoveryDiffSizeDistribution:
+    return RecoveryDiffSizeDistribution(
+        max_recovery_diff_lines=RecoveryPolicy().max_recovery_diff_lines,
+        kept=_empty_diff_size_stats(),
+        dropped=_empty_diff_size_stats(),
+    )
+
+
+@dataclass(frozen=True)
+class RecoveryYieldReport:
+    """Recovery-pair yield over CI-outcome facts and the recovery derivation.
+
+    ``total_failed_ci_runs`` is the denominator operators care about: every
+    stored FAILED CI outcome for the org/window the caller passed in. A
+    failed run can be absent from ``skipped`` when it never forms a
+    FAILED->PASSED candidate transition at all (for example, still red at the
+    end of history). ``skipped`` is the derivation's structured gate tally,
+    reason -> count, mirroring the projection skip-counter pattern.
+    ``diff_size_distribution`` summarizes actual changed-line counts for
+    candidates that reached the recovery diff-size gate, split into kept
+    and dropped at the active cap.
+    """
+
+    total_failed_ci_runs: int
+    recovery_pairs: int
+    recovery_yield_rate: float
+    skipped: Counter[str] = field(default_factory=Counter)
+    diff_size_distribution: RecoveryDiffSizeDistribution = field(
+        default_factory=_default_diff_size_distribution
+    )
+
+
+def _diff_size_bucket_label(lower: int, upper: int) -> str:
+    if lower == upper:
+        return str(upper)
+    return f"{lower}-{upper}"
+
+
+def _diff_size_histogram(
+    line_counts: Iterable[int],
+    max_recovery_diff_lines: int,
+) -> dict[str, int]:
+    boundaries = sorted({*_DIFF_SIZE_BUCKET_LIMITS, max(0, max_recovery_diff_lines)})
+    histogram: Counter[str] = Counter()
+    for line_count in line_counts:
+        previous = -1
+        for boundary in boundaries:
+            lower = previous + 1
+            if line_count <= boundary:
+                histogram[_diff_size_bucket_label(lower, boundary)] += 1
+                break
+            previous = boundary
+        else:
+            histogram[f">{boundaries[-1]}"] += 1
+    return dict(histogram)
+
+
+def _diff_size_stats(
+    line_counts: Iterable[int],
+    max_recovery_diff_lines: int,
+) -> DiffSizeStats:
+    ordered = sorted(line_counts)
+    if not ordered:
+        return _empty_diff_size_stats()
+    return DiffSizeStats(
+        count=len(ordered),
+        min=ordered[0],
+        median=median(ordered),
+        p90=ordered[ceil(len(ordered) * 0.9) - 1],
+        max=ordered[-1],
+        histogram=_diff_size_histogram(ordered, max_recovery_diff_lines),
+    )
+
+
+def _recovery_diff_size_distribution(
+    recovery: RecoveryResult,
+) -> RecoveryDiffSizeDistribution:
+    return RecoveryDiffSizeDistribution(
+        max_recovery_diff_lines=recovery.max_recovery_diff_lines,
+        kept=_diff_size_stats(
+            recovery.kept_diff_line_counts,
+            recovery.max_recovery_diff_lines,
+        ),
+        dropped=_diff_size_stats(
+            recovery.dropped_diff_line_counts,
+            recovery.max_recovery_diff_lines,
+        ),
+    )
+
+
+def build_recovery_yield_report(
+    ci_outcomes: Iterable[CIOutcome],
+    recovery: RecoveryResult,
+) -> RecoveryYieldReport:
+    """Aggregate CI outcomes + recovery result into one yield summary row.
+
+    Pure over the given facts and derived result: callers decide the org and
+    quarantine/window read policy before passing values in. Rates are ``0.0``
+    on a zero denominator.
+    """
+    total_failed = sum(
+        1 for outcome in ci_outcomes if outcome.result == CIResult.FAILED
+    )
+    recovery_pairs = len(recovery.pairs)
+    return RecoveryYieldReport(
+        total_failed_ci_runs=total_failed,
+        recovery_pairs=recovery_pairs,
+        recovery_yield_rate=recovery_pairs / total_failed if total_failed else 0.0,
+        skipped=Counter(recovery.skipped),
+        diff_size_distribution=_recovery_diff_size_distribution(recovery),
+    )
+
+
+def generate_recovery_yield_report(
+    store: FactStore,
+    mirrors: MirrorManager,
+    org_id: str,
+    policy: RecoveryPolicy | None = None,
+    *,
+    now: datetime | None = None,
+    repository_context: RepositoryContext | None = None,
+) -> RecoveryYieldReport:
+    """The whole recovery-yield report as one call: read CI outcomes, derive
+    recovery pairs with skip reasons, and aggregate the operator-facing
+    summary. ``sediment report recovery-yield`` wraps exactly this.
+    """
+    now = validate_context_boundary(org_id, now, repository_context) or datetime.now(
+        UTC
+    )
+    with store.read_snapshot() as snapshot:
+        repository_context = repository_context or read_repository_context(
+            snapshot, org_id, as_of=now
+        )
+        ci_outcomes = snapshot.read_ci_outcome_projections(org_id, captured_through=now)
+        recovery = derive_recovery_result(
+            snapshot,
+            mirrors,
+            org_id,
+            policy,
+            repository_context=repository_context,
+            as_of=now,
+        )
+        return build_recovery_yield_report(ci_outcomes, recovery)

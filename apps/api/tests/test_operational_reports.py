@@ -177,8 +177,6 @@ def test_operational_model_report_returns_canonical_payload_without_writes(
 
     assert set(payload) == {
         "rows",
-        "stratification",
-        "signal_funnel",
         "abandonment",
         "fate_skipped",
         "fate_provenance",
@@ -426,10 +424,9 @@ def test_scoped_model_service_keeps_cohort_when_evidence_cutoff_advances(
         "acme",
         scope,
     ).result
-    [row], [funnel] = report.rows, report.signal_funnel
-    assert row.completions == funnel.completions_total == 2
-    assert row.session_commit_unobserved == funnel.session_commit_unobserved == 0
-    assert report.stratification[0].session_commit_unobserved == 0
+    [row] = report.rows
+    assert row.completions == 2
+    assert row.session_commit_unobserved == 0
 
 
 @pytest.mark.parametrize(

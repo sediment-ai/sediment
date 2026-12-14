@@ -137,11 +137,10 @@ def test_model_panels_count_renamed_lifetime_once_and_keep_permutation():
     assert report.rows[0].session_commit_observation_ids == (
         observation.observation_id,
     )
-    assert report.signal_funnel[0].ci_linked == 1
     assert report.rows[0].completions == 1
 
 
-def test_model_strata_separate_reused_slug_lifetimes():
+def test_model_ci_trials_separate_reused_slug_lifetimes():
     populations = [
         _evidence(
             identity={**IDENTITY, "repository_id": repository},
@@ -161,10 +160,6 @@ def test_model_strata_separate_reused_slug_lifetimes():
         repository_context=context,
     )
     assert [row.ci_linked for row in result.rows] == [2, 2]
-    check = next(
-        check for check in result.stratification if check.metric == "ci_pass_rate"
-    )
-    assert check.checked_repos == 2
 
 
 def test_identified_report_without_context_keeps_direct_population_and_counts_loss():
@@ -227,7 +222,7 @@ def test_complete_ci_population_precedes_commit_and_model_narrowing():
             ci_population=population,
         )
         assert report.rows[0].attributed_inference_calls == 1
-        assert report.rows[0].ci_linked == report.signal_funnel[0].ci_linked == 0
+        assert report.rows[0].ci_linked == 0
         assert report.ci_skipped == {"runs": {"conflicting_run_identity": 1}}
 
 

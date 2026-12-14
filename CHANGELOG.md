@@ -8,6 +8,14 @@
 
 ### Breaking
 
+- Count CI once per repository commit per model in outcome policy v5 (#464).
+  Remove `--ci-grain`, `signal_funnel`, and `stratification`. Use
+  `sediment report lifecycle` for accepted work progression.
+- Limit `sediment report dataset-diagnostics` to model balance, Confidence
+  distributions, and cross-split prompt duplicates (#464). Remove
+  `--dpo-near-duplicate-threshold`. Use `sediment report model` for Fate
+  and abandonment counts.
+
 - Delete speculative future-review and retired policy-v3 diagnostic modules,
   CLI subcommands, and standalone scripts (#460):
   - Remove `sediment_export.interrater`, `sediment_export.calibration`,

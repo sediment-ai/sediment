@@ -7,13 +7,14 @@ import json
 from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from jsonschema import Draft202012Validator
+from pydantic import TypeAdapter, ValidationError
 from sediment_core import (
     AgentHarness,
     CIProvider,
@@ -37,30 +38,10 @@ from sediment_derive import (
 from sediment_derive import MirrorManager
 from sediment_export import accepted_work_lifecycle as lifecycle
 from sediment_export import (
-    LifecycleCoverage,
-    LifecycleStage,
     LifecycleReportPolicy,
     generate_accepted_work_lifecycle_report,
     OperationalReportScope,
 )
-
-
-def test_lifecycle_policy_rejects_unbounded_example_population() -> None:
-    with pytest.raises(ValueError, match="positive integer"):
-        LifecycleReportPolicy(example_session_limit=0)
-
-
-def test_lifecycle_metrics_reject_invalid_counts_and_rates() -> None:
-    with pytest.raises(ValueError, match="non-negative"):
-        LifecycleStage(-1, 1, 0.0, 1, 0.0)
-    with pytest.raises(ValueError, match=r"\[0, 1\]"):
-        LifecycleStage(1, 1, 1.1, 1, 1.0)
-    with pytest.raises(ValueError, match="coverage missing reason"):
-        LifecycleCoverage(observed=0, missing={"guessed": 1})
-    with pytest.raises(ValueError, match=r"\[0, 1\]"):
-        lifecycle.LifecycleRetentionDistribution(1, 1.1, None, None, None)
-    with pytest.raises(ValueError, match="non-negative"):
-        lifecycle.LifecycleRetentionThreshold(0.8, -1, 1, 0.0)
 
 
 def test_session_examples_sort_deduplicate_and_cap_deterministically() -> None:
@@ -422,7 +403,13 @@ def test_lifecycle_schema_rejects_invalid_metrics_vocabularies_and_content(
         Path("schemas/derived-artifacts/accepted-work-lifecycle/v3.json").read_text()
     )
     validator = Draft202012Validator(schema)
-    valid = json.loads(json.dumps(asdict(report)))
+    valid = json.loads(json.dumps(lifecycle.lifecycle_report_payload(report)))
+    invalid_report = replace(
+        report, policy=LifecycleReportPolicy(example_session_limit=0)
+    )
+    with pytest.raises(ValidationError):
+        lifecycle.lifecycle_report_payload(invalid_report)
+
     invalid_rows = []
 
     negative_count = deepcopy(valid)
@@ -460,6 +447,12 @@ def test_lifecycle_schema_rejects_invalid_metrics_vocabularies_and_content(
     invalid_policy = deepcopy(valid)
     invalid_policy["policy"]["example_session_limit"] = 0
     invalid_rows.append(invalid_policy)
+
+    adapter = TypeAdapter(lifecycle.AcceptedWorkLifecycleReport)
+    assert adapter.validate_python(valid) == report
+    for row in invalid_rows:
+        with pytest.raises(ValidationError):
+            adapter.validate_python(row)
 
     captured_content = deepcopy(valid)
     captured_content["prompt"] = "secret"

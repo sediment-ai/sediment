@@ -54,20 +54,14 @@ from sediment_export import (
     CIGrain,
     DiffSizeStats,
     ModelOutcomeReport,
-    OutcomeReportPolicy,
     OperationalReportScope,
     RecoveryDiffSizeDistribution,
     RecoveryYieldReport,
-    SignalFunnelReport,
-    StratificationMetric,
-    StratificationStatus,
     UNNAMED_WORKFLOW_LABEL,
     AttributedCompletion,
     build_model_report,
     build_model_report_result,
     build_recovery_yield_report,
-    build_signal_funnel_report,
-    build_stratification_checks,
     scope_model_report_evidence,
     wilson_score_interval,
 )
@@ -100,11 +94,6 @@ def _repo_identity(repo: str = REPO) -> RepositoryIdentity:
         host="github.com",
         repository_id=_repo_id(repo),
     )
-
-
-def test_outcome_metrics_use_attribution_rate_vocabulary_only() -> None:
-    assert hasattr(StratificationMetric, "ATTRIBUTION_RATE")
-    assert not hasattr(StratificationMetric, "SURVIVAL_RATE")
 
 
 def test_model_report_scope_keeps_late_linked_evidence_through_as_of() -> None:
@@ -403,7 +392,7 @@ def test_direct_model_decisions_and_fates_need_no_attribution(builder, explicit)
         assert row.explicit_accept_fates == ({"unmodified": 1} if explicit else {})
         assert row.fates_with_external_changes == {"unmodified": 1}
         assert row.attributed_inference_calls == row.ci_linked == row.ci_passed == 0
-        assert row.provenance.policy_version == "4"
+        assert row.provenance.policy_version == "5"
         if expected is not None:
             assert report == expected
         expected = report
@@ -589,10 +578,6 @@ def test_abandonment_does_not_inflate_attribution_or_similarity_metrics() -> Non
     assert row.attribution_rate == 0.5
     assert row.mean_similarity == 0.75
 
-    [funnel] = build_signal_funnel_report(completions, [attributed, abandoned], now=NOW)
-    assert funnel.attributed == 1
-    assert funnel.attribution_rate == 0.5
-
 
 def test_model_report_accepts_inference_call_facts() -> None:
     labeled = _attributed_completion("v2-call")
@@ -681,37 +666,6 @@ def _recovery_sample() -> RecoverySample:
     )
 
 
-def _ci_trials(
-    cases: list[tuple[str, str, int, int, str]],
-) -> tuple[list[InferenceCall], list[AttributedCompletion]]:
-    """CI-linked fixtures for ``(model, repo, passed, failed, id prefix)`` cases."""
-    completions: list[InferenceCall] = []
-    attributed_completions: list[AttributedCompletion] = []
-    for model, repo, passed, failed, prefix in cases:
-        for index in range(passed + failed):
-            inference_call_id = f"{prefix}-c{index}"
-            commit_sha = _sha(f"{prefix}-sha{index}")
-            result = CIResult.PASSED if index < passed else CIResult.FAILED
-            completions.append(_inference_call(inference_call_id, model))
-            attributed_completions.append(
-                _attributed_completion(
-                    inference_call_id,
-                    ci_outcomes=[_ci_outcome(result, commit_sha=commit_sha, repo=repo)],
-                    commit_sha=commit_sha,
-                    repo=repo,
-                )
-            )
-    return completions, attributed_completions
-
-
-EMPTY_DIFF_SIZE_STATS = DiffSizeStats(
-    count=0, min=None, median=None, p90=None, max=None, histogram={}
-)
-
-
-# ── two-model fixture: exact counts/rates and sort order ───────────────────
-
-
 def test_two_model_exact_counts_rates_and_sort_order() -> None:
     # "gpt-4o": 2 completions, 1 attributed (1 attributed completion), CI-linked+passed,
     # one explicit accept.
@@ -771,7 +725,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=0,
         explicit_rejects=1,
         mean_similarity=(0.6 + 0.4) / 2,
-        provenance=Provenance(policy_version="4", quarantine_revision=0),
+        provenance=Provenance(policy_version="5", quarantine_revision=0),
         grain=CIGrain.COMMIT,
         ci_failures_by_workflow={WORKFLOW_CI: 1},
         explicit_rejects_by_agent_harness={"claude-code": 1},
@@ -793,7 +747,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=1,
         explicit_rejects=0,
         mean_similarity=0.8,
-        provenance=Provenance(policy_version="4", quarantine_revision=0),
+        provenance=Provenance(policy_version="5", quarantine_revision=0),
         grain=CIGrain.COMMIT,
         session_commit_observation_ids=(f"observation/{REPO}/{_sha('sha1')}",),
     )
@@ -858,142 +812,6 @@ def test_zero_attributions_yields_zero_rates_never_crashes() -> None:
 
 def test_no_completions_or_attributed_completions_yields_empty_report() -> None:
     assert build_model_report([], []) == []
-
-
-# ── signal funnel: completion attrition toward training rows ───────────────
-
-
-def test_signal_funnel_counts_every_completion_stage_and_retention_rate() -> None:
-    completions = [
-        _inference_call("uncorrelated", "gpt-4o"),
-        _inference_call("attribution-only", "gpt-4o"),
-        _inference_call("ci-passed", "gpt-4o"),
-        _inference_call("ci-failed", "gpt-4o"),
-        _inference_call("explicit-only", "gpt-4o"),
-        _inference_call("implicit-only", "gpt-4o"),
-        _inference_call("cancelled-only", "gpt-4o"),
-    ]
-    attributed_completions = [
-        _attributed_completion("attribution-only", commit_sha=_sha("sha-attribution")),
-        _attributed_completion(
-            "ci-passed",
-            ci_outcomes=[_ci_outcome(CIResult.PASSED, commit_sha=_sha("sha-passed"))],
-            commit_sha=_sha("sha-passed"),
-        ),
-        _attributed_completion(
-            "ci-failed",
-            ci_outcomes=[_ci_outcome(CIResult.FAILED, commit_sha=_sha("sha-failed"))],
-            commit_sha=_sha("sha-failed"),
-        ),
-        _attributed_completion(
-            "explicit-only",
-            decisions=[_decision(accepted=False, explicit=True)],
-            commit_sha=_sha("sha-explicit"),
-        ),
-        _attributed_completion(
-            "implicit-only",
-            decisions=[_decision(accepted=True, explicit=False)],
-            commit_sha=_sha("sha-implicit"),
-        ),
-        _attributed_completion(
-            "cancelled-only",
-            ci_outcomes=[
-                _ci_outcome(CIResult.CANCELLED, commit_sha=_sha("sha-cancelled"))
-            ],
-            commit_sha=_sha("sha-cancelled"),
-        ),
-    ]
-
-    rows = build_signal_funnel_report(completions, attributed_completions, now=NOW)
-
-    assert rows == [
-        SignalFunnelReport(
-            model="gpt-4o",
-            since_days=None,
-            completions_total=7,
-            attributed=6,
-            attribution_rate=6 / 7,
-            ci_linked=3,
-            ci_linked_retention_rate=3 / 6,
-            has_decision=1,
-            has_decision_retention_rate=1 / 6,
-            training_row_eligible=3,
-            training_row_eligible_retention_rate=3 / 6,
-        )
-    ]
-
-
-def test_signal_funnel_dedups_multi_file_completion_and_sorts_models() -> None:
-    accept = _decision(accepted=True, explicit=True)
-    completions = [
-        _inference_call("b1", "model-b"),
-        _inference_call("a1", "model-a", session_id="sess-2"),
-    ]
-    attributed_completions = [
-        _attributed_completion("b1", decisions=[accept], commit_sha=_sha("sha1")),
-        _attributed_completion("b1", decisions=[accept], commit_sha=_sha("sha1")),
-        _attributed_completion(
-            "a1",
-            session_id="sess-2",
-            ci_outcomes=[_ci_outcome(CIResult.PASSED, commit_sha=_sha("sha2"))],
-            commit_sha=_sha("sha2"),
-        ),
-    ]
-
-    rows = build_signal_funnel_report(completions, attributed_completions, now=NOW)
-
-    assert [row.model for row in rows] == ["model-a", "model-b"]
-    assert rows[0].training_row_eligible == 1
-    assert rows[1].has_decision == 1
-    assert rows[1].training_row_eligible == 1
-
-
-def test_signal_funnel_since_days_windows_completions_and_attributed_completions_together() -> (
-    None
-):
-    recent = _inference_call("recent", "gpt-4o", observed_at=NOW - timedelta(days=1))
-    old = _inference_call(
-        "old", "gpt-4o", observed_at=NOW - timedelta(days=40), session_id="sess-2"
-    )
-    rows = build_signal_funnel_report(
-        [recent, old],
-        [
-            _attributed_completion(
-                "recent",
-                ci_outcomes=[
-                    _ci_outcome(CIResult.PASSED, commit_sha=_sha("recent-sha"))
-                ],
-                commit_sha=_sha("recent-sha"),
-            ),
-            _attributed_completion(
-                "old",
-                ci_outcomes=[_ci_outcome(CIResult.PASSED, commit_sha=_sha("old-sha"))],
-                commit_sha=_sha("old-sha"),
-            ),
-        ],
-        since_days=7,
-        now=NOW,
-    )
-
-    assert rows == [
-        SignalFunnelReport(
-            model="gpt-4o",
-            since_days=7,
-            completions_total=1,
-            attributed=1,
-            attribution_rate=1.0,
-            ci_linked=1,
-            ci_linked_retention_rate=1.0,
-            has_decision=0,
-            has_decision_retention_rate=0.0,
-            training_row_eligible=1,
-            training_row_eligible_retention_rate=1.0,
-        )
-    ]
-
-
-def test_signal_funnel_zero_completions_yields_empty_report_without_nan() -> None:
-    assert build_signal_funnel_report([], [], now=NOW) == []
 
 
 # ── Wilson score confidence intervals ──────────────────────────────────────
@@ -1361,34 +1179,6 @@ def test_multi_file_commit_ci_outcome_counts_once_under_commit_grain() -> None:
     assert row.ci_pass_rate == 1.0
 
 
-def test_multi_file_commit_ci_outcome_still_counts_thrice_under_attributed_completion_grain() -> (
-    None
-):
-    # CIGrain.ATTRIBUTED_COMPLETION is the superseded behavior: preserved, non-default, and
-    # explicitly known-inflated — this pins that it remains available and
-    # behaves exactly as before, not that it is desirable.
-    completion = _inference_call("c1", "gpt-4o")
-    outcome = _ci_outcome(CIResult.PASSED, commit_sha=_sha("sha1"))
-    attributed_completions = [
-        _attributed_completion("c1", ci_outcomes=[outcome], commit_sha=_sha("sha1")),
-        _attributed_completion("c1", ci_outcomes=[outcome], commit_sha=_sha("sha1")),
-        _attributed_completion("c1", ci_outcomes=[outcome], commit_sha=_sha("sha1")),
-    ]
-
-    rows = build_model_report(
-        [completion],
-        attributed_completions,
-        now=NOW,
-        policy=OutcomeReportPolicy(ci_grain=CIGrain.ATTRIBUTED_COMPLETION),
-    )
-    row = rows[0]
-    assert row.ci_linked == 3
-    assert row.ci_passed == 3
-    assert row.ci_pass_rate == 1.0
-    assert row.provenance == Provenance(policy_version="4", quarantine_revision=0)
-    assert row.grain == CIGrain.ATTRIBUTED_COMPLETION
-
-
 def test_commit_grain_does_not_over_collapse_distinct_commits() -> None:
     # Two different commits must still be counted separately under
     # CIGrain.COMMIT — the dedup is by commit_sha, not a blanket collapse.
@@ -1480,6 +1270,11 @@ def test_one_decision_on_a_multi_file_completion_counts_once() -> None:
 # ── recovery-pair yield ────────────────────────────────────────────────────
 
 
+EMPTY_DIFF_SIZE_STATS = DiffSizeStats(
+    count=0, min=None, median=None, p90=None, max=None, histogram={}
+)
+
+
 def test_recovery_yield_report_counts_failed_runs_pairs_and_skips() -> None:
     recovery = RecoveryResult(
         pairs=[_recovery_sample()],
@@ -1558,122 +1353,6 @@ def test_recovery_yield_report_summarizes_diff_sizes_at_cap_boundary() -> None:
     )
 
 
-# ── repo stratification: Simpson's-paradox guard ───────────────────────────
-
-
-def test_ci_stratification_flags_real_simpsons_paradox() -> None:
-    # Hand-checked construction:
-    #   easy repo: model-a 80/100 = 80% < model-b 9/10 = 90%
-    #   hard repo: model-a 1/10 = 10% < model-b 20/100 = 20%
-    #   aggregate: model-a 81/110 = 73.6% > model-b 29/110 = 26.4%
-    # Model A wins only because it is over-represented in the easy repo.
-    cases = [
-        ("model-a", "acme/easy", 80, 20, "a-easy"),
-        ("model-a", "acme/hard", 1, 9, "a-hard"),
-        ("model-b", "acme/easy", 9, 1, "b-easy"),
-        ("model-b", "acme/hard", 20, 80, "b-hard"),
-    ]
-    completions, attributed_completions = _ci_trials(cases)
-
-    rows = build_model_report(completions, attributed_completions, now=NOW)
-    checks = build_stratification_checks(
-        completions, attributed_completions, rows, now=NOW
-    )
-
-    ci_check = checks[0]
-    assert ci_check.metric == StratificationMetric.CI_PASS_RATE
-    assert ci_check.status == StratificationStatus.REVERSAL_DETECTED
-    [comparison] = ci_check.comparisons
-    assert comparison.left_model == "model-a"
-    assert comparison.right_model == "model-b"
-    assert comparison.aggregate_left.numerator == 81
-    assert comparison.aggregate_left.denominator == 110
-    assert comparison.aggregate_right.numerator == 29
-    assert comparison.aggregate_right.denominator == 110
-    assert comparison.aggregate_delta > 0
-    assert {reversal.repo for reversal in comparison.reversals} == {
-        "acme/easy",
-        "acme/hard",
-    }
-    assert all(reversal.repo_delta < 0 for reversal in comparison.reversals)
-
-
-def test_ci_stratification_clean_case_reports_no_reversal() -> None:
-    cases = [
-        ("model-a", "acme/easy", 9, 1, "clean-a-easy"),
-        ("model-a", "acme/hard", 6, 4, "clean-a-hard"),
-        ("model-b", "acme/easy", 8, 2, "clean-b-easy"),
-        ("model-b", "acme/hard", 5, 5, "clean-b-hard"),
-    ]
-    completions, attributed_completions = _ci_trials(cases)
-
-    rows = build_model_report(completions, attributed_completions, now=NOW)
-    ci_check = build_stratification_checks(
-        completions, attributed_completions, rows, now=NOW
-    )[0]
-
-    assert ci_check.status == StratificationStatus.NO_REVERSAL_DETECTED
-    [comparison] = ci_check.comparisons
-    assert comparison.aggregate_delta > 0
-    assert comparison.reversals == []
-
-
-def test_ci_stratification_is_deterministic() -> None:
-    cases = [
-        ("model-a", "acme/easy", 80, 20, "det-a-easy"),
-        ("model-a", "acme/hard", 1, 9, "det-a-hard"),
-        ("model-b", "acme/easy", 9, 1, "det-b-easy"),
-        ("model-b", "acme/hard", 20, 80, "det-b-hard"),
-    ]
-    completions, attributed_completions = _ci_trials(cases)
-
-    rows = build_model_report(completions, attributed_completions, now=NOW)
-    checks = build_stratification_checks(
-        completions, attributed_completions, rows, now=NOW
-    )
-    assert checks == build_stratification_checks(
-        completions, attributed_completions, rows, now=NOW
-    )
-
-    shuffled_completions = list(reversed(completions))
-    shuffled_attributed_completions = list(reversed(attributed_completions))
-    shuffled_rows = build_model_report(
-        shuffled_completions, shuffled_attributed_completions, now=NOW
-    )
-    shuffled_checks = build_stratification_checks(
-        shuffled_completions, shuffled_attributed_completions, shuffled_rows, now=NOW
-    )
-
-    assert shuffled_rows == rows
-    assert shuffled_checks == checks
-
-
-def test_ci_stratification_single_repo_degrades_gracefully() -> None:
-    completions, attributed_completions = _ci_trials(
-        [
-            ("model-a", "acme/only", 8, 2, "single-a"),
-            ("model-b", "acme/only", 7, 3, "single-b"),
-        ]
-    )
-
-    rows = build_model_report(completions, attributed_completions, now=NOW)
-    ci_check = build_stratification_checks(
-        completions, attributed_completions, rows, now=NOW
-    )[0]
-
-    assert ci_check.status == StratificationStatus.NOT_ENOUGH_REPOS
-    assert ci_check.checked_repos == 1
-    assert ci_check.comparisons == []
-
-
-def test_attribution_rate_stratification_is_explicitly_not_checkable_by_repo() -> None:
-    checks = build_stratification_checks([], [], now=NOW)
-    attribution_check = checks[1]
-    assert attribution_check.metric == StratificationMetric.ATTRIBUTION_RATE
-    assert attribution_check.status == StratificationStatus.NOT_CHECKABLE
-    assert "InferenceCall has no canonical repo field" in attribution_check.reason
-
-
 def test_inferred_commit_cannot_enter_factual_ci_counts_but_decision_remains():
     call = _inference_call("observation-gap", "model-a", observed_at=NOW)
     row = _attributed_completion(
@@ -1731,15 +1410,11 @@ def test_all_public_model_outcome_builders_enforce_qualified_observation_boundar
     assert report.rows[0].ci_passed == expected
     assert report.rows[0].session_commit_unobserved == 1 - expected
     assert report.rows[0].explicit_accepts == 1
-    funnel = build_signal_funnel_report([call], rows, now=NOW)[0]
-    assert funnel.ci_linked == expected
-    assert funnel.session_commit_unobserved == 1 - expected
     assert report == build_model_report_result([call], list(reversed(rows)), now=NOW)
 
 
-@pytest.mark.parametrize("grain", list(CIGrain))
 @pytest.mark.parametrize("observed", [False, True])
-def test_factual_intermediates_gate_before_grain_and_comparison(grain, observed):
+def test_factual_intermediates_gate_before_grain_and_comparison(observed):
     from sediment_export.outcome_report import model_report_inputs
     from sediment_export.significance import compare_models
 
@@ -1755,27 +1430,19 @@ def test_factual_intermediates_gate_before_grain_and_comparison(grain, observed)
         for call, result in zip(calls, (CIResult.PASSED, CIResult.FAILED), strict=True)
     ]
     rows += [replace(row, file_path="second.py") for row in rows]
-    policy = OutcomeReportPolicy(ci_grain=grain)
     results = []
     for population in (rows, list(reversed(rows))):
         _, inputs = model_report_inputs(calls, population, None, NOW)
         assert sum(bool(row.ci_outcomes) for row in inputs) == 4 * observed
-        report = build_model_report_result(calls, population, now=NOW, policy=policy)
-        unit = 1 if grain == CIGrain.COMMIT else 2
-        assert [row.ci_linked for row in report.rows] == [unit * observed] * 2
+        report = build_model_report_result(calls, population, now=NOW)
+        assert [row.ci_linked for row in report.rows] == [int(observed)] * 2
         assert [row.session_commit_unobserved for row in report.rows] == [
             int(not observed)
         ] * 2
         assert report.rows[1].ci_failures_by_workflow == ({"CI": 1} if observed else {})
-        check = next(
-            item
-            for item in report.stratification
-            if item.metric == StratificationMetric.CI_PASS_RATE
-        )
-        assert check.session_commit_unobserved == 2 * int(not observed)
         # These public comparisons receive already-qualified populations.
         comparison = compare_models(*report.rows).ci_pass_rate
-        assert comparison.n_a == comparison.n_b == unit * observed
+        assert comparison.n_a == comparison.n_b == int(observed)
         results.append(report)
     assert results[0] == results[1]
 
@@ -1835,14 +1502,9 @@ def test_explicit_model_cohort_remains_authoritative_in_every_panel(evidence_lag
         [row] = result.rows
         assert row.model == "model-a"
         assert row.completions == row.attributed_inference_calls == 2
+        assert row.since_days == 1
         assert row.ci_linked == row.ci_passed == row.session_commit_unobserved == 1
         assert row.ci_failures_by_workflow == {}
-        [funnel] = result.signal_funnel
-        assert funnel.model == row.model
-        assert funnel.completions_total == funnel.attributed == 2
-        assert funnel.since_days == row.since_days == 1
-        assert funnel.ci_linked == funnel.session_commit_unobserved == 1
-        assert result.stratification[0].session_commit_unobserved == 1
 
 
 @pytest.mark.parametrize("late_evidence", ["call", "ci", "decision"])
@@ -1878,9 +1540,6 @@ def test_model_report_fold_boundary_excludes_late_calls_ci_and_decisions(late_ev
     assert row.model == "model-a"
     assert row.completions == 1
     assert row.ci_linked == row.explicit_accepts == 0
-    [funnel] = result.signal_funnel
-    assert funnel.model == "model-a"
-    assert funnel.ci_linked == 0
 
 
 @pytest.mark.parametrize("boundary_kind", ["cohort", "evidence"])
@@ -1914,11 +1573,9 @@ def test_scoped_model_report_preserves_earlier_fold_instants(boundary_kind):
     result = build_model_report_result([call], [artifact], scope=scope)
     [row] = result.rows
     assert row.completions == row.ci_linked == row.explicit_accepts == 1
-    [funnel] = result.signal_funnel
-    assert funnel.completions_total == funnel.ci_linked == funnel.has_decision == 1
 
 
-def test_scoped_model_stratification_counts_the_same_lagged_ci_population():
+def test_scoped_model_report_counts_the_same_lagged_ci_population():
     scope = OperationalReportScope(
         NOW - timedelta(hours=1), NOW + timedelta(hours=1), NOW + timedelta(days=7)
     )
@@ -1944,12 +1601,30 @@ def test_scoped_model_stratification_counts_the_same_lagged_ci_population():
         )
     ]
     report = build_model_report_result(calls, artifacts, scope=scope)
-    check = report.stratification[0]
-    assert check.checked_repos == 2
-    [comparison] = check.comparisons
-    assert comparison.compared_repos == 2
     left, right = report.rows
-    assert comparison.aggregate_left.denominator == left.ci_linked == 2
-    assert comparison.aggregate_left.numerator == left.ci_passed == 2
-    assert comparison.aggregate_right.denominator == right.ci_linked == 2
-    assert comparison.aggregate_right.numerator == right.ci_passed == 0
+    assert left.ci_linked == 2
+    assert left.ci_passed == 2
+    assert right.ci_linked == 2
+    assert right.ci_passed == 0
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_model_report_qualifies_inputs_once(monkeypatch, scoped):
+    from unittest.mock import Mock
+    from sediment_export import outcome_report
+
+    qualify = Mock(wraps=outcome_report.model_report_inputs_result)
+    monkeypatch.setattr(outcome_report, "model_report_inputs_result", qualify)
+    scope = (
+        OperationalReportScope.trailing_days(1, as_of=NOW + timedelta(hours=1))
+        if scoped
+        else None
+    )
+    result = build_model_report_result(
+        iter([_inference_call("one", "model-a")]),
+        iter([_attributed_completion("one")]),
+        scope=scope,
+        now=NOW,
+    )
+    qualify.assert_called_once()
+    assert result.rows[0].attributed_inference_calls == 1

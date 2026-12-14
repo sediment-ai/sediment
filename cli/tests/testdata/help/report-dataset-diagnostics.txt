@@ -3,7 +3,6 @@ USAGE:
                                       [--dpo-recipe {dpo_human,dpo_outcome}]
                                       [--sft-recipe {sft_curated,sft_verified}]
                                       [--max-examples MAX_EXAMPLES]
-                                      [--dpo-near-duplicate-threshold DPO_NEAR_DUPLICATE_THRESHOLD]
                                       [--database-url DATABASE_URL]
                                       [--mirror-path MIRROR_PATH]
 
@@ -19,9 +18,6 @@ OPTIONS:
                         SFT evidence recipe (default: sft_curated)
   --max-examples MAX_EXAMPLES
                         maximum examples per diagnostics section (default: 5)
-  --dpo-near-duplicate-threshold DPO_NEAR_DUPLICATE_THRESHOLD
-                        minimum token Jaccard similarity for DPO near-duplicate
-                        prompt bucket flags (default: 0.8)
   --database-url DATABASE_URL
                         PostgreSQL URL (default: $SEDIMENT_DATABASE_URL)
   --mirror-path MIRROR_PATH

@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Literal, assert_never
+from typing import Literal, assert_never, get_args
 
 from sediment_core import (
     CIOutcome,
@@ -25,7 +25,7 @@ from sediment_core import (
 )
 
 from .attribution import Attribution, AttributionSource, derive_attribution_result
-from .diff import DIFF_SKIP_REASONS, DiffParseResult, parse_diff_sections
+from .diff import DiffSkipReason, DiffParseResult, parse_diff_sections
 from .mirror import (
     AbsentFile,
     BinaryFile,
@@ -41,7 +41,7 @@ from .repository_identity import (
     RepositoryContext,
     RepositoryKey,
     CommitKey,
-    REPOSITORY_IDENTITY_SKIP_REASONS,
+    RepositoryIdentitySkipReason,
     commit_sort_key,
     repository_sort_key,
 )
@@ -53,36 +53,37 @@ logger = logging.getLogger("sediment.derive.merge_retention")
 
 MERGE_RETENTION_IMPLEMENTATION_VERSION = "3"
 
-MERGE_RETENTION_SKIP_REASONS = frozenset(
-    {
-        "session_commit_unobserved",
-        *REPOSITORY_IDENTITY_SKIP_REASONS,
-        *DIFF_SKIP_REASONS,
-        "mirror_absent",
-        "source_commit_absent",
-        "head_commit_absent",
-        "merge_commit_absent",
-        "source_diff_unavailable",
-        "source_file_diff_absent",
-        "source_text_empty",
-        "head_path_unresolved",
-        "merge_path_unresolved",
-        "head_file_absent",
-        "merge_file_absent",
-        "binary_file",
-        "file_oversized",
-        "file_read_failed",
-        "scorer_error",
-        "invalid_score",
-    }
-)
-MERGE_MEMBERSHIP_REASONS = frozenset(
-    {
-        "attribution_without_merge",
-        "ambiguous_pr_membership",
-        "ancestry_check_failed",
-    }
-)
+MergeMembershipReason = Literal[
+    "attribution_without_merge",
+    "ambiguous_pr_membership",
+    "ancestry_check_failed",
+]
+MergeFileSkipReason = Literal[
+    "mirror_absent",
+    "source_commit_absent",
+    "head_commit_absent",
+    "merge_commit_absent",
+    "source_diff_unavailable",
+    "source_file_diff_absent",
+    "source_text_empty",
+    "head_path_unresolved",
+    "merge_path_unresolved",
+    "head_file_absent",
+    "merge_file_absent",
+    "binary_file",
+    "file_oversized",
+    "file_read_failed",
+    "scorer_error",
+    "invalid_score",
+]
+MergeScoringSkipReason = Literal[
+    RepositoryIdentitySkipReason,
+    "session_commit_unobserved",
+    DiffSkipReason,
+    MergeFileSkipReason,
+]
+MERGE_RETENTION_SKIP_REASONS = frozenset(get_args(MergeScoringSkipReason))
+MERGE_MEMBERSHIP_REASONS = frozenset(get_args(MergeMembershipReason))
 
 RetentionScorer = Callable[[str, str], float]
 

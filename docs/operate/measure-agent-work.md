@@ -5,7 +5,7 @@ Reports count only the evidence that capture recorded. Missing evidence is never
 
 ## Compare model outcomes
 Run `sediment report model --org acme`.
-For each model, the report counts captured and attributed Inference calls, explicit Developer decisions, CI outcomes, final Fate, and training eligibility. A CI outcome counts only when a Session-to-commit observation links the call to the commit.
+For each model, the report counts captured and attributed Inference calls, explicit Developer decisions, CI outcomes, and final Fate. Each repository commit contributes at most one CI trial per model, even when multiple files or calls link to it. A trial requires a Session-to-commit observation and a resolved CI verdict.
 ```bash
 sediment report model \
   --org acme \

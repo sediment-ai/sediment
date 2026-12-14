@@ -28,16 +28,11 @@ from sediment_export import (
     ModelComparison,
     ModelOutcomeReport,
     ModelOutcomeReportResult,
-    OperationalReportScope,
     OutcomeReportPolicy,
     ProportionComparison,
-    SignalFunnelReport,
-    StratificationCheck,
-    StratificationStatus,
     base_model_report_payload,
     compare_models,
     generate_model_report_result,
-    generate_operational_model_report,
 )
 
 from ._common import (
@@ -56,14 +51,6 @@ def _format_breakdown(counts: dict[str, int]) -> str:
 def _format_rate_ci(rate: float, ci: tuple[float, float]) -> str:
     lower, upper = ci
     return f"{rate:.1%} [{lower:.1%}, {upper:.1%}]"
-
-
-def _fmt_rate(numerator: int, denominator: int, rate: float) -> str:
-    return f"{rate:.1%} ({numerator}/{denominator})"
-
-
-def _fmt_delta(delta: float) -> str:
-    return f"{delta:+.1%}"
 
 
 def _print_table(rows: list[ModelOutcomeReport]) -> None:
@@ -141,27 +128,6 @@ def _print_attribution_share(
     for alert in alerts:
         print(
             f"  alert {format_repository_label(alert.repo, alert.repository_identity)}: {alert.kind.value} -- {alert.reason}"
-        )
-
-
-def _print_signal_funnel(rows: list[SignalFunnelReport]) -> None:
-    print()
-    print("signal funnel")
-    if not rows:
-        print("no data")
-        return
-    header = (
-        f"{'model':<28} {'completions':>11} {'attributed':>19} "
-        f"{'ci_linked':>19} {'has_decision':>19} {'training_eligible':>21}"
-    )
-    print(header)
-    for row in rows:
-        print(
-            f"{row.model:<28} {row.completions_total:>11} "
-            f"{_fmt_rate(row.attributed, row.completions_total, row.attribution_rate):>19} "
-            f"{_fmt_rate(row.ci_linked, row.attributed, row.ci_linked_retention_rate):>19} "
-            f"{_fmt_rate(row.has_decision, row.attributed, row.has_decision_retention_rate):>19} "
-            f"{_fmt_rate(row.training_row_eligible, row.attributed, row.training_row_eligible_retention_rate):>21}"
         )
 
 
@@ -263,42 +229,6 @@ def _print_comparison(comparison: ModelComparison) -> None:
     )
 
 
-def _print_stratification(checks: list[StratificationCheck]) -> None:
-    print()
-    print("stratification")
-    for check in checks:
-        if check.status == StratificationStatus.REVERSAL_DETECTED:
-            print(f"{check.metric}: reversal detected")
-            for comparison in check.comparisons:
-                if not comparison.reversals:
-                    continue
-                left = comparison.aggregate_left
-                right = comparison.aggregate_right
-                print(
-                    f"  {comparison.left_model} vs {comparison.right_model}: "
-                    f"aggregate delta {_fmt_delta(comparison.aggregate_delta)} "
-                    f"[{_fmt_rate(left.numerator, left.denominator, left.rate)} vs "
-                    f"{_fmt_rate(right.numerator, right.denominator, right.rate)}]"
-                )
-                for reversal in comparison.reversals:
-                    repo_left = reversal.left
-                    repo_right = reversal.right
-                    print(
-                        f"  - {reversal.repo}: repo delta "
-                        f"{_fmt_delta(reversal.repo_delta)} "
-                        f"[{_fmt_rate(repo_left.numerator, repo_left.denominator, repo_left.rate)} "
-                        f"vs "
-                        f"{_fmt_rate(repo_right.numerator, repo_right.denominator, repo_right.rate)}]"
-                    )
-        elif check.status == StratificationStatus.NO_REVERSAL_DETECTED:
-            print(
-                f"{check.metric}: no reversal detected "
-                f"({check.checked_repos} repos checked)"
-            )
-        else:
-            print(f"{check.metric}: {check.status} ({check.reason})")
-
-
 def build_parser() -> argparse.ArgumentParser:
     """Return the argv contract consumed by the generated CLI reference."""
     parser = argparse.ArgumentParser(
@@ -314,16 +244,6 @@ def build_parser() -> argparse.ArgumentParser:
         f"{INFERENCE_REPORT_ROW_LIMIT:,} calls",
     )
     add_json_argument(parser, help_text="emit JSON rows instead of a table")
-    parser.add_argument(
-        "--ci-grain",
-        choices=[g.value for g in CIGrain],
-        default=CIGrain.COMMIT.value,
-        help="unit of analysis for ci_linked/ci_passed: 'commit' "
-        "(default, correct) dedups a commit's file-grained attributed completions to one trial "
-        "before counting; 'attributed_completion' is the legacy per-attributed-completion count, "
-        "kept only as an escape hatch for explicit comparison — it "
-        "inflates sample size and is not recommended for inference",
-    )
     parser.add_argument(
         "--compare",
         nargs=2,
@@ -356,29 +276,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    report_policy = OutcomeReportPolicy(ci_grain=CIGrain(args.ci_grain))
     now = datetime.now(UTC)
     try:
         with one_shot_fact_store(
             args.database_url, operation="generate model report"
         ) as store:
             mirrors = MirrorManager(args.mirror_path)
-            if args.since_days is not None:
-                result = generate_operational_model_report(
-                    store,
-                    mirrors,
-                    org_id,
-                    OperationalReportScope.trailing_days(args.since_days, as_of=now),
-                    report_policy=report_policy,
-                ).result
-            else:
-                result = generate_model_report_result(
-                    store,
-                    mirrors,
-                    org_id,
-                    report_policy=report_policy,
-                    now=now,
-                )
+            result = generate_model_report_result(
+                store, mirrors, org_id, since_days=args.since_days, now=now
+            )
     except Exception as exc:
         print(f"error: couldn't generate model report: {exc}", file=sys.stderr)
         return 1
@@ -412,12 +318,9 @@ def main(argv: list[str] | None = None) -> int:
             for unit, reasons in sorted(populations.items()):
                 print(f"{name} skips ({unit}): {_format_breakdown(reasons)}")
         _print_fate_diagnostics(result)
-        _print_signal_funnel(result.signal_funnel)
         _print_abandonment(result.abandonment)
         if comparison is not None:
             _print_comparison(comparison)
-        if rows:
-            _print_stratification(result.stratification)
     return 0
 
 
