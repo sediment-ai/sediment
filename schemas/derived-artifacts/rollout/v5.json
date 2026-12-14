@@ -78,94 +78,6 @@
     "session_commit_observations"
   ],
   "$defs": {
-    "Turn": {
-      "type": "object",
-      "properties": {
-        "new_messages": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/InferenceMessage"
-          },
-          "description": "Only the messages this turn added, so a trajectory does not repeat the whole history per turn."
-        },
-        "completion": {
-          "type": "string",
-          "description": "The model's response text."
-        },
-        "decisions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/DeveloperDecision"
-          },
-          "description": "The developer decisions recorded against this completion."
-        },
-        "inference_call_id": {
-          "type": "string",
-          "description": "Id of the inference call this record belongs to."
-        },
-        "tool_calls": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ToolCallPart"
-          },
-          "description": "The tool calls this turn's response made."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "new_messages",
-        "completion",
-        "decisions",
-        "inference_call_id",
-        "tool_calls"
-      ]
-    },
-    "InferenceMessage": {
-      "type": "object",
-      "properties": {
-        "role": {
-          "type": "string",
-          "description": "The message author role, such as `system`, `user`, `assistant`, or `tool`."
-        },
-        "parts": {
-          "type": "array",
-          "items": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/TextPart"
-              },
-              {
-                "$ref": "#/$defs/ReasoningPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallResponsePart"
-              }
-            ]
-          },
-          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
-        },
-        "finish_reason": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The model service's finish reason when reported."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "role",
-        "parts",
-        "finish_reason"
-      ]
-    },
     "TextPart": {
       "type": "object",
       "properties": {
@@ -257,6 +169,52 @@
         "type",
         "id",
         "result"
+      ]
+    },
+    "InferenceMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "The message author role, such as `system`, `user`, `assistant`, or `tool`."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/ReasoningPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallResponsePart"
+              }
+            ]
+          },
+          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
+        },
+        "finish_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The model service's finish reason when reported."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "parts",
+        "finish_reason"
       ]
     },
     "DeveloperDecision": {
@@ -406,28 +364,46 @@
         "raw"
       ]
     },
-    "CommitRef": {
+    "Turn": {
       "type": "object",
       "properties": {
-        "repo": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The repository containing this commit."
+        "new_messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InferenceMessage"
+          },
+          "description": "Only the messages this turn added, so a trajectory does not repeat the whole history per turn."
         },
-        "commit_sha": {
+        "completion": {
           "type": "string",
-          "description": "The full commit identity within that repository."
+          "description": "The model's response text."
         },
-        "repository_identity": {
-          "$ref": "#/$defs/RepositoryIdentity",
-          "description": "Qualified provider, host, and repository ID."
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeveloperDecision"
+          },
+          "description": "The developer decisions recorded against this completion."
+        },
+        "inference_call_id": {
+          "type": "string",
+          "description": "Id of the inference call this record belongs to."
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolCallPart"
+          },
+          "description": "The tool calls this turn's response made."
         }
       },
       "additionalProperties": false,
       "required": [
-        "repo",
-        "commit_sha",
-        "repository_identity"
+        "new_messages",
+        "completion",
+        "decisions",
+        "inference_call_id",
+        "tool_calls"
       ]
     },
     "RepositoryIdentity": {
@@ -454,6 +430,30 @@
         "provider",
         "host",
         "repository_id"
+      ]
+    },
+    "CommitRef": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The repository containing this commit."
+        },
+        "commit_sha": {
+          "type": "string",
+          "description": "The full commit identity within that repository."
+        },
+        "repository_identity": {
+          "$ref": "#/$defs/RepositoryIdentity",
+          "description": "Qualified provider, host, and repository ID."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "commit_sha",
+        "repository_identity"
       ]
     },
     "CIOutcome": {

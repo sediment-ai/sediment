@@ -125,117 +125,6 @@
     "repository_skipped"
   ],
   "$defs": {
-    "AcceptedWorkProgression": {
-      "type": "object",
-      "properties": {
-        "accepted_calls": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Uniquely attached Inference calls with a human-explicit accept."
-        },
-        "attributed": {
-          "$ref": "#/$defs/LifecycleStage",
-          "description": "Accepted calls with at least one commit Attribution."
-        },
-        "pull_request_membership": {
-          "$ref": "#/$defs/LifecycleStage",
-          "description": "Attributed calls with unique pull-request membership."
-        },
-        "ci_linked": {
-          "$ref": "#/$defs/LifecycleStage",
-          "description": "Calls with linked continuous integration evidence."
-        },
-        "ci_verdict": {
-          "$ref": "#/$defs/LifecycleStage",
-          "description": "Linked calls with a resolved continuous integration verdict."
-        },
-        "ci_passed": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Resolved accepted calls whose verdict passed."
-        },
-        "ci_failed": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Resolved accepted calls whose verdict failed."
-        },
-        "skips": {
-          "type": "object",
-          "properties": {
-            "missing_decision_call_id": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "unmatched_decision_call_id": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "ambiguous_decision_call_id": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "decision_org_mismatch": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "decision_session_mismatch": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "session_commit_unobserved": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "attribution_unavailable": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "pull_request_membership_unavailable": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "ci_missing": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "ci_non_verdict": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "ambiguous_ci_verdict": {
-              "type": "integer",
-              "minimum": 0
-            }
-          },
-          "additionalProperties": false,
-          "description": "Closed counts for inputs that could not produce this artifact."
-        },
-        "coverage": {
-          "$ref": "#/$defs/LifecycleCoverage",
-          "description": "Observed and unavailable evidence populations."
-        },
-        "examples": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/SessionExamples"
-          },
-          "description": "Deterministically bounded Session examples by population."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "accepted_calls",
-        "attributed",
-        "pull_request_membership",
-        "ci_linked",
-        "ci_verdict",
-        "ci_passed",
-        "ci_failed",
-        "skips",
-        "coverage",
-        "examples"
-      ]
-    },
     "LifecycleStage": {
       "type": "object",
       "properties": {
@@ -253,8 +142,8 @@
           "anyOf": [
             {
               "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -271,8 +160,8 @@
           "anyOf": [
             {
               "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -504,6 +393,279 @@
         "session_ids"
       ]
     },
+    "LifecycleRetentionDistribution": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of records in this population."
+        },
+        "mean": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Arithmetic mean of observed values, or null for an empty population."
+        },
+        "median": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Median of observed values, or null for an empty population."
+        },
+        "p10": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tenth percentile, or null for an empty population."
+        },
+        "p90": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Ninetieth percentile, or null for an empty population."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "mean",
+        "median",
+        "p10",
+        "p90"
+      ]
+    },
+    "LifecycleRetentionThreshold": {
+      "type": "object",
+      "properties": {
+        "threshold": {
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "description": "Fixed retention sensitivity threshold."
+        },
+        "below": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Observed values below the threshold."
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total eligible values for this measurement."
+        },
+        "rate": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Count divided by its denominator, or null when the denominator is zero."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "threshold",
+        "below",
+        "total",
+        "rate"
+      ]
+    },
+    "LifecycleRetentionScoreSummary": {
+      "type": "object",
+      "properties": {
+        "distribution": {
+          "$ref": "#/$defs/LifecycleRetentionDistribution",
+          "description": "Distribution of observed retention scores."
+        },
+        "thresholds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LifecycleRetentionThreshold"
+          },
+          "description": "Counts below fixed retention sensitivity thresholds."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "distribution",
+        "thresholds"
+      ]
+    },
+    "Provenance": {
+      "type": "object",
+      "properties": {
+        "policy_version": {
+          "type": "string",
+          "description": "The derivation implementation policy version."
+        },
+        "quarantine_revision": {
+          "type": "integer",
+          "description": "The integer quarantine-log high-water mark used for the derivation."
+        },
+        "policy_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SHA-256 of the fully resolved derivation policy when available."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_version",
+        "quarantine_revision",
+        "policy_digest"
+      ]
+    },
+    "AcceptedWorkProgression": {
+      "type": "object",
+      "properties": {
+        "accepted_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Uniquely attached Inference calls with a human-explicit accept."
+        },
+        "attributed": {
+          "$ref": "#/$defs/LifecycleStage",
+          "description": "Accepted calls with at least one commit Attribution."
+        },
+        "pull_request_membership": {
+          "$ref": "#/$defs/LifecycleStage",
+          "description": "Attributed calls with unique pull-request membership."
+        },
+        "ci_linked": {
+          "$ref": "#/$defs/LifecycleStage",
+          "description": "Calls with linked continuous integration evidence."
+        },
+        "ci_verdict": {
+          "$ref": "#/$defs/LifecycleStage",
+          "description": "Linked calls with a resolved continuous integration verdict."
+        },
+        "ci_passed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Resolved accepted calls whose verdict passed."
+        },
+        "ci_failed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Resolved accepted calls whose verdict failed."
+        },
+        "skips": {
+          "type": "object",
+          "properties": {
+            "missing_decision_call_id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unmatched_decision_call_id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ambiguous_decision_call_id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "decision_org_mismatch": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "decision_session_mismatch": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "session_commit_unobserved": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "attribution_unavailable": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "pull_request_membership_unavailable": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ci_missing": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ci_non_verdict": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ambiguous_ci_verdict": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "description": "Closed counts for inputs that could not produce this artifact."
+        },
+        "coverage": {
+          "$ref": "#/$defs/LifecycleCoverage",
+          "description": "Observed and unavailable evidence populations."
+        },
+        "examples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionExamples"
+          },
+          "description": "Deterministically bounded Session examples by population."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accepted_calls",
+        "attributed",
+        "pull_request_membership",
+        "ci_linked",
+        "ci_verdict",
+        "ci_passed",
+        "ci_failed",
+        "skips",
+        "coverage",
+        "examples"
+      ]
+    },
     "EditRetentionPanel": {
       "type": "object",
       "properties": {
@@ -556,8 +718,8 @@
           "anyOf": [
             {
               "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -636,8 +798,8 @@
           "anyOf": [
             {
               "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -649,8 +811,8 @@
           "anyOf": [
             {
               "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -816,138 +978,6 @@
         "examples"
       ]
     },
-    "LifecycleRetentionScoreSummary": {
-      "type": "object",
-      "properties": {
-        "distribution": {
-          "$ref": "#/$defs/LifecycleRetentionDistribution",
-          "description": "Distribution of observed retention scores."
-        },
-        "thresholds": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LifecycleRetentionThreshold"
-          },
-          "description": "Counts below fixed retention sensitivity thresholds."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "distribution",
-        "thresholds"
-      ]
-    },
-    "LifecycleRetentionDistribution": {
-      "type": "object",
-      "properties": {
-        "count": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Number of records in this population."
-        },
-        "mean": {
-          "anyOf": [
-            {
-              "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Arithmetic mean of observed values, or null for an empty population."
-        },
-        "median": {
-          "anyOf": [
-            {
-              "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Median of observed values, or null for an empty population."
-        },
-        "p10": {
-          "anyOf": [
-            {
-              "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Tenth percentile, or null for an empty population."
-        },
-        "p90": {
-          "anyOf": [
-            {
-              "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Ninetieth percentile, or null for an empty population."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "count",
-        "mean",
-        "median",
-        "p10",
-        "p90"
-      ]
-    },
-    "LifecycleRetentionThreshold": {
-      "type": "object",
-      "properties": {
-        "threshold": {
-          "type": "number",
-          "minimum": 0.0,
-          "maximum": 1.0,
-          "description": "Fixed retention sensitivity threshold."
-        },
-        "below": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Observed values below the threshold."
-        },
-        "total": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Total eligible values for this measurement."
-        },
-        "rate": {
-          "anyOf": [
-            {
-              "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Count divided by its denominator, or null when the denominator is zero."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "threshold",
-        "below",
-        "total",
-        "rate"
-      ]
-    },
     "SessionAttritionPanel": {
       "type": "object",
       "properties": {
@@ -1088,8 +1118,8 @@
           "anyOf": [
             {
               "type": "number",
-              "minimum": 0.0,
-              "maximum": 1.0
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -1105,6 +1135,32 @@
         "count",
         "denominator",
         "rate"
+      ]
+    },
+    "RepositoryIdentity": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "const": "github",
+          "type": "string",
+          "description": "The forge provider that assigns the immutable repository ID."
+        },
+        "host": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The lowercase configured forge host."
+        },
+        "repository_id": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "Immutable provider repository ID within its forge host."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "host",
+        "repository_id"
       ]
     },
     "LifecycleStratum": {
@@ -1162,32 +1218,6 @@
         "repository_identity"
       ]
     },
-    "RepositoryIdentity": {
-      "type": "object",
-      "properties": {
-        "provider": {
-          "const": "github",
-          "type": "string",
-          "description": "The forge provider that assigns the immutable repository ID."
-        },
-        "host": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The lowercase configured forge host."
-        },
-        "repository_id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "Immutable provider repository ID within its forge host."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "provider",
-        "host",
-        "repository_id"
-      ]
-    },
     "LifecycleReportPolicy": {
       "type": "object",
       "properties": {
@@ -1243,36 +1273,6 @@
         "fate",
         "ci_resolution",
         "merge_retention"
-      ]
-    },
-    "Provenance": {
-      "type": "object",
-      "properties": {
-        "policy_version": {
-          "type": "string",
-          "description": "The derivation implementation policy version."
-        },
-        "quarantine_revision": {
-          "type": "integer",
-          "description": "The integer quarantine-log high-water mark used for the derivation."
-        },
-        "policy_digest": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "SHA-256 of the fully resolved derivation policy when available."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "policy_version",
-        "quarantine_revision",
-        "policy_digest"
       ]
     }
   }

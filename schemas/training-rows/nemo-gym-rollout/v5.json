@@ -29,20 +29,66 @@
     "metadata"
   ],
   "$defs": {
-    "NemoGymResponsesCreateParams": {
+    "TextPart": {
       "type": "object",
       "properties": {
-        "input": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RLVRInferenceMessageRow"
-          },
-          "description": "The structured messages at the start of this segment."
+        "type": {
+          "const": "text",
+          "type": "string",
+          "description": "The message-part discriminator."
+        },
+        "content": {
+          "type": "string",
+          "description": "Plain text, without JSON encoding around it."
         }
       },
       "additionalProperties": false,
       "required": [
-        "input"
+        "type",
+        "content"
+      ]
+    },
+    "ReasoningPart": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "reasoning",
+          "type": "string",
+          "description": "The message-part discriminator."
+        },
+        "content": {
+          "type": "string",
+          "description": "Readable model reasoning. Opaque provider state remains on the fact's `raw` payload."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "content"
+      ]
+    },
+    "ToolCallResponsePart": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "tool_call_response",
+          "type": "string",
+          "description": "The message-part discriminator."
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The tool-call id this result answers."
+        },
+        "result": {
+          "description": "The structured tool result supplied to the model."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "result"
       ]
     },
     "RLVRInferenceMessageRow": {
@@ -83,44 +129,6 @@
         "parts"
       ]
     },
-    "TextPart": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "const": "text",
-          "type": "string",
-          "description": "The message-part discriminator."
-        },
-        "content": {
-          "type": "string",
-          "description": "Plain text, without JSON encoding around it."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "type",
-        "content"
-      ]
-    },
-    "ReasoningPart": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "const": "reasoning",
-          "type": "string",
-          "description": "The message-part discriminator."
-        },
-        "content": {
-          "type": "string",
-          "description": "Readable model reasoning. Opaque provider state remains on the fact's `raw` payload."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "type",
-        "content"
-      ]
-    },
     "ToolCallPart": {
       "type": "object",
       "properties": {
@@ -152,87 +160,76 @@
         "arguments"
       ]
     },
-    "ToolCallResponsePart": {
+    "Provenance": {
       "type": "object",
       "properties": {
-        "type": {
-          "const": "tool_call_response",
+        "policy_version": {
           "type": "string",
-          "description": "The message-part discriminator."
+          "description": "The derivation implementation policy version."
         },
-        "id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The tool-call id this result answers."
+        "quarantine_revision": {
+          "type": "integer",
+          "description": "The integer quarantine-log high-water mark used for the derivation."
         },
-        "result": {
-          "description": "The structured tool result supplied to the model."
+        "policy_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SHA-256 of the fully resolved derivation policy when available."
         }
       },
       "additionalProperties": false,
       "required": [
-        "type",
-        "id",
-        "result"
+        "policy_version",
+        "quarantine_revision",
+        "policy_digest"
       ]
     },
-    "NemoGymResponse": {
+    "RepositoryIdentity": {
       "type": "object",
       "properties": {
-        "turns": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RLVRTurnRow"
-          },
-          "description": "The captured turns in this contiguous rollout segment."
+        "provider": {
+          "const": "github",
+          "type": "string",
+          "description": "The forge provider that assigns the immutable repository ID."
+        },
+        "host": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The lowercase configured forge host."
+        },
+        "repository_id": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "Immutable provider repository ID within its forge host."
         }
       },
       "additionalProperties": false,
       "required": [
-        "turns"
+        "provider",
+        "host",
+        "repository_id"
       ]
     },
-    "RLVRTurnRow": {
+    "NemoGymResponsesCreateParams": {
       "type": "object",
       "properties": {
-        "inference_call_id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "Id of the inference call this record belongs to."
-        },
-        "new_messages": {
+        "input": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/RLVRInferenceMessageRow"
           },
-          "description": "Only the structured messages this turn added to the trajectory."
-        },
-        "completion": {
-          "type": "string",
-          "description": "The model's response text."
-        },
-        "tool_calls": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ToolCallPart"
-          },
-          "description": "Structured function calls requested by the assistant."
-        },
-        "decisions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RLVRDecisionRow"
-          },
-          "description": "The developer decisions recorded against this completion."
+          "description": "The structured messages at the start of this segment."
         }
       },
       "additionalProperties": false,
       "required": [
-        "inference_call_id",
-        "new_messages",
-        "completion",
-        "tool_calls",
-        "decisions"
+        "input"
       ]
     },
     "RLVRDecisionRow": {
@@ -279,127 +276,63 @@
         "file_path"
       ]
     },
-    "NemoGymMetadata": {
+    "RLVRTurnRow": {
       "type": "object",
       "properties": {
-        "instance_id": {
+        "inference_call_id": {
           "type": "string",
           "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "Stable target-row identity derived from recorded facts."
+          "description": "Id of the inference call this record belongs to."
         },
-        "recipe_id": {
-          "const": "rlvr_ci",
-          "type": "string",
-          "description": "The closed evidence recipe that produced this training row."
-        },
-        "recipe_version": {
-          "const": 1,
-          "type": "integer",
-          "description": "The version of the evidence recipe; increment it when recipe semantics change."
-        },
-        "reward_source": {
-          "enum": [
-            "resolved_ci_pass",
-            "resolved_ci_fail"
-          ],
-          "type": "string",
-          "description": "The closed source of the directional reward; absent without a verdict."
-        },
-        "org_id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The deployment's tenant id, normalized. Bound to the server."
-        },
-        "session_id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The coding-agent session this belongs to (ADR 0002)."
-        },
-        "segment_index": {
-          "type": "integer",
-          "description": "Zero-based position of this contiguous segment."
-        },
-        "verification": {
-          "$ref": "#/$defs/Verification",
-          "description": "Operator configuration for running the verifier again."
-        },
-        "verifier_results": {
+        "new_messages": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/CIOutcome"
+            "$ref": "#/$defs/RLVRInferenceMessageRow"
           },
-          "description": "The exact recorded CI outcomes that support this row."
+          "description": "Only the structured messages this turn added to the trajectory."
         },
-        "ci_resolution": {
-          "$ref": "#/$defs/CIResolution",
-          "description": "The selected attempt-aware CI resolution for this row."
-        },
-        "attribution_source": {
-          "enum": [
-            "git_notes",
-            "jaccard"
-          ],
+        "completion": {
           "type": "string",
-          "description": "How the underlying attribution was established."
+          "description": "The model's response text."
         },
-        "split": {
-          "enum": [
-            "train",
-            "eval"
-          ],
-          "type": "string",
-          "description": "Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both."
-        },
-        "provenance": {
-          "$ref": "#/$defs/Provenance",
-          "description": "The structured provenance for this artifact."
-        },
-        "session_commit_observation_ids": {
+        "tool_calls": {
           "type": "array",
           "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+            "$ref": "#/$defs/ToolCallPart"
           },
-          "description": "Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution."
+          "description": "Structured function calls requested by the assistant."
         },
-        "repository_identity": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RepositoryIdentity"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Qualified provider, host, and repository ID."
-        },
-        "schema_id": {
-          "const": "https://sediment.so/schemas/training-rows/nemo-gym-rollout/v5.json",
-          "type": "string",
-          "description": "The canonical wire-shape contract for this row."
-        },
-        "schema_version": {
-          "const": 5,
-          "type": "integer",
-          "description": "The positive integer version of the canonical row schema."
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RLVRDecisionRow"
+          },
+          "description": "The developer decisions recorded against this completion."
         }
       },
       "additionalProperties": false,
       "required": [
-        "instance_id",
-        "recipe_id",
-        "recipe_version",
-        "org_id",
-        "session_id",
-        "segment_index",
-        "verifier_results",
-        "attribution_source",
-        "split",
-        "provenance",
-        "session_commit_observation_ids",
-        "repository_identity",
-        "schema_id",
-        "schema_version"
+        "inference_call_id",
+        "new_messages",
+        "completion",
+        "tool_calls",
+        "decisions"
+      ]
+    },
+    "NemoGymResponse": {
+      "type": "object",
+      "properties": {
+        "turns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RLVRTurnRow"
+          },
+          "description": "The captured turns in this contiguous rollout segment."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "turns"
       ]
     },
     "Verification": {
@@ -667,115 +600,6 @@
         "raw"
       ]
     },
-    "CIResolution": {
-      "type": "object",
-      "properties": {
-        "org_id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The deployment's tenant id, normalized. Bound to the server."
-        },
-        "repo": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "`owner/repo`, lowercased. Empty string when the sender omitted it."
-        },
-        "commit_sha": {
-          "type": "string",
-          "description": "Full-length commit sha, lowercased."
-        },
-        "verdict": {
-          "anyOf": [
-            {
-              "enum": [
-                "passed",
-                "failed",
-                "error",
-                "timed_out",
-                "cancelled",
-                "skipped",
-                "neutral",
-                "unknown"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The resolved pass or failure; null means no directional verdict."
-        },
-        "reliability": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Trust in the resolved verdict, bounded to [0, 1]."
-        },
-        "suspected_flake": {
-          "type": "boolean",
-          "description": "Whether the lineage contains both passing and failing verdict attempts."
-        },
-        "workflow_resolutions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CIWorkflowResolution"
-          },
-          "description": "Attempt-aware resolutions for the commit's workflows."
-        },
-        "source_outcome_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "Every CI outcome id that contributed to the resolution."
-        },
-        "verdict_outcome_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "The final semantic verdict outcome id from each workflow lineage."
-        },
-        "non_verdict_outcome_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence."
-        },
-        "provenance": {
-          "$ref": "#/$defs/Provenance",
-          "description": "The structured provenance for this artifact."
-        },
-        "repository_identity": {
-          "$ref": "#/$defs/RepositoryIdentity",
-          "description": "Qualified provider, host, and repository ID."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "org_id",
-        "repo",
-        "commit_sha",
-        "verdict",
-        "reliability",
-        "suspected_flake",
-        "workflow_resolutions",
-        "source_outcome_ids",
-        "verdict_outcome_ids",
-        "non_verdict_outcome_ids",
-        "provenance",
-        "repository_identity"
-      ]
-    },
     "CIWorkflowResolution": {
       "type": "object",
       "properties": {
@@ -909,60 +733,236 @@
         "non_verdict_outcome_ids"
       ]
     },
-    "Provenance": {
+    "CIResolution": {
       "type": "object",
       "properties": {
-        "policy_version": {
+        "org_id": {
           "type": "string",
-          "description": "The derivation implementation policy version."
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The deployment's tenant id, normalized. Bound to the server."
         },
-        "quarantine_revision": {
-          "type": "integer",
-          "description": "The integer quarantine-log high-water mark used for the derivation."
+        "repo": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "`owner/repo`, lowercased. Empty string when the sender omitted it."
         },
-        "policy_digest": {
+        "commit_sha": {
+          "type": "string",
+          "description": "Full-length commit sha, lowercased."
+        },
+        "verdict": {
           "anyOf": [
             {
+              "enum": [
+                "passed",
+                "failed",
+                "error",
+                "timed_out",
+                "cancelled",
+                "skipped",
+                "neutral",
+                "unknown"
+              ],
               "type": "string"
             },
             {
               "type": "null"
             }
           ],
-          "description": "SHA-256 of the fully resolved derivation policy when available."
+          "description": "The resolved pass or failure; null means no directional verdict."
+        },
+        "reliability": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Trust in the resolved verdict, bounded to [0, 1]."
+        },
+        "suspected_flake": {
+          "type": "boolean",
+          "description": "Whether the lineage contains both passing and failing verdict attempts."
+        },
+        "workflow_resolutions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CIWorkflowResolution"
+          },
+          "description": "Attempt-aware resolutions for the commit's workflows."
+        },
+        "source_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "Every CI outcome id that contributed to the resolution."
+        },
+        "verdict_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "The final semantic verdict outcome id from each workflow lineage."
+        },
+        "non_verdict_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence."
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "The structured provenance for this artifact."
+        },
+        "repository_identity": {
+          "$ref": "#/$defs/RepositoryIdentity",
+          "description": "Qualified provider, host, and repository ID."
         }
       },
       "additionalProperties": false,
       "required": [
-        "policy_version",
-        "quarantine_revision",
-        "policy_digest"
+        "org_id",
+        "repo",
+        "commit_sha",
+        "verdict",
+        "reliability",
+        "suspected_flake",
+        "workflow_resolutions",
+        "source_outcome_ids",
+        "verdict_outcome_ids",
+        "non_verdict_outcome_ids",
+        "provenance",
+        "repository_identity"
       ]
     },
-    "RepositoryIdentity": {
+    "NemoGymMetadata": {
       "type": "object",
       "properties": {
-        "provider": {
-          "const": "github",
-          "type": "string",
-          "description": "The forge provider that assigns the immutable repository ID."
-        },
-        "host": {
+        "instance_id": {
           "type": "string",
           "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The lowercase configured forge host."
+          "description": "Stable target-row identity derived from recorded facts."
         },
-        "repository_id": {
+        "recipe_id": {
+          "const": "rlvr_ci",
+          "type": "string",
+          "description": "The closed evidence recipe that produced this training row."
+        },
+        "recipe_version": {
+          "const": 1,
+          "type": "integer",
+          "description": "The version of the evidence recipe; increment it when recipe semantics change."
+        },
+        "reward_source": {
+          "enum": [
+            "resolved_ci_pass",
+            "resolved_ci_fail"
+          ],
+          "type": "string",
+          "description": "The closed source of the directional reward; absent without a verdict."
+        },
+        "org_id": {
           "type": "string",
           "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "Immutable provider repository ID within its forge host."
+          "description": "The deployment's tenant id, normalized. Bound to the server."
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The coding-agent session this belongs to (ADR 0002)."
+        },
+        "segment_index": {
+          "type": "integer",
+          "description": "Zero-based position of this contiguous segment."
+        },
+        "verification": {
+          "$ref": "#/$defs/Verification",
+          "description": "Operator configuration for running the verifier again."
+        },
+        "verifier_results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CIOutcome"
+          },
+          "description": "The exact recorded CI outcomes that support this row."
+        },
+        "ci_resolution": {
+          "$ref": "#/$defs/CIResolution",
+          "description": "The selected attempt-aware CI resolution for this row."
+        },
+        "attribution_source": {
+          "enum": [
+            "git_notes",
+            "jaccard"
+          ],
+          "type": "string",
+          "description": "How the underlying attribution was established."
+        },
+        "split": {
+          "enum": [
+            "train",
+            "eval"
+          ],
+          "type": "string",
+          "description": "Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both."
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "The structured provenance for this artifact."
+        },
+        "session_commit_observation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution."
+        },
+        "repository_identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Qualified provider, host, and repository ID."
+        },
+        "schema_id": {
+          "const": "https://sediment.so/schemas/training-rows/nemo-gym-rollout/v5.json",
+          "type": "string",
+          "description": "The canonical wire-shape contract for this row."
+        },
+        "schema_version": {
+          "const": 5,
+          "type": "integer",
+          "description": "The positive integer version of the canonical row schema."
         }
       },
       "additionalProperties": false,
       "required": [
-        "provider",
-        "host",
-        "repository_id"
+        "instance_id",
+        "recipe_id",
+        "recipe_version",
+        "org_id",
+        "session_id",
+        "segment_index",
+        "verifier_results",
+        "attribution_source",
+        "split",
+        "provenance",
+        "session_commit_observation_ids",
+        "repository_identity",
+        "schema_id",
+        "schema_version"
       ]
     }
   }

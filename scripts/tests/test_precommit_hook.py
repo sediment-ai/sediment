@@ -50,6 +50,8 @@ GENERATOR_SOURCES = [
     "packages/export/sediment_export/diff_sft.py",
     "packages/export/sediment_export/recovery.py",
     "scripts/gen_schema_docs.py",
+    "scripts/_doc_gen.py",
+    "scripts/schema_descriptions.json",
     "scripts/gen_compatibility_docs.py",
     "packages/export/sediment_export/compatibility.py",
     "packages/export/sediment_export/schema_contracts.py",

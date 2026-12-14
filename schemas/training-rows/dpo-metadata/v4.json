@@ -185,24 +185,6 @@
     "schema_version"
   ],
   "$defs": {
-    "DPOProvenance": {
-      "type": "object",
-      "properties": {
-        "chosen": {
-          "$ref": "#/$defs/Provenance",
-          "description": "Provenance for the preferred member."
-        },
-        "rejected": {
-          "$ref": "#/$defs/Provenance",
-          "description": "Provenance for the dispreferred member."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "chosen",
-        "rejected"
-      ]
-    },
     "Provenance": {
       "type": "object",
       "properties": {
@@ -257,6 +239,24 @@
         "provider",
         "host",
         "repository_id"
+      ]
+    },
+    "DPOProvenance": {
+      "type": "object",
+      "properties": {
+        "chosen": {
+          "$ref": "#/$defs/Provenance",
+          "description": "Provenance for the preferred member."
+        },
+        "rejected": {
+          "$ref": "#/$defs/Provenance",
+          "description": "Provenance for the dispreferred member."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "chosen",
+        "rejected"
       ]
     }
   }

@@ -136,6 +136,22 @@
 
 ### Contributor checks
 
+- Replace the hand-rolled Python type-to-JSON-Schema walker in
+  `scripts/gen_schema_docs.py` with Pydantic v2
+  `TypeAdapter(...).json_schema(mode="serialization")` backed by a custom
+  `GenerateJsonSchema` subclass and `scripts/schema_descriptions.json`, while
+  preserving byte-semantically identical canonical JSON Schemas under
+  `schemas/` and `docs/reference/schema.md` (#430).
+- Consolidate duplicated doc-generator table rendering and `--check` sync
+  helpers into `scripts/_doc_gen.py` across `gen_api_docs.py`,
+  `gen_cli_docs.py`, `gen_compatibility_docs.py`, and `gen_schema_docs.py`,
+  and remove obsolete zero-caller scripts under `scripts/`
+  (`cursor_enterprise_fixture.py` and `interrater_check.py`) (#430).
+- Refactor `shims/pi/lib/retrieval.ts` from inline hand-rolled JSON validation
+  chains and leap-year tables into composable, strongly typed `Guard<T>`
+  combinators with zero non-null assertions while preserving ASCII-only
+  evidence responses, exact byte caps, closed refusal vocabularies, and strict
+  TypeScript checks (#430).
 - Add `scripts/check_ai_lint.py` (with `--report`) and
   `scripts/tests/test_check_ai_lint.py` to enforce package import boundaries,
   cloud SDK isolation to `packages/export`, ADR 0001 wall-clock bans in pure

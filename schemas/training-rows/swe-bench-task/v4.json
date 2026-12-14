@@ -42,96 +42,60 @@
     "metadata"
   ],
   "$defs": {
-    "SWEBenchMetadata": {
+    "Provenance": {
       "type": "object",
       "properties": {
-        "recipe_id": {
-          "const": "rlvr_ci",
+        "policy_version": {
           "type": "string",
-          "description": "The closed evidence recipe that produced this training row."
+          "description": "The derivation implementation policy version."
         },
-        "recipe_version": {
-          "const": 1,
+        "quarantine_revision": {
           "type": "integer",
-          "description": "The version of the evidence recipe; increment it when recipe semantics change."
+          "description": "The integer quarantine-log high-water mark used for the derivation."
         },
-        "reward_source": {
-          "const": "resolved_ci_pass",
-          "type": "string",
-          "description": "The closed source of the directional reward; absent without a verdict."
-        },
-        "verification": {
-          "$ref": "#/$defs/Verification",
-          "description": "Operator configuration for running the verifier again."
-        },
-        "verifier_results": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CIOutcome"
-          },
-          "description": "The exact recorded CI outcomes that support this row."
-        },
-        "ci_resolution": {
-          "$ref": "#/$defs/CIResolution",
-          "description": "The selected attempt-aware CI resolution for this row."
-        },
-        "attribution_source": {
-          "enum": [
-            "git_notes",
-            "jaccard"
+        "policy_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "type": "string",
-          "description": "How the underlying attribution was established."
-        },
-        "split": {
-          "enum": [
-            "train",
-            "eval"
-          ],
-          "type": "string",
-          "description": "Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both."
-        },
-        "provenance": {
-          "$ref": "#/$defs/Provenance",
-          "description": "The structured provenance for this artifact."
-        },
-        "repository_identity": {
-          "$ref": "#/$defs/RepositoryIdentity",
-          "description": "Qualified provider, host, and repository ID."
-        },
-        "session_commit_observation_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session."
-        },
-        "schema_id": {
-          "const": "https://sediment.so/schemas/training-rows/swe-bench-task/v4.json",
-          "type": "string",
-          "description": "The canonical wire-shape contract for this row."
-        },
-        "schema_version": {
-          "const": 4,
-          "type": "integer",
-          "description": "The positive integer version of the canonical row schema."
+          "description": "SHA-256 of the fully resolved derivation policy when available."
         }
       },
       "additionalProperties": false,
       "required": [
-        "recipe_id",
-        "recipe_version",
-        "reward_source",
-        "verifier_results",
-        "ci_resolution",
-        "attribution_source",
-        "split",
-        "provenance",
-        "repository_identity",
-        "session_commit_observation_ids",
-        "schema_id",
-        "schema_version"
+        "policy_version",
+        "quarantine_revision",
+        "policy_digest"
+      ]
+    },
+    "RepositoryIdentity": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "const": "github",
+          "type": "string",
+          "description": "The forge provider that assigns the immutable repository ID."
+        },
+        "host": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The lowercase configured forge host."
+        },
+        "repository_id": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "Immutable provider repository ID within its forge host."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "host",
+        "repository_id"
       ]
     },
     "Verification": {
@@ -399,115 +363,6 @@
         "raw"
       ]
     },
-    "CIResolution": {
-      "type": "object",
-      "properties": {
-        "org_id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The deployment's tenant id, normalized. Bound to the server."
-        },
-        "repo": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "`owner/repo`, lowercased. Empty string when the sender omitted it."
-        },
-        "commit_sha": {
-          "type": "string",
-          "description": "Full-length commit sha, lowercased."
-        },
-        "verdict": {
-          "anyOf": [
-            {
-              "enum": [
-                "passed",
-                "failed",
-                "error",
-                "timed_out",
-                "cancelled",
-                "skipped",
-                "neutral",
-                "unknown"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The resolved pass or failure; null means no directional verdict."
-        },
-        "reliability": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Trust in the resolved verdict, bounded to [0, 1]."
-        },
-        "suspected_flake": {
-          "type": "boolean",
-          "description": "Whether the lineage contains both passing and failing verdict attempts."
-        },
-        "workflow_resolutions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CIWorkflowResolution"
-          },
-          "description": "Attempt-aware resolutions for the commit's workflows."
-        },
-        "source_outcome_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "Every CI outcome id that contributed to the resolution."
-        },
-        "verdict_outcome_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "The final semantic verdict outcome id from each workflow lineage."
-        },
-        "non_verdict_outcome_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence."
-        },
-        "provenance": {
-          "$ref": "#/$defs/Provenance",
-          "description": "The structured provenance for this artifact."
-        },
-        "repository_identity": {
-          "$ref": "#/$defs/RepositoryIdentity",
-          "description": "Qualified provider, host, and repository ID."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "org_id",
-        "repo",
-        "commit_sha",
-        "verdict",
-        "reliability",
-        "suspected_flake",
-        "workflow_resolutions",
-        "source_outcome_ids",
-        "verdict_outcome_ids",
-        "non_verdict_outcome_ids",
-        "provenance",
-        "repository_identity"
-      ]
-    },
     "CIWorkflowResolution": {
       "type": "object",
       "properties": {
@@ -641,60 +496,205 @@
         "non_verdict_outcome_ids"
       ]
     },
-    "Provenance": {
+    "CIResolution": {
       "type": "object",
       "properties": {
-        "policy_version": {
+        "org_id": {
           "type": "string",
-          "description": "The derivation implementation policy version."
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The deployment's tenant id, normalized. Bound to the server."
         },
-        "quarantine_revision": {
-          "type": "integer",
-          "description": "The integer quarantine-log high-water mark used for the derivation."
+        "repo": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "`owner/repo`, lowercased. Empty string when the sender omitted it."
         },
-        "policy_digest": {
+        "commit_sha": {
+          "type": "string",
+          "description": "Full-length commit sha, lowercased."
+        },
+        "verdict": {
           "anyOf": [
             {
+              "enum": [
+                "passed",
+                "failed",
+                "error",
+                "timed_out",
+                "cancelled",
+                "skipped",
+                "neutral",
+                "unknown"
+              ],
               "type": "string"
             },
             {
               "type": "null"
             }
           ],
-          "description": "SHA-256 of the fully resolved derivation policy when available."
+          "description": "The resolved pass or failure; null means no directional verdict."
+        },
+        "reliability": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Trust in the resolved verdict, bounded to [0, 1]."
+        },
+        "suspected_flake": {
+          "type": "boolean",
+          "description": "Whether the lineage contains both passing and failing verdict attempts."
+        },
+        "workflow_resolutions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CIWorkflowResolution"
+          },
+          "description": "Attempt-aware resolutions for the commit's workflows."
+        },
+        "source_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "Every CI outcome id that contributed to the resolution."
+        },
+        "verdict_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "The final semantic verdict outcome id from each workflow lineage."
+        },
+        "non_verdict_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence."
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "The structured provenance for this artifact."
+        },
+        "repository_identity": {
+          "$ref": "#/$defs/RepositoryIdentity",
+          "description": "Qualified provider, host, and repository ID."
         }
       },
       "additionalProperties": false,
       "required": [
-        "policy_version",
-        "quarantine_revision",
-        "policy_digest"
+        "org_id",
+        "repo",
+        "commit_sha",
+        "verdict",
+        "reliability",
+        "suspected_flake",
+        "workflow_resolutions",
+        "source_outcome_ids",
+        "verdict_outcome_ids",
+        "non_verdict_outcome_ids",
+        "provenance",
+        "repository_identity"
       ]
     },
-    "RepositoryIdentity": {
+    "SWEBenchMetadata": {
       "type": "object",
       "properties": {
-        "provider": {
-          "const": "github",
+        "recipe_id": {
+          "const": "rlvr_ci",
           "type": "string",
-          "description": "The forge provider that assigns the immutable repository ID."
+          "description": "The closed evidence recipe that produced this training row."
         },
-        "host": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The lowercase configured forge host."
+        "recipe_version": {
+          "const": 1,
+          "type": "integer",
+          "description": "The version of the evidence recipe; increment it when recipe semantics change."
         },
-        "repository_id": {
+        "reward_source": {
+          "const": "resolved_ci_pass",
           "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "Immutable provider repository ID within its forge host."
+          "description": "The closed source of the directional reward; absent without a verdict."
+        },
+        "verification": {
+          "$ref": "#/$defs/Verification",
+          "description": "Operator configuration for running the verifier again."
+        },
+        "verifier_results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CIOutcome"
+          },
+          "description": "The exact recorded CI outcomes that support this row."
+        },
+        "ci_resolution": {
+          "$ref": "#/$defs/CIResolution",
+          "description": "The selected attempt-aware CI resolution for this row."
+        },
+        "attribution_source": {
+          "enum": [
+            "git_notes",
+            "jaccard"
+          ],
+          "type": "string",
+          "description": "How the underlying attribution was established."
+        },
+        "split": {
+          "enum": [
+            "train",
+            "eval"
+          ],
+          "type": "string",
+          "description": "Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both."
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "The structured provenance for this artifact."
+        },
+        "repository_identity": {
+          "$ref": "#/$defs/RepositoryIdentity",
+          "description": "Qualified provider, host, and repository ID."
+        },
+        "session_commit_observation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session."
+        },
+        "schema_id": {
+          "const": "https://sediment.so/schemas/training-rows/swe-bench-task/v4.json",
+          "type": "string",
+          "description": "The canonical wire-shape contract for this row."
+        },
+        "schema_version": {
+          "const": 4,
+          "type": "integer",
+          "description": "The positive integer version of the canonical row schema."
         }
       },
       "additionalProperties": false,
       "required": [
-        "provider",
-        "host",
-        "repository_id"
+        "recipe_id",
+        "recipe_version",
+        "reward_source",
+        "verifier_results",
+        "ci_resolution",
+        "attribution_source",
+        "split",
+        "provenance",
+        "repository_identity",
+        "session_commit_observation_ids",
+        "schema_id",
+        "schema_version"
       ]
     }
   }

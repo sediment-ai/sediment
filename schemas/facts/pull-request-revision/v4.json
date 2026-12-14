@@ -47,8 +47,8 @@
     },
     "pr_number": {
       "type": "integer",
-      "minimum": 1,
       "maximum": 9223372036854775807,
+      "minimum": 1,
       "description": "The positive pull request number within the repository."
     },
     "head_repo": {

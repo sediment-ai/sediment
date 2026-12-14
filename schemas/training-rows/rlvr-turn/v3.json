@@ -45,42 +45,35 @@
     "decisions"
   ],
   "$defs": {
-    "RLVRInferenceMessageRow": {
+    "ToolCallPart": {
       "type": "object",
       "properties": {
-        "role": {
+        "type": {
+          "const": "tool_call",
           "type": "string",
-          "description": "The trainer-facing message role."
+          "description": "The message-part discriminator."
         },
-        "parts": {
-          "type": "array",
-          "items": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/TextPart"
-              },
-              {
-                "$ref": "#/$defs/ReasoningPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallResponsePart"
-              }
-            ]
-          },
-          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
-        },
-        "finish_reason": {
+        "id": {
           "type": "string",
-          "description": "The model service's finish reason; omitted when unreported."
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The agent-visible tool-call id. It is separate from `model_call_id`."
+        },
+        "name": {
+          "type": "string",
+          "description": "The tool the model requested."
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "The parsed argument object. Malformed wire arguments become `{}`; the original stays on `InferenceCall.raw`."
         }
       },
       "additionalProperties": false,
       "required": [
-        "role",
-        "parts"
+        "type",
+        "id",
+        "name",
+        "arguments"
       ]
     },
     "TextPart": {
@@ -121,37 +114,6 @@
         "content"
       ]
     },
-    "ToolCallPart": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "const": "tool_call",
-          "type": "string",
-          "description": "The message-part discriminator."
-        },
-        "id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The agent-visible tool-call id. It is separate from `model_call_id`."
-        },
-        "name": {
-          "type": "string",
-          "description": "The tool the model requested."
-        },
-        "arguments": {
-          "type": "object",
-          "additionalProperties": {},
-          "description": "The parsed argument object. Malformed wire arguments become `{}`; the original stays on `InferenceCall.raw`."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "type",
-        "id",
-        "name",
-        "arguments"
-      ]
-    },
     "ToolCallResponsePart": {
       "type": "object",
       "properties": {
@@ -174,6 +136,44 @@
         "type",
         "id",
         "result"
+      ]
+    },
+    "RLVRInferenceMessageRow": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "The trainer-facing message role."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/ReasoningPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallResponsePart"
+              }
+            ]
+          },
+          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
+        },
+        "finish_reason": {
+          "type": "string",
+          "description": "The model service's finish reason; omitted when unreported."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "parts"
       ]
     },
     "RLVRDecisionRow": {

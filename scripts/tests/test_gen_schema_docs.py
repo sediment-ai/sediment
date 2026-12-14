@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import sys
+import typing
 from typing import Annotated, Any
 from decimal import Decimal
 from pathlib import Path
@@ -59,13 +60,21 @@ def _sections(page: str) -> dict[str, str]:
     return out
 
 
+def _declared_field_names(cls: type) -> list[str]:
+    if typing.is_typeddict(cls):
+        return list(typing.get_type_hints(cls, include_extras=True))
+    if issubclass(cls, BaseModel):
+        return list(cls.model_fields)
+    return [field.name for field in dataclasses.fields(cls)]
+
+
 def test_every_shape_documents_every_field():
     sections = _sections(module.render())
     for _, _, members in module.GROUPS:
         for cls, _purpose in members:
             assert cls.__name__ in sections, f"{cls.__name__} has no section"
             body = sections[cls.__name__]
-            for name in module._field_names(cls):
+            for name in _declared_field_names(cls):
                 assert f"| `{name}` |" in body, f"{cls.__name__}.{name} missing"
 
 
@@ -82,7 +91,7 @@ def test_unmapped_field_fails_loudly():
 
 def test_timestamps_are_not_flattened_to_object():
     """AwareDatetime is a marker class, not a datetime subclass."""
-    assert module._render_type(AwareDatetime, set()) == "string (RFC 3339)"
+    assert module.render_type(AwareDatetime, set()) == "string (RFC 3339)"
 
     page = module.render()
     for line in page.splitlines():
@@ -92,12 +101,12 @@ def test_timestamps_are_not_flattened_to_object():
 
 def test_booleans_do_not_render_as_integers():
     """bool subclasses int, so scalar order decides this."""
-    assert module._render_type(bool, set()) == "boolean"
-    assert module._render_type(int, set()) == "integer"
+    assert module.render_type(bool, set()) == "boolean"
+    assert module.render_type(int, set()) == "integer"
 
 
 def test_any_json_value_is_not_restricted_to_an_object():
-    assert module._render_type(Any, set()) == "any JSON value"
+    assert module.render_type(Any, set()) == "any JSON value"
     assert (
         "| `result` | any JSON value |"
         in _sections(module.render())["ToolCallResponsePart"]
@@ -109,12 +118,12 @@ def test_unknown_type_fails_instead_of_inventing_an_object_contract():
         pass
 
     with pytest.raises(SystemExit, match="Unsupported"):
-        module._render_type(Unsupported, set())
+        module.render_type(Unsupported, set())
 
 
 def test_decimal_prices_render_as_exact_json_strings():
-    assert module._render_type(Decimal, set()) == "decimal string"
-    assert module._schema_for_type(Decimal, {}) == {
+    assert module.render_type(Decimal, set()) == "decimal string"
+    assert module.schema_for_type(Decimal) == {
         "type": "string",
         "format": "decimal",
         "pattern": r"^(?:-0(?:\.0+)?|0(?:\.\d+)?|[1-9]\d*(?:\.\d+)?)$",
@@ -124,11 +133,11 @@ def test_decimal_prices_render_as_exact_json_strings():
 def test_variadic_tuple_constraints_are_preserved_in_json_schema():
     annotation = Annotated[tuple[str, ...], Field(min_length=1)]
 
-    assert module._schema_for_type(annotation, {})["minItems"] == 1
+    assert module.schema_for_type(annotation)["minItems"] == 1
 
 
 def test_optional_renders_without_a_table_breaking_pipe():
-    assert module._render_type(str | None, set()) == "string or null"
+    assert module.render_type(str | None, set()) == "string or null"
 
     for line in module.render().splitlines():
         if line.startswith("| `") and not line.startswith("|---"):
@@ -246,8 +255,8 @@ def test_canonical_content_length_and_identity_pattern_are_published():
     import json
     from sediment_core import CIReason, ScalarIdentity
 
-    reason = module._schema_for_type(CIReason, {})
+    reason = module.schema_for_type(CIReason)
     assert reason == {"type": "string", "maxLength": 4096}
-    identity = module._schema_for_type(ScalarIdentity, {})
+    identity = module.schema_for_type(ScalarIdentity)
     assert identity["pattern"] == r"^[^\u0000\uD800-\uDFFF]*$"
     assert json.loads(json.dumps(identity)) == identity
