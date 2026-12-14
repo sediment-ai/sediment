@@ -243,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
             f"\n{len(missing)} source(s) lost wire paths the translators read. "
             "Re-capture fixtures only after deciding whether the translator "
             "should follow (packages/capture/tests/fixtures are frozen — "
-            "docs/agents/capture-translators.md).",
+            "docs/agents/domain.md).",
             file=sys.stderr,
         )
         return 1

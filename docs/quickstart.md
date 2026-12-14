@@ -123,11 +123,15 @@ Rows depend on the installed agents. Resolve any `FAIL` result before continuing
 
 ## 5. Verify the Git hook
 
-Create a synthetic Session marker, set a repository slug for the scratch repo,
-and commit to verify the `post-commit` hook:
+Use this synthetic identity only for the isolated local demo. For real
+repositories, [configure the forge identity](capture/local-capture.md#identify-the-repository).
+Create a Session marker and verify the `post-commit` hook.
 
 ```bash
 git config sediment.repo acme/quickstart
+git config sediment.repositoryProvider github
+git config sediment.repositoryHost github.example.com
+git config sediment.repositoryId 1
 printf '{"session_id":"quickstart","cwd":"%s"}\n' "$PWD" | sediment mark --tool claude-code
 git -c user.name=sediment -c user.email=quickstart@example.com \
   commit -q --allow-empty -m "sediment quickstart"
@@ -135,9 +139,7 @@ tail -n 5 ~/.sediment/attribution.log
 ```
 
 Require an `observation-delivered` entry with `delivery_status=acknowledged`
-(or `delivery_status=queued` when `SEDIMENT_DELIVERY_DIR` is enabled). That
-proves the `post-commit` hook submitted a `session_commit_observation` event
-for `quickstart` to `POST /v1/events`.
+(or `delivery_status=queued` when `SEDIMENT_DELIVERY_DIR` is enabled). A queued event still needs [replay](capture/local-capture.md#preserve-prepared-payloads-through-outages) to reach `POST /v1/events`.
 
 ## 6. Verify server capture
 

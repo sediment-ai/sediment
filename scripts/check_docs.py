@@ -1,35 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Deterministic doc-freshness checks.
-
-Enforces the mechanical half of doc freshness in CI — the invariants the
-agent docs (AGENTS.md router + docs/agents/) declare about themselves:
-
-- no-orphan router rule: every doc under docs/ (the DOC_DIRS sections,
-  including docs/agents/) is routed from AGENTS.md by exact path;
-- every docs/ path AGENTS.md routes to exists;
-- every docs/agents/*.md file is registered (playbook or adapter) with a
-  line cap; playbooks additionally forbid code fences;
-- no line-number citations anywhere in docs/agents/;
-- every ``path::symbol`` citation resolves: the file must exist in source
-  and contain the symbol (dotted attributes checked by last component);
-- repo-root-anchored backticked paths and markdown links resolve across
-  first-party Markdown files, and literal ``docs/*.md`` references resolve
-  in first-party source and package metadata — a link's ``#anchor`` names a
-  real heading in the file it points at, so a renamed heading cannot leave
-  a valid path with a dangling fragment;
-- module coverage: every public ``packages/*/sediment_*/*.py``
-  module's name appears in at least one routed doc, unless the module
-  carries a ``docs-exempt`` marker;
-- diff mode (``--base REF``): a diff that adds a new public module
-  or a new ``add_argument`` flag in scripts/ or sim/ must touch CHANGELOG.md.
-
-What this deliberately cannot check (the semantic half, handled by
-docs/agents/doc-sync.md at authoring time): concrete values quoted in
-prose, prose "§" section references (unlike markdown ``#anchors``, they
-are not links and name nothing resolvable), CONTEXT.md glossary claims
-about bare class names, and CHANGELOG.md *currency* (diff mode checks
-touch, not truth). Exit 0 when clean, 1 with FAIL lines otherwise.
-"""
+"""Check onboarding coverage, navigation, citations, publication, and changelog freshness."""
 
 from __future__ import annotations
 
@@ -42,57 +12,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The router grows with the docs tree it routes: every doc under DOC_DIRS
-# needs a row (the no-orphan rule below), so a cap that never moves is a cap
-# that eventually gets paid for in shaved prose rather than in brevity.
-# Raise the cap only when added documentation needs routing space.
-AGENTS_CAP = 160
-
-# Every docs/agents/*.md must appear in exactly one registry. Playbooks
-# forbid code fences; adapters (skill config, checklists) may carry them.
-# An unregistered file fails the run — that is the reminder.
-#
-# The caps bound sprawl, not sentence length. Plain-language prose costs
-# lines: splitting a semicolon into two sentences, or naming the actor a
-# clause had elided, both add words. A cap tight enough to forbid that is a
-# cap that buys density by making the page harder to read, which is the
-# wrong trade. Raise a cap when a rewrite earns the lines; do not raise one
-# to make room for a section that should have been a link.
-PLAYBOOK_CAPS = {
-    "docs/agents/derivations.md": 235,
-    "docs/agents/exports-and-stats.md": 250,
-    "docs/agents/capture-translators.md": 175,
-    "docs/agents/fact-store.md": 55,
-    "docs/agents/postgresql.md": 70,
-    "docs/agents/api-and-operations.md": 180,
-    "docs/agents/statistics.md": 215,
-}
-ADAPTER_CAPS = {
-    "docs/agents/domain.md": 65,
-    "docs/agents/issue-tracker.md": 85,
-    "docs/agents/doc-sync.md": 90,
-    "docs/agents/review.md": 110,
-    "docs/agents/doc-style.md": 145,
-    "docs/agents/writing-style.md": 150,
-    "docs/agents/capture-clients.md": 215,
-    "docs/agents/mermaid-diagrams.md": 115,
-}
-
-# Routed doc directories under docs/ — flat sections plus the agent docs.
-# docs/adr/ is deliberately absent: ADRs are routed as a directory, not
-# per-file.
-DOC_DIRS = (
-    "",
-    "agents",
-    "explanation",
-    "operate",
-    "capture",
-    "capture/agents",
-    "exports",
-    "history",
-    "reference",
-)
-
+ONBOARDING = "docs/onboarding.md"
+AGENTS_CAP = 60
+CONTEXT_CAP = 250
+GUIDES_CAP = 399
 PUBLISHED_MANIFEST = "docs/published-pages.json"
 PUBLISHED_DOC_DIRS = ("capture", "capture/agents", "explanation", "exports", "operate")
 REQUIRED_PUBLISHED_PAGES = frozenset({"docs/quickstart.md"})
@@ -103,10 +26,12 @@ _PUBLISHED_SOURCE = re.compile(r"^docs/[a-z0-9_./-]+\.md$")
 
 
 def _doc_files(root: Path) -> list[Path]:
-    docs: list[Path] = []
-    for sub in DOC_DIRS:
-        docs += sorted((root / "docs" / sub).glob("*.md"))
-    return docs
+    docs = root / "docs"
+    return sorted(
+        path
+        for path in docs.rglob("*.md")
+        if path.relative_to(docs).parts[0] != "adr" and path != root / ONBOARDING
+    )
 
 
 PATH_ANCHORS = (
@@ -134,17 +59,6 @@ _MD_LINK = re.compile(r"\]\(<?([^)\s]+?)>?(?:\s+\"[^\"]*\")?\)")
 _ROUTE = re.compile(r"docs/[A-Za-z0-9_./-]+\.md")
 _REMOTE_URL = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 
-# Paths agents must not load as standing doctrine. Keep the files for history;
-# fail if AGENTS.md routes them as backtick paths (ablation + inventory ARCHIVE).
-AGENT_LOAD_DENYLIST = frozenset(
-    {
-        "docs/adr/0028-opt-in-request-transforms.md",
-        "docs/superpowers/specs/2026-09-21-context-evidence-design.md",
-        "docs/superpowers/specs/2026-09-22-session-candidate-discovery-design.md",
-        "docs/superpowers/specs/2026-09-22-shared-evidence-admission-design.md",
-        "docs/superpowers/specs/2026-09-28-gateway-context-pruning-design.md",
-    }
-)
 _HEADING = re.compile(r"^#{1,6}\s+(.*)$")
 _LINE_ANCHOR = re.compile(r"^L\d+(?:-L?\d+)?$")
 
@@ -224,40 +138,23 @@ def _source_files(root: Path) -> dict[str, str]:
 
 
 def check_router(problems: list[str], root: Path) -> int:
-    """No-orphan rule by exact routed path; every route resolves."""
-    agents = root / "AGENTS.md"
-    if not agents.exists():
-        problems.append("AGENTS.md missing")
+    """Require a direct link from onboarding to each maintained page."""
+    index = root / ONBOARDING
+    if not index.is_file():
+        problems.append(f"{ONBOARDING} missing")
         return 0
-    routes = set(_ROUTE.findall(_REMOTE_URL.sub("", _read(agents))))
+    routes = {
+        ((root if link.startswith("/") else index.parent) / link.lstrip("/")).resolve()
+        for target in _MD_LINK.findall(_read(index))
+        if (link := target.partition("#")[0]).endswith(".md")
+        and not link.startswith(("https://", "http://", "mailto:"))
+    }
     for doc in _doc_files(root):
-        rel = doc.relative_to(root).as_posix()
-        if rel not in routes:
-            problems.append(f"orphan doc: {rel} not routed by exact path in AGENTS.md")
-    for route in sorted(routes):
-        if not (root / route).exists():
-            problems.append(f"dead route in AGENTS.md: {route}")
-    check_agent_load_denylist(problems, root)
-    return len(routes)
-
-
-def check_agent_load_denylist(problems: list[str], root: Path) -> int:
-    """Fail when AGENTS.md backtick-routes archived withdrawn agent-load paths."""
-    agents = root / "AGENTS.md"
-    if not agents.exists():
-        return 0
-    # Strip URLs so denylist paths inside links don't false-positive; require
-    # backtick routing form used by the topical tables.
-    text = _REMOTE_URL.sub("", _read(agents))
-    hits = 0
-    for path in sorted(AGENT_LOAD_DENYLIST):
-        if f"`{path}`" in text:
-            hits += 1
+        if doc.resolve() not in routes:
             problems.append(
-                f"AGENTS.md routes archived agent-load path: {path} "
-                "(denylisted; keep history files, drop from agent Read routes)"
+                f"orphan doc: {doc.relative_to(root)} missing from {ONBOARDING}"
             )
-    return hits
+    return len(routes)
 
 
 def _check_citations(
@@ -283,33 +180,24 @@ def _check_citations(
 
 def check_agent_docs(problems: list[str], root: Path, source: dict[str, str]) -> int:
     citations = 0
-    registered = PLAYBOOK_CAPS | ADAPTER_CAPS
-    for path in sorted((root / "docs" / "agents").glob("*.md")):
+    lines = 0
+    for path in sorted((root / "docs" / "agents").rglob("*.md")):
         rel = path.relative_to(root).as_posix()
-        cap = registered.get(rel)
-        if cap is None:
-            problems.append(
-                f"unregistered agent doc: {rel} — add it to PLAYBOOK_CAPS or "
-                "ADAPTER_CAPS in scripts/check_docs.py"
-            )
-            continue
         text = _read(path)
-        lines = len(text.splitlines())
-        if lines > cap:
-            problems.append(f"{rel}: {lines} lines exceeds cap {cap}")
-        if rel in PLAYBOOK_CAPS and "```" in text:
-            problems.append(f"{rel}: code fence (playbooks are prose/tables only)")
+        lines += len(text.splitlines())
         for match in _LINE_CITE.finditer(text):
             problems.append(f"{rel}: line-number citation {match.group(0)!r}")
         citations += _check_citations(problems, rel, text, source)
-    for rel in registered:
-        if not (root / rel).exists():
-            problems.append(f"registered agent doc missing: {rel}")
-    for nav in ("AGENTS.md", "CONTEXT.md"):
-        citations += _check_citations(problems, nav, _read(root / nav), source)
-    agents_lines = len(_read(root / "AGENTS.md").splitlines())
-    if agents_lines > AGENTS_CAP:
-        problems.append(f"AGENTS.md: {agents_lines} lines exceeds cap {AGENTS_CAP}")
+    if lines > GUIDES_CAP:
+        problems.append(f"docs/agents: {lines} lines exceeds cap {GUIDES_CAP}")
+    for nav, cap in (("AGENTS.md", AGENTS_CAP), ("CONTEXT.md", CONTEXT_CAP)):
+        if not (root / nav).is_file():
+            continue
+        text = _read(root / nav)
+        citations += _check_citations(problems, nav, text, source)
+        size = len(text.splitlines())
+        if size > cap:
+            problems.append(f"{nav}: {size} lines exceeds cap {cap}")
     return citations
 
 
@@ -364,14 +252,8 @@ def check_navigation(problems: list[str], root: Path) -> int:
 
 
 def check_module_coverage(problems: list[str], root: Path) -> int:
-    """Every public package module's name appears in some routed doc.
-
-    Grep-shaped by design: a stem mention anywhere in AGENTS.md, docs/*.md,
-    or docs/agents/*.md counts. A low bar — the point is catching a new
-    module with zero documentation anywhere, not judging documentation
-    quality. ``# docs-exempt: <why>`` in the module opts out.
-    """
-    corpus_paths = [root / "AGENTS.md", *_doc_files(root)]
+    """Check public module stems in the instructions and maintained guides."""
+    corpus_paths = [root / "AGENTS.md", root / ONBOARDING, *_doc_files(root)]
     corpus = "\n".join(_read(p) for p in corpus_paths if p.exists())
     checked = 0
     for py in sorted(root.glob("packages/*/sediment_*/[!_]*.py")):
@@ -382,7 +264,7 @@ def check_module_coverage(problems: list[str], root: Path) -> int:
             rel = py.relative_to(root).as_posix()
             problems.append(
                 f"undocumented module: {rel} — '{py.stem}' appears in no "
-                "routed doc; add it to AGENTS.md or a playbook, or mark the "
+                "routed doc; describe it in a guide, or mark the "
                 f"module '# {DOCS_EXEMPT}: <why>'"
             )
     return checked
@@ -485,7 +367,7 @@ def check_changelog_touch(problems: list[str], root: Path, base: str) -> int:
 
     Two grep-shaped triggers — an added public package module, or an added
     ``add_argument`` flag in scripts/ or sim/ — exactly the shapes that
-    have shipped undocumented before. Checks touch, not truth: doc-sync.md
+    have shipped undocumented before. Checks touch, not truth: CONTRIBUTING.md
     still owns whether the entry says anything useful.
     """
 

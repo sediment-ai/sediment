@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Documentation
+
+- Move navigation to onboarding, consolidate contributor guidance, and replace design drafts with shorter operator and training guides (#449).
+
 ### Breaking
 
 - Remove the legacy dual-mode `RepositoryIdentity` compatibility layer across
@@ -177,7 +181,7 @@
   hook fail on a copied non-trivial function body. Known residual pairs stay
   in `scripts/duplicate_functions_baseline.txt` until a later consolidation.
 - Archive withdrawn request-path pruning and superseded evidence design specs
-  under `docs/superpowers/archive/` with stubs at the old paths. Denylist
+  in Git with stubs at the old paths. Denylist
   those stubs (and ADR 0028) in `scripts/check_docs.py` so `AGENTS.md` cannot
   route them as standing doctrine. Coordinate with the ablation ARCHIVE cut
   (#406, superseding #380).
@@ -627,7 +631,7 @@
   Claude Code Sessions, pruning removed a median 0.16% of input bytes against
   its 20% target. Where it fired, its stubs forced cache rewrites that cost more
   than the cache reads they saved. See the
-  [E1 result](docs/superpowers/archive/2026-09-28-gateway-context-pruning-design.md#e1-result-fails-its-gate).
+  [E1 result](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/archive/2026-09-28-gateway-context-pruning-design.md#e1-result-fails-its-gate).
 - Remove `user.email`, `user.account_id`, and `user.account_uuid` record
   attributes from Claude Code Developer decisions before storage, matching the
   Codex privacy boundary.

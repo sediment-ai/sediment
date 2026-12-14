@@ -10,10 +10,10 @@ sandbox still permits filesystem-wide *reads*, so a hostile diff that
 steers the reviewer could direct it at host files. This makes the pass
 injection-resistant, NOT injection-proof: fine for founder-authored
 branches; untrusted-branch review additionally needs a genuinely
-confined runner (docs/agents/review.md §Reviewer isolation).
+confined runner (CONTRIBUTING.md #review-and-merging).
 
 Output is advisory text on stdout — findings must be verified in source
-per docs/agents/review.md before acting. Exit: 2 = precondition failure
+per CONTRIBUTING.md before acting. Exit: 2 = precondition failure
 (codex unusable, bad base ref, empty or oversized diff, or no completed
 review result), otherwise the codex process's exit code passes through.
 Zero means a review completed, including one that reports findings. Do

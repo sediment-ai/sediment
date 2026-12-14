@@ -10,7 +10,7 @@ Date: 2026-09-21
 
 Implementation tracker: [Issue #64](https://github.com/sediment-ai/sediment/issues/64).
 This ADR is the binding contract for version-1 evidence reads. The historical
-[implementation specification](../superpowers/archive/2026-09-21-context-evidence-design.md)
+[implementation specification](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/archive/2026-09-21-context-evidence-design.md)
 is archived.
 
 ## Context
@@ -97,7 +97,7 @@ slots before adding workers or configuration. Two evidence operations can occupy
 the pool, so reports no longer have reserved admission. Aggregate process and
 connection limits stay unchanged. This doesn't guarantee fairness, database
 throughput, or report latency. The archived
-[concurrency specification](../superpowers/archive/2026-09-22-shared-evidence-admission-design.md)
+[concurrency specification](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/archive/2026-09-22-shared-evidence-admission-design.md)
 recorded the paired throughput and simultaneous-worker measurement plan for
 that amendment.
 

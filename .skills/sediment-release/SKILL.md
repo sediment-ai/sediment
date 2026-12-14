@@ -13,8 +13,8 @@ isn't completion.
 
 1. Confirm the checkout's remote is `sediment-ai/sediment`. Read `AGENTS.md`,
    `docs/onboarding.md`, the release and security sections of `CONTRIBUTING.md`,
-   `.github/workflows/release.yaml`, and the writing-style, issue-tracker,
-   doc-sync, and review guides under `docs/agents/`.
+   `.github/workflows/release.yaml`, and the documentation and review rules in
+   `CONTRIBUTING.md` and `docs/agents/issue-tracker.md`.
 2. Inspect the working tree, fetch `origin/main` and tags, and inspect releases,
    pending release runs, open release issues, and the Unreleased changelog.
    Resume an existing attempt before creating another release.

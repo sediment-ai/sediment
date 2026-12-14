@@ -15,7 +15,7 @@ Date: 2026-09-21
 Amends [ADR 0018](0018-static-credential-authorities.md) and extends
 [ADR 0021](0021-bounded-evidence-access.md).
 Implementation tracker: [Issue #69](https://github.com/sediment-ai/sediment/issues/69).
-The [implementation specification](../superpowers/specs/2026-09-21-session-context-retrieval-design.md)
+The [implementation specification](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/specs/2026-09-21-session-context-retrieval-design.md)
 defines the version-1 selection, transport, and evaluation contracts.
 
 ## Context

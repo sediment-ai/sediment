@@ -201,7 +201,7 @@ class ModelOutcomeReport:
     edits can fall below the attribution threshold and never become an
     attributed completion. Compare it across models under the same conditions;
     do not interpret it as an absolute retention number.
-    ``docs/agents/statistics.md`` carries the comparison caveats.
+    ``docs/agents/domain.md`` carries the comparison caveats.
     """
 
     model: str

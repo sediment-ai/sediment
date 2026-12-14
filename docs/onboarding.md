@@ -8,19 +8,32 @@ locally, and how to contribute your first pull request.
 | Read | Why |
 |---|---|
 | 1. [`README.md`](../README.md) | The evidence store and its uses: evaluate agent work, reuse context, and build training datasets |
-| 2. [`AGENTS.md`](../AGENTS.md) | The router: non-negotiable rules, package map, topical docs, and shared agent skills. Read it before repository work. |
+| 2. [`AGENTS.md`](../AGENTS.md) | Architecture rules, packages, and skills. Read it before repository work. |
 | 3. [`CONTEXT.md`](../CONTEXT.md) | The domain vocabulary: Facts, Derivations, Attributed completions, and Rollouts. Use its terms exactly. |
 | 4. [`docs/adr/`](adr/) | The binding decisions: 0001–0005 core, 0006 open-core boundary, 0007 client-side transcript parsing, 0008 structured inference calls, 0009 canonical Attribution, [0010 canonical continuous integration outcomes](adr/0010-canonical-ci-outcome-facts.md), [0011 training-objective evidence](adr/0011-training-objectives-own-evidence-interpretation.md), [0012 PostgreSQL-only storage](adr/0012-postgresql-fact-store.md), [0013 Git-note observation Facts](adr/0013-git-note-observation-facts.md), [0014 factual outcomes and training evidence](adr/0014-factual-outcomes-and-training-evidence.md), [0015 lossless representation and bundle v2](adr/0015-lossless-values-and-bundle-v2.md), [0016 bundle derivation consistency](adr/0016-bundle-derivation-consistency.md), [0017 bounded sender transport storage](adr/0017-sender-transport-replay.md), [0018 credential authorities](adr/0018-static-credential-authorities.md), [0019 repository identity](adr/0019-repository-identity-and-renames.md), and [0023 indexed call identifiers](adr/0023-indexed-call-identifiers.md) |
-| 5. The playbook for your area | AGENTS.md's package map (`Read first` column) routes you into [`docs/agents/`](agents/) |
-| 6. [The issue tracker](agents/issue-tracker.md) | Labels, milestones, and how to pick up work |
+| 5. [Domain rules](agents/domain.md) and [capture clients](agents/capture-clients.md) | Package boundaries and client contracts |
+| 6. [Issue tracker](agents/issue-tracker.md) | Claim work and check review permissions |
 
-Current status lives in `CHANGELOG.md` and the GitHub milestones. On a
-deployment, the operator front door is the `sediment` CLI —
-[`docs/agents/api-and-operations.md`](agents/api-and-operations.md).
+## Guides
 
-Shared agent skills live in `.skills/`. Read the matching skill from
-[Agent skills](../AGENTS.md#agent-skills) before its task. If your harness
-doesn't load `AGENTS.md`, open it explicitly at the start of the task.
+| Topic | Read |
+|---|---|
+| Local try | [Quickstart](quickstart.md) |
+| Operator / developer guide | [Help operators and developers use Sediment](operate/agent-guide.md) |
+| Generated references | [CLI reference](reference/cli.md), [HTTP API reference](reference/api.md), [Schema reference](reference/schema.md), [Consumer compatibility reference](reference/compatibility.md) |
+| Concepts | [How Sediment works](explanation/how-sediment-works.md), [Architecture](explanation/architecture.md), [Why Sediment?](explanation/operational-value.md), [How capture works](explanation/how-capture-works.md), [How Derivation works](explanation/how-derivation-works.md), [Attribution](explanation/attribution.md) |
+| Deploy / enroll | [Deploy Sediment on EC2](operate/deploy-ec2.md), [Deploy Sediment on your own host](operate/deploy.md), [Enroll your team](operate/run-pilot.md) |
+| Maintain / security | [Maintain a deployment](operate/maintain.md), [Secure a deployment](operate/security.md) |
+| Derivations / measure | [Run derivations](operate/run-derivations.md), [Profile reports and Derivations](../CONTRIBUTING.md#profile-reports-and-derivations), [Bounded Derivation execution](adr/0020-bounded-derivation-execution.md), [Measure agent work](operate/measure-agent-work.md) |
+| Compose rehearsal | [Rehearse the single-host Compose deployment](operate/rehearse-compose.md) |
+| Managed PostgreSQL | [Qualify a managed PostgreSQL service](../CONTRIBUTING.md#qualify-a-managed-postgresql-service), [PostgreSQL without superuser](adr/0027-postgresql-without-superuser.md) |
+| Evidence reads | [Continue a task with captured evidence](operate/resume-with-evidence.md); ADRs 0021, 0022, 0025, 0026 |
+| Synthetic scenarios | [Scenarios](../sim/README.md) |
+| Local capture | [Configure local capture](capture/local-capture.md) |
+| Agent integrations | [Agent integrations](capture/agent-integrations.md), [Capture Claude Code work](capture/agents/claude-code.md), [Capture Codex work](capture/agents/codex.md), [Capture Cursor work](capture/agents/cursor.md), [Capture pi work](capture/agents/pi.md) |
+| Managed capture | [Roll out managed capture](capture/managed-capture.md) |
+| Training exports | [Choose a training export](exports/training-exports.md), [Export for a consumer](exports/consumer-compatibility.md) |
+| DPO / SFT / Recovery / RLVR | [Export DPO pairs](exports/dpo.md), [Export SFT and diff-SFT rows](exports/sft.md), [Export Recovery rows](exports/recovery.md), [Export RLVR tasks and trajectories](exports/rlvr-export.md) |
 
 ## Local setup
 
@@ -66,18 +79,6 @@ to identify further savings before changing test parallelism.
    comment with what is missing and stop. A maintainer changes its label.
 2. **Small pull requests against `main`**, `Closes #<n>` in the description, CI
    green.
-3. **Docs update in the same pull request** that changes behavior — follow
-   [`docs/agents/doc-sync.md`](agents/doc-sync.md) through
-   `.skills/doc-sync/SKILL.md` before opening or updating the pull request.
-4. **Fill the pull request template's architecture check honestly.**
-5. Behavior-changing pull requests get an adversarial review before merge —
-   [`docs/agents/review.md`](agents/review.md) through
-   `.skills/review-closeout/SKILL.md`. Merging requires a maintainer's approval.
-
-## Working agreements
-
-- Issues are the work surface. Milestones group them. Labels say who can
-  act ([Issue tracker](agents/issue-tracker.md)).
-- Decisions outlive threads. An architectural decision goes in an ADR.
-  Vocabulary goes in `CONTEXT.md`. Semantics go in the relevant doc, in the
-  same pull request.
+3. [Update documentation](../CONTRIBUTING.md#documentation) in the same pull request.
+4. Complete the architecture checklist. For behavior changes, request an adversarial review.
+5. Wait for a maintainer to approve the merge.
