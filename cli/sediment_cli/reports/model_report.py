@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import asdict
+from datetime import UTC, datetime
 
 import click
 from sediment_core import INFERENCE_REPORT_ROW_LIMIT
@@ -49,7 +50,7 @@ def _validate(args):
 @run_report(validate=_validate)
 def command(store, mirrors, org_id, args):
     result = generate_model_report_result(
-        store, mirrors, org_id, since_days=args.since_days
+        store, mirrors, org_id, since_days=args.since_days, now=datetime.now(UTC)
     )
 
     payload = base_model_report_payload(result)
