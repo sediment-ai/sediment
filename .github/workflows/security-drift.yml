@@ -1,8 +1,3 @@
-# Pull requests skip artifact scans that their diff cannot affect, so upstream
-# drift (a new advisory, a package release, an expiring review) fails the full
-# security run on main or its daily schedule instead. This workflow keeps that
-# failure visible as one open tracking issue.
-#
 # A separate workflow_run workflow, not a job in security.yml: release.yaml
 # calls security.yml with a read-only token, and a nested job requesting
 # issues: write would fail that call.
@@ -43,5 +38,5 @@ jobs:
             gh issue create --title "$TITLE" --label needs-triage --label security \
               --body "The full security workflow failed on main: $RUN_URL
 
-          Pull requests that do not touch a scan input skip the artifact scans, so this failure reflects upstream drift or an expiring review rather than one pull request. Download the security-evidence artifacts from the run, then apply the fix or review the disposition as CONTRIBUTING.md describes."
+          Inspect the failed job logs, reproduce the failing check using CONTRIBUTING.md, and review available dependency updates."
           fi

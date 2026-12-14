@@ -55,7 +55,7 @@ Compose builds `SEDIMENT_BOOTSTRAP_DATABASE_URL` for `migrate` and separate `SED
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/security_image_assurance.py source-digest)"
+SEDIMENT_SOURCE_DIGEST="$(git archive "$SEDIMENT_SOURCE_REVISION" | shasum -a 256 | cut -d ' ' -f 1)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --wait --wait-timeout 120
 ```
@@ -143,7 +143,7 @@ To restart, run `docker compose down` then `docker compose up --wait --wait-time
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/security_image_assurance.py source-digest)"
+SEDIMENT_SOURCE_DIGEST="$(git archive "$SEDIMENT_SOURCE_REVISION" | shasum -a 256 | cut -d ' ' -f 1)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose --profile gateway up --build --wait --wait-timeout 120
 docker compose --profile gateway ps gateway
@@ -196,7 +196,7 @@ docker compose --profile gateway stop gateway api
 git checkout --detach "$SEDIMENT_REVISION"
 test "$(git rev-parse HEAD)" = "$SEDIMENT_REVISION"
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/security_image_assurance.py source-digest)"
+SEDIMENT_SOURCE_DIGEST="$(git archive "$SEDIMENT_SOURCE_REVISION" | shasum -a 256 | cut -d ' ' -f 1)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --force-recreate --wait --wait-timeout 120 postgres migrate api
 curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 \
@@ -219,7 +219,7 @@ Each week, inspect storage usage, review failed scans and upstream fixes, and ch
 docker compose --profile operator run --rm operator sediment facts
 docker compose --profile operator run --rm operator sediment report model
 ```
-Apply security fixes within your deployment's update deadlines. Track the support end date in `security-support.json` and the review expiries in the [release evidence](security.md).
+Apply security fixes within your deployment's update deadlines. Track the support end date in `security-support.json`.
 
 ### Back up and restore
 On a separate recovery machine, generate an [age identity](https://github.com/FiloSottile/age). Keep its private key off the deployment host. Put only its public recipient in `BACKUP_RECIPIENT` on that host. In Bash, stream a PostgreSQL custom archive directly into encryption:
@@ -306,7 +306,7 @@ The API recreates mirrors after later push webhooks.
 - PostgreSQL has no published port. Only provisioning, API, and operator services join its internal network. Local and TCP connections require password authentication through SCRAM (Salted Challenge Response Authentication Mechanism). The gateway has no database-network access.
 - Compose applies read-only roots, temporary-storage and resource limits, rotated logs, and `no-new-privileges`. The API and gateway have no Linux capabilities. PostgreSQL keeps only the capabilities required to initialize volume ownership and drop privileges.
 - Keep one API process within [execution limits](security.md#bound-api-work). Reserve 2 GiB each for API and gateway, 1 GiB for PostgreSQL, and extra capacity for migration and operator jobs.
-- Review [the disposition register](../../security/dispositions.json) before a deployment. Database isolation and resource limits reduce exposure to unresolved native parser vulnerabilities. They don't remove vulnerable code or protect stored Facts after a database-process compromise. A custom network, SQL client, image, Git configuration, or credential distribution needs another review.
+- Review [image exceptions](../../security/vex.json) before a deployment. Database isolation and resource limits reduce exposure to unresolved native parser vulnerabilities. They don't remove vulnerable code or protect stored Facts after a database-process compromise. A custom network, SQL client, image, Git configuration, or credential distribution needs another review.
 - For operation without public network access, provision software, container images, and dependencies inside your network.
 
 ## Troubleshooting

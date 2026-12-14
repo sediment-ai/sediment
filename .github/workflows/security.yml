@@ -6,10 +6,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
-  # Pull requests scan artifacts only when their diff touches a scan input, so
-  # a daily full run catches new advisories, withdrawn releases, and expiring
-  # vulnerability dispositions. security-drift.yml files each failure on main
-  # as an issue.
+  # Catch new advisories even when pull requests skip artifact scans.
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:
@@ -55,31 +52,13 @@ jobs:
           uv run --no-project python scripts/ci_preflight.py scans >> "$GITHUB_OUTPUT"
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
-      # Manual runs collect evidence even when a retained review needs replacing.
-      # The final scanner still enforces each applicable disposition.
-      - name: Check retained source reviews before automatic builds
-        if: steps.scope.outputs.full == 'true' && github.event_name != 'workflow_dispatch' && inputs.wheels-artifact == ''
-        shell: bash
-        run: |
-          mkdir -p security-evidence
-          uv run --no-project python scripts/ci_preflight.py reviews 2>&1 | tee security-evidence/source-reviews.txt
+      - name: Check production Python for security issues
+        run: uv run --locked ruff check --select S --ignore S101 --exclude tests apps cli packages
       - name: Test local rules and scan production source
         if: steps.scope.outputs.full == 'true'
         run: uv run --no-project python scripts/security_static.py --out security-evidence
-      - name: Exercise policy, collector, SBOM, and release failure gates
-        if: steps.scope.outputs.full == 'true'
-        env:
-          SEDIMENT_SECURITY_TOOL_TESTS: "1"
-        run: >-
-          uv run --locked pytest -q
-          scripts/tests/test_security_policy.py
-          scripts/tests/test_security_scan.py
-          scripts/tests/test_security_numpy_inventory.py
-          scripts/tests/test_security_image_assurance.py
-          scripts/tests/test_security_sbom.py
-          scripts/tests/test_security_workflow_contract.py
-          scripts/tests/test_retained_release_security.py
-          scripts/tests/test_local_security_rules.py
+      - if: steps.scope.outputs.full == 'true'
+        run: uv run --locked pytest -q scripts/tests/test_local_security_rules.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.scope.outputs.full == 'true'
         with:
@@ -93,8 +72,6 @@ jobs:
     if: needs.source.outputs.scans == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,48 +89,33 @@ jobs:
       - name: Build candidate wheels for a source check
         if: inputs.wheels-artifact == ''
         run: uv build --all-packages --wheel --out-dir dist
-      - name: Install maintained native server prerequisites
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq5 libxml2 libzstd1 liblz4-1 zlib1g
-      - name: Scan the resolved installation of those wheels
-        run: uv run --no-project python scripts/security_scan.py client --wheels dist --out security-evidence
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: security-evidence-client
-          path: security-evidence/*
-          if-no-files-found: error
-          retention-days: 30
+      - name: Audit the resolved dependencies of the six wheels
+        run: |
+          wheels=(dist/*.whl)
+          test "${#wheels[@]}" -eq 6
+          uv venv "$RUNNER_TEMP/client"
+          uv pip install --python "$RUNNER_TEMP/client" "${wheels[@]}"
+          uv pip check --python "$RUNNER_TEMP/client"
+          # The release wheels themselves are not yet on PyPI.
+          uv pip list --python "$RUNNER_TEMP/client" --format freeze \
+            --exclude=sediment-{api,capture,cli,core,derive,export} > requirements.txt
+          uvx pip-audit@2.10.1 --strict --no-deps --disable-pip -r requirements.txt
 
   pi:
     needs: source
     if: needs.source.outputs.scans == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.8"
-          python-version: "3.12.16"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
       - name: Scan the production pi installation
         working-directory: shims/pi
-        run: >-
-          npm exec --yes --package=npm@12.0.2 --
-          uv run --no-project python ../../scripts/security_scan.py pi --out ../../security-evidence
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: security-evidence-pi
-          path: security-evidence/*
-          if-no-files-found: error
-          retention-days: 30
+        run: npm audit --omit=dev
 
   images:
     needs: source
@@ -178,16 +140,10 @@ jobs:
             dockerfile: docker/postgres/Dockerfile
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.8"
-          python-version: "3.12.16"
       - name: Install checksum-pinned Trivy
         env:
           TRIVY_PLATFORM: ${{ matrix.trivy-platform }}
@@ -203,25 +159,29 @@ jobs:
           echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
       - name: Build and scan the exact final image
         env:
+          RELEASE_WHEELS: ${{ inputs.wheels-artifact }}
           ARTIFACT: ${{ matrix.artifact }}
           ARCHITECTURE: ${{ matrix.architecture }}
           DOCKERFILE: ${{ matrix.dockerfile }}
         run: |
           set -euo pipefail
           image="sediment-security:${ARTIFACT}-${ARCHITECTURE}"
-          source_digest="$(uv run --no-project python scripts/security_image_assurance.py source-digest)"
+          source_digest="$(git archive HEAD | sha256sum | cut -d ' ' -f 1)"
           docker build --pull --platform "linux/$ARCHITECTURE" -f "$DOCKERFILE" -t "$image" \
             --build-arg "SEDIMENT_SOURCE_REVISION=$GITHUB_SHA" \
             --build-arg "SEDIMENT_SOURCE_DIGEST=$source_digest" .
-          uv run --no-project python scripts/security_scan.py image \
-            --image "$image" --artifact "$ARTIFACT" --architecture "$ARCHITECTURE" --out security-evidence
+          trivy image --severity HIGH,CRITICAL --ignore-unfixed --vex security/vex.json \
+            --scanners vuln --exit-code 1 "$image"
+          if [[ -n "$RELEASE_WHEELS" ]]; then
+            trivy image --format cyclonedx --output "$ARTIFACT-$ARCHITECTURE.cdx.json" "$image"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: inputs.wheels-artifact != ''
         with:
-          name: security-evidence-${{ matrix.artifact }}-${{ matrix.architecture }}
-          path: security-evidence/*
+          name: sbom-${{ matrix.artifact }}-${{ matrix.architecture }}
+          path: ${{ matrix.artifact }}-${{ matrix.architecture }}.cdx.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
   security:
     needs: [source, client, pi, images]

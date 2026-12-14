@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -85,16 +86,10 @@ def create_environment(
                 stderr=subprocess.PIPE,
                 text=True,
             ).strip()
-            digest = subprocess.check_output(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts/security_image_assurance.py"),
-                    "source-digest",
-                ],
-                cwd=ROOT,
-                stderr=subprocess.PIPE,
-                text=True,
-            ).strip()
+            archive = subprocess.check_output(
+                ["git", "archive", revision], cwd=ROOT, stderr=subprocess.PIPE
+            )
+            digest = hashlib.sha256(archive).hexdigest()
         except subprocess.CalledProcessError:
             raise ValueError(
                 "cannot identify deployment source; use a Git checkout"

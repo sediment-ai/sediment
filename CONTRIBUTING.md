@@ -482,7 +482,7 @@ workflow runs these jobs in order:
 1. `build` runs the complete rehearsal and preserves the twelve validated
    Python artifacts. Compatibility and security jobs check the release inputs.
 2. `prepare-release` collects those artifacts, the tagged installer, and the
-   security inventories. It generates support metadata and `SHA256SUMS`, then
+   four image SBOMs. It generates support metadata and `SHA256SUMS`, then
    signs `SHA256SUMS` with Sigstore keyless cosign
    (`SHA256SUMS.sigstore.json`).
 3. `publish-pypi` waits for approval from the protected `pypi` environment,
@@ -534,143 +534,43 @@ for the publisher-to-project relationship.
 
 ### Reproduce the checks
 
-Run the commands from the release source checkout. Use Python 3.12.16 and uv
-0.13.8. Install the exact Trivy version and verified checksum specified in
-[the security workflow](.github/workflows/security.yml). The scanner
-helpers install their pinned Python tools into isolated uv tool environments.
-They don't add those tools to Sediment's runtime dependencies.
+Use the tool versions in [the security workflow](.github/workflows/security.yml).
+Build into an empty directory so the audit covers exactly the six candidate
+wheels. The isolated installation resolves their third-party dependencies.
+Only the unpublished first-party projects are excluded from the PyPI lookup.
 
-```sh
-uv run --python 3.12.16 --no-project python scripts/security_static.py --out security-evidence
-uv build --all-packages --wheel --out-dir dist
-uv run --python 3.12.16 --no-project python scripts/security_scan.py client \
-  --wheels dist --out security-evidence
+```bash
+uv run --locked ruff check --select S --ignore S101 --exclude tests apps cli packages
+uv run --no-project python scripts/security_static.py --out security-evidence
+work="$(mktemp -d)"
+uv build --all-packages --wheel --out-dir "$work/dist"
+uv venv "$work/client"
+uv pip install --python "$work/client" "$work"/dist/*.whl
+uv pip check --python "$work/client"
+uv pip list --python "$work/client" --format freeze \
+  --exclude=sediment-{api,capture,cli,core,derive,export} > "$work/requirements.txt"
+uvx pip-audit@2.10.1 --strict --no-deps --disable-pip -r "$work/requirements.txt"
+(cd shims/pi && npm audit --omit=dev)
 ```
 
-The client command installs those six wheels into a fresh environment and audits
-the resolved dependencies. Its software bill of materials (SBOM) represents that installation. An installation
-that resolves different versions needs another inventory.
+Build and scan on each supported architecture (amd64 and arm64).
 
-The client collector also inventories the CLI's managed PostgreSQL build.
-Its evidence records the archive identity, server version, installed hashes,
-and host-library links. Host libraries remain operator-managed; update them
-through the host package manager. The [local-server workflow](.github/workflows/local-server.yml)
-checks startup, data reuse, and shutdown on the supported targets.
-
-With Node 24.23.0 on `PATH`, run the pi check inside the shim directory:
-
-```sh
-(
-  cd shims/pi
-  npm exec --yes --package=npm@12.0.2 -- \
-    uv run --python 3.12.16 --no-project python ../../scripts/security_scan.py pi \
-    --out ../../security-evidence
-)
+```bash
+docker build --pull -t sediment-api .
+docker build --pull -f docker/postgres/Dockerfile -t sediment-postgres .
+for image in sediment-api sediment-postgres; do
+  trivy image --severity HIGH,CRITICAL --ignore-unfixed --vex security/vex.json \
+    --scanners vuln --exit-code 1 "$image"
+done
 ```
-
-The pi collector generates npm's production dependency projection, removes
-build dependencies, and compares it with the installed production tree. It adds
-the measured Node runtime through the maintained CycloneDX library. The harness
-and the rest of the developer machine remain separate installation prerequisites.
-
-Use the image build and scan commands in the security workflow for each offered
-architecture. Supply the source revision and source digest to the image build.
-The collector probes the resulting immutable image, records its identity, and
-checks that it belongs to the source under review.
-
-To rescan one retained inventory, keep its referenced evidence files beside it:
-
-```sh
-uv run --python 3.12.16 --no-project python scripts/security_scan.py rescan \
-  --inventory retained/api-amd64.inventory.json --out rescanned
-```
-
-The command verifies retained hashes and scans the existing SBOM with fresh
-advisory data. It also checks runtime support in
-[the maintenance catalog](security/maintenance.json) and public registry
-metadata. It doesn't rebuild or run the historical artifact.
-A source scanner checks only the local reviewed rules; it doesn't replace a
-manual review of authentication, data access, or deployment configuration.
 
 ### Maintain the release policy
 
-Dependabot proposes dependency updates through the uv, npm, GitHub Actions, and
-Docker routine groups. Accept a clean release by merging that update. The
-security gate doesn't need a maintenance-catalog edit for the bump.
-
-A resolved Python or npm version passes when three conditions hold:
-
-- pip-audit, `npm audit`, or the image scanner reports no vulnerability, or the
-  finding has an exact disposition
-- The registry lists the version as not yanked and not deprecated
-- When that metadata names a GitHub repository, the project is not archived or
-  disabled
-
-[The maintenance catalog](security/maintenance.json) records support windows and
-runtime end-of-support dates. `idna`, `python-dotenv`, and `typing-extensions`
-set `support_window` to `latest_stable`, because those projects ship security
-fixes only on the latest stable release. `grpcio`, `grpcio-status`, and
-`litellm` use a fixed count of active minor lines in `scripts/security_scan.py`.
-A pin that already matches the release that policy requires passes without a
-catalog edit. Runtime lines for Python, Node, PostgreSQL, libpq, and OpenSSL,
-including the Debian libpq and OpenSSL packages, record a minimum version and
-an end-of-support date. A patch on a listed line at or above that minimum
-passes without a catalog edit. Debian packages and the upstream projects they
-build remain separate lines. Adding a release line, or changing a minimum or
-an end-of-support date, is a catalog edit.
-
-When a scanner reports a vulnerability, apply an available fix. If the finding
-has no fix, document its exact scope, prerequisites, residual risk, evidence,
-owner, and expiry in [the disposition register](security/dispositions.json).
-Verify the required image and deployment conditions. Don't remove findings from
-raw reports or use a blanket exclusion.
-
-Each disposition records the review digest of the image build inputs: the
-Dockerfiles, `docker/`, `uv.lock`, `docker-compose.yml`, and `.env.example`.
-Print the current value with
-`uv run --no-project python scripts/security_image_assurance.py review-digest`.
-A changed build input or deployment condition requires another review.
-Application source changes don't, because every scan measures the required
-predicates on the built image.
-
-Changes to dispositions or release gates follow the normal pull request review:
-the maintainer who approves the merge also approves the suppression. Review
-digests and required predicates verify integrity; they do not authorize a
-suppression.
-
-PostgreSQL retains native XML support that an ordinary SQL role can invoke.
-A `mitigated` XML finding relies on the measured database access and containment
-conditions; it doesn't mean that the library is patched or that Fact grants
-sandbox native parsing. A compromised database process can still affect the
-Fact volume and database availability. Review each advisory's affected function
-against the exact distribution source before assigning a disposition.
-
-The Compose gateway runs the upstream LiteLLM image pinned in
-`docker-compose.yml`. Sediment doesn't build, patch, or scan it, so the security
-gate doesn't cover it. Dependabot proposes pin updates. Before you accept one,
-run `scripts/tests/test_container_images.py -k gateway` and the pilot Compose
-test against the new image.
-
-Run the security workflow and the normal test suite after a dependency or
-policy change. A stale disposition, an unsupported runtime, an incomplete
-inventory, an unavailable metadata source, or a scanner error blocks the gate.
-Keep failed evidence for investigation.
-
-The gate also compares each Python, Node, PostgreSQL, libpq, and OpenSSL
-runtime with the latest upstream patch on its release line. Packagers such as
-Wolfi, `cryptography`, and uv's managed Python builds need time to ship an
-upstream patch. The gate fails 14 days after upstream tags the first patch that
-is newer than the installed runtime. Until then, the scan passes, and the
-`*.runtime-upstream.json` evidence records the pending patch and its deadline.
-Update the pins when a packaged build ships. A fix that a vulnerability scanner
-reports gets no such window.
-
-Automatic security runs check lint and formatting on every full validation.
-When a pull request selects artifact scans, `ci_preflight.py reviews` also
-checks review dates and digests before building. If a review expires, run the
-workflow manually to collect evidence, then review or remove the disposition.
-Manual and release runs still enforce the final scanner gate. Diffs that skip
-artifact scans do not re-check image disposition dates.
+Review daily Dependabot proposals and fix audit findings before release.
+For a false positive, document the vulnerability, exact affected product
+identifier and version, and supporting evidence in an
+[OpenVEX statement](security/vex.json). Review exceptions with image changes.
+A missing upstream fix alone doesn't justify a statement.
 
 Pull requests and merge groups build and scan artifacts only when they change a
 scan input that `scripts/ci_preflight.py` lists. Markdown files are never scan
