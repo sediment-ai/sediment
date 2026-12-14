@@ -85,4 +85,4 @@ The release includes a CycloneDX software bill of materials (SBOM) for each API 
 
 The image check blocks high and critical vulnerabilities with available fixes after applying [OpenVEX statements](../../security/vex.json). Review unfixed findings against your deployment. Daily scans cover the main branch. Keep your host, external PostgreSQL, reverse proxy and gateway patched independently.
 
-Maintainers follow [Security verification and release policy](../../CONTRIBUTING.md#security-verification-and-release-policy).
+Maintainers follow the [release security checks](../../.skills/sediment-release/references/preparation.md#security-checks).

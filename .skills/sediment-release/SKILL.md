@@ -12,9 +12,8 @@ isn't completion.
 ## Establish scope
 
 1. Confirm the checkout's remote is `sediment-ai/sediment`. Read `AGENTS.md`,
-   `docs/onboarding.md`, the release and security sections of `CONTRIBUTING.md`,
-   `.github/workflows/release.yaml`, and the documentation and review rules in
-   `CONTRIBUTING.md` and `docs/agents/issue-tracker.md`.
+   `CONTRIBUTING.md`, `docs/agents/issue-tracker.md` and
+   `.github/workflows/release.yaml`.
 2. Inspect the working tree, fetch `origin/main` and tags, and inspect releases,
    pending release runs, open release issues, and the Unreleased changelog.
    Resume an existing attempt before creating another release.
@@ -43,6 +42,9 @@ files before following examples.
   pi and image checks for the tag.
 - Run the complete no-publish rehearsal against disposable PostgreSQL. Retain
   its acceptance record, twelve distributions, and source revision.
+- For container, consumer or training-data claims, follow the relevant
+  [qualification checks](references/qualification.md). Before claiming provider
+  support, [qualify managed PostgreSQL](references/managed-postgresql.md).
 - Complete documentation sync, focused checks, required hosted checks, and the
   repository review contract. Open a pull request with `Closes #<issue>`.
   If your harness supports pull request attachments, attach it to the task.

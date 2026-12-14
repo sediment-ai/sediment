@@ -22,7 +22,7 @@ changelog entries, and arbitrary installer-test versions aren't release values.
 
 ## Security checks
 
-Follow [the contributor checks](../../../CONTRIBUTING.md#security-verification-and-release-policy).
+Use the pinned tools in the [security workflow](../../../.github/workflows/security.yml).
 Require strict pip-audit on dependencies resolved from the exact release wheels,
 npm audit on pi production dependencies and Trivy on both architectures of each
 image. Review any changes to `security/vex.json` against the affected packages.
@@ -57,7 +57,14 @@ Focused coverage includes `apps/api/tests/test_v1.py`,
 tests under `scripts/tests/`. Include documentation
 contract tests when changing guides. Don't add tests that only mirror version edits.
 
-Run the complete rehearsal with an absent or empty output directory:
+## Run the no-publish rehearsal
+
+For a local check, run `uv run python scripts/release_rehearsal.py` from the
+repository root. On macOS, install libpq with `brew install libpq`. The
+rehearsal creates and drops its own database on the disposable server.
+
+For a release, set `RELEASE_VERSION` to the version without the leading `v`.
+Point `RELEASE_ARTIFACTS` at an absent or empty directory outside the checkout.
 
 ```sh
 uv run python scripts/release_rehearsal.py \
@@ -77,3 +84,39 @@ Full repository tests, installed pi-helper coverage, native platform checks,
 and artifact security use the maintained workflows. Record local and hosted
 results separately. Synthetic acceptance doesn't verify live agents, model
 quality, public HTTPS, or a production deployment.
+
+### Record a revision-bound rehearsal
+
+If you need an acceptance record for a source revision, use the disposable
+PostgreSQL instance from [Checks](#checks). In a clean checkout, replace the
+example revision and database URL before running the following block.
+
+```bash
+SEDIMENT_REVISION='<approved full commit hash>'
+export SEDIMENT_TEST_DATABASE_URL='postgresql+psycopg://postgres:postgres@localhost:5432/postgres'
+ACCEPTANCE_DIR="$HOME/sediment-acceptance"
+ACCEPTANCE_LOG="$ACCEPTANCE_DIR/pipeline-acceptance-$SEDIMENT_REVISION.log"
+ACCEPTANCE_TMP="$ACCEPTANCE_LOG.tmp"
+
+mkdir -p "$ACCEPTANCE_DIR"
+rm -f "$ACCEPTANCE_TMP"
+if {
+  test "${#SEDIMENT_REVISION}" -eq 40 &&
+  test "$(git rev-parse HEAD)" = "$SEDIMENT_REVISION" &&
+  test -z "$(git status --porcelain=v1 --untracked-files=all)" &&
+  printf 'sediment_revision=%s\nworktree=clean\n' "$SEDIMENT_REVISION" &&
+  uv run python scripts/release_rehearsal.py
+} >"$ACCEPTANCE_TMP" 2>&1
+then
+  mv "$ACCEPTANCE_TMP" "$ACCEPTANCE_LOG"
+else
+  cat "$ACCEPTANCE_TMP"
+  rm -f "$ACCEPTANCE_TMP"
+  exit 1
+fi
+cat "$ACCEPTANCE_LOG"
+```
+
+Retain the pass message, `pipeline acceptance:` record, revision, and
+`worktree=clean` line. This synthetic rehearsal doesn't replace live harness,
+gateway, or forge verification.

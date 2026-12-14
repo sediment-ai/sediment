@@ -2,14 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Check the commit subject against the Conventional Commits dialect in
-# CONTRIBUTING.md §Commits. Opt-in, per developer — install the stub from
-# that section, which resolves this file at commit time.
-#
-# The stub, not a symlink: `.git/hooks` is SHARED by every worktree, so a
-# relative symlink resolves into the main checkout no matter which worktree
-# you commit from — and this repo works out of worktrees
-# (docs/onboarding.md). The stub asks git for the committing worktree
-# instead, and skips silently on a branch that predates this file.
+# CONTRIBUTING.md §Commits.
+# See CONTRIBUTING.md §Optional hooks for a worktree-aware installer.
 #
 # This is convenience, not the gate. The repo squash-merges, so what lands
 # on main is the PR title — and CI checks that. A local commit subject that

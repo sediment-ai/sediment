@@ -2,9 +2,11 @@
 
 ## Publish the recorded commit
 
-Inspect live rulesets, public visibility, and the protected `pypi` environment.
-Existing releases normally establish the six trusted publishers. For missing
-publishers, follow `CONTRIBUTING.md`'s bootstrap procedure; don't bypass the gate.
+Verify public visibility and immutable releases. Check that the `v*` ruleset
+limits tag creation to release maintainers and prevents updates and deletions.
+Require a maintainer review for the protected `pypi` environment. Verify all
+six PyPI trusted publishers use `sediment-ai/sediment`, workflow `release.yaml`
+and environment `pypi`. Resolve missing publishers before tagging.
 
 Check that the tag is absent locally and remotely before creating it. If it
 exists, inspect its commit and workflow instead. PyPI versions can't be reused.

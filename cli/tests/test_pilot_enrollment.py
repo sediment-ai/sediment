@@ -18,7 +18,9 @@ import pytest
 from sediment_cli import capture
 
 
-RELEASE_GUIDE = Path(__file__).parents[2] / "CONTRIBUTING.md"
+RELEASE_GUIDE = (
+    Path(__file__).parents[2] / ".skills/sediment-release/references/preparation.md"
+)
 
 
 def _guide_shell_block(containing: str, path: Path) -> str:

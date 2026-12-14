@@ -116,7 +116,7 @@ credential checks live in `litellm/tests/test_sediment_callback.py`.
 `shims/pi/test/delivery.test.ts` and `shims/pi/test/process.test.ts` cover the
 installed helper's process contract and independent capture channels.
 
-The [installed release rehearsal](../../CONTRIBUTING.md#run-the-no-publish-rehearsal)
+The [installed release rehearsal](../../.skills/sediment-release/references/preparation.md#run-the-no-publish-rehearsal)
 checks outage, restart, lost response, stored source identities, reports, bundle
 roundtrip, and eligible training output over repeated delivery of the same Facts.
 Its synthetic corpus doesn't establish live harness compatibility. Live pi,
