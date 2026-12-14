@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import inspect, text
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy import text
+from sqlalchemy.engine import Connection, Engine, RowMapping
 
 from .models import FactTable
 from .postgres_engine import (
@@ -155,7 +155,9 @@ def _sequence(connection: Connection) -> str:
     return value
 
 
-def _reconcile_roles(connection: Connection, passwords: dict[str, str]) -> None:
+def _reconcile_roles(
+    connection: Connection, passwords: dict[str, str], administrator: RowMapping
+) -> None:
     """Create or reconcile the roles, naming only attributes the caller may set.
 
     PostgreSQL lets only a role that holds SUPERUSER, CREATEDB, REPLICATION,
@@ -164,26 +166,16 @@ def _reconcile_roles(connection: Connection, passwords: dict[str, str]) -> None:
     """
     from psycopg import sql
 
-    administrator = (
-        connection.exec_driver_sql(
-            "SELECT rolsuper, rolcreatedb, rolreplication, rolbypassrls "
-            "FROM pg_roles WHERE rolname=current_user"
-        )
-        .mappings()
-        .one()
-    )
+    database = administrator["database"]
     settable = [
         name
         for column, name in _ROLE_ATTRIBUTES
-        if column in administrator
+        if column != "rolcreaterole"
         and (administrator["rolsuper"] or administrator[column])
     ]
     for role, password in passwords.items():
         identifier = sql.Identifier(role)
-        exists = connection.execute(
-            text("SELECT 1 FROM pg_roles WHERE rolname=:role"), {"role": role}
-        ).scalar_one_or_none()
-        if exists is None:
+        if _role_attrs(connection, role) is None:
             _ddl(connection, "CREATE ROLE {}", identifier)
         driver = connection.connection.driver_connection
         verifier = driver.pgconn.encrypt_password(
@@ -198,7 +190,6 @@ def _reconcile_roles(connection: Connection, passwords: dict[str, str]) -> None:
             sql.Literal(verifier),
         )
         _ddl(connection, "ALTER ROLE {} RESET ALL", identifier)
-        database = connection.exec_driver_sql("SELECT current_database()").scalar_one()
         _ddl(
             connection,
             "ALTER ROLE {} IN DATABASE {} RESET ALL",
@@ -229,17 +220,7 @@ def _reconcile_roles(connection: Connection, passwords: dict[str, str]) -> None:
                 f"can't reset: {leftover}; fix: ALTER ROLE {_quote(role)} RESET "
                 "<setting>, run by a superuser"
             )
-        memberships = connection.execute(
-            text(
-                "SELECT parent.rolname, grantor.rolname FROM pg_auth_members m "
-                "JOIN pg_roles parent ON parent.oid=m.roleid "
-                "JOIN pg_roles member ON member.oid=m.member "
-                "JOIN pg_roles grantor ON grantor.oid=m.grantor "
-                "WHERE member.rolname=:role"
-            ),
-            {"role": role},
-        ).all()
-        for parent, grantor in memberships:
+        for parent, grantor, _ in _role_memberships(connection, role):
             # Without GRANTED BY, REVOKE skips another grantor's grant silently.
             _ddl(
                 connection,
@@ -250,59 +231,52 @@ def _reconcile_roles(connection: Connection, passwords: dict[str, str]) -> None:
             )
 
 
-def _verify_known_columns(connection: Connection) -> None:
-    """Every known table's live columns match head exactly.
+def _table_owners(connection: Connection) -> dict[str, str]:
+    query = text("""
+        SELECT c.relname, pg_get_userbyid(c.relowner)
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relkind='r' AND c.relname = ANY(:tables)
+        ORDER BY 1
+    """)
+    return dict(connection.execute(query, {"tables": list(_tables())}).all())
 
-    Callers run this after ``upgrade_database()``, once migration has had a
-    chance to reconcile a table that was behind head. Called too early, an
-    ordinary future column-adding migration would raise here on every
-    deployment that has not yet applied it.
-    """
-    for name, columns in _tables().items():
-        actual = {
-            column["name"]
-            for column in inspect(connection).get_columns(name, schema="public")
-        }
-        if actual != set(columns):
-            raise DatabasePrivilegeError("known database object has unexpected columns")
+
+def _verify_known_columns(connection: Connection) -> None:
+    """Check the exact shape only after Alembic has reconciled older revisions."""
+    expected = _tables()
+    rows = connection.execute(
+        text("""
+        SELECT c.relname, array_agg(a.attname::text)
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+        WHERE n.nspname='public' AND c.relkind='r' AND c.relname = ANY(:tables)
+        GROUP BY c.relname
+    """),
+        {"tables": list(expected)},
+    )
+    if {name: set(cols) for name, cols in rows} != {
+        name: set(cols) for name, cols in expected.items()
+    }:
+        raise DatabasePrivilegeError("known database object has unexpected columns")
 
 
 def _transfer_known_tables(
     connection: Connection, roles: RoleNames = DEFAULT_ROLES
 ) -> None:
+    """Transfer only Alembic-managed tables from a single-owner deployment."""
     from psycopg import sql
 
+    owners = _table_owners(connection)
+    if owners and "alembic_version" not in owners:
+        raise DatabasePrivilegeError(
+            "cannot transfer untracked tables without alembic_version"
+        )
     bootstrap = connection.exec_driver_sql("SELECT current_user").scalar_one()
-    # A table with no alembic_version at all predates migration tracking, so
-    # nothing will reconcile its shape — hold it to the head shape exactly.
-    # A tracked table may legitimately be behind head; upgrade_database()
-    # (run by the caller right after this) reconciles it, and
-    # _verify_known_columns() re-checks the exact shape once it has.
-    tracked = inspect(connection).has_table("alembic_version")
-    for name, columns in _tables().items():
-        owner = connection.execute(
-            text(
-                "SELECT pg_get_userbyid(c.relowner) FROM pg_class c "
-                "JOIN pg_namespace n ON n.oid=c.relnamespace "
-                "WHERE n.nspname='public' AND c.relname=:name AND c.relkind='r'"
-            ),
-            {"name": name},
-        ).scalar_one_or_none()
-        if owner is None:
-            continue
+    for name, owner in owners.items():
         if owner not in {bootstrap, roles.migrator}:
             raise DatabasePrivilegeError(
                 "known database object has unexpected ownership"
             )
-        if not tracked:
-            actual = {
-                column["name"]
-                for column in inspect(connection).get_columns(name, schema="public")
-            }
-            if actual != set(columns):
-                raise DatabasePrivilegeError(
-                    "known database object has unexpected columns"
-                )
         # ALTER TABLE also transfers its indexes and owned identity sequences.
         _ddl(
             connection,
@@ -438,7 +412,7 @@ def provision_database(
     operator_password: str,
     roles: RoleNames = DEFAULT_ROLES,
 ) -> None:
-    """Reconcile roles, adopt known legacy tables, then run the migrate step.
+    """Reconcile roles, transfer Alembic-managed tables, then run the migrate step.
 
     The caller stops services before provisioning. Only this one-shot operation
     receives the bootstrap credential. Repeating it also rotates role passwords.
@@ -483,20 +457,17 @@ def provision_database(
             connection.commit()
             try:
                 # Every capability check runs before the first change.
-                failures = dict.fromkeys(_provisioning_failures(connection, roles))
+                administrator = _role_attrs(connection)
+                failures = dict.fromkeys(
+                    _provisioning_failures(connection, roles, administrator)
+                )
                 if failures:
                     raise DatabasePrivilegeError("\n  ".join(map(str, failures)))
-                superuser = connection.exec_driver_sql(
-                    "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"
-                ).scalar_one()
-                _reconcile_roles(connection, passwords)
-                database = connection.exec_driver_sql(
-                    "SELECT current_database()"
-                ).scalar_one()
-                for statement in _access_statements(database, roles):
+                _reconcile_roles(connection, passwords, administrator)
+                for statement in _access_statements(administrator["database"], roles):
                     connection.connection.driver_connection.execute(statement)
-                if superuser:
-                    # Adopting legacy tables needs a superuser; for any other
+                if administrator["rolsuper"]:
+                    # Transferring tracked tables needs a superuser; for any other
                     # administrator the preconditions required migrator ownership.
                     _transfer_known_tables(connection, roles)
                 connection.commit()
@@ -539,20 +510,36 @@ _REGRANT = "run `sediment db upgrade` as the migrator"
 _PROVISION = "run `sediment db provision`"
 
 
-def _role_failures(connection: Connection, role: str) -> Iterator[PrivilegeFailure]:
-    """Elevated attributes and memberships; a missing role ends every check."""
+def _role_attrs(connection: Connection, role: str | None = None) -> RowMapping | None:
+    query = text("""
+        SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication,
+               rolbypassrls, rolcanlogin, current_database() AS database,
+               pg_has_role(current_user, oid, 'MEMBER WITH ADMIN OPTION') AS admin
+        FROM pg_roles WHERE rolname=coalesce(:role, current_user)
+    """)
+    rows = connection.execute(query, {"role": role}).mappings()
+    return rows.one() if role is None else rows.one_or_none()
+
+
+def _role_memberships(connection: Connection, role: str) -> list[tuple[str, str, bool]]:
+    query = text("""
+        SELECT parent.rolname, grantor.rolname,
+               pg_has_role(current_user, m.roleid, 'MEMBER WITH ADMIN OPTION')
+               AND pg_has_role(current_user, m.grantor, 'USAGE')
+        FROM pg_auth_members m
+        JOIN pg_roles parent ON parent.oid=m.roleid
+        JOIN pg_roles member ON member.oid=m.member
+        JOIN pg_roles grantor ON grantor.oid=m.grantor
+        WHERE member.rolname=:role ORDER BY 1, 2
+    """)
+    return [tuple(row) for row in connection.execute(query, {"role": role})]
+
+
+def _role_failures(
+    connection: Connection, role: str
+) -> Generator[PrivilegeFailure, None, RowMapping | None]:
     subject = f"role {_quote(role)}"
-    attributes = (
-        connection.execute(
-            text(
-                "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, "
-                "rolbypassrls FROM pg_roles WHERE rolname=:role"
-            ),
-            {"role": role},
-        )
-        .mappings()
-        .one_or_none()
-    )
+    attributes = _role_attrs(connection, role)
     if attributes is None:
         yield PrivilegeFailure(subject, "does not exist", _PROVISION)
         return
@@ -563,228 +550,116 @@ def _role_failures(connection: Connection, role: str) -> Iterator[PrivilegeFailu
             f"holds {', '.join(held)}",
             f"ALTER ROLE {_quote(role)} " + " ".join(f"NO{name}" for name in held),
         )
-    if connection.execute(
-        text(
-            "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname<>:role "
-            "AND pg_has_role(:role, oid, 'MEMBER'))"
-        ),
-        {"role": role},
-    ).scalar_one():
-        grants = connection.execute(
-            text(
-                "SELECT parent.rolname, grantor.rolname FROM pg_auth_members m "
-                "JOIN pg_roles parent ON parent.oid=m.roleid "
-                "JOIN pg_roles member ON member.oid=m.member "
-                "JOIN pg_roles grantor ON grantor.oid=m.grantor "
-                "WHERE member.rolname=:role ORDER BY 1, 2"
-            ),
+    grants = _role_memberships(connection, role)
+    for parent, grantor, _ in grants:
+        yield PrivilegeFailure(
+            subject,
+            f"is a member of {_quote(parent)}",
+            f"REVOKE {_quote(parent)} FROM {_quote(role)} GRANTED BY {_quote(grantor)}",
+        )
+    if (
+        not grants
+        and connection.execute(
+            text("""
+        SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname<>:role
+        AND pg_has_role(:role, oid, 'MEMBER'))
+    """),
             {"role": role},
-        ).all()
-        for parent, grantor in grants:
-            yield PrivilegeFailure(
-                subject,
-                f"is a member of {_quote(parent)}",
-                f"REVOKE {_quote(parent)} FROM {_quote(role)} "
-                f"GRANTED BY {_quote(grantor)}",
-            )
-        if not grants:
-            yield PrivilegeFailure(
-                subject, "has the privileges of other roles", "revoke its memberships"
-            )
+        ).scalar_one()
+    ):
+        yield PrivilegeFailure(
+            subject, "has the privileges of other roles", "revoke its memberships"
+        )
+    return attributes
 
 
 def _database_and_schema_privilege_failures(
     connection: Connection, role: str
 ) -> Iterator[PrivilegeFailure]:
-    params = {"role": role}
     quoted = _quote(role)
     subject = f"role {quoted}"
-    database = connection.exec_driver_sql("SELECT current_database()").scalar_one()
-    if connection.execute(
-        text("SELECT has_database_privilege(:role, current_database(), 'CREATE,TEMP')"),
-        params,
-    ).scalar_one():
-        yield PrivilegeFailure(
-            subject,
-            f"can create objects or temporary tables in database {_quote(database)}",
-            f"REVOKE CREATE, TEMPORARY ON DATABASE {_quote(database)} "
-            f"FROM PUBLIC, {quoted}",
-        )
-    schemas = connection.execute(
-        text(
-            "SELECT nspname, has_schema_privilege(:role, oid, 'CREATE') "
-            "FROM pg_namespace WHERE nspname !~ '^pg_' "
-            "AND nspname<>'information_schema' "
-            "AND (has_schema_privilege(:role, oid, 'CREATE') "
-            "OR pg_has_role(:role, nspowner, 'MEMBER')) ORDER BY 1"
-        ),
-        params,
-    ).all()
-    for schema, can_create in schemas:
-        yield (
-            PrivilegeFailure(
-                subject,
-                f"can create objects in schema {_quote(schema)}",
-                f"REVOKE CREATE ON SCHEMA {_quote(schema)} FROM PUBLIC, {quoted}",
-            )
-            if can_create
-            else PrivilegeFailure(
-                subject,
-                f"owns schema {_quote(schema)}",
-                f"ALTER SCHEMA {_quote(schema)} OWNER TO pg_database_owner",
-            )
-        )
-    functions = (
-        connection.execute(
-            text(
-                "SELECT p.oid::regprocedure::text FROM pg_proc p "
-                "JOIN pg_namespace n ON n.oid=p.pronamespace "
-                "WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' "
-                "AND has_function_privilege(:role, p.oid, 'EXECUTE') ORDER BY 1"
-            ),
-            params,
-        )
-        .scalars()
-        .all()
-    )
-    for function in functions:
-        yield PrivilegeFailure(
-            subject,
-            f"can execute function {function}",
-            f"REVOKE EXECUTE ON ROUTINE {function} FROM PUBLIC, {quoted}",
-        )
-
-
-def _sequence_privilege_failures(
-    connection: Connection,
-    role: str,
-    roles: RoleNames,
-    oid: int,
-    target: str,
-    *,
-    known_sequence: bool,
-) -> Iterator[PrivilegeFailure]:
     rows = connection.execute(
-        text(
-            "SELECT perm, has_sequence_privilege(:role, :oid, perm) "
-            "FROM unnest(CAST(:perms AS text[])) WITH ORDINALITY AS t(perm, ord) "
-            "ORDER BY ord"
-        ),
-        {"role": role, "oid": oid, "perms": list(_SEQUENCE_PRIVILEGES)},
-    ).all()
-    drift = [
-        f"{'holds' if actual else 'lacks'} {perm}"
-        for perm, actual in rows
-        if actual != (role == roles.operator and known_sequence and perm == "USAGE")
-    ]
-    if drift:
-        yield PrivilegeFailure(
-            f"role {_quote(role)}",
-            f"{', '.join(drift)} on sequence {target}",
-            _REGRANT
-            if known_sequence
-            else f"REVOKE ALL ON SEQUENCE {target} FROM PUBLIC, {_quote(role)}",
+        text("""
+        WITH schemas AS (
+            SELECT oid, nspname, nspowner FROM pg_namespace
+            WHERE nspname !~ '^pg_' AND nspname<>'information_schema'
         )
-
-
-def _table_privilege_failures(
-    connection: Connection,
-    role: str,
-    roles: RoleNames,
-    relation: Mapping[str, object],
-    expected_columns: tuple[str, ...] | None,
-    table_perms: tuple[str, ...],
-) -> Iterator[PrivilegeFailure]:
-    oid = int(relation["oid"])
-    name = str(relation["relname"])
-    target = _relation(str(relation["nspname"]), name)
-    quoted = _quote(role)
-    subject = f"role {quoted}"
-    known = expected_columns is not None
-    columns = tuple(
-        connection.execute(
-            text(
-                "SELECT attname FROM pg_attribute "
-                "WHERE attrelid=:oid AND attnum > 0 AND NOT attisdropped "
-                "ORDER BY attnum"
-            ),
-            {"oid": oid},
-        )
-        .scalars()
-        .all()
+        SELECT 1 AS priority, current_database()::text AS target, true
+        WHERE has_database_privilege(:role, current_database(), 'CREATE,TEMP')
+        UNION ALL
+        SELECT 2, nspname, has_schema_privilege(:role, oid, 'CREATE')
+        FROM schemas WHERE has_schema_privilege(:role, oid, 'CREATE')
+            OR pg_has_role(:role, nspowner, 'MEMBER')
+        UNION ALL
+        SELECT 3, p.oid::regprocedure::text, false
+        FROM pg_proc p JOIN schemas n ON n.oid=p.pronamespace
+        WHERE has_function_privilege(:role, p.oid, 'EXECUTE')
+        ORDER BY priority, target
+    """),
+        {"role": role},
     )
-    if known:
-        if relation["owner"] != roles.migrator:
+    for priority, name, create in rows:
+        target = _quote(name)
+        if priority == 1:
             yield PrivilegeFailure(
-                f"table {target}",
-                f"is owned by {_quote(str(relation['owner']))}, "
-                f"not {_quote(roles.migrator)}",
-                f"ALTER TABLE {target} OWNER TO {_quote(roles.migrator)}",
+                subject,
+                f"can create objects or temporary tables in database {target}",
+                f"REVOKE CREATE, TEMPORARY ON DATABASE {target} FROM PUBLIC, {quoted}",
             )
-        if set(columns) != set(expected_columns):
+        elif priority == 3:
             yield PrivilegeFailure(
-                f"table {target}",
-                "has columns that differ from the supported schema",
-                "run `sediment db upgrade`; if the columns still differ, "
-                "restore the table from a backup",
+                subject,
+                f"can execute function {name}",
+                f"REVOKE EXECUTE ON ROUTINE {name} FROM PUBLIC, {quoted}",
             )
-    insert = known and _role_can_insert(role, roles, name)
-    table_rows = connection.execute(
-        text(
-            "SELECT perm, has_table_privilege(:role, :oid, perm) "
-            "FROM unnest(CAST(:perms AS text[])) WITH ORDINALITY AS t(perm, ord) "
-            "ORDER BY ord"
-        ),
-        {"role": role, "oid": oid, "perms": list(table_perms)},
-    ).all()
-    drift = [
-        f"{'holds' if actual else 'lacks'} {perm}"
-        for perm, actual in table_rows
-        if actual != ((known and perm == "SELECT") or (insert and perm == "INSERT"))
-    ]
-    if drift:
-        yield PrivilegeFailure(
-            subject,
-            f"{', '.join(drift)} on {target}",
-            _REGRANT
-            if known
-            else f"REVOKE ALL ON TABLE {target} FROM PUBLIC, {quoted}",
-        )
-    col_rows = connection.execute(
-        text(
-            "SELECT a.attname, p.perm, has_column_privilege(:role, :oid, a.attname, p.perm) "
-            "FROM pg_attribute a "
-            "CROSS JOIN unnest(CAST(:perms AS text[])) WITH ORDINALITY AS p(perm, ord) "
-            "WHERE a.attrelid=:oid AND a.attnum > 0 AND NOT a.attisdropped "
-            "ORDER BY a.attnum, p.ord"
-        ),
-        {"role": role, "oid": oid, "perms": list(_COLUMN_PRIVILEGES)},
-    ).all()
-    column_drift: dict[str, list[str]] = {}
-    for column, perm, actual in col_rows:
-        allowed = (
-            (known and perm == "SELECT")
-            or (insert and perm == "INSERT")
-            or (
-                known
-                and role == roles.runtime
-                and name == "sessions"
-                and column in SESSION_UPDATE_COLUMNS
-                and perm == "UPDATE"
+        elif create:
+            yield PrivilegeFailure(
+                subject,
+                f"can create objects in schema {target}",
+                f"REVOKE CREATE ON SCHEMA {target} FROM PUBLIC, {quoted}",
             )
-        )
-        if actual != allowed:
-            key = f"{'holds' if actual else 'lacks'} {perm}"
-            column_drift.setdefault(key, []).append(column)
-    for drift_kind, drifted in column_drift.items():
-        listed = ", ".join(map(_quote, drifted))
-        yield PrivilegeFailure(
-            subject,
-            f"{drift_kind} on columns ({listed}) of {target}",
-            _REGRANT
-            if known
-            else f"REVOKE ALL ({listed}) ON TABLE {target} FROM PUBLIC, {quoted}",
-        )
+        else:
+            yield PrivilegeFailure(
+                subject,
+                f"owns schema {target}",
+                f"ALTER SCHEMA {target} OWNER TO pg_database_owner",
+            )
+
+
+# Keep one row per relation, including tables with no columns or grants.
+_RELATION_PRIVILEGES = text("""
+    SELECT n.nspname, c.relname, c.relkind, c.oid, pg_get_userbyid(c.relowner),
+           pg_has_role(:role, c.relowner, 'MEMBER'),
+           CASE WHEN c.relkind='S' THEN ARRAY(
+               SELECT perm FROM unnest(CAST(:sequence_perms AS text[])) perm
+               WHERE has_sequence_privilege(:role, c.oid, perm)
+           ) ELSE ARRAY(
+               SELECT perm FROM unnest(CAST(:table_perms AS text[])) perm
+               WHERE has_table_privilege(:role, c.oid, perm)
+           ) END,
+           CASE WHEN c.relkind<>'S' THEN (
+               SELECT json_agg(json_build_array(a.attname, ARRAY(
+                   SELECT perm FROM unnest(CAST(:column_perms AS text[])) perm
+                   WHERE has_column_privilege(:role, c.oid, a.attnum, perm)
+               )) ORDER BY a.attnum)
+               FROM pg_attribute a
+               WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+           ) END
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
+      AND c.relkind IN ('r','p','v','m','f','S')
+      AND (:coverage OR (c.oid IS DISTINCT FROM CAST(:sequence AS oid)
+           AND NOT (n.nspname='public' AND c.relname=ANY(:tables))))
+    ORDER BY n.nspname, c.relname
+""")
+
+
+def _drift(
+    privileges: tuple[str, ...], held: list[str], allowed: set[str]
+) -> Iterator[str]:
+    for privilege in privileges:
+        if (privilege in held) != (privilege in allowed):
+            yield f"{'holds' if privilege in held else 'lacks'} {privilege}"
 
 
 def _quarantine_sequence_oid(connection: Connection, *, coverage: bool) -> int | None:
@@ -814,73 +689,97 @@ def _privilege_failures(
 ) -> Iterator[PrivilegeFailure]:
     """Yield each departure from the runtime or operator policy, in check order."""
     expected = _tables()
-    missing = False
-    for failure in _role_failures(connection, role):
-        missing = failure.problem == "does not exist"
-        yield failure
-    if missing:
+    attrs = yield from _role_failures(connection, role)
+    if attrs is None:
         return
     yield from _database_and_schema_privilege_failures(connection, role)
     if not relations:
         return
-    relations_found = (
-        connection.execute(
-            text(
-                "SELECT c.oid, n.nspname, c.relname, c.relkind, "
-                "pg_get_userbyid(c.relowner) AS owner, "
-                "pg_has_role(:role, c.relowner, 'MEMBER') AS owns "
-                "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-                "WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' "
-                "AND c.relkind IN ('r','p','v','m','f','S') "
-                "ORDER BY n.nspname, c.relname"
-            ),
-            {"role": role},
-        )
-        .mappings()
-        .all()
-    )
     found: set[str] = set()
     table_perms = _TABLE_PRIVILEGES + (
         ("MAINTAIN",) if connection.dialect.server_version_info >= (17,) else ()
     )
     sequence = _quarantine_sequence_oid(connection, coverage=coverage)
-    for relation in relations_found:
-        if not coverage and (
-            relation["oid"] == sequence
-            or (relation["nspname"] == "public" and relation["relname"] in expected)
-        ):
-            continue
-        target = _relation(relation["nspname"], relation["relname"])
-        if relation["owns"]:
+    rows = connection.execute(
+        _RELATION_PRIVILEGES,
+        {
+            "role": role,
+            "coverage": coverage,
+            "sequence": sequence,
+            "tables": list(expected),
+            "table_perms": list(table_perms),
+            "sequence_perms": list(_SEQUENCE_PRIVILEGES),
+            "column_perms": list(_COLUMN_PRIVILEGES),
+        },
+    )
+    quoted = _quote(role)
+    subject = f"role {quoted}"
+    for schema, name, kind, oid, owner, owns, held, columns in rows:
+        target = _relation(schema, name)
+        if owns:
             yield PrivilegeFailure(
-                f"role {_quote(role)}",
+                subject,
                 f"owns relation {target}",
                 f"ALTER TABLE {target} OWNER TO {_quote(roles.migrator)}",
             )
             continue
-        if relation["relkind"] == "S":
-            yield from _sequence_privilege_failures(
-                connection,
-                role,
-                roles,
-                int(relation["oid"]),
-                target,
-                known_sequence=relation["oid"] == sequence,
-            )
+        if kind == "S":
+            allowed = {"USAGE"} if role == roles.operator and oid == sequence else set()
+            if drift := list(_drift(_SEQUENCE_PRIVILEGES, held, allowed)):
+                yield PrivilegeFailure(
+                    subject,
+                    f"{', '.join(drift)} on sequence {target}",
+                    _REGRANT
+                    if oid == sequence
+                    else f"REVOKE ALL ON SEQUENCE {target} FROM PUBLIC, {quoted}",
+                )
             continue
-        name = str(relation["relname"])
-        known_cols = (
-            expected[name]
-            if relation["nspname"] == "public"
-            and name in expected
-            and relation["relkind"] == "r"
-            else None
-        )
-        if known_cols is not None:
+
+        known = schema == "public" and kind == "r" and name in expected
+        columns = columns or []
+        allowed = set()
+        if known:
             found.add(name)
-        yield from _table_privilege_failures(
-            connection, role, roles, relation, known_cols, table_perms
-        )
+            if owner != roles.migrator:
+                yield _owner_failure(target, owner, roles)
+            if {column for column, _ in columns} != set(expected[name]):
+                yield PrivilegeFailure(
+                    f"table {target}",
+                    "has columns that differ from the supported schema",
+                    "run `sediment db upgrade`; if the columns still differ, restore the table from a backup",
+                )
+            allowed.add("SELECT")
+            if _role_can_insert(role, roles, name):
+                allowed.add("INSERT")
+        if drift := list(_drift(table_perms, held, allowed)):
+            yield PrivilegeFailure(
+                subject,
+                f"{', '.join(drift)} on {target}",
+                _REGRANT
+                if known
+                else f"REVOKE ALL ON TABLE {target} FROM PUBLIC, {quoted}",
+            )
+        column_drift: dict[str, list[str]] = {}
+        for column, grants in columns:
+            update = (
+                known
+                and role == roles.runtime
+                and name == "sessions"
+                and column in SESSION_UPDATE_COLUMNS
+            )
+            for problem in _drift(
+                _COLUMN_PRIVILEGES, grants, allowed | {"UPDATE"} if update else allowed
+            ):
+                column_drift.setdefault(problem, []).append(_quote(column))
+        for problem, names in column_drift.items():
+            listed = ", ".join(names)
+            yield PrivilegeFailure(
+                subject,
+                f"{problem} on columns ({listed}) of {target}",
+                _REGRANT
+                if known
+                else f"REVOKE ALL ({listed}) ON TABLE {target} FROM PUBLIC, {quoted}",
+            )
     if coverage and found != set(expected):
         yield PrivilegeFailure(
             "database schema",
@@ -895,93 +794,80 @@ def _validate_privileges(connection: Connection, role: str, roles: RoleNames) ->
         raise DatabasePrivilegeError(str(failure))
 
 
-def _sediment_roles(connection: Connection, roles: RoleNames) -> set[str]:
-    return set(
-        connection.execute(
-            text("SELECT rolname FROM pg_roles WHERE rolname = ANY(:roles)"),
-            {"roles": list(roles)},
+def _acl_grants(connection: Connection) -> dict[str, dict[str, set[str]]]:
+    """Include objects with empty ACLs so a missing schema remains distinct."""
+    rows = connection.exec_driver_sql("""
+        WITH objects AS (
+            SELECT 'DATABASE' AS kind, coalesce(datacl, acldefault('d', datdba)) AS acl
+            FROM pg_database WHERE datname=current_database()
+            UNION ALL
+            SELECT 'SCHEMA', coalesce(nspacl, acldefault('n', nspowner))
+            FROM pg_namespace WHERE nspname='public'
         )
-        .scalars()
-        .all()
-    )
+        SELECT kind, CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,
+               a.privilege_type
+        FROM objects LEFT JOIN LATERAL aclexplode(acl) a ON true
+    """)
+    result: dict[str, dict[str, set[str]]] = {}
+    for kind, grantee, privilege in rows:
+        grants = result.setdefault(kind, {})
+        if privilege:
+            grants.setdefault(grantee, set()).add(privilege)
+    return result
 
 
 def _database_failures(
     connection: Connection, roles: RoleNames
 ) -> Iterator[PrivilegeFailure]:
-    """The dedicated database and ``public`` schema grant only the required access."""
-    existing = _sediment_roles(connection, roles)
-    database, owner = connection.exec_driver_sql(
-        "SELECT datname, pg_get_userbyid(datdba) FROM pg_database "
-        "WHERE datname=current_database()"
+    database, owner, existing = connection.execute(
+        text("""
+        SELECT datname, pg_get_userbyid(datdba),
+               ARRAY(SELECT rolname::text FROM pg_roles WHERE rolname=ANY(:roles))
+        FROM pg_database WHERE datname=current_database()
+    """),
+        {"roles": list(roles)},
     ).one()
-    subject = f"database {_quote(database)}"
+    database = _quote(database)
     if owner in roles:
         yield PrivilegeFailure(
-            subject,
+            f"database {database}",
             f"is owned by Sediment role {_quote(owner)}",
-            f"ALTER DATABASE {_quote(database)} OWNER TO <administrator>",
+            f"ALTER DATABASE {database} OWNER TO <administrator>",
         )
-    grants = connection.exec_driver_sql(
-        "SELECT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) "
-        "END, a.privilege_type FROM pg_database d CROSS JOIN LATERAL "
-        "aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a "
-        "WHERE d.datname=current_database() ORDER BY 1, 2"
-    ).all()
-    public = [privilege for grantee, privilege in grants if grantee == "PUBLIC"]
-    if public:
-        yield PrivilegeFailure(
-            subject,
-            f"grants PUBLIC {', '.join(public)}",
-            f"REVOKE ALL ON DATABASE {_quote(database)} FROM PUBLIC",
-        )
-    for role in roles:
-        held = {privilege for grantee, privilege in grants if grantee == role}
-        if role not in existing:
-            continue
-        if "CONNECT" not in held:
+    objects = _acl_grants(connection)
+    for kind, name in (("DATABASE", database), ("SCHEMA", "public")):
+        subject = f"{kind.lower()} {name}"
+        target = f"{kind} {name}"
+        if kind not in objects:
+            yield PrivilegeFailure(subject, "does not exist", "CREATE SCHEMA public")
+            return
+        grants = objects[kind]
+        if public := grants.get("PUBLIC"):
             yield PrivilegeFailure(
                 subject,
-                f"doesn't grant {_quote(role)} CONNECT",
-                f"GRANT CONNECT ON DATABASE {_quote(database)} TO {_quote(role)}",
+                f"grants PUBLIC {', '.join(sorted(public))}",
+                f"REVOKE ALL ON {target} FROM PUBLIC",
             )
-        if role == roles.migrator and held - {"CONNECT"}:
-            yield PrivilegeFailure(
-                subject,
-                f"grants {_quote(role)} {', '.join(sorted(held - {'CONNECT'}))}",
-                f"REVOKE CREATE, TEMPORARY ON DATABASE {_quote(database)} "
-                f"FROM {_quote(role)}",
-            )
-    grants = connection.exec_driver_sql(
-        "SELECT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) "
-        "END, a.privilege_type FROM pg_namespace n CROSS JOIN LATERAL "
-        "aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a "
-        "WHERE n.nspname='public' ORDER BY 1, 2"
-    ).all()
-    subject = "schema public"
-    if not connection.exec_driver_sql(
-        "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='public')"
-    ).scalar_one():
-        yield PrivilegeFailure(subject, "does not exist", "CREATE SCHEMA public")
-        return
-    public = [privilege for grantee, privilege in grants if grantee == "PUBLIC"]
-    if public:
-        yield PrivilegeFailure(
-            subject,
-            f"grants PUBLIC {', '.join(public)}",
-            "REVOKE ALL ON SCHEMA public FROM PUBLIC",
-        )
-    for role in roles:
-        held = {privilege for grantee, privilege in grants if grantee == role}
-        if role not in existing:
-            continue
-        needed = ["USAGE", "CREATE"] if role == roles.migrator else ["USAGE"]
-        for privilege in needed:
-            if privilege not in held:
+        for role in roles:
+            if role not in existing:
+                continue
+            quoted = _quote(role)
+            held = grants.get(role, set())
+            needed = ["CONNECT"] if kind == "DATABASE" else ["USAGE"]
+            if kind == "SCHEMA" and role == roles.migrator:
+                needed.append("CREATE")
+            for privilege in needed:
+                if privilege not in held:
+                    yield PrivilegeFailure(
+                        subject,
+                        f"doesn't grant {quoted} {privilege}",
+                        f"GRANT {privilege} ON {target} TO {quoted}",
+                    )
+            if kind == "DATABASE" and role == roles.migrator and held - {"CONNECT"}:
                 yield PrivilegeFailure(
                     subject,
-                    f"doesn't grant {_quote(role)} {privilege}",
-                    f"GRANT {privilege} ON SCHEMA public TO {_quote(role)}",
+                    f"grants {quoted} {', '.join(sorted(held - {'CONNECT'}))}",
+                    f"REVOKE CREATE, TEMPORARY ON {target} FROM {quoted}",
                 )
 
 
@@ -989,38 +875,26 @@ def _ownership_failures(
     connection: Connection, roles: RoleNames
 ) -> Iterator[PrivilegeFailure]:
     """Every existing Sediment table belongs to the migrator."""
-    owners = connection.execute(
-        text(
-            "SELECT c.relname, pg_get_userbyid(c.relowner) FROM pg_class c "
-            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' "
-            "AND c.relkind='r' AND c.relname = ANY(:tables) ORDER BY 1"
-        ),
-        {"tables": list(_tables())},
-    ).all()
-    for name, owner in owners:
+    for name, owner in _table_owners(connection).items():
         if owner != roles.migrator:
-            target = _relation("public", name)
-            yield PrivilegeFailure(
-                f"table {target}",
-                f"is owned by {_quote(owner)}, not {_quote(roles.migrator)}",
-                f"ALTER TABLE {target} OWNER TO {_quote(roles.migrator)}",
-            )
+            yield _owner_failure(_relation("public", name), owner, roles)
+
+
+def _owner_failure(target: str, owner: str, roles: RoleNames) -> PrivilegeFailure:
+    return PrivilegeFailure(
+        f"table {target}",
+        f"is owned by {_quote(owner)}, not {_quote(roles.migrator)}",
+        f"ALTER TABLE {target} OWNER TO {_quote(roles.migrator)}",
+    )
 
 
 def _migrator_failures(
     connection: Connection, roles: RoleNames
 ) -> Iterator[PrivilegeFailure]:
-    """The migrator logs in, holds nothing elevated, and owns Sediment's tables."""
-    missing = False
-    for failure in _role_failures(connection, roles.migrator):
-        missing = failure.problem == "does not exist"
-        yield failure
-    if missing:
+    attrs = yield from _role_failures(connection, roles.migrator)
+    if attrs is None:
         return
-    if not connection.execute(
-        text("SELECT rolcanlogin FROM pg_roles WHERE rolname=:role"),
-        {"role": roles.migrator},
-    ).scalar_one():
+    if not attrs["rolcanlogin"]:
         yield PrivilegeFailure(
             f"role {_quote(roles.migrator)}",
             "can't log in",
@@ -1030,7 +904,7 @@ def _migrator_failures(
 
 
 def _provisioning_failures(
-    connection: Connection, roles: RoleNames
+    connection: Connection, roles: RoleNames, administrator: RowMapping
 ) -> Iterator[PrivilegeFailure]:
     """What the connected administrator needs before provisioning changes anything.
 
@@ -1038,19 +912,9 @@ def _provisioning_failures(
     privileges; ``ADMIN`` on each existing Sediment role; the ability to clear
     each existing role's attributes and memberships.
     """
-    administrator = (
-        connection.execute(
-            text(
-                "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, "
-                "rolbypassrls FROM pg_roles WHERE rolname=current_user"
-            )
-        )
-        .mappings()
-        .one()
-    )
     name = administrator["rolname"]
     subject = f"administrator {_quote(name)}"
-    database = connection.exec_driver_sql("SELECT current_database()").scalar_one()
+    database = administrator["database"]
     if administrator["rolsuper"]:
         return
     if not administrator["rolcreaterole"]:
@@ -1077,12 +941,12 @@ def _provisioning_failures(
             "lacks the privileges of the owner of schema public",
             "ALTER SCHEMA public OWNER TO pg_database_owner",
         )
-    for role in sorted(_sediment_roles(connection, roles)):
+    for role in sorted(roles):
+        attributes = _role_attrs(connection, role)
+        if attributes is None:
+            continue
         quoted = _quote(role)
-        if not connection.execute(
-            text("SELECT pg_has_role(current_user, :role, 'MEMBER WITH ADMIN OPTION')"),
-            {"role": role},
-        ).scalar_one():
+        if not attributes["admin"]:
             yield PrivilegeFailure(
                 f"role {quoted}",
                 f"doesn't grant {subject} the ADMIN option",
@@ -1090,42 +954,14 @@ def _provisioning_failures(
                 f"that holds ADMIN on {quoted}; or switch to administrator-"
                 f"provisioned roles with the credentials of {quoted}",
             )
-        attributes = (
-            connection.execute(
-                text(
-                    "SELECT rolsuper, rolcreatedb, rolreplication, rolbypassrls "
-                    "FROM pg_roles WHERE rolname=:role"
-                ),
-                {"role": role},
-            )
-            .mappings()
-            .one()
-        )
         for column, attribute in _ROLE_ATTRIBUTES:
-            if (
-                column in attributes
-                and attributes[column]
-                and not administrator[column]
-            ):
+            if attributes[column] and not administrator[column]:
                 yield PrivilegeFailure(
                     f"role {quoted}",
                     f"holds {attribute}, which only a role with {attribute} can remove",
                     f"ALTER ROLE {quoted} NO{attribute}, run by a superuser",
                 )
-        grants = connection.execute(
-            text(
-                "SELECT parent.rolname, grantor.rolname, "
-                "pg_has_role(current_user, m.roleid, 'MEMBER WITH ADMIN OPTION') "
-                "AND pg_has_role(current_user, m.grantor, 'USAGE') "
-                "FROM pg_auth_members m "
-                "JOIN pg_roles parent ON parent.oid=m.roleid "
-                "JOIN pg_roles member ON member.oid=m.member "
-                "JOIN pg_roles grantor ON grantor.oid=m.grantor "
-                "WHERE member.rolname=:role ORDER BY 1, 2"
-            ),
-            {"role": role},
-        ).all()
-        for parent, grantor, revocable in grants:
+        for parent, grantor, revocable in _role_memberships(connection, role):
             if not revocable:
                 yield PrivilegeFailure(
                     f"role {quoted}",
@@ -1155,20 +991,19 @@ def _readable_revision(connection: Connection) -> RevisionState | None:
     return inspect_connection_revision(connection).state if readable else None
 
 
-def _grant_and_validate(connection: Connection, roles: RoleNames) -> None:
-    """The migrator's post-migration pass: columns, the owner's grants, validation."""
-    _verify_known_columns(connection)
-    _apply_grants(connection, roles)
-    failures = dict.fromkeys(
-        [
-            *_database_failures(connection, roles),
-            *_migrator_failures(connection, roles),
-            *_privilege_failures(connection, roles.runtime, roles),
-            *_privilege_failures(connection, roles.operator, roles),
-        ]
-    )
+def _validate_deployment(
+    connection: Connection, roles: RoleNames, *, relations: bool
+) -> None:
+    failures = [
+        *_database_failures(connection, roles),
+        *_migrator_failures(connection, roles),
+    ]
+    for role in (roles.runtime, roles.operator):
+        failures.extend(
+            _privilege_failures(connection, role, roles, relations=relations)
+        )
     if failures:
-        raise DatabasePrivilegeError("\n  ".join(map(str, failures)))
+        raise DatabasePrivilegeError("\n  ".join(map(str, dict.fromkeys(failures))))
 
 
 def migrate_database(database_url: str, roles: RoleNames = DEFAULT_ROLES) -> bool:
@@ -1190,20 +1025,7 @@ def migrate_database(database_url: str, roles: RoleNames = DEFAULT_ROLES) -> boo
         if migrator:
             # Name a missing role state before Alembic turns it into a bare
             # permission error; relations wait for the migration.
-            failures = dict.fromkeys(
-                [
-                    *_database_failures(connection, roles),
-                    *_migrator_failures(connection, roles),
-                    *_privilege_failures(
-                        connection, roles.runtime, roles, relations=False
-                    ),
-                    *_privilege_failures(
-                        connection, roles.operator, roles, relations=False
-                    ),
-                ]
-            )
-            if failures:
-                raise DatabasePrivilegeError("\n  ".join(map(str, failures)))
+            _validate_deployment(connection, roles, relations=False)
             return
         if connection.execute(
             text(
@@ -1221,7 +1043,9 @@ def migrate_database(database_url: str, roles: RoleNames = DEFAULT_ROLES) -> boo
 
     def grant(connection: Connection) -> None:
         if migrator:
-            _grant_and_validate(connection, roles)
+            _verify_known_columns(connection)
+            _apply_grants(connection, roles)
+            _validate_deployment(connection, roles, relations=True)
 
     upgrade_database(database_url, before_upgrade=gate, after_upgrade=grant)
     return migrator
@@ -1258,7 +1082,9 @@ def check_database(
             identity = connection.exec_driver_sql("SELECT current_user").scalar_one()
             failures: list[PrivilegeFailure] = []
             if identity not in roles:
-                failures += _provisioning_failures(connection, roles)
+                failures += _provisioning_failures(
+                    connection, roles, _role_attrs(connection)
+                )
             failures += _database_failures(connection, roles)
             failures += _migrator_failures(connection, roles)
             revision = _readable_revision(connection)

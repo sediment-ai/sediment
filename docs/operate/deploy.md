@@ -25,6 +25,9 @@ For matching agent instructions, run `sediment guide`.
 Never share the database with another application. Separate schema ownership (`sediment_migrator`), API access (`sediment_runtime`), and operations (`sediment_operator`).
 
 Sediment doesn't claim support for a managed PostgreSQL service, such as Amazon RDS, until the service passes the [qualification in ADR 0027](../adr/0027-postgresql-without-superuser.md#qualification-before-compatibility-claims).
+
+Use an empty database for a new deployment. When moving an existing single-owner deployment to separate roles, a superuser can transfer Sediment tables to the migrator only if `public.alembic_version` is present. Provisioning refuses untracked Sediment tables even when their columns match.
+
 1. For custom names, export `SEDIMENT_MIGRATOR_ROLE`, `SEDIMENT_RUNTIME_ROLE`, and `SEDIMENT_OPERATOR_ROLE` here and on the server. Use matching names in all URLs.
 2. As the service account, create the only password copy. Keep it private. Never overwrite it.
    ```bash

@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 from psycopg import sql
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
@@ -454,19 +454,56 @@ def test_transfer_tolerates_column_drift_behind_a_tracked_revision(role_database
         connection.commit()
 
 
-def test_untracked_table_still_gets_the_strict_column_check(role_database):
-    """Without any alembic_version row, nothing will reconcile a column
-    mismatch, so the pre-migration check stays strict for that case —
-    the one covered separately by
-    test_provisioning_does_not_adopt_an_unrecognized_table_shape."""
+def test_provisioning_refuses_untracked_tables_even_with_matching_columns(
+    role_database,
+):
     url, connect = role_database
+    upgrade_database(url)
     with connect().begin() as connection:
-        connection.exec_driver_sql("CREATE TABLE pushes (id int)")
+        connection.exec_driver_sql("DROP TABLE alembic_version")
+    with pytest.raises(role_module().DatabasePrivilegeError, match="untracked tables"):
+        provision(url)
     with connect().connect() as connection:
-        with pytest.raises(
-            role_module().DatabasePrivilegeError, match="unexpected columns"
-        ):
-            role_module()._transfer_known_tables(connection)
+        assert connection.exec_driver_sql(
+            "SELECT bool_and(tableowner=current_user) FROM pg_tables WHERE schemaname='public'"
+        ).scalar_one()
+
+
+def test_runtime_catalog_query_count_is_independent_of_relation_count(role_database):
+    url, connect = role_database
+    provision(url)
+    runtime = connect(ROLES[1])
+    statements = []
+
+    @event.listens_for(runtime, "before_cursor_execute")
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    role_module().validate_runtime_privileges(runtime)
+    baseline = len(statements)
+    assert baseline > 0
+    with connect().begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE unrelated (id int GENERATED ALWAYS AS IDENTITY, value text); "
+            "CREATE VIEW extra AS SELECT value FROM unrelated"
+        )
+    statements.clear()
+    role_module().validate_runtime_privileges(runtime)
+    assert len(statements) == baseline
+    with connect().begin() as connection:
+        connection.exec_driver_sql(
+            "GRANT SELECT (value) ON extra TO sediment_runtime; "
+            "GRANT USAGE ON SEQUENCE unrelated_id_seq TO sediment_runtime"
+        )
+    problems = failures(url)
+    assert any(
+        'holds SELECT on columns ("value") of "public"."extra"' in line
+        for line in problems
+    )
+    assert any(
+        'holds USAGE on sequence "public"."unrelated_id_seq"' in line
+        for line in problems
+    )
 
 
 def test_provisioning_catches_unreconciled_column_drift_after_migration(
