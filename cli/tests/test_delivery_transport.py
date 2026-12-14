@@ -163,6 +163,12 @@ def test_restart_replays_exact_bytes_using_active_credentials(delivery, tmp_path
         ("events", b'{"partialSuccess":{}}', "pending", "invalid_acknowledgment"),
         (
             "gateway",
+            rb'{"stored":true,"fact_id":"\ud800"}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            "gateway",
             b'{"stored":true,"stored":false,"fact_id":"x"}',
             "pending",
             "invalid_acknowledgment",
@@ -572,7 +578,10 @@ def test_malformed_receipt_cannot_delete_pending_payload(delivery, tmp_path):
     assert row == (b"preserve me",)
 
 
-def test_corrupt_state_is_declined_without_starving_other_entries(delivery, tmp_path):
+@pytest.mark.parametrize("corruption", ["body", "captured_at"])
+def test_corrupt_state_is_declined_without_starving_other_entries(
+    delivery, tmp_path, corruption
+):
     queue = tmp_path / "queue"
     with server([(200, EVENTS_ACK)]) as (url, received):
         first = delivery.prepare_request("events", url, b"first")
@@ -586,8 +595,12 @@ def test_corrupt_state_is_declined_without_starving_other_entries(delivery, tmp_
                     (first.delivery_id,),
                 )
             conn.execute(
-                "UPDATE deliveries SET body = ? WHERE delivery_id = ?",
-                (b"tampered", first.delivery_id),
+                "UPDATE deliveries SET body = ?, captured_at = ? WHERE delivery_id = ?",
+                (
+                    b"tampered" if corruption == "body" else first.body,
+                    None if corruption == "captured_at" else first.captured_at,
+                    first.delivery_id,
+                ),
             )
         result = delivery.replay(
             queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
@@ -1586,7 +1599,7 @@ def test_non_hex_delivery_id_is_rejected(delivery, tmp_path):
             )
 
 
-@pytest.mark.parametrize("version", [1, 99])
+@pytest.mark.parametrize("version", [0, 1, 99])
 def test_unknown_buffer_version_is_declined(delivery, tmp_path, version):
     queue = tmp_path / "queue"
     kept = delivery.prepare_request("events", "http://127.0.0.1:9", b"keep-me")
@@ -1788,3 +1801,145 @@ def test_old_channel_bytes_are_never_retargeted_or_consumed(delivery, tmp_path):
             assert conn.execute("SELECT body FROM deliveries").fetchone() == (
                 request.body,
             )
+
+
+def test_watch_retries_each_initially_blocked_entry_once(
+    delivery, tmp_path, monkeypatch
+):
+    queue = tmp_path / "queue"
+    monkeypatch.setattr(delivery, "MAX_BATCH_ATTEMPTS", 1)
+    stopped = threading.Event()
+    polls = 0
+
+    def poll(_seconds):
+        nonlocal polls
+        polls += 1
+        if polls == 3:
+            stopped.set()
+
+    monkeypatch.setattr(stopped, "wait", poll)
+    with server([(403, b"{}"), (200, EVENTS_ACK)]) as (url, received):
+        for body in (b"a", b"b"):
+            assert (
+                delivery.enqueue(
+                    delivery.prepare_request("events", url, body), queue
+                ).status
+                == "queued"
+            )
+        assert delivery.replay(queue, env={})["blocked"] == 2
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "new"}
+        delivery.watch(queue, env=env, retry_blocked=True, stop_event=stopped)
+        assert sorted(row[1] for row in received) == [b"a", b"b"]
+        assert delivery.status(queue)["blocked"] == 1
+
+
+def test_failed_commit_leaves_worker_connection_reusable(delivery):
+    with sqlite3.connect(":memory:", isolation_level=None) as conn:
+        conn.execute("CREATE TABLE entries (id INTEGER)")
+
+        def deny_commit(action, arg, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn.set_authorizer(deny_commit)
+        with pytest.raises(sqlite3.DatabaseError, match="authorized"):
+            with delivery._tx(conn):
+                conn.execute("INSERT INTO entries VALUES (1)")
+        conn.set_authorizer(None)
+        with delivery._tx(conn):
+            assert not conn.execute("SELECT * FROM entries").fetchall()
+
+
+@pytest.mark.parametrize("code", [200, 503])
+def test_busy_after_http_retries_only_the_state_write(
+    delivery, tmp_path, monkeypatch, code
+):
+    queue = tmp_path / "queue"
+    monkeypatch.setattr(delivery, "BUSY_TIMEOUT_MS", 40)
+    send = delivery._send_prepared
+    with server([(code, EVENTS_ACK)]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        request = delivery.prepare_request("events", url, b"exact bytes")
+        assert delivery.enqueue(request, queue).status == "queued"
+        with sqlite3.connect(
+            queue / delivery.DB_FILENAME, isolation_level=None
+        ) as writer:
+
+            def send_then_lock(req, token):
+                result = send(req, token)
+                writer.execute("BEGIN IMMEDIATE")
+                return result
+
+            def release(_seconds):
+                writer.rollback()
+
+            monkeypatch.setattr(delivery, "_send_prepared", send_then_lock)
+            monkeypatch.setattr(delivery.time, "sleep", release)
+            assert delivery.replay(queue, env=env)["attempted"] == 1
+            assert delivery.replay(queue, env=env)["attempted"] == 0
+            assert len(received) == 1
+            if code == 503:
+                attempts, due, body = writer.execute(
+                    "SELECT attempts,next_attempt,body FROM deliveries"
+                ).fetchone()
+                assert (
+                    attempts == 1
+                    and due > delivery.time.time()
+                    and body == request.body
+                )
+            else:
+                assert delivery.status(queue)["receipts"] == {"events_delivered": 1}
+
+
+def test_late_ack_does_not_replace_expiration(delivery, tmp_path, monkeypatch):
+    queue = tmp_path / "queue"
+    clock = [delivery.time.time()]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    send = delivery._send_prepared
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        request = delivery.prepare_request("events", url, b"original")
+        assert delivery.enqueue(request, queue).status == "queued"
+
+        def expire_during_send(req, token):
+            result = send(req, token)
+            clock[0] += delivery.REPLAY_WINDOW_SECONDS
+            other = delivery.prepare_request("events", url, b"new")
+            assert delivery.enqueue(other, queue).status == "queued"
+            return result
+
+        monkeypatch.setattr(delivery, "_send_prepared", expire_during_send)
+        assert delivery.replay(queue, env=env)["acknowledged"] == 0
+        assert delivery.status(queue)["receipts"] == {"expired": 1}
+        assert [row[1] for row in received] == [b"original"]
+
+
+def test_checkpoint_fault_after_commit_never_triggers_direct_send(
+    delivery, tmp_path, monkeypatch, caplog
+):
+    queue = tmp_path / "queue"
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        env = {
+            "SEDIMENT_OTLP_ENDPOINT": url,
+            "SEDIMENT_INGEST_TOKEN": "t",
+            "SEDIMENT_DELIVERY_DIR": str(queue),
+        }
+        assert (
+            delivery.enqueue(
+                delivery.prepare_request("events", url, b"old"), queue
+            ).status
+            == "queued"
+        )
+        now = delivery.time.time() + delivery.REPLAY_WINDOW_SECONDS
+        monkeypatch.setattr(delivery.time, "time", lambda: now)
+
+        def fail_checkpoint(conn):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(delivery, "_checkpoint", fail_checkpoint)
+        request = delivery.prepare_request("events", url, b"new")
+        assert delivery.deliver(request, env=env).status == "queued"
+        assert delivery.status(queue)["pending"] == 1
+        assert "delivery_checkpoint reason=storage_unavailable" in caplog.text
+        assert not received

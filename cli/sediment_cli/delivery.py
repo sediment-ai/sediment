@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import FrameType
 from typing import Literal, assert_never, cast
@@ -444,7 +445,7 @@ def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
             isinstance(fid, str)
             and 0 < len(fid) <= 1024
             and fid.strip() == fid
-            and not any(ord(c) < 32 for c in fid)
+            and not any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in fid)
         )
         if valid_fid and type(stored) is bool and isinstance(fid, str):
             rsn = "gateway_stored" if stored else "gateway_duplicate"
@@ -665,12 +666,12 @@ def _tx(conn: sqlite3.Connection) -> Iterator[None]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
+        if conn.in_transaction:
+            conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    if conn.in_transaction:
-        conn.execute("COMMIT")
 
 
 def _retry_busy[T](operation: Callable[[], T], *, windows: int = 1) -> T:
@@ -682,6 +683,25 @@ def _retry_busy[T](operation: Callable[[], T], *, windows: int = 1) -> T:
             if _failure(exc) != "storage_busy" or time.monotonic() >= deadline:
                 raise
             time.sleep(0.01)
+
+
+def _buffer_version(conn: sqlite3.Connection) -> int:
+    # Read both in one snapshot so a concurrent first publisher cannot appear
+    # to have installed a table without its format version.
+    version, schema = conn.execute(
+        "SELECT user_version, (SELECT sql FROM sqlite_master WHERE type='table' AND name='deliveries') "
+        "FROM pragma_user_version"
+    ).fetchone()
+    if version == 0 and schema is None:
+        return 0
+    if (
+        version != FORMAT_VERSION
+        or not schema
+        or _UUID_GLOB not in schema
+        or "'events'" not in schema
+    ):
+        raise DeliveryError("invalid_record")
+    return version
 
 
 @contextmanager
@@ -714,18 +734,7 @@ def _open_db(
                 target, uri=read_only, timeout=timeout, isolation_level=None
             )
         ) as conn:
-            current = conn.execute("PRAGMA user_version").fetchone()[0]
-            if current not in (0, FORMAT_VERSION):
-                raise DeliveryError("invalid_record")
-            if (
-                current
-                and not conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries' "
-                    "AND instr(sql, ?) AND instr(sql, ?)",
-                    (_UUID_GLOB, "'events'"),
-                ).fetchone()
-            ):
-                raise DeliveryError("invalid_record")
+            current = _buffer_version(conn)
             if read_only:
                 conn.execute("PRAGMA query_only=ON")
                 yield conn if current else None, dir_fd
@@ -741,9 +750,10 @@ def _open_db(
             conn.execute("PRAGMA secure_delete=ON")
             if current == 0:
                 with _tx(conn):
-                    for statement in _SCHEMA:
-                        conn.execute(statement)
-                    conn.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
+                    if _buffer_version(conn) == 0:
+                        for statement in _SCHEMA:
+                            conn.execute(statement)
+                        conn.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
             yield conn, dir_fd
     finally:
         os.close(dir_fd)
@@ -766,17 +776,29 @@ def _checkpoint(conn: sqlite3.Connection) -> None:
         conn.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}")
 
 
-def _record_receipt(conn: sqlite3.Connection, disp: Disposition, now: float) -> None:
+def _record_receipt(
+    conn: sqlite3.Connection,
+    disp: Disposition,
+    now: float,
+    enqueued_at: float | None = None,
+) -> bool:
     stored = None if disp.stored is None else int(disp.stored)
-    sql = (
-        "INSERT INTO deliveries (delivery_id, status, reason, fact_id, stored, "
-        "completed_at, body, sha256) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL) "
-        "ON CONFLICT(delivery_id) DO UPDATE SET status=excluded.status, "
-        "reason=excluded.reason, fact_id=excluded.fact_id, stored=excluded.stored, "
-        "completed_at=excluded.completed_at, body=NULL, sha256=NULL"
-    )
-    conn.execute(
-        sql, (disp.delivery_id, disp.status, disp.reason, disp.fact_id, stored, now)
+    values = (disp.status, disp.reason, disp.fact_id, stored, now, disp.delivery_id)
+    if enqueued_at is None:
+        conn.execute(
+            "INSERT INTO deliveries (status, reason, fact_id, stored, completed_at, delivery_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            values,
+        )
+        return True
+    # Enqueue maintenance can expire and prune the row while HTTP is in flight.
+    return (
+        conn.execute(
+            "UPDATE deliveries SET status=?, reason=?, fact_id=?, stored=?, completed_at=?, "
+            "body=NULL, sha256=NULL WHERE delivery_id=? AND enqueued_at=? AND completed_at IS NULL",
+            (*values, enqueued_at),
+        ).rowcount
+        == 1
     )
 
 
@@ -922,7 +944,12 @@ def enqueue(request: DeliveryRequest, directory: str | Path) -> Disposition:
                     deleted = _maintenance(conn, now)
                     result = _enqueue_tx(conn, request, now)
                 if deleted:
-                    _checkpoint(conn)
+                    # Publication is durable. A later scrub failure cannot undo
+                    # it or authorize a duplicate direct delivery.
+                    try:
+                        _checkpoint(conn)
+                    except (OSError, sqlite3.Error, DeliveryError) as exc:
+                        logger.warning("delivery_checkpoint reason=%s", _failure(exc))
             return _report(result)
 
         return _retry_busy(publish, windows=3)
@@ -967,11 +994,51 @@ def _summary(**extra: int | bool | str) -> _Summary:
     }
 
 
+def _store_result(
+    conn: sqlite3.Connection, result: Disposition, attempts: int, enqueued_at: float
+) -> bool:
+    with _tx(conn):
+        now = time.time()
+        match result.status:
+            case "acknowledged" | "skipped" | "declined":
+                return _record_receipt(conn, result, now, enqueued_at)
+            case "pending" | "blocked":
+                nxt = attempts + 1
+                ceil = min(MAX_BACKOFF_SECONDS, 2 ** min(nxt, 6))
+                delay = ceil / 2 + secrets.randbelow(1001) / 1000 * ceil / 2
+                cursor = conn.execute(
+                    "UPDATE deliveries SET status=?, attempts=?, next_attempt=?, reason=? "
+                    "WHERE delivery_id=? AND enqueued_at=? AND completed_at IS NULL",
+                    (
+                        result.status,
+                        nxt,
+                        now + delay,
+                        result.reason,
+                        result.delivery_id,
+                        enqueued_at,
+                    ),
+                )
+                return cursor.rowcount == 1
+            case "queued":
+                raise DeliveryError("invalid_record")
+            case _ as unreachable:
+                assert_never(unreachable)
+
+
+def _blocked_ids(conn: sqlite3.Connection) -> set[str]:
+    return {
+        row[0]
+        for row in conn.execute(
+            "SELECT delivery_id FROM deliveries WHERE status='blocked'"
+        )
+    }
+
+
 def _batch(
     conn: sqlite3.Connection,
     env: Mapping[str, str],
     *,
-    retry_blocked: bool,
+    retry_blocked: set[str],
     stop_event: threading.Event | None = None,
 ) -> _Summary:
     summary = _summary()
@@ -981,19 +1048,22 @@ def _batch(
         now = time.time()
         deleted = _maintenance(conn, now)
         due_sql = (
-            "SELECT delivery_id FROM deliveries WHERE completed_at IS NULL "
+            "SELECT delivery_id, status FROM deliveries WHERE completed_at IS NULL "
             "AND (? OR status = 'pending') AND (status = 'blocked' OR next_attempt <= ?) "
             "ORDER BY CASE WHEN next_attempt > 0 THEN next_attempt ELSE enqueued_at END, "
             "enqueued_at, delivery_id"
         )
         candidates = [
-            str(r[0]) for r in conn.execute(due_sql, (int(retry_blocked), now))
+            did
+            for did, status in conn.execute(due_sql, (bool(retry_blocked), now))
+            if status == "pending" or did in retry_blocked
         ]
     for did in candidates:
         if int(summary["attempted"]) >= MAX_BATCH_ATTEMPTS or (
             stop_event and stop_event.is_set()
         ):
             break
+        retry_blocked.discard(did)
         row = conn.execute(
             "SELECT channel, destination, body, sha256, captured_at, attempts, enqueued_at "
             "FROM deliveries WHERE delivery_id = ? AND completed_at IS NULL",
@@ -1010,6 +1080,7 @@ def _batch(
         try:
             if (
                 not isinstance(body, bytes)
+                or not isinstance(cap_at, str)
                 or hashlib.sha256(body).hexdigest() != digest
             ):
                 raise DeliveryError("invalid_record")
@@ -1029,29 +1100,12 @@ def _batch(
             else:
                 result = _send_prepared(req, token)
                 summary["attempted"] = int(summary["attempted"]) + 1
-        with _tx(conn):
-            now = time.time()
-            match result.status:
-                case "acknowledged" | "skipped" | "declined":
-                    _record_receipt(conn, result, now)
-                    deleted = True
-                    if result.status != "declined":
-                        summary[result.status] = int(summary[result.status]) + 1
-                case "pending" | "blocked":
-                    nxt = int(attempts) + 1
-                    ceil = min(MAX_BACKOFF_SECONDS, 2 ** min(nxt, 6))
-                    delay = ceil / 2 + secrets.randbelow(1001) / 1000 * ceil / 2
-                    cur = conn.execute(
-                        "UPDATE deliveries SET status=?, attempts=?, next_attempt=?, reason=? "
-                        "WHERE delivery_id=? AND completed_at IS NULL",
-                        (result.status, nxt, now + delay, result.reason, did),
-                    )
-                    if cur.rowcount:
-                        summary[result.status] = int(summary[result.status]) + 1
-                case "queued":
-                    raise DeliveryError("invalid_record")
-                case _ as unreachable:
-                    assert_never(unreachable)
+        # A contending writer must never cause the retry loop to repeat HTTP.
+        persist = partial(_store_result, conn, result, attempts, enqueued_at)
+        if _retry_busy(persist, windows=3):
+            deleted |= result.status in {"acknowledged", "skipped", "declined"}
+            if result.status != "declined":
+                summary[result.status] = int(summary[result.status]) + 1
     if deleted:
         with _tx(conn):
             _prune_receipts(conn, time.time())
@@ -1072,7 +1126,11 @@ def replay(
             return _summary()
         try:
             with _worker_lock(dir_fd):
-                return _batch(conn, env, retry_blocked=retry_blocked)
+                return _batch(
+                    conn,
+                    env,
+                    retry_blocked=_blocked_ids(conn) if retry_blocked else set(),
+                )
         except DeliveryError as exc:
             if exc.reason != "worker_busy":
                 raise
@@ -1097,12 +1155,14 @@ def watch(
             if conn is None:
                 raise DeliveryError("storage_unavailable")
             with _worker_lock(dir_fd):
+                # A deliberate retry covers the initial backlog across batches,
+                # never rows that become blocked again in this worker.
+                blocked = _blocked_ids(conn) if retry_blocked else set()
                 while not stopped.is_set():
                     try:
                         result = _batch(
-                            conn, env, retry_blocked=retry_blocked, stop_event=stopped
+                            conn, env, retry_blocked=blocked, stop_event=stopped
                         )
-                        retry_blocked = False
                     except (OSError, ValueError, sqlite3.Error) as exc:
                         logger.warning("delivery_worker reason=%s", _failure(exc))
                         result = _summary(error=_failure(exc))
@@ -1121,15 +1181,13 @@ def _status_snapshot(conn: sqlite3.Connection, dir_fd: int, out: _Status) -> _St
         "SELECT status, COUNT(*), COALESCE(SUM(LENGTH(body)), 0), MAX(? - enqueued_at) "
         "FROM deliveries WHERE completed_at IS NULL GROUP BY status"
     )
+    active_bytes = 0
     for st, cnt, nbytes, max_age in conn.execute(agg, (now,)):
+        active_bytes += int(nbytes)
         out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
         if st == "pending" and max_age is not None:
             out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
-    active = conn.execute(
-        "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM deliveries "
-        "WHERE completed_at IS NULL"
-    ).fetchone()
-    out["active_bytes"] = int(active[0])
+    out["active_bytes"] = active_bytes
     out["receipts"] = dict(
         conn.execute(
             "SELECT reason, COUNT(*) FROM deliveries "
@@ -1157,6 +1215,7 @@ def status(directory: str | Path) -> _Status:
         with _open_db(directory, create=False, read_only=True) as (conn, dir_fd):
             if conn is None:
                 return out
+            conn.execute("BEGIN")
             return _status_snapshot(conn, dir_fd, out)
     except FileNotFoundError:
         return out

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -2774,7 +2775,7 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
             and fact.file_path == str(target)
             and fact.applied_text == "X"
             and fact.observed_file_text == "a" * (256 * 1024)
-            and fact.occurred_at.isoformat() == "2026-07-24T01:00:00+00:00"
+            and fact.occurred_at == datetime(2026, 7, 24, 1, tzinfo=UTC)
             for fact in retained
         )
         assert sum(stored_counts) == 32
