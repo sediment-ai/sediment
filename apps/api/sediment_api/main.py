@@ -23,13 +23,7 @@ from sediment_core.postgres_migrations import (
     inspect_engine_revision,
 )
 from sediment_core.postgres_roles import RoleNames, validate_runtime_privileges
-from sqlalchemy.exc import (
-    DisconnectionError,
-    InterfaceError,
-    OperationalError,
-    SQLAlchemyError,
-    TimeoutError as SQLAlchemyTimeoutError,
-)
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import __version__
 from .config import settings
@@ -45,7 +39,7 @@ from .routers import (
     reports,
     v1,
 )
-from .workers import WorkerSupervisor
+from .workers import WorkerSupervisor, _sqlalchemy_error_response
 
 logging.basicConfig(
     level=logging.INFO,
@@ -138,35 +132,12 @@ async def database_error_response(
 ) -> JSONResponse:
     """Return a stable response without exposing driver diagnostics."""
     target = getattr(request.app.state, "database_target", "configured database")
-    if isinstance(
-        exc,
-        (
-            DisconnectionError,
-            InterfaceError,
-            OperationalError,
-            SQLAlchemyTimeoutError,
-        ),
-    ):
+    response = _sqlalchemy_error_response(exc)
+    if response.status_code == 503:
         logger.error("database_unavailable target=%s", target)
-        return JSONResponse(
-            status_code=503,
-            content={
-                "detail": {
-                    "code": "database_unavailable",
-                    "message": "PostgreSQL fact store unavailable",
-                }
-            },
-        )
-    logger.error("database_operation_failed target=%s", target)
-    return JSONResponse(
-        status_code=500,
-        content={
-            "detail": {
-                "code": "database_operation_failed",
-                "message": "PostgreSQL fact store operation failed",
-            }
-        },
-    )
+    else:
+        logger.error("database_operation_failed target=%s", target)
+    return response
 
 
 @app.exception_handler(RepositoryIdentityConflict)

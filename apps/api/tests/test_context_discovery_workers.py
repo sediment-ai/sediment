@@ -100,7 +100,6 @@ def test_worker_refusal_returns_403_and_404_without_lookup(client, worker_grant)
                 lambda store: query._run_context_retrieve(store, legacy),
             )
             assert response.status_code == 404
-            assert not supervisor._query_tasks
         finally:
             await supervisor.close()
 

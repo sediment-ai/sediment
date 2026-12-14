@@ -43,7 +43,7 @@ For SSH, grant the service account read-only access. Prefer `mlkem768x25519-sha2
 
 Use `mldsa44-ed25519` (wire name `ssh-mldsa44-ed25519@openssh.com`) when both peers support it. Otherwise use RSA-3072 (`ssh-keygen -t rsa -b 3072`). Do not create an Ed25519-only deploy key. See [SSH identity keys](../operate/security.md#ssh-identity-keys).
 
-A Push Fact alone doesn't prove that the mirror fetch worked. After a test push, the API log shows `attributions_derived` for that repository, and the [forge check](../operate/run-pilot.md#verify-forge-delivery) lists the Session. If the log shows `repository_mirror_identity_unresolved`, inspect the stored repository identities before you redeliver the Push.
+A Push Fact alone doesn't prove that the mirror fetch worked. After a test push, run the [forge check](../operate/run-pilot.md#verify-forge-delivery) to confirm the Session appears. The webhook refreshes the mirror. Queries compute Attribution on demand. If the log shows `repository_mirror_identity_unresolved`, inspect the stored repository identities before you redeliver the Push.
 
 ## Configure inference-call capture
 
@@ -225,7 +225,7 @@ The bundle leaves transcript capture off. Each user [opts in separately](local-c
 
    The response lists the test call with the expected provider and model.
 
-3. Check the other paths: Developer decisions grow after edits, `post-commit` logs `observation-delivered` after commits, Pushes and CI outcomes grow after forge events, and the API log reports `attributions_derived` after a mirror refresh.
+3. Check the other paths: Developer decisions grow after edits, `post-commit` logs `observation-delivered` after commits, and Pushes and CI outcomes grow after forge events.
 
 | Failure | Action |
 | --- | --- |

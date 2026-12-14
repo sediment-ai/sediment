@@ -246,7 +246,6 @@ def test_evidence_selected_nonfinite_refuses_complete_packet_only(client):
     assert result.status_code == 409
     assert result.json() == {"detail": {"reason": "non_finite_number"}}
     assert b"safe" not in result.content
-    assert not client.app.state.workers._query_tasks
     assert _inventory(client).status_code == 200
 
 
@@ -330,7 +329,6 @@ def test_evidence_encoded_response_limit_refuses_escaping_expansion(client):
         "detail": {"reason": "evidence_response_limit", "limit": 1024 * 1024}
     }
     assert result.headers["cache-control"] == "no-store"
-    assert not client.app.state.workers._query_tasks
     assert _manifest(client).status_code == 200
 
 
@@ -409,7 +407,6 @@ def test_evidence_source_refusal_reaches_http_without_content(client, column):
         assert detail["bytes"] > detail["limit"] == 8 * 1024 * 1024
         assert len(result.content) < 200
         assert result.headers["cache-control"] == "no-store"
-    assert not client.app.state.workers._query_tasks
 
 
 def test_evidence_fetch_exact_reference_count_and_ordered_failures(client):
@@ -461,7 +458,6 @@ def test_evidence_corrupt_source_returns_controlled_failure_and_releases_capacit
     assert response.json() == {"detail": "work failed"}
     assert b"private-corrupt" not in response.content
     assert "private-corrupt" not in caplog.text
-    assert not client.app.state.workers._query_tasks
     # Inventory never decodes corrupt content and gets a fresh worker/connection.
     assert _inventory(client).status_code == 200
 

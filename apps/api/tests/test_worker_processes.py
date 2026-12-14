@@ -38,10 +38,12 @@ async def _wait_event(event: threading.Event, timeout: float = 5.0) -> None:
         await asyncio.sleep(0.01)
 
 
-async def _wait_until_unlocked(slots: asyncio.Semaphore) -> None:
+async def _wait_for_query_capacity(supervisor) -> None:
     for _ in range(200):
-        if not slots.locked():
+        response = await supervisor.run("session", lambda store: JSONResponse({}))
+        if response.status_code == 200:
             return
+        assert response.body == b'{"detail":"work capacity exceeded"}'
         await asyncio.sleep(0.01)
     pytest.fail("worker thread kept its admission slot")
 
@@ -67,8 +69,6 @@ def test_timed_out_thread_holds_slot_until_it_finishes(monkeypatch):
             result = await first
             assert result.status_code == 503
             assert result.body == b'{"detail":"work budget exceeded"}'
-            assert not supervisor._query_tasks
-            assert supervisor._query_slots.locked()
             loop = asyncio.get_running_loop()
             began = loop.time()
             refused = await supervisor.run("session", lambda store: JSONResponse({}))
@@ -76,47 +76,11 @@ def test_timed_out_thread_holds_slot_until_it_finishes(monkeypatch):
             assert refused.body == b'{"detail":"work capacity exceeded"}'
             assert loop.time() - began < 0.05
             release.set()
-            await _wait_until_unlocked(supervisor._query_slots)
+            await _wait_for_query_capacity(supervisor)
             monkeypatch.setattr(workers, "QUERY_BUDGET_SECONDS", 5.0)
             assert (
                 await supervisor.run("commit", lambda store: JSONResponse({}))
             ).status_code == 200
-        finally:
-            release.set()
-            await supervisor.close()
-
-    asyncio.run(check())
-
-
-def test_timed_out_mirror_thread_holds_slot_until_it_finishes(monkeypatch):
-    from sediment_api import workers
-    from sediment_api.routers import forge
-
-    monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
-    monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.2)
-    started = threading.Event()
-    release = threading.Event()
-
-    def slow_refresh(push, store, **kwargs):
-        started.set()
-        release.wait(timeout=5)
-
-    monkeypatch.setattr(forge, "_refresh_mirror", slow_refresh)
-
-    async def check():
-        supervisor = workers.WorkerSupervisor()
-        try:
-            first = supervisor.submit_push(_push(0))
-            await _wait_event(started)
-            result = await first
-            assert result.status_code == 503
-            assert result.body == b'{"detail":"work budget exceeded"}'
-            assert supervisor._mirror_slots.locked()
-            with pytest.raises(TimeoutError):
-                async with asyncio.timeout(0.05):
-                    await supervisor._mirror_slots.acquire()
-            release.set()
-            await _wait_until_unlocked(supervisor._mirror_slots)
         finally:
             release.set()
             await supervisor.close()
@@ -136,7 +100,6 @@ def test_statement_timeout_cancels_slow_postgres_query_on_server(client, monkeyp
     response = client.portal.call(client.app.state.workers.run, "session", slow_sql)
     assert response.status_code == 503
     assert response.body == b'{"detail":"work budget exceeded"}'
-    assert not client.app.state.workers._query_tasks
     assert client.get("/health").status_code == 200
 
 
@@ -166,20 +129,19 @@ def test_query_admission_has_no_waiting_queue():
             )
             assert response.status_code == 503
             assert response.body == b'{"detail":"work capacity exceeded"}'
-            assert len(supervisor._query_tasks) == 2
         finally:
             release.set()
             await supervisor.close()
             await asyncio.gather(first, second, return_exceptions=True)
-        assert not supervisor._query_tasks
 
     asyncio.run(check())
 
 
 @pytest.mark.parametrize("operation", ["cancel", "shutdown"])
-def test_cancellation_and_shutdown_release_query_capacity(operation):
+def test_cancellation_and_shutdown_release_query_capacity(operation, monkeypatch):
     from sediment_api import workers
 
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 0.05)
     started = threading.Event()
     release = threading.Event()
 
@@ -197,13 +159,12 @@ def test_cancellation_and_shutdown_release_query_capacity(operation):
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
             await supervisor.close()
-            await asyncio.gather(pending, return_exceptions=True)
-            assert not supervisor._query_tasks
             refused = await supervisor.run("commit", lambda store: JSONResponse({}))
             assert refused.status_code == 503
             assert refused.body == b'{"detail":"work capacity exceeded"}'
         finally:
             release.set()
+            await asyncio.gather(pending, return_exceptions=True)
 
     asyncio.run(check())
 
@@ -223,7 +184,6 @@ def test_output_cap_and_unhandled_failure_are_bounded_without_leaks(
             )
             assert oversized.status_code == 409
             assert oversized.body == b'{"detail":"response exceeds the fixed limit"}'
-            assert not supervisor._query_tasks
 
             def fail(store):
                 raise RuntimeError("private password secret-token")
@@ -236,7 +196,6 @@ def test_output_cap_and_unhandled_failure_are_bounded_without_leaks(
             assert b"password" not in errored.body
             assert "secret-token" not in caplog.text
             assert "password" not in caplog.text
-            assert not supervisor._query_tasks
         finally:
             await supervisor.close()
 
@@ -267,7 +226,7 @@ def test_mirrors_bound_concurrency_queue_and_only_coalesce_active_identity(
         supervisor = workers.WorkerSupervisor()
         try:
             first = supervisor.submit_push(_push(0))
-            assert supervisor.submit_push(_push(0)) is first
+            duplicate = supervisor.submit_push(_push(0))
             distinct = [supervisor.submit_push(_push(i)) for i in range(1, 18)]
             assert len({first, *distinct}) == 18
             with pytest.raises(HTTPException) as error:
@@ -281,11 +240,16 @@ def test_mirrors_bound_concurrency_queue_and_only_coalesce_active_identity(
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
             assert not first.done()
+            release.set()
+            assert (await first).status_code == (await duplicate).status_code == 200
+            assert all(
+                response.status_code == 200
+                for response in await asyncio.gather(*distinct)
+            )
+            assert sorted(active) == sorted(_push(i).push_id for i in range(18))
         finally:
             release.set()
             await supervisor.close()
-        assert not supervisor._mirror_tasks
-        assert not supervisor._push_tasks
 
     asyncio.run(check())
 
@@ -314,48 +278,39 @@ def test_failed_push_can_retry_same_identity(monkeypatch):
     asyncio.run(check())
 
 
-def test_push_tasks_cleared_after_success_and_timeout(monkeypatch):
+def test_queued_push_budget_includes_queue_wait(monkeypatch):
     from sediment_api import workers
     from sediment_api.routers import forge
 
     monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
-    monkeypatch.setattr(workers, "MIRROR_QUEUE_SIZE", 0)
-    monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.2)
     started = threading.Event()
     release = threading.Event()
+    monkeypatch.setattr(workers, "MIRROR_QUEUE_SIZE", 1)
+    calls = []
 
-    def slow_then_ok(push, store, **kwargs):
+    def refresh(push, store, **kwargs):
+        calls.append(push.push_id)
         started.set()
         release.wait(timeout=5)
+
+    monkeypatch.setattr(forge, "_refresh_mirror", refresh)
 
     async def check():
         supervisor = workers.WorkerSupervisor()
         try:
-            monkeypatch.setattr(forge, "_refresh_mirror", lambda *a, **kw: None)
-            ok = supervisor.submit_push(_push(0))
-            assert (await ok).status_code == 200
-            for _ in range(200):
-                if not supervisor._push_tasks and not supervisor._mirror_leases:
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                pytest.fail("successful push left _push_tasks populated")
-            assert not supervisor._push_leases
-
-            monkeypatch.setattr(forge, "_refresh_mirror", slow_then_ok)
-            timed_out = supervisor.submit_push(_push(1))
+            first = supervisor.submit_push(_push(0))
             await _wait_event(started)
-            assert (await timed_out).status_code == 503
-            assert supervisor._push_tasks
+            monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.1)
+            queued = supervisor.submit_push(_push(1))
+            monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 5)
+            duplicate = supervisor.submit_push(_push(1))
+            assert (await queued).body == b'{"detail":"work budget exceeded"}'
+            assert (await duplicate).status_code == 503
+            retry = supervisor.submit_push(_push(1))
             release.set()
-            await _wait_until_unlocked(supervisor._mirror_slots)
-            for _ in range(200):
-                if not supervisor._push_tasks and not supervisor._mirror_leases:
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                pytest.fail("timed-out push left _push_tasks populated")
-            assert not supervisor._push_leases
+            assert (await first).status_code == (await retry).status_code == 200
+            assert (await supervisor.submit_push(_push(0))).status_code == 200
+            assert calls == ["push-0", "push-1", "push-0"]
         finally:
             release.set()
             await supervisor.close()
@@ -389,20 +344,20 @@ def test_timed_out_mirror_still_counts_against_capacity_until_worker_finishes(
             result = await first
             assert result.status_code == 503
             assert result.body == b'{"detail":"work budget exceeded"}'
-            assert len(supervisor._mirror_leases) == 1
             with pytest.raises(HTTPException) as error:
                 supervisor.submit_push(_push(1))
             assert error.value.status_code == 503
             assert error.value.detail == "mirror capacity exceeded"
             release.set()
-            await _wait_until_unlocked(supervisor._mirror_slots)
             for _ in range(200):
-                if not supervisor._mirror_leases:
+                try:
+                    second = supervisor.submit_push(_push(1))
                     break
-                await asyncio.sleep(0.01)
+                except HTTPException as exc:
+                    assert exc.status_code == 503
+                    await asyncio.sleep(0.01)
             else:
-                pytest.fail("mirror lease survived after worker finished")
-            second = supervisor.submit_push(_push(1))
+                pytest.fail("mirror capacity did not recover")
             assert (await second).status_code == 200
         finally:
             release.set()
@@ -411,7 +366,7 @@ def test_timed_out_mirror_still_counts_against_capacity_until_worker_finishes(
     asyncio.run(check())
 
 
-def test_duplicate_push_id_waits_out_timed_out_mirror_lease(monkeypatch):
+def test_duplicate_push_id_waits_for_timed_out_mirror(monkeypatch):
     from sediment_api import workers
     from sediment_api.routers import forge
 
@@ -431,25 +386,27 @@ def test_duplicate_push_id_waits_out_timed_out_mirror_lease(monkeypatch):
 
     monkeypatch.setattr(forge, "_refresh_mirror", slow_refresh)
 
-    async def check():
-        supervisor = workers.WorkerSupervisor()
-        try:
-            first = supervisor.submit_push(_push(0))
-            await _wait_event(started)
-            assert (await first).status_code == 503
-            duplicate = supervisor.submit_push(_push(0))
-            assert duplicate is not first
-            assert not duplicate.done()
-            await asyncio.sleep(0.05)
-            assert runs["count"] == 1
-            release.set()
-            assert (await duplicate).status_code == 200
-            assert runs["count"] == 1
-        finally:
-            release.set()
-            await supervisor.close()
+    supervisor = workers.WorkerSupervisor()
 
-    asyncio.run(check())
+    async def first_delivery():
+        first = supervisor.submit_push(_push(0))
+        await _wait_event(started)
+        assert (await first).status_code == 503
+
+    async def redeliver():
+        duplicate = supervisor.submit_push(_push(0))
+        assert not duplicate.done()
+        release.set()
+        assert (await duplicate).status_code == 200
+        assert runs["count"] == 1
+
+    try:
+        asyncio.run(first_delivery())
+        # The pool job survives teardown of its original caller's event loop.
+        asyncio.run(redeliver())
+    finally:
+        release.set()
+        asyncio.run(supervisor.close())
 
 
 @pytest.mark.parametrize(
@@ -526,7 +483,6 @@ def test_in_process_mirror_refresh_error_omits_git_stderr(
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     monkeypatch.setattr(settings, "dev_mode", True)
     monkeypatch.setattr(MirrorManager, "ensure", raise_error)
-    monkeypatch.setattr(forge, "_derive_push_attributions", lambda *a, **k: None)
     with caplog.at_level(logging.WARNING, logger="sediment.api.forge"):
         forge._refresh_mirror(_push(0), postgres_store)
     assert secret not in caplog.text
@@ -564,7 +520,6 @@ def test_close_cancels_inflight_query_and_joins_pool_threads(monkeypatch):
             assert elapsed < workers.TERMINATION_GRACE_SECONDS + 2.0
             assert finished.wait(timeout=1.0)
             await asyncio.gather(pending, return_exceptions=True)
-            assert not supervisor._query_tasks
             refused = await supervisor.run("commit", lambda store: JSONResponse({}))
             assert refused.status_code == 503
             assert refused.body == b'{"detail":"work capacity exceeded"}'

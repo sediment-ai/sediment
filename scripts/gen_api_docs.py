@@ -113,8 +113,8 @@ CONTRACTS: dict[str, tuple[str, str, dict[str, str]]] = {
         '`{"fact_id": "<uuid>", "stored": <bool>}`. A non-`push` '
         "`X-GitHub-Event`, or a push carrying nothing storable, returns 200 "
         '`{"skipped": true, "reason": "<why>"}` so GitHub stops retrying. A '
-        "stored push may schedule a background mirror refresh and "
-        "re-derivation; that result is one log line, never stored (ADR 0001).",
+        "stored Push may schedule a background mirror refresh. Queries compute "
+        "Attribution on demand (ADR 0001).",
         _GITHUB_WEBHOOK_STATUSES,
     ),
     "/ingest/github/repository": (
