@@ -26,10 +26,10 @@ class OperatorCommand(click.Command):
             if isinstance(option, click.Option) and not option.is_flag
             for flag in option.opts
         }
-        for index, token in enumerate(args):
-            if token == "--":
+        for index, argument in enumerate(args):
+            if argument == "--":
                 break
-            flag, equals, _ = token.partition("=")
+            flag, equals, _ = argument.partition("=")
             remaining = arity.get(flag, 0) - bool(equals)
             if remaining <= 0:
                 continue

@@ -185,6 +185,13 @@ def test_export_rlvr_requires_explicit_target_and_points_to_guide(capsys) -> Non
     assert "docs/exports/rlvr-export.md" in captured.err
 
 
+def test_export_rlvr_with_target_only_requests_output(capsys) -> None:
+    code, captured = _invoke(["export", "rlvr", "--target", "sediment"], capsys)
+    assert code == 2
+    assert "--out" in captured.err
+    assert "--target" not in captured.err
+
+
 def test_bare_export_rlvr_target_omission_points_to_guide(capsys) -> None:
     code, captured = _invoke(["export", "rlvr"], capsys)
     assert code == 2

@@ -1842,29 +1842,26 @@ def main(argv: list[str] | None = None) -> int:
         if ctx and ctx.command is transcript:
             exc.show()
             return 0
-        if ctx and ctx.command is report:
-            click.echo(ctx.get_help(), err=True)
+        if ctx and isinstance(ctx.command, click.Group):
+            help_text = click.Group.get_help(ctx.command, ctx)
+            click.echo(ui.style_help(help_text, stream=sys.stderr), err=True)
             if isinstance(exc, click.exceptions.NoArgsIsHelpError):
-                return 2
-            return _fail(exc.format_message())
-        if isinstance(exc, click.exceptions.NoArgsIsHelpError):
-            exc.show()
-            raise SystemExit(2) from exc
-        if ctx:
-            click.echo(
-                ctx.get_help()
-                if isinstance(ctx.command, click.Group)
-                else ctx.get_usage(),
-                err=True,
-            )
+                if ctx.command is report:
+                    return 2
+                raise SystemExit(2) from exc
+            if ctx.command is report:
+                return _fail(exc.format_message())
+        elif ctx:
+            click.echo(ctx.get_usage(), err=True)
         click.echo(ui.error_line(exc.format_message()), err=True)
         if (
             ctx
             and ctx.command_path == "sediment export rlvr"
             and isinstance(exc, click.MissingParameter)
+            and "target" not in ctx.params
         ):
             click.echo(
-                "Required: --out and --target (sediment, swe-bench, nemo-gym). See docs/exports/rlvr-export.md",
+                "Choose --target (sediment, swe-bench, nemo-gym). See docs/exports/rlvr-export.md",
                 err=True,
             )
         raise SystemExit(2) from exc
