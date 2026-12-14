@@ -28,7 +28,7 @@ from sediment_core.store import (
     InferenceCallSummary,
 )
 from sediment_derive.session_commit import bind_session_commit_keys_result
-from sediment_derive.precision_harness import wilson_score_interval
+from sediment_derive.stats import wilson_score_interval
 from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,

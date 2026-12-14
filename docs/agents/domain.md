@@ -45,8 +45,9 @@ implementation. Record the replacement decision and update the [glossary](../../
 - Use `diff.py::parse_diff_sections` for Git quoting and hunk boundaries.
   Inside a hunk, `+++counter;` adds `++counter;`.
 - `survival_scoring` measures retained edits. `attribution_share` measures
-  coverage. Use `precision_harness` and `precision_report` for independent
-  judgments of admitted edges. None measures correctness of all proposed work.
+  coverage. Neither measures correctness of all proposed work.
+- `stats.py::wilson_score_interval` computes binomial confidence intervals and
+  `stats.py::MIN_DRIFT_CASES` supplies the default decline-verdict floor.
 - Share `derived_bundle.py::DerivationPolicy` across artifacts.
   `rollout.py::project_session_turns` requires the full declared call population.
   Preserve typed parts and Segment breaks when checking replay.
@@ -59,13 +60,10 @@ implementation. Record the replacement decision and update the [glossary](../../
 - `compatibility.py::PROFILES` limits support to tested versions.
   `consumer_rlvr.py::ConsumerSettings` requires operator evidence for runtime
   details. Keep `environment_manifest` and `verifier_commands` out of Facts.
-- Review `label_confidence_inspection` and `label_confidence_sensitivity`
-  together. Check `calibration` against independent labels and `interrater`
-  for disagreement. Inspect `dataset_diagnostics` before publication.
+- Inspect `dataset_diagnostics` before publication.
 - Keep `operational_scope` consistent across comparisons. In `outcome_report`,
-  report denominators with `outcome_report.py::wilson_score_interval`.
+  report denominators with `stats.py::wilson_score_interval`.
   Check repository strata for reversals. Shared commits violate independence.
-- Separate `decision_latency` from `compute_timing`. Gaps include human waits.
-  For `compute_report`, compare like workloads and record the `price_manifest`.
+- For `compute_report` and `compute_timing`, compare like workloads and record the `price_manifest`.
 - `accepted_work_lifecycle` and `merge_retention_report` describe observed work.
   Missing follow-up evidence doesn't imply rejection or deletion.

@@ -370,34 +370,6 @@ def test_attribution_share_groups_one_lifetime_and_alerts_never_borrow_fork_base
         )
 
 
-def test_public_precision_generator_preserves_identified_truth(
-    tmp_path, postgres_store
-):
-    from sediment_derive import RepositoryKey
-    from sediment_derive.precision_report import (
-        GroundTruthRow,
-        generate_precision_report_for_org,
-    )
-
-    mirrors, first, later, observation, ci, call, declared = _setup(
-        tmp_path, postgres_store
-    )
-    truth = GroundTruthRow(
-        "identified",
-        call.inference_call_id,
-        first.after_sha,
-        "fibonacci.py",
-        AttributionSource.GIT_NOTES,
-        None,
-        "synthetic",
-        expected_repository=RepositoryKey(ORG, repository_identity_of(first)),
-    )
-    report = generate_precision_report_for_org(
-        postgres_store, mirrors, ORG, [truth], repository_context=declared
-    )
-    assert report.by_source[AttributionSource.GIT_NOTES].default.true_positives == 1
-
-
 def test_implicit_repository_boundary_keeps_post_push_grace_calls(
     tmp_path, postgres_store_factory
 ):

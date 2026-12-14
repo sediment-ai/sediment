@@ -34,11 +34,10 @@ earlier-scoped ``pushes`` slice and ``dataclasses.replace(policy,
 window_days=policy.baseline_window_days)`` — matching the 7-day-current /
 28-day-baseline default.
 
-Decline materiality follows ``threshold_drift_report()``'s Wilson-CI-overlap
-pattern, not a fixed percentage-point drop: ``sustained_decline`` fires only
-once the current window's notes-share
-Wilson CI stops overlapping the trailing baseline's, in the declining
-direction, and only once both windows clear
+Decline materiality uses Wilson-CI non-overlap rather than a fixed
+percentage-point drop: ``sustained_decline`` fires only once the current
+window's notes-share Wilson CI stops overlapping the trailing baseline's, in
+the declining direction, and only once both windows clear
 ``policy.min_cases_for_decline_verdict``. ``zero_share_nonzero_activity`` is a
 separate, ungated rule: it fires unconditionally whenever
 ``agent_plausible_commits > 0`` and git notes produced no attribution. Jaccard
@@ -68,7 +67,7 @@ from .attribution import (
 )
 from .mirror import MirrorManager
 from .inference_call import inference_observed_at
-from .precision_harness import MIN_DRIFT_CASES, wilson_score_interval
+from .stats import MIN_DRIFT_CASES, wilson_score_interval
 from .provenance import Provenance
 from .repository_context import read_repository_context
 from .repository_identity import (
@@ -95,9 +94,10 @@ class AttributionSharePolicy:
     window_days: int = 7
     baseline_window_days: int = 28
     # No default: callers calculate the required sample size via
-    # scripts/corpus_sizing.py's planner (see sediment report attribution-share
-    # --target-margin); derive_attribution_share's own default falls back to
-    # MIN_DRIFT_CASES only because that function never reads the field.
+    # sediment_derive.stats.required_labelled_examples_for_proportion_margin
+    # (see sediment report attribution-share --target-margin);
+    # derive_attribution_share's own default falls back to MIN_DRIFT_CASES
+    # only because that function never reads the field.
     min_cases_for_decline_verdict: int
     policy_version: str = "2"
 
@@ -401,8 +401,7 @@ def check_attribution_share_alerts(
 
     Pure comparison, no facts or mirrors touched — split from
     ``derive_attribution_share`` so the decline rule can change without
-    touching the derivation itself (the same split ``attribution.py`` /
-    ``precision_harness.py`` already use for scorer vs. threshold).
+    touching the derivation itself.
     """
     baseline_by_repo = {declared_repository_key(row): row for row in baseline}
     alerts: list[AttributionShareAlert] = []

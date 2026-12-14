@@ -38,7 +38,6 @@ from sediment_export import (
     resolve_confidence,
     resolve_confidence_breakdown,
 )
-from sediment_export.label_confidence import resolve_policy_v3_confidence
 from sediment_export.attributed_completions import AttributedCompletion
 
 ORG = "acme-corp"
@@ -595,19 +594,6 @@ def test_breakdown_similarity_discount_is_neutral_for_notes() -> None:
     breakdown = resolve_confidence_breakdown(t)
     assert breakdown is not None
     assert breakdown.similarity_discount == pytest.approx(1.0)
-
-
-def test_policy_v3_comparison_preserves_prior_pass_anywhere_semantics() -> None:
-    attributed_completion = _attributed_completion(
-        decisions=[],
-        ci_outcomes=[
-            _ci(CIResult.FAILED, run_attempt=1),
-            _ci(CIResult.PASSED, run_attempt=2),
-        ],
-    )
-
-    assert resolve_confidence(attributed_completion) == pytest.approx(0.0)
-    assert resolve_policy_v3_confidence(attributed_completion) == pytest.approx(0.66)
 
 
 def test_breakdown_final_stays_capped_even_when_raw_factors_exceed_one() -> None:

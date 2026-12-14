@@ -109,24 +109,6 @@ from .merge_retention import (
     MergeRetentionResult,
     derive_merge_retention_result,
 )
-from .precision_harness import (
-    MIN_DRIFT_CASES,
-    LabeledCase,
-    PrecisionRecallResult,
-    ThresholdDriftReport,
-    evaluate_scorer,
-    load_labelled_cases,
-    sweep_thresholds,
-    threshold_drift_report,
-)
-from .precision_report import (
-    AttributionPrecisionReport,
-    AttributionSourcePrecisionReport,
-    GroundTruthRow,
-    evaluate_attribution_precision,
-    generate_precision_report_for_org,
-    load_ground_truth_manifest,
-)
 from .recovery import (
     RECOVERY_IMPLEMENTATION_VERSION,
     RECOVERY_SKIP_REASONS,
@@ -171,6 +153,11 @@ from .rollout import (
 from .scoring import JaccardScorer, Scorer
 from .session_commit import SessionCommitBindingResult, bind_session_commit_keys_result
 from .similarity import jaccard_tokens, tokenize
+from .stats import (
+    MIN_DRIFT_CASES,
+    required_labelled_examples_for_proportion_margin,
+    wilson_score_interval,
+)
 from .survival import (
     FATE_SKIP_REASONS,
     EditFate,
@@ -222,14 +209,12 @@ __all__ = [
     "AcceptedSessionStatus",
     "Attribution",
     "AttributionPolicy",
-    "AttributionPrecisionReport",
     "AttributionResult",
     "AttributionShareAlert",
     "AttributionShareAlertKind",
     "AttributionSharePolicy",
     "AttributionShareResult",
     "AttributionSource",
-    "AttributionSourcePrecisionReport",
     "CIOutcomeIndexResult",
     "CIResolution",
     "CIResolutionPolicy",
@@ -255,10 +240,8 @@ __all__ = [
     "FileRead",
     "FileReadStatus",
     "GCAction",
-    "GroundTruthRow",
     "InferenceCall",
     "JaccardScorer",
-    "LabeledCase",
     "MergeMembershipOutcome",
     "MergeMembershipStatus",
     "MergeRetention",
@@ -270,7 +253,6 @@ __all__ = [
     "MirrorManager",
     "MirrorPolicy",
     "MirrorPolicyError",
-    "PrecisionRecallResult",
     "Provenance",
     "RecoveryAttributionEvidence",
     "RecoveryPolicy",
@@ -294,7 +276,6 @@ __all__ = [
     "SessionComputeTiming",
     "SimilarityPolicy",
     "Split",
-    "ThresholdDriftReport",
     "Turn",
     "attach_edit_retention",
     "bind_session_commit_keys_result",
@@ -319,13 +300,10 @@ __all__ = [
     "derive_rollout_result",
     "derive_rollouts",
     "drop_subsumed_codex_decisions",
-    "evaluate_attribution_precision",
-    "evaluate_scorer",
     "external_lines_after",
     "four_gram_containment",
     "four_gram_survival",
     "gc_mirrors",
-    "generate_precision_report_for_org",
     "index_ci_outcomes_by_commit_key_result",
     "inference_fact_id",
     "inference_gateway_provider",
@@ -341,8 +319,6 @@ __all__ = [
     "jaccard_tokens",
     "join_decisions_by_call_id",
     "join_decisions_by_call_id_result",
-    "load_ground_truth_manifest",
-    "load_labelled_cases",
     "model_call_ids",
     "parse_diff_sections",
     "parse_unified_diff",
@@ -352,9 +328,9 @@ __all__ = [
     "repository_identity_evidence_of",
     "repository_identity_of",
     "repository_sort_key",
+    "required_labelled_examples_for_proportion_margin",
     "session_eval_score",
     "split_of",
-    "sweep_thresholds",
-    "threshold_drift_report",
     "tokenize",
+    "wilson_score_interval",
 ]

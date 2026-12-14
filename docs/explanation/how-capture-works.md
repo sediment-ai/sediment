@@ -75,8 +75,6 @@ Count Developer decisions in the unit each agent supplies. One human action can 
 
 Native Cursor successful `Write` receipts have a deterministic Fact identity. PostgreSQL preserves the first receipt across redeliveries with later receipt times. Historical random-ID Facts remain unchanged; the first post-upgrade receipt can coexist with one. Cursor's recorded time is hook receipt time, not a supplied execution timestamp.
 
-[Inspect Confidence](../reference/cli.md#sediment-report-label-confidence-inspection) to compare the selected branch and factors for Attributed completions.
-
 Quarantined Facts are absent from Derivation reads. Database uniqueness indexes handle Fact deduplication before Derivation.
 
 ## Capture receipts

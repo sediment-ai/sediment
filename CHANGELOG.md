@@ -8,10 +8,24 @@
 
 ### Breaking
 
+- Delete speculative future-review and retired policy-v3 diagnostic modules,
+  CLI subcommands, and standalone scripts (#460):
+  - Remove `sediment_export.interrater`, `sediment_export.calibration`,
+    `sediment_export.label_confidence_sensitivity`,
+    `sediment_export.decision_latency`,
+    `sediment_export.label_confidence_inspection`, and
+    `sediment_export.label_confidence.resolve_policy_v3_confidence`.
+  - Remove `sediment_derive.precision_harness` and
+    `sediment_derive.precision_report`, moving `wilson_score_interval`,
+    `required_labelled_examples_for_proportion_margin`, and
+    `MIN_DRIFT_CASES` (`97`) into `sediment_derive.stats`.
+  - Unregister `sediment report label-confidence-inspection` and
+    `sediment report precision`, and remove standalone scripts under `scripts/`
+    (`calibration_check.py`, `threshold_drift_report.py`, and
+    `corpus_sizing.py`).
 - `sediment db provision` now refuses to transfer existing Sediment tables without
   `public.alembic_version`. Startup and `sediment db check` inspect relation
   privileges in one catalog query per role (#471).
-
 - Remove the legacy dual-mode `RepositoryIdentity` compatibility layer across
   `packages/core`, `packages/capture`, `packages/derive`, `packages/export`,
   `apps/api`, and `cli` (#428):
