@@ -6,7 +6,6 @@ from datetime import timedelta
 from itertools import permutations
 
 import pytest
-
 from sediment_core import CIOutcome, FactTable, Push, SessionCommitObservation
 from sediment_derive import (
     Attribution,
@@ -14,19 +13,18 @@ from sediment_derive import (
     read_repository_context,
 )
 from sediment_export.attributed_completions import (
-    assemble_attributed_completion_result,
     assemble_attributed_completions_result,
 )
 from sediment_export.derived_bundle import (
     build_derived_bundle,
     read_derived_bundle,
-    write_derived_bundle,
     validate_derived_bundle,
+    write_derived_bundle,
 )
 from sediment_export.diff_sft import project_diff_sft
 from sediment_export.sft import SFTPolicy
-from test_derived_bundle import _identified_scenario, _inference_call, ORG, T0
-from test_diff_sft import FIB, _work_repo, _commit, _make_remote
+from test_derived_bundle import ORG, T0, _identified_scenario, _inference_call
+from test_diff_sft import FIB, _commit, _make_remote, _work_repo
 
 
 def _alias_scenario(tmp_path, store):
@@ -125,9 +123,9 @@ def test_one_unresolved_observation_is_counted_once_in_public_assembly(
     postgres_store.quarantine_fact(
         ORG, FactTable.PUSHES, push.push_id, reason="source isolation"
     )
-    result = assemble_attributed_completion_result(postgres_store, mirrors, ORG)
+    result = assemble_attributed_completions_result(postgres_store, mirrors, ORG)
     assert len(postgres_store.read_session_commit_observations(ORG)) == 1
-    assert result.attributed_completions
+    assert result.rows
     assert result.skipped["repository_source_absent"] == 1
 
 

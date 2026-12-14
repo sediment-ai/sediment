@@ -1,31 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Complete evidence groups preserve projector results with bounded payloads."""
 
-from dataclasses import replace
-from datetime import timedelta
 import json
 import tracemalloc
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
-
+from export_factories import message, tool_call
 from sediment_core import InferenceMessage
 from sediment_core.store import InferenceCallIdentity
-from sediment_derive import (
-    AbandonmentPolicy,
-    Provenance,
-    SessionAbandonment,
-    model_call_ids,
-    split_of,
-)
-from sediment_export import dpo, sft, diff_sft
+from sediment_derive import AbandonmentPolicy, Provenance, SessionAbandonment, split_of
+from sediment_derive.inference_call import model_call_ids
+from sediment_export import diff_sft, dpo, sft
 from sediment_export.derived_bundle import (
-    BundleRecordStore,
     BundleCapacityError,
+    BundleRecordStore,
     validate_derived_bundle,
 )
 from sediment_export.jsonl import write_jsonl
 from test_derived_bundle_io import _bundle, _decision
-from export_factories import message, tool_call
 
 
 def _wire(rows):
@@ -230,7 +224,7 @@ def test_diff_sft_processes_complete_commits_then_restores_global_order(
     tmp_path, abandoned
 ):
     from sediment_export.bounded_training import project_training_bundle
-    from test_diff_sft import _work_repo, _commit, _mirror_manager
+    from test_diff_sft import _commit, _mirror_manager, _work_repo
 
     work = _work_repo(tmp_path)
     (work / "one.py").write_text("one = 1\n")

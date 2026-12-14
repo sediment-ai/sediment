@@ -27,22 +27,19 @@ from sediment_core import (
     InteractionMode,
     SessionCommitObservation,
 )
-from sediment_derive import (
-    Provenance,
-    MergeRetentionResult,
-    MergeMembershipOutcome,
-    AttributionSource,
-)
+from sediment_derive import Provenance
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.merge_retention import MergeRetentionResult, MergeMembershipOutcome
 
 from sediment_derive import MirrorManager
 from sediment_export import accepted_work_lifecycle as lifecycle
-from sediment_export import (
+from sediment_export.accepted_work_lifecycle import (
     LifecycleCoverage,
     LifecycleStage,
     LifecycleReportPolicy,
     generate_accepted_work_lifecycle_report,
-    OperationalReportScope,
 )
+from sediment_export.operational_scope import OperationalReportScope
 
 
 def test_lifecycle_policy_rejects_unbounded_example_population() -> None:
@@ -711,7 +708,9 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
 
     class Snapshot:
         def read_repository_identities(self, org_id, **kwargs):
-            from sediment_derive import repository_identity_evidence_of
+            from sediment_derive.repository_identity import (
+                repository_identity_evidence_of,
+            )
 
             return [
                 repository_identity_evidence_of(item)

@@ -39,8 +39,8 @@ files before following examples.
   changelog.
 - Classify old-version matches. Preserve historical releases, third-party
   protocol versions, and fixtures that test arbitrary version input.
-- Review changed inputs before updating a security review digest. Never renew
-  expiry or weaken conditions to make a release pass.
+- Review dependency changes and any OpenVEX statements. Require fresh wheel,
+  pi and image checks for the tag.
 - Run the complete no-publish rehearsal against disposable PostgreSQL. Retain
   its acceptance record, twelve distributions, and source revision.
 - Complete documentation sync, focused checks, required hosted checks, and the

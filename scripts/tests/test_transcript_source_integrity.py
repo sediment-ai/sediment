@@ -18,7 +18,7 @@ import pytest
 from sediment_capture import validate_native_events
 from sediment_cli import transcript
 from sediment_core import AgentHarness, DeveloperDecision, InteractionMode
-from sediment_derive import attach_edit_retention
+from sediment_derive.survival import attach_edit_retention
 from sediment_derive.survival import derive_fate_result
 from sediment_derive.survival_scoring import four_gram_containment
 

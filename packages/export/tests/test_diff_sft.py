@@ -41,21 +41,21 @@ from sediment_core import (
     Push,
 )
 from sediment_derive import (
-    AttributionSource,
     MirrorManager,
     Provenance,
     RepositoryIdentity,
     SessionAbandonment,
 )
+from sediment_derive.attribution import AttributionSource
 
 from sediment_export import (
     ExportRow,
     LabelConfidencePolicy,
     SFTPolicy,
-    diff_sft_to_export_rows,
     project_diff_sft as _project_diff_sft,
     project_sft as _project_sft,
 )
+from sediment_export.diff_sft import to_export_rows as diff_sft_to_export_rows
 from sediment_export.attributed_completions import AttributedCompletion
 from export_factories import inference_call, message
 

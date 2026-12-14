@@ -66,15 +66,13 @@ from sediment_core.store import (
     SessionTimelineProjection,
     SessionFactCoverage,
 )
-from sediment_derive import (
-    Attribution,
-    AttributionSource,
-    MirrorManager,
-    derive_commit_attributions,
+from sediment_derive import Attribution, MirrorManager, derive_commit_attributions
+from sediment_derive.attachment import join_decisions_by_call_id
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.inference_call import (
     inference_gateway_provider,
     inference_model,
     inference_user_id,
-    join_decisions_by_call_id,
 )
 
 from sediment_derive.repository_context import (

@@ -25,12 +25,11 @@ from sediment_core import (
 from sediment_derive import MirrorManager
 from export_factories import inference_call, message
 
-from sediment_export import (
-    ExportRow,
+from sediment_export import ExportRow, export_rlvr
+from sediment_export.environment_manifest import (
     NemoGymRuntimeSettings,
     OpenEnvRuntimeSettings,
     build_manifest,
-    export_rlvr,
     write_manifest,
 )
 

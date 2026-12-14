@@ -43,7 +43,6 @@ from sediment_core import (
 from sediment_capture.gateway import LiteLLMAdapter
 from sediment_core.store import FactStore
 from sediment_derive import (
-    AttributionSource,
     CommitRef,
     MirrorManager,
     RepositoryIdentity,
@@ -51,9 +50,10 @@ from sediment_derive import (
     build_repository_context,
     derive_rollouts,
     derive_rollout_result,
-    repository_identity_evidence_of,
     split_of,
 )
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.repository_identity import repository_identity_evidence_of
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"

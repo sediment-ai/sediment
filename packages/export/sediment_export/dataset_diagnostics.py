@@ -19,35 +19,35 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-from sediment_core import FactStore
-from sediment_derive import (
-    EVAL,
-    TRAIN,
-    FatePolicy,
-    FateResult,
-    MirrorManager,
-    InferenceCall,
-    Provenance,
-    Split,
-    derive_fate_result,
-    four_gram_containment,
+from sediment_core import FactStore, InferenceCall
+from sediment_derive import MirrorManager, Provenance, Split, derive_fate_result
+from sediment_derive.inference_call import (
     inference_fact_id,
     inference_model,
-    jaccard_tokens,
-    tokenize,
+    string_leaves,
 )
+from sediment_derive.repository_identity import RepositoryContext
+from sediment_derive.similarity import jaccard_tokens, tokenize
+from sediment_derive.split import EVAL, TRAIN
+from sediment_derive.survival import FatePolicy, FateResult
+from sediment_derive.survival_scoring import four_gram_containment
 
+from .attributed_completions import (
+    AbandonmentSummary,
+    AttributedCompletion,
+    AttributedCompletionPolicy,
+    assemble_attributed_completions_result,
+    build_abandonment_summary,
+)
 from .dpo import (
-    DPOPair,
     DPO_RECIPE_VERSION,
+    DPOPair,
     DPOPolicy,
     _bucket_candidates,
     _classify,
     _dedup_by_completion,
     project_dpo,
 )
-from sediment_derive.inference_call import string_leaves
-from sediment_derive.repository_identity import RepositoryContext
 from .label_confidence import resolve_confidence
 from .sft import (
     SFT_RECIPE_VERSION,
@@ -56,13 +56,6 @@ from .sft import (
     _eligibility_source,
     _explicit_reject,
     project_sft,
-)
-from .attributed_completions import (
-    AbandonmentSummary,
-    AttributedCompletion,
-    AttributedCompletionPolicy,
-    assemble_attributed_completions_result,
-    build_abandonment_summary,
 )
 
 DatasetKind = Literal["dpo", "sft"]

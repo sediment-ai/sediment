@@ -120,3 +120,5 @@ with open_derived_bundle(Path.home() / "sediment-derived" / "review") as bundle:
     print(dict(bundle.skipped))
 ```
 Keep the context open until you finish reading or projecting its records. `build_derived_bundle_context` provides the same context lifetime when building from Facts. For small bundles, `build_derived_bundle` and `read_derived_bundle` load up to 64 MiB of encoded payload into memory by default.
+
+Use `validate_derived_bundle(bundle)` from `sediment_export` after constructing or modifying a bundle in Python. The reader, writer, and bundle-based training exports check consistency automatically. For Attributed completions with diagnostics, call `assemble_attributed_completions_result` and read `result.rows` and `result.skipped`. Import report helpers from their modules, such as `sediment_export.outcome_report`.

@@ -2,11 +2,22 @@
 
 ## Unreleased
 
+### Security
+
+- Replace custom release scans and retained reviews with Trivy, pip-audit
+  and npm audit. Signed checksums cover four CycloneDX image SBOMs and
+  version 2 support metadata. Daily scans cover main (#469).
+
 ### Documentation
 
 - Move navigation to onboarding, consolidate contributor guidance, and replace design drafts with shorter operator and training guides (#449).
 
 ### Breaking
+
+- Import specialized Python helpers from their modules in `sediment_export`
+  and `sediment_derive`. Use `assemble_attributed_completions_result` for
+  both assembly paths and read `AttributedCompletionResult.rows`. Bundle v4
+  files and schemas are unchanged (#465).
 
 - Delete speculative future-review and retired policy-v3 diagnostic modules,
   CLI subcommands, and standalone scripts (#460):

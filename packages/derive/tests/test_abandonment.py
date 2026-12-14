@@ -26,15 +26,15 @@ from sediment_core import (
 from sediment_core.store import FactStore
 from sediment_derive import (
     AbandonmentPolicy,
-    AttributionSource,
     Attribution,
     MirrorManager,
     Provenance,
     RepositoryIdentity,
     build_repository_context,
     derive_abandonment,
-    repository_identity_evidence_of,
 )
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.repository_identity import repository_identity_evidence_of
 from sediment_derive.rollout import CommitRef
 
 ORG = "acme-corp"
@@ -272,10 +272,8 @@ def test_preloaded_empty_observations_are_authoritative(tmp_path, postgres_store
 
 
 def test_preloaded_facts_need_no_fallback_reads(tmp_path):
-    from sediment_derive import (
-        build_repository_context,
-        repository_identity_evidence_of,
-    )
+    from sediment_derive import build_repository_context
+    from sediment_derive.repository_identity import repository_identity_evidence_of
 
     observation = _observation("candidate")
     context = build_repository_context(

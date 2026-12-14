@@ -5,15 +5,15 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sediment_core import (
+    REPOSITORY_IDENTITY_LIMIT,
     FactStore,
     OrgId,
-    REPOSITORY_IDENTITY_LIMIT,
     RepositorySourceReadKey,
 )
 
 from .repository_identity import (
     RepositoryContext,
-    build_repository_context,
+    resolve_repository_rows,
 )
 
 
@@ -74,7 +74,7 @@ def read_repository_witness_context(
         source_keys=source_keys,
         limit=REPOSITORY_IDENTITY_LIMIT,
     )
-    return build_repository_context(evidence, renames, org_id, as_of=as_of)
+    return resolve_repository_rows(evidence, renames, org_id, as_of=as_of)
 
 
 def read_repository_context(
@@ -105,4 +105,4 @@ def read_repository_context(
         ),
         default=datetime.min.replace(tzinfo=UTC),
     )
-    return build_repository_context(evidence, renames, org_id, as_of=boundary)
+    return resolve_repository_rows(evidence, renames, org_id, as_of=boundary)

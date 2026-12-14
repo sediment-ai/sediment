@@ -7,14 +7,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from sediment_core import CIOutcome, InferenceCall, Push, SessionCommitObservation
-from sediment_derive import (
-    AttributionSource,
-    Provenance,
-    build_repository_context,
-    repository_identity_evidence_of,
-    repository_identity_of,
-)
-from sediment_export import AttributedCompletion, build_model_report_result
+from sediment_derive import Provenance, build_repository_context, repository_identity_of
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.repository_identity import repository_identity_evidence_of
+from sediment_export import AttributedCompletion
+from sediment_export.outcome_report import build_model_report_result
 from sediment_export.outcome_report import model_report_inputs
 
 ORG = "identity-reports"

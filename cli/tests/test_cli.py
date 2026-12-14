@@ -7,9 +7,9 @@ per test (the same trick the ``client`` fixture uses) is enough.
 
 from __future__ import annotations
 
-import json
-import enum
 import copy
+import enum
+import json
 import os
 import subprocess
 import sys
@@ -35,32 +35,34 @@ from typing import (
 import pytest
 from jsonschema import Draft202012Validator
 from pydantic import AwareDatetime, BaseModel
+from sediment_cli.cli import main
 from sediment_core import (
+    AgentHarness,
     CIOutcome,
     CIProvider,
     CIResult,
-    AgentHarness,
     DeveloperDecision,
-    InteractionMode,
     FactStore,
     ForgeProvider,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
+    InteractionMode,
     Push,
     TextPart,
 )
-
-from sediment_cli.cli import main
-from sediment_export import DPOPair, DiffSFTSample, RecoveryRow, SFTSample
-from sediment_export.schema_contracts import CONTRACTS
+from sediment_export.diff_sft import DiffSFTSample
+from sediment_export.dpo import DPOPair
+from sediment_export.recovery import RecoveryRow
 from sediment_export.rlvr import (
     NemoGymRolloutRow,
     RLVRTurnRow,
-    SWEBenchTaskRow,
     SedimentRolloutRow,
     SedimentTaskRow,
+    SWEBenchTaskRow,
 )
+from sediment_export.schema_contracts import CONTRACTS
+from sediment_export.sft import SFTSample
 from sediment_export.trainer import TrainerMessage
 
 
@@ -95,8 +97,8 @@ def _completion(**over) -> InferenceCall:
 @pytest.fixture()
 def cli_db(postgres_engine, postgres_database_url, tmp_path, monkeypatch):
     """Point the settings singleton at PostgreSQL; return its engine."""
-    from sediment_api.config import settings
     from pydantic import SecretStr
+    from sediment_api.config import settings
 
     monkeypatch.setattr(settings, "database_url", SecretStr(postgres_database_url))
     monkeypatch.setenv("SEDIMENT_DATABASE_URL", postgres_database_url)
@@ -531,8 +533,8 @@ def test_server_refuses_administrator_or_mismatched_database_credentials(
 
 
 def test_store_open_failure_is_a_clean_error(tmp_path, monkeypatch, capsys) -> None:
-    from sediment_api.config import settings
     from pydantic import SecretStr
+    from sediment_api.config import settings
 
     monkeypatch.setattr(
         settings,
@@ -1827,11 +1829,10 @@ def test_direct_and_offline_rlvr_agree_by_value_and_keep_each_modes_bytes(
 
 def test_guide_prints_packaged_guide_without_settings(monkeypatch, capsys) -> None:
     """`sediment guide` is a static print: no server, no login, no org id."""
-    from sediment_cli.cli import main
-
     import socket
 
     import sediment_cli.cli as cli_module
+    from sediment_cli.cli import main
 
     def _deny(*_args, **_kwargs):
         raise AssertionError("sediment guide reached the store seam or the network")

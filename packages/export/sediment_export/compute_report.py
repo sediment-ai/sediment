@@ -40,13 +40,12 @@ from sediment_core import (
     ComputeAllocationSource,
     FactStore,
 )
-from sediment_derive import (
+from sediment_derive import Provenance, derive_compute_timing_result
+from sediment_derive.compute_timing import (
     ComputeArm,
     ComputeTimingResult,
-    Provenance,
     SessionComputeTiming,
     compute_arm_sort_key,
-    derive_compute_timing_result,
 )
 
 from .jsonl import ExportRow

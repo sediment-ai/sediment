@@ -44,35 +44,35 @@ from __future__ import annotations
 
 import logging
 import math
-from sediment_derive.repository_identity import RepositoryContext, RepositoryIdentity
-
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from typing import Literal, Never
 
 from pydantic import BaseModel
-from sediment_core import CIResult
-from sediment_core import NonEmptyId
-
-from sediment_derive import (
-    AttributionSource,
+from sediment_core import CIResult, InferenceCall, NonEmptyId
+from sediment_derive import Provenance, Split
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import (
     CI_RESOLUTION_SKIP_REASONS,
     CIResolutionSkipReason,
-    InferenceCall,
-    Provenance,
-    Split,
-    inference_model,
 )
+from sediment_derive.inference_call import inference_model
+from sediment_derive.repository_identity import RepositoryContext, RepositoryIdentity
 
+from .attributed_completions import (
+    AttributedCompletion,
+    _evidence_sort_key,
+    session_commit_observation_ids,
+)
 from .jsonl import ExportRow
-from .schema_identity import SFT_SAMPLE_SCHEMA_ID, SFT_SAMPLE_SCHEMA_VERSION
 from .label_confidence import (
     LabelConfidencePolicy,
-    resolve_confidence,
     resolve_ci_resolution,
     resolve_ci_resolution_result,
+    resolve_confidence,
 )
+from .schema_identity import SFT_SAMPLE_SCHEMA_ID, SFT_SAMPLE_SCHEMA_VERSION
 from .trainer import (
     TRAINER_SKIP_REASONS,
     TrainerAssistantMessage,
@@ -81,11 +81,6 @@ from .trainer import (
     TrainerSkipReason,
     map_inference_call,
     validate_training_representation,
-)
-from .attributed_completions import (
-    AttributedCompletion,
-    _evidence_sort_key,
-    session_commit_observation_ids,
 )
 
 logger = logging.getLogger("sediment.export.sft")

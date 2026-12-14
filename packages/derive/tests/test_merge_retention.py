@@ -25,18 +25,20 @@ from sediment_core import (
 )
 from sediment_derive import (
     Attribution,
-    AttributionSource,
-    MergeMembershipOutcome,
-    MergeRetention,
-    MergeRetentionResult,
     MirrorManager,
     Provenance,
-    RepoMirror,
     RepositoryIdentity,
     build_repository_context,
     derive_merge_retention_result,
-    repository_identity_evidence_of,
 )
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.merge_retention import (
+    MergeMembershipOutcome,
+    MergeRetention,
+    MergeRetentionResult,
+)
+from sediment_derive.mirror import RepoMirror
+from sediment_derive.repository_identity import repository_identity_evidence_of
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"

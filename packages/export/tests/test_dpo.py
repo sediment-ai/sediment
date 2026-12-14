@@ -27,20 +27,16 @@ from sediment_core import (
     ReasoningPart,
     TextPart,
 )
-from sediment_derive import (
-    AttributionSource,
-    Provenance,
-    RepositoryIdentity,
-    SessionAbandonment,
-)
+from sediment_derive import Provenance, RepositoryIdentity, SessionAbandonment
+from sediment_derive.attribution import AttributionSource
 
 from sediment_export import (
     DPOPolicy,
     ExportRow,
     LabelConfidencePolicy,
-    dpo_to_export_rows,
     project_dpo as _project_dpo,
 )
+from sediment_export.dpo import to_export_rows as dpo_to_export_rows
 from sediment_export.attributed_completions import AttributedCompletion
 from export_factories import inference_call, message
 

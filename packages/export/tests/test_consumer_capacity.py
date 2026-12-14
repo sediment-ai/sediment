@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Consumer materialization refuses oversized populations before publication."""
 
-from dataclasses import asdict, replace
 import json
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
-
 from sediment_export import compatibility
 from sediment_export.derived_bundle import (
     BundleCapacityError,
@@ -145,6 +144,7 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
 ):
     import tempfile
     from datetime import timedelta
+
     from sediment_core import (
         CIOutcome,
         CIProvider,
@@ -153,8 +153,8 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
         TextPart,
     )
     from sediment_core.store import InferenceCallIdentity
+    from sediment_derive.inference_call import model_call_ids
     from sediment_derive.repository_identity import repository_identity_evidence_of
-    from sediment_derive import model_call_ids
     from sediment_derive.rollout import project_session_turns
     from sediment_export import rlvr
     from sediment_export.consumer_rlvr import ConsumerSettings, export_rlvr_profile
@@ -253,9 +253,9 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
 def test_native_projection_sink_preserves_rows_counts_and_failure(
     tmp_path, postgres_store_factory, target
 ):
-    from test_rlvr import _scenario
-    from sediment_export.rlvr import project_nemo_gym_rollouts, project_swe_bench_tasks
     from sediment_export import VerifierCommands
+    from sediment_export.rlvr import project_nemo_gym_rollouts, project_swe_bench_tasks
+    from test_rlvr import _scenario
 
     rollouts, mirrors, *_ = _scenario(postgres_store_factory, tmp_path)
     owner = project_nemo_gym_rollouts if target == "nemo" else project_swe_bench_tasks

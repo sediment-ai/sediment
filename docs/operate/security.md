@@ -39,6 +39,7 @@ Never give an agent the operator token, `server.env`, or a database credential. 
 
 - `GET /health` and the API schema pages (`/docs`, `/redoc`, and `/openapi.json`) need no credential and return no captured content. To turn off the schema pages, set `SEDIMENT_ENABLE_DOCS=false`. Every other route needs a capture token, an operator token, a retrieval token, or a valid webhook signature. Keep PostgreSQL off the public network.
 - Each entry in `SEDIMENT_ALLOWED_CLONE_HOSTS` is a host that Sediment trusts to fetch from. An explicit entry can permit a private address.
+- GitHub webhook Facts use `SEDIMENT_GITHUB_HOST`. The default is `github.com`. The API reads the variable when the process starts. For a self-hosted GitHub forge, set it to each checkout's `sediment.repositoryHost`. Restart the API before it accepts webhooks. The procedure is [Configure push and CI capture](../capture/managed-capture.md#configure-push-and-ci-capture).
 - Sediment sends no analytics, crash reports, or update checks. Your model endpoint, not Sediment, decides where inference content goes. To keep all content inside your network, run the gateway, model endpoint, and Git remotes there too.
 
 ### Inbound Traefik TLS
@@ -76,7 +77,7 @@ Check the negotiated key exchange with `ssh -v -T git@github.com 2>&1 | grep 'ke
 Run one API process. Bounded thread pools share two 30-second slots across reports and evidence. A third read returns 503. Two Mirror workers accept 16 waiting jobs with a 120-second deadline.
 
 ## Verify a release
-1. Download the [release assets](https://github.com/sediment-ai/sediment/releases) into a private directory. Include inventories, checksums, signatures, and scans.
+1. Download the [release assets](https://github.com/sediment-ai/sediment/releases) into a private directory. Include all four image SBOMs, support metadata, distributions, installer, checksums and signature bundle.
 2. Verify `SHA256SUMS` with cosign and the matching `SHA256SUMS.sigstore.json` bundle. Cosign must report that the signing certificate names this repository's `release.yaml` workflow and the GitHub Actions OIDC issuer:
    ```bash
    cosign verify-blob SHA256SUMS \
@@ -87,12 +88,10 @@ Run one API process. Bounded thread pools share two 30-second slots across repor
    ```
 3. Verify the other assets against `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
 4. Check that `security-support.json` names the expected Git revision and a support period that hasn't ended.
-5. Match the wheel hashes in the client inventory to the packages that you install.
-6. Read each `.gate.json` result. A disposition applies only to the exact package, version, and architecture that it names.
-7. Record the installed version (`sediment --version`) and the support end date. Upgrade before that date.
+5. Match the wheel hashes to the files you install. Record the installed version (`sediment --version`) and upgrade before support ends.
 
-- Check the exact tag. Sigstore uses classical ephemeral keys. Never substitute a custom signer.
-- Release scans cover Sediment's packages and images. They don't cover your operating system, PostgreSQL, reverse proxy, Traefik, or gateway. Keep those patched through their own channels.
-- Check image dependency versions against the release inventories. Verify client TLS and Traefik negotiation separately.
+The release includes a CycloneDX software bill of materials (SBOM) for each API and PostgreSQL image on amd64 and arm64. Choose the file for your architecture. To check for newer advisories, run `trivy sbom api-amd64.cdx.json` on the verified file. Rebuilt images and local dependency resolutions can differ from the release. Scan those separately.
+
+The image check blocks high and critical vulnerabilities with available fixes after applying [OpenVEX statements](../../security/vex.json). Review unfixed findings against your deployment. Daily scans cover the main branch. Keep your host, external PostgreSQL, reverse proxy and gateway patched independently.
 
 Maintainers follow [Security verification and release policy](../../CONTRIBUTING.md#security-verification-and-release-policy).

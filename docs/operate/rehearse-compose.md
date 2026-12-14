@@ -34,8 +34,22 @@ Edit these deployment settings in `.env`:
 | Setting | Action |
 | --- | --- |
 | `SEDIMENT_ORG_ID` | Set the deployment's organization identifier. |
-| `SEDIMENT_ALLOWED_CLONE_HOSTS` | Set the permitted Git hosts; the default is `["github.com"]`. |
+| `SEDIMENT_ALLOWED_CLONE_HOSTS` | Set the permitted Git hosts. The default is `["github.com"]`. |
 | `SEDIMENT_DEV_MODE` | Keep `false`. |
+
+`SEDIMENT_ALLOWED_CLONE_HOSTS` lists Git hosts the mirror may fetch. `SEDIMENT_GITHUB_HOST` is the hostname GitHub webhook routes store on Facts. It defaults to `github.com`. The routes don't read that host from the payload URL. The API service in `docker-compose.yml` doesn't pass `SEDIMENT_GITHUB_HOST`. While that service omits the variable, a value in `.env` doesn't reach the API. For a self-hosted GitHub forge, add this entry to that service's `environment`:
+
+```yaml
+SEDIMENT_GITHUB_HOST: "${SEDIMENT_GITHUB_HOST:-github.com}"
+```
+
+Set `SEDIMENT_GITHUB_HOST` in `.env` to the forge's DNS hostname, with no scheme or port. Recreate the API before it accepts webhooks:
+
+```bash
+docker compose up -d --no-deps api
+```
+
+Match each checkout's `sediment.repositoryHost`. If the hostnames differ, webhook Facts can't join Session-to-commit observations.
 
 Privately distribute only each machine’s entry in `SEDIMENT_INGEST_TOKENS`. Reserve `SEDIMENT_OPERATOR_TOKEN` for reads. [Rotate credentials](#upgrade-the-deployment) to add clients.
 
@@ -52,10 +66,11 @@ Keep `postgres:5432` internal. Preserve the `sediment-postgres` volume. The gate
 Compose builds `SEDIMENT_BOOTSTRAP_DATABASE_URL` for `migrate` and separate `SEDIMENT_DATABASE_URL` values for `api` and `operator`. Keep generated hexadecimal passwords.
 
 ### Start the API and database
+Refresh both labels before every build. The revision identifies the checked-out commit. The digest includes local edits and new files in the build inputs, so refresh it even if the commit hasn't changed.
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/security_image_assurance.py source-digest)"
+SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py --source-digest)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --wait --wait-timeout 120
 ```
@@ -143,7 +158,7 @@ To restart, run `docker compose down` then `docker compose up --wait --wait-time
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/security_image_assurance.py source-digest)"
+SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py --source-digest)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose --profile gateway up --build --wait --wait-timeout 120
 docker compose --profile gateway ps gateway
@@ -196,7 +211,7 @@ docker compose --profile gateway stop gateway api
 git checkout --detach "$SEDIMENT_REVISION"
 test "$(git rev-parse HEAD)" = "$SEDIMENT_REVISION"
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/security_image_assurance.py source-digest)"
+SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py --source-digest)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --force-recreate --wait --wait-timeout 120 postgres migrate api
 curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 \
@@ -219,7 +234,7 @@ Each week, inspect storage usage, review failed scans and upstream fixes, and ch
 docker compose --profile operator run --rm operator sediment facts
 docker compose --profile operator run --rm operator sediment report model
 ```
-Apply security fixes within your deployment's update deadlines. Track the support end date in `security-support.json` and the review expiries in the [release evidence](security.md).
+Apply security fixes within your deployment's update deadlines. Track the support end date in `security-support.json`.
 
 ### Back up and restore
 On a separate recovery machine, generate an [age identity](https://github.com/FiloSottile/age). Keep its private key off the deployment host. Put only its public recipient in `BACKUP_RECIPIENT` on that host. In Bash, stream a PostgreSQL custom archive directly into encryption:
@@ -306,7 +321,7 @@ The API recreates mirrors after later push webhooks.
 - PostgreSQL has no published port. Only provisioning, API, and operator services join its internal network. Local and TCP connections require password authentication through SCRAM (Salted Challenge Response Authentication Mechanism). The gateway has no database-network access.
 - Compose applies read-only roots, temporary-storage and resource limits, rotated logs, and `no-new-privileges`. The API and gateway have no Linux capabilities. PostgreSQL keeps only the capabilities required to initialize volume ownership and drop privileges.
 - Keep one API process within [execution limits](security.md#bound-api-work). Reserve 2 GiB each for API and gateway, 1 GiB for PostgreSQL, and extra capacity for migration and operator jobs.
-- Review [the disposition register](../../security/dispositions.json) before a deployment. Database isolation and resource limits reduce exposure to unresolved native parser vulnerabilities. They don't remove vulnerable code or protect stored Facts after a database-process compromise. A custom network, SQL client, image, Git configuration, or credential distribution needs another review.
+- Review [image exceptions](../../security/vex.json) before a deployment. Database isolation and resource limits reduce exposure to unresolved native parser vulnerabilities. They don't remove vulnerable code or protect stored Facts after a database-process compromise. A custom network, SQL client, image, Git configuration, or credential distribution needs another review.
 - For operation without public network access, provision software, container images, and dependencies inside your network.
 
 ## Troubleshooting

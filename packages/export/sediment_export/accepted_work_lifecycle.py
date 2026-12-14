@@ -48,19 +48,9 @@ from sediment_core.store import (
 )
 from sediment_derive import (
     AbandonmentPolicy,
-    AbandonmentResult,
     Attribution,
     AttributionPolicy,
     AttributionResult,
-    CIResolution,
-    CIResolutionPolicy,
-    DecisionAttachmentResult,
-    DecisionAttachmentSkipReason,
-    DiffSkipReason,
-    FatePolicy,
-    FateResult,
-    MergeRetentionPolicy,
-    MergeRetentionResult,
     MirrorManager,
     Provenance,
     derive_abandonment,
@@ -68,8 +58,17 @@ from sediment_derive import (
     derive_ci_resolution_result,
     derive_fate_result,
     derive_merge_retention_result,
+)
+from sediment_derive.abandonment import AbandonmentResult
+from sediment_derive.attachment import (
+    DecisionAttachmentResult,
+    DecisionAttachmentSkipReason,
     join_decisions_by_call_id_result,
 )
+from sediment_derive.ci_resolution import CIResolution, CIResolutionPolicy
+from sediment_derive.diff import DiffSkipReason
+from sediment_derive.merge_retention import MergeRetentionPolicy, MergeRetentionResult
+from sediment_derive.survival import FatePolicy, FateResult
 
 if TYPE_CHECKING:
     from sediment_derive.repository_identity import RepositoryKey

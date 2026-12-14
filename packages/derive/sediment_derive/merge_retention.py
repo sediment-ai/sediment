@@ -25,7 +25,7 @@ from sediment_core import (
 )
 
 from .attribution import Attribution, AttributionSource, derive_attribution_result
-from .diff import DIFF_SKIP_REASONS, DiffParseResult, parse_diff_sections
+from .diff import DiffParseResult, parse_diff_sections
 from .mirror import (
     AbsentFile,
     BinaryFile,
@@ -41,7 +41,6 @@ from .repository_identity import (
     RepositoryContext,
     RepositoryKey,
     CommitKey,
-    REPOSITORY_IDENTITY_SKIP_REASONS,
     commit_sort_key,
     repository_sort_key,
 )
@@ -53,36 +52,6 @@ logger = logging.getLogger("sediment.derive.merge_retention")
 
 MERGE_RETENTION_IMPLEMENTATION_VERSION = "3"
 
-MERGE_RETENTION_SKIP_REASONS = frozenset(
-    {
-        "session_commit_unobserved",
-        *REPOSITORY_IDENTITY_SKIP_REASONS,
-        *DIFF_SKIP_REASONS,
-        "mirror_absent",
-        "source_commit_absent",
-        "head_commit_absent",
-        "merge_commit_absent",
-        "source_diff_unavailable",
-        "source_file_diff_absent",
-        "source_text_empty",
-        "head_path_unresolved",
-        "merge_path_unresolved",
-        "head_file_absent",
-        "merge_file_absent",
-        "binary_file",
-        "file_oversized",
-        "file_read_failed",
-        "scorer_error",
-        "invalid_score",
-    }
-)
-MERGE_MEMBERSHIP_REASONS = frozenset(
-    {
-        "attribution_without_merge",
-        "ambiguous_pr_membership",
-        "ancestry_check_failed",
-    }
-)
 
 RetentionScorer = Callable[[str, str], float]
 
@@ -92,12 +61,6 @@ MergeMembershipStatus = Literal[
     "ambiguous",
     "ancestry_unresolved",
 ]
-MERGE_MEMBERSHIP_STATUSES: tuple[MergeMembershipStatus, ...] = (
-    "joined",
-    "without_merge",
-    "ambiguous",
-    "ancestry_unresolved",
-)
 
 
 @dataclass(frozen=True)
