@@ -14,7 +14,7 @@ documents first.
 
 For package installation and local capture verification, follow the
 [Quickstart](docs/quickstart.md). For team enrollment, use
-[Enroll your team](docs/operate/run-pilot.md). For contributor
+[Enroll your team](docs/capture/team.md). For contributor
 setup and checks, use [Contributor environment and checks](#contributor-environment-and-checks). The
 [documentation site](https://docs.sediment.so) covers capture, deployment,
 Derivations, and exports.
@@ -51,7 +51,7 @@ docs/             see Documentation before adding a page
 
 Facts flow in through `packages/capture`, land in `packages/core`, and
 everything downstream is a pure function over them —
-[how Sediment works](docs/explanation/how-sediment-works.md) explains why
+[how Sediment works](docs/architecture.md) explains why
 that boundary is the one to respect.
 
 ## Ground rules (the short version)
@@ -612,8 +612,8 @@ workflows. Synthetic simulation fixtures remain illustrative examples.
    quarantine revision, repository identities, mirror revisions, and policy.
    Preserve the original evidence privately; don't edit Facts to sanitize a
    publication.
-5. [Build and inspect a bundle](docs/operate/run-derivations.md) from those inputs,
-   then [export the chosen objectives](docs/exports/training-exports.md). Retain
+5. [Build and inspect a bundle](docs/exports/training-data.md#build-a-bundle) from those inputs,
+   then [export the chosen objectives](docs/exports/training-data.md). Retain
    the bundle, commands, manifests, file hashes, and diagnostic output. Use fresh
    output directories. Repeated byte-identical exports demonstrate reproducibility,
    not label accuracy.
@@ -761,7 +761,7 @@ boundaries that a change must preserve.
 
 Use a small task with an explicit goal, constraints, and final verification
 command. This procedure targets pi `1.1.0` with Node.js 24 and the existing
-[pi gateway setup](docs/capture/agents/pi.md#configure-inference-call-capture). Its commands follow
+[pi gateway setup](docs/capture/team.md#pi). Its commands follow
 the [tagged pi CLI and Session documentation](https://github.com/earendil-works/pi/blob/v1.1.0/packages/coding-agent/README.md).
 A live run requires your approved model endpoint.
 
@@ -887,7 +887,7 @@ published format; they don't run a hosted upload or training job.
 
 ## Rehearse single-host HTTPS deployment
 
-Use the [Compose runbook](docs/operate/rehearse-compose.md) to build and qualify PostgreSQL,
+Use the [Compose runbook](docs/operate/deploy.md) to build and qualify PostgreSQL,
 the API, the gateway, and the HTTPS proxy together. The operator docs use the
 published CLI. Container rehearsal requires the source and its build tools.
 

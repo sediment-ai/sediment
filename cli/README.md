@@ -45,7 +45,7 @@ it the output of `sediment guide`.
 ## Learn more
 
 - [Documentation](https://docs.sediment.so)
-- [Agent integrations](https://github.com/sediment-ai/sediment/blob/main/docs/capture/agent-integrations.md):
+- [Agent integrations](https://github.com/sediment-ai/sediment/blob/main/docs/capture/local.md):
   Claude Code, Codex, Cursor, pi, and Copilot Chat
 - [Source and issues](https://github.com/sediment-ai/sediment)
 

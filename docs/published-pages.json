@@ -3,33 +3,17 @@
     {
       "source": "docs/quickstart.md",
       "destination": "quickstart",
-      "description": "Run a local server and verify synthetic capture in a scratch repository."
+      "description": "Start a local server and verify synthetic capture with the CLI."
     },
     {
-      "source": "docs/explanation/how-sediment-works.md",
-      "destination": "how-sediment-works",
-      "description": "One evidence store for evaluating agent work, reusing selected context, and building training datasets."
-    },
-    {
-      "source": "docs/explanation/architecture.md",
+      "source": "docs/architecture.md",
       "destination": "architecture",
       "description": "Sediment's components, data flow, persistence boundaries, and network boundaries."
     },
     {
-      "source": "docs/explanation/operational-value.md",
-      "destination": "operational-value",
-      "title": "Why Sediment?",
-      "description": "Questions about model outcomes, retained code, rework, and cost."
-    },
-    {
       "source": "docs/operate/deploy.md",
       "destination": "operate/deploy",
-      "description": "Install a published Sediment version on a host where you already run PostgreSQL and HTTPS."
-    },
-    {
-      "source": "docs/operate/deploy-ec2.md",
-      "destination": "operate/deploy-ec2",
-      "description": "Install a published Sediment version on one EC2 instance, with PostgreSQL and Traefik HTTPS."
+      "description": "Deploy Sediment with Docker Compose, PostgreSQL 17 and an HTTPS reverse proxy."
     },
     {
       "source": "docs/operate/security.md",
@@ -37,19 +21,9 @@
       "description": "Review stored data, credential authority, and network exposure, and verify a release."
     },
     {
-      "source": "docs/operate/run-pilot.md",
-      "destination": "operate/run-pilot",
-      "description": "Create capture tokens, connect repositories and developer machines, and verify each agent's capture."
-    },
-    {
       "source": "docs/operate/maintain.md",
       "destination": "operate/maintain",
       "description": "Upgrade, back up, rotate credentials, quarantine data, troubleshoot, and tear down a deployment."
-    },
-    {
-      "source": "docs/operate/rehearse-compose.md",
-      "destination": "operate/rehearse-compose",
-      "description": "For contributors: build and qualify the repository's PostgreSQL, API, LiteLLM, and Traefik containers on one host."
     },
     {
       "source": "docs/operate/measure-agent-work.md",
@@ -57,39 +31,8 @@
       "description": "Compare model outcomes, find accepted work that didn't ship, and measure retention through merge."
     },
     {
-      "source": "docs/capture/agent-integrations.md",
-      "destination": "agents/overview",
-      "title": "Agent integrations",
-      "description": "Compare agent capture capabilities and choose an integration guide."
-    },
-    {
-      "source": "docs/capture/agents/claude-code.md",
-      "destination": "agents/claude-code",
-      "title": "Capture Claude Code work",
-      "description": "Capture Claude Code decisions, Attribution, inference calls, and optional edit evidence."
-    },
-    {
-      "source": "docs/capture/agents/codex.md",
-      "destination": "agents/codex",
-      "title": "Capture Codex work",
-      "description": "Capture Codex decisions, Attribution, inference calls, and optional edit evidence."
-    },
-    {
-      "source": "docs/capture/agents/cursor.md",
-      "destination": "agents/cursor",
-      "title": "Capture Cursor work",
-      "description": "Capture Cursor commit Attribution and implicit accepts from local desktop work."
-    },
-    {
-      "source": "docs/capture/agents/pi.md",
-      "destination": "agents/pi",
-      "title": "Capture pi work",
-      "description": "Capture pi implicit accepts, Attribution, inference calls, and optional edit evidence."
-    },
-    {
-      "source": "docs/capture/local-capture.md",
-      "destination": "capture/local-capture",
-      "title": "Local capture",
+      "source": "docs/capture/local.md",
+      "destination": "capture/local",
       "description": "Connect one developer machine, its coding agents, and its repositories to Sediment."
     },
     {
@@ -99,59 +42,18 @@
       "description": "Agent guidance for server operations, developer capture, credentials, and removal, with links to each procedure."
     },
     {
-      "source": "docs/capture/managed-capture.md",
-      "destination": "capture/managed-capture",
-      "title": "Managed capture",
+      "source": "docs/capture/team.md",
+      "destination": "capture/team",
       "description": "Connect GitHub webhooks, private repository mirrors, a model gateway, and a managed developer fleet."
     },
     {
-      "source": "docs/explanation/how-capture-works.md",
-      "destination": "capture/how-capture-works",
-      "description": "The five capture signals, their data paths, attribution, edit survival, and privacy boundaries."
-    },
-    {
-      "source": "docs/operate/run-derivations.md",
-      "destination": "derive/run-derivations",
-      "description": "Start here: prepare inputs, build one bundle, review its evidence, and export training rows."
-    },
-    {
-      "source": "docs/explanation/how-derivation-works.md",
-      "destination": "derive/how-derivation-works",
-      "description": "Follow Facts through snapshots, policy, canonical artifacts, cohort selection, and training projection."
-    },
-    {
-      "source": "docs/explanation/attribution.md",
-      "destination": "derive/attribution",
-      "description": "How Git notes and similarity match Inference calls to commit files, and where the evidence is uncertain."
-    },
-    {
-      "source": "docs/exports/training-exports.md",
-      "destination": "exports/training-exports",
+      "source": "docs/exports/training-data.md",
+      "destination": "exports/training-data",
       "description": "Start with an objective and reviewed evidence, then export and audit training rows."
     },
     {
-      "source": "docs/exports/dpo.md",
-      "destination": "exports/dpo",
-      "description": "Pair chosen and rejected responses from matching prompt buckets."
-    },
-    {
-      "source": "docs/exports/sft.md",
-      "destination": "exports/sft",
-      "description": "Export eligible responses or exact attributed-file patches."
-    },
-    {
-      "source": "docs/exports/recovery.md",
-      "destination": "exports/recovery",
-      "description": "Export red-to-green CI transitions with their fixing diffs."
-    },
-    {
-      "source": "docs/exports/rlvr-export.md",
-      "destination": "exports/rlvr-export",
-      "description": "Choose an RLVR target, prepare its inputs, and inspect tasks, trajectories, and CI evidence."
-    },
-    {
-      "source": "docs/exports/consumer-compatibility.md",
-      "destination": "exports/consumer-compatibility",
+      "source": "docs/exports/consumers.md",
+      "destination": "exports/consumers",
       "description": "Export for pinned downstream consumers with explicit configuration and auditable evidence."
     },
     {

@@ -726,7 +726,7 @@
   credentials; local managed PostgreSQL keeps its existing startup path.
 - If capture installation uses `--gateway-url` or `--gateway-key`, remove those
   flags and distribute routing through
-  [managed settings](docs/capture/managed-capture.md#distribute-gateway-routing).
+  [managed settings](docs/capture/team.md#distribute-gateway-routing).
 - This release supplies the dependency fixes missing from retained v0.1.0–v0.3.0
   artifact inventories. Follow [Upgrade Sediment](docs/operate/maintain.md#upgrade-sediment).
   Historical artifact findings remain visible in issue #225. The scoped
@@ -830,7 +830,7 @@
   or MDM; developers no longer receive a gateway key. Reinstalling drops
   `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, and `SEDIMENT_GATEWAY_KEY` from
   the generated environment files. See
-  [Distribute gateway routing](docs/capture/managed-capture.md#distribute-gateway-routing).
+  [Distribute gateway routing](docs/capture/team.md#distribute-gateway-routing).
 - Fix the version-mismatch warning so that it prints the command that
   installs the server's exact release instead of `uv tool upgrade
   sediment-cli`, which kept a pinned client unchanged and could move an
@@ -908,7 +908,7 @@
 ### Deployment
 
 - Move the contributor Compose runbook from `docker/README.md` to
-  [Rehearse the single-host Compose deployment](docs/operate/rehearse-compose.md)
+  [Rehearse the single-host Compose deployment](docs/operate/deploy.md)
   and publish it with the operator docs.
 - Install EC2 deployments from a published Sediment package version, with the
   published PostgreSQL and Traefik images. Remove the source checkout and local

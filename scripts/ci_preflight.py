@@ -18,12 +18,10 @@ FULL_VALIDATION_MARKDOWN = {
     # Exact twin of ``cli/sediment_cli/agent_guide.txt``; the guide test
     # requires a match (``cli/tests/test_agent_guide.py``).
     "docs/operate/agent-guide.md",
+    "docs/exports/consumers.md",
 }
 FULL_VALIDATION_MARKDOWN_PREFIXES = (
-    # Outputs of gen_api_docs / gen_cli_docs / gen_schema_docs /
-    # gen_compatibility_docs. The prose path still runs ``--check``; a hand
-    # edit still selects the full suite so packaging and schema contract
-    # tests see it.
+    # Generated API, CLI, and schema references require the full suite.
     "docs/reference/",
 )
 SHIM_FILES = {

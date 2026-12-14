@@ -25,7 +25,7 @@ def test_hook_refreshes_consumer_reference_from_staged_sources(tmp_path, source)
     git("init", "-q")
     git("config", "user.name", "Reference test")
     git("config", "user.email", "test@example.com")
-    reference = tmp_path / "docs/reference/compatibility.md"
+    reference = tmp_path / "docs/exports/consumers.md"
     reference.parent.mkdir(parents=True)
     reference.write_text("old\n")
     git("add", ".")
@@ -39,7 +39,7 @@ def test_hook_refreshes_consumer_reference_from_staged_sources(tmp_path, source)
     uv = bin_dir / "uv"
     uv.write_text(
         '#!/bin/sh\ncase "$4" in\n'
-        "scripts/gen_compatibility_docs.py) echo fresh > docs/reference/compatibility.md ;;\n"
+        "scripts/gen_compatibility_docs.py) echo fresh > docs/exports/consumers.md ;;\n"
         "scripts/dump_openapi.py) echo fresh > openapi.yaml ;;\n"
         "scripts/gen_cli_docs.py) echo fresh > docs/reference/cli.md ;;\n"
         "scripts/gen_api_docs.py) echo fresh > docs/reference/api.md ;;\n"
@@ -55,4 +55,4 @@ def test_hook_refreshes_consumer_reference_from_staged_sources(tmp_path, source)
         capture_output=True,
         text=True,
     )
-    assert git("show", ":docs/reference/compatibility.md") == "fresh\n"
+    assert git("show", ":docs/exports/consumers.md") == "fresh\n"

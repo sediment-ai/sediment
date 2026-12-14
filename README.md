@@ -25,12 +25,13 @@ You can't tell which agent output developers kept, which commits it reached, or
 whether it passed CI. Sediment records model calls, code changes, developer
 decisions, and check results on your infrastructure, and links them.
 
-- [Evaluate agent work](docs/operate/measure-agent-work.md): compare models by
-  decisions, retained code, and CI.
-- [Reuse context](docs/operate/resume-with-evidence.md): give agents evidence
-  from a previous Session.
-- [Build training datasets](docs/exports/training-exports.md): export examples
-  for fine-tuning, preference training, and reinforcement learning.
+## Why Sediment?
+
+- [Compare model outcomes](docs/operate/measure-agent-work.md) by repository and CI pass rate.
+- [Track accepted edits](docs/operate/measure-agent-work.md#measure-retention-through-merge) through review and merge.
+- [Find rework](docs/operate/measure-agent-work.md#find-where-accepted-work-stops) in rejected proposals, retries and rewritten edits.
+- [Resume a task](docs/operate/resume-with-evidence.md) with exact evidence from a previous Session.
+- [Build training datasets](docs/exports/training-data.md) from reviewed responses, patches and CI outcomes.
 
 <!-- docs-home:end -->
 
@@ -61,12 +62,9 @@ or `git ca-certificates libpq5 libxml2 libzstd1 liblz4-1 zlib1g` with `apt-get`
 on Debian and Ubuntu. The [installer](install.sh) adds them and the CLI for you:
 `curl -fsSL https://sediment.so/install.sh | sh`.
 
-- [Quickstart](docs/quickstart.md): connect an agent and verify capture.
-- [Integrations](docs/capture/agent-integrations.md): Claude Code, Codex,
-  Cursor, pi, and Copilot Chat.
-- Run it for a team: [EC2](docs/operate/deploy-ec2.md),
-  [your own host](docs/operate/deploy.md), then
-  [enroll your team](docs/operate/run-pilot.md).
+- [Run the five-minute demo](docs/quickstart.md).
+- [Set up local capture](docs/capture/local.md) for Claude Code, Codex, Cursor, pi or Copilot Chat.
+- [Deploy Sediment](docs/operate/deploy.md) and [enroll your team](docs/capture/team.md).
 - Using a coding agent? Give it `sediment guide`.
 
 ## Architecture
@@ -79,9 +77,9 @@ on Debian and Ubuntu. The [installer](install.sh) adds them and the CLI for you:
   </picture>
 </p>
 
-[Architecture and network boundaries](docs/explanation/architecture.md) ·
+[Architecture and network boundaries](docs/architecture.md) ·
 [Interactive architecture diagram](https://sediment.so/diagrams/architecture.html) ·
-[Captured data and privacy](docs/explanation/how-capture-works.md)
+[Captured data and privacy](docs/architecture.md#privacy-boundaries-and-ceilings)
 
 ## Development
 

@@ -48,6 +48,7 @@ def decisions(root, event, base):
         ("docs/operate/security.md", False, False, False),
         ("docker/postgres/README.md", False, False, False),
         ("docs/reference/api.md", True, False, False),
+        ("docs/exports/consumers.md", True, False, False),
         ("docs/operate/agent-guide.md", True, False, False),
         ("openapi.yaml", True, False, False),
         ("cli/hatch_build.py", True, True, False),

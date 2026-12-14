@@ -36,4 +36,4 @@ Preconditions:
 - Doctor rows depend on which agents are installed on the machine. Absent agents are skips, not failures; a `FAIL` must be fixed.
 - Install needs a prior login so the env file points at the verify server URL.
 - Do not install into the Sediment checkout under test; use the scratch path under the verify `HOME`.
-- Pi has extra prerequisites (`docs/capture/agents/pi.md`); skip pi-specific proof when those are unmet and record the skip.
+- Pi has extra prerequisites (`docs/capture/local.md#pi`); skip pi-specific proof when those are unmet and record the skip.

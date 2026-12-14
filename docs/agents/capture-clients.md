@@ -26,7 +26,7 @@ all other tools. For each edit-tool call, send a native JSON batch to
 | `occurred_at` | string | yes | timezone-aware ISO-8601 source event time. Native Cursor has no execution timestamp; its adapter records hook receipt time instead |
 
 For Cursor, preserve the deterministic event identity across receipt times.
-See [decision units](../explanation/how-capture-works.md#developer-decisions-by-agent-harness).
+See [decision units](../capture/local.md#compare-integrations).
 
 ## 2. Attribution — `sediment mark`
 
@@ -42,7 +42,9 @@ For a workspace-root Session, locate the repository from an absolute edit path; 
 A shim without `sediment` on PATH runs `python3 <dir>/sediment-hooks.pyz mark --tool <agent>`; fleet hooks use the MDM `--prefix` and pi uses `SEDIMENT_SCRIPT_DIR`.
 
 All marker writers use short generation transactions under a worktree-local marker lock.
-[Concurrent marker capture](../explanation/attribution.md#concurrent-marker-capture) defines locks, cleanup, and interruption limits.
+Pin HEAD and snapshot marker generations before sending outside the lock.
+After queueing or acknowledgement, remove only those generations. A concurrent
+refresh survives. If delivery is interrupted, [compare HEAD before retrying](../capture/local.md#repair-or-recover-capture).
 `_CAPTURE_FAILURE_REASONS` in `cli/sediment_cli/attribution.py` owns closed content-free diagnostics; doctor treats their historical log entries as informational.
 
 ## 3. Edit observations — `edit_observation` (opt-in)
@@ -54,9 +56,10 @@ Split JSON Lines on LF to preserve Unicode separators.
   Multiple edits can share a call. A missing file supplies empty observed text.
 - Cap each text side at 256 KiB. Recheck on ingest and count `oversized_text`.
   Invalid external counts leave the text pair intact. Never send external text.
-- [External edit windows](../explanation/how-capture-works.md#external-edit-windows)
-  require complete coverage. Missing counts differ from zero.
-- [pi](../capture/agents/pi.md#configure-edit-observations) resolves paths from
+- Close each external edit window at the next applied edit or Session end.
+  Compare per-line hashes. Emit counts only for complete coverage of that
+  file. Missing counts differ from zero.
+- [pi](../capture/local.md#pi) resolves paths from
   header `cwd`. Exclude proven inherited fork messages.
 - For Codex, use Add `content` and complete Update hunks. Shell updates can omit
   the first `@@`. Honor explicit `workdir`. Require anchored result headers
@@ -110,7 +113,7 @@ request metadata persist in `InferenceCall.raw`.
 
 **Upgrade order: server before callback.** A server that predates `capture` rejects
 the envelope with 422. Buffered requests remain blocked until an explicit retry.
-The callback, `post-commit` stamper, and transcript client share `cli/sediment_cli/delivery.py`; pi invokes `enqueue --fallback-direct`. The fleet archive contains only the stdlib hook runtime and its delivery dependency. `cli/sediment_cli/capture.py` owns installation and diagnostics. Standalone gateway proxies mount `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. See [Sender replay operations](../capture/local-capture.md#preserve-prepared-payloads-through-outages)
+The callback, `post-commit` stamper, and transcript client share `cli/sediment_cli/delivery.py`; pi invokes `enqueue --fallback-direct`. The fleet archive contains only the stdlib hook runtime and its delivery dependency. `cli/sediment_cli/capture.py` owns installation and diagnostics. Standalone gateway proxies mount `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. See [Sender replay operations](../capture/local.md#preserve-prepared-payloads-through-outages)
 for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 ## Environment contract

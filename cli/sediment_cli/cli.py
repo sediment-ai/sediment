@@ -1854,7 +1854,7 @@ def main(argv: list[str] | None = None) -> int:
             and "target" not in ctx.params
         ):
             click.echo(
-                "Choose --target (sediment, swe-bench, nemo-gym). See docs/exports/rlvr-export.md",
+                "Choose --target (sediment, swe-bench, nemo-gym). See docs/exports/training-data.md#rlvr",
                 err=True,
             )
         raise SystemExit(2) from exc

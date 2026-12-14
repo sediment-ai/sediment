@@ -182,7 +182,7 @@ def test_export_rlvr_requires_explicit_target_and_points_to_guide(capsys) -> Non
     assert "sediment" in captured.err
     assert "swe-bench" in captured.err
     assert "nemo-gym" in captured.err
-    assert "docs/exports/rlvr-export.md" in captured.err
+    assert "docs/exports/training-data.md#rlvr" in captured.err
 
 
 def test_export_rlvr_with_target_only_requests_output(capsys) -> None:
@@ -200,7 +200,7 @@ def test_bare_export_rlvr_target_omission_points_to_guide(capsys) -> None:
     assert "sediment" in captured.err
     assert "swe-bench" in captured.err
     assert "nemo-gym" in captured.err
-    assert "docs/exports/rlvr-export.md" in captured.err
+    assert "docs/exports/training-data.md#rlvr" in captured.err
 
 
 def test_export_recipe_defaults_are_conservative_and_opt_ins_are_explicit() -> None:

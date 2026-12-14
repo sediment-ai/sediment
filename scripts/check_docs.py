@@ -17,8 +17,8 @@ AGENTS_CAP = 60
 CONTEXT_CAP = 250
 GUIDES_CAP = 399
 PUBLISHED_MANIFEST = "docs/published-pages.json"
-PUBLISHED_DOC_DIRS = ("capture", "capture/agents", "explanation", "exports", "operate")
-REQUIRED_PUBLISHED_PAGES = frozenset({"docs/quickstart.md"})
+PUBLISHED_DOC_DIRS = ("capture", "exports", "operate")
+REQUIRED_PUBLISHED_PAGES = frozenset({"docs/quickstart.md", "docs/architecture.md"})
 _PUBLISHED_DESTINATION = re.compile(
     r"^[a-z0-9]+(?:-[a-z0-9]+)*(?:/[a-z0-9]+(?:-[a-z0-9]+)*)*$"
 )
@@ -417,7 +417,7 @@ def check_glossary(problems: list[str], root: Path) -> None:
     for pattern in (
         "AGENTS.md",
         "docs/agents/*.md",
-        "docs/explanation/*.md",
+        "docs/architecture.md",
         ONBOARDING,
         ".github/PULL_REQUEST_TEMPLATE.md",
     ):
