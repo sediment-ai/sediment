@@ -39,6 +39,51 @@ def validate_domain(domain: str) -> str:
     return domain.lower()
 
 
+def source_digest(root: Path) -> str:
+    """Hash the working files used by the Compose builds, including local edits."""
+    inputs = [
+        "Dockerfile",
+        ".dockerignore",
+        "docker-compose.yml",
+        "pyproject.toml",
+        "uv.lock",
+        "apps",
+        "packages",
+        "cli",
+        "docker",
+        "litellm/config.yaml",
+        "litellm/sediment_callback.py",
+        "shims/pi/index.ts",
+        "shims/pi/package.json",
+        "shims/pi/LICENSE",
+        "shims/pi/README.md",
+        "shims/pi/lib",
+    ]
+    digest = hashlib.sha256()
+    pending = [root / name for name in inputs]
+    while pending:
+        path = pending.pop()
+        if path.is_symlink():
+            raise ValueError(f"deployment source contains a symlink: {path}")
+        if path.is_dir():
+            pending.extend(
+                sorted(
+                    child
+                    for child in path.iterdir()
+                    if child.name
+                    not in {"tests", "__pycache__", ".pytest_cache", ".ruff_cache"}
+                    and child.suffix not in {".pyc", ".pyo", ".egg-info"}
+                )
+            )
+            continue
+        if not path.is_file():
+            raise ValueError(f"missing regular deployment source file: {path}")
+        digest.update(os.fsencode(path.relative_to(root)) + b"\0")
+        digest.update(bytes([bool(path.stat().st_mode & 0o111)]))
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def create_environment(
     path: Path,
     *,
@@ -86,10 +131,6 @@ def create_environment(
                 stderr=subprocess.PIPE,
                 text=True,
             ).strip()
-            archive = subprocess.check_output(
-                ["git", "archive", revision], cwd=ROOT, stderr=subprocess.PIPE
-            )
-            digest = hashlib.sha256(archive).hexdigest()
         except subprocess.CalledProcessError:
             raise ValueError(
                 "cannot identify deployment source; use a Git checkout"
@@ -100,7 +141,7 @@ def create_environment(
             "SEDIMENT_ACME_EMAIL": email,
             "ANTHROPIC_API_KEY": provider_key,
             "SEDIMENT_SOURCE_REVISION": revision,
-            "SEDIMENT_SOURCE_DIGEST": digest,
+            "SEDIMENT_SOURCE_DIGEST": source_digest(ROOT),
         }
     values = {
         name: secrets.token_hex(32)
@@ -149,6 +190,11 @@ def create_environment(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--source-digest",
+        action="store_true",
+        help="print the build input digest and exit",
+    )
     parser.add_argument("--output", type=Path, default=Path(".env"))
     parser.add_argument(
         "--ingest-client",
@@ -165,6 +211,9 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
+        if args.source_digest:
+            print(source_digest(ROOT))
+            return 0
         email = key = ""
         if args.domain is not None:
             args.domain = validate_domain(args.domain)

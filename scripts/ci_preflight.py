@@ -49,6 +49,8 @@ SHIM_FILES = {
 # this file here would force the full image matrix on every routing tweak.
 SCAN_FILES = {
     "Dockerfile",
+    ".dockerignore",
+    "scripts/create_deploy_env.py",
     "uv.lock",
     ".env.example",
     "docker-compose.yml",

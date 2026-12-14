@@ -52,10 +52,11 @@ Keep `postgres:5432` internal. Preserve the `sediment-postgres` volume. The gate
 Compose builds `SEDIMENT_BOOTSTRAP_DATABASE_URL` for `migrate` and separate `SEDIMENT_DATABASE_URL` values for `api` and `operator`. Keep generated hexadecimal passwords.
 
 ### Start the API and database
+Refresh both labels before every build. The revision identifies the checked-out commit. The digest includes local edits and new files in the build inputs, so refresh it even if the commit hasn't changed.
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(git archive "$SEDIMENT_SOURCE_REVISION" | shasum -a 256 | cut -d ' ' -f 1)"
+SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py --source-digest)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --wait --wait-timeout 120
 ```
@@ -143,7 +144,7 @@ To restart, run `docker compose down` then `docker compose up --wait --wait-time
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(git archive "$SEDIMENT_SOURCE_REVISION" | shasum -a 256 | cut -d ' ' -f 1)"
+SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py --source-digest)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose --profile gateway up --build --wait --wait-timeout 120
 docker compose --profile gateway ps gateway
@@ -196,7 +197,7 @@ docker compose --profile gateway stop gateway api
 git checkout --detach "$SEDIMENT_REVISION"
 test "$(git rev-parse HEAD)" = "$SEDIMENT_REVISION"
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(git archive "$SEDIMENT_SOURCE_REVISION" | shasum -a 256 | cut -d ' ' -f 1)"
+SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py --source-digest)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --force-recreate --wait --wait-timeout 120 postgres migrate api
 curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 \

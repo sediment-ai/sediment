@@ -120,37 +120,62 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: sbom-*
-          merge-multiple: true
-          path: dist
+          path: sboms
 
       - name: Add the installer, support metadata, and SHA256SUMS
+        id: bundle
         env:
           EXPECTED_RELEASE_COMMIT: ${{ needs.build.outputs.release-commit }}
+        shell: python3 {0}
         run: |
-          set -euo pipefail
-          cp install.sh dist/install.sh
-          cd dist
-          python3 - <<'PYTHON'
+          import hashlib
           import json
           import os
+          import re
+          import shutil
           from datetime import datetime, timedelta, timezone
           from pathlib import Path
 
-          for pattern in ("*.whl", "*.tar.gz"):
-              if len(list(Path(".").glob(pattern))) != 6:
-                  raise SystemExit(f"Expected six distributions matching {pattern}")
+          def require_files(directory, expected):
+              actual = set(directory.iterdir())
+              if actual != expected or any(p.is_symlink() or not p.is_file() for p in actual):
+                  raise SystemExit(f"Unexpected release inputs in {directory}: {actual ^ expected}")
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          dist = Path("dist")
+          require_files(dist, {
+              dist / f"sediment_{project}-{tag.removeprefix('v')}{suffix}"
+              for project in ("api", "capture", "cli", "core", "derive", "export")
+              for suffix in ("-py3-none-any.whl", ".tar.gz")
+          })
+          targets = ("api-amd64", "api-arm64", "postgres-amd64", "postgres-arm64")
+          root = Path("sboms")
+          if set(root.iterdir()) != {root / f"sbom-{target}" for target in targets}:
+              raise SystemExit("Expected exactly four image artifacts")
+          image_ids = set()
           sboms = []
-          for image in ("api", "postgres"):
-              for arch in ("amd64", "arm64"):
-                  path = Path(f"{image}-{arch}.cdx.json")
-                  bom = json.loads(path.read_text())
-                  if bom.get("bomFormat") != "CycloneDX" or not bom.get("components"):
-                      raise SystemExit(f"Invalid image SBOM: {path}")
-                  sboms.append(path.name)
+          for target in targets:
+              folder = root / f"sbom-{target}"
+              path = folder / f"{target}.cdx.json"
+              require_files(folder, {path})
+              bom = json.loads(path.read_text())
+              image = bom["metadata"]["component"]
+              ids = [p["value"] for p in image["properties"] if p["name"] == "aquasecurity:trivy:ImageID"]
+              if (folder.is_symlink() or bom["bomFormat"] != "CycloneDX"
+                      or image["type"] != "container" or image["name"] != f"sediment-security:{target}"
+                      or len(ids) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", ids[0])
+                      or ids[0] in image_ids or not bom["components"]
+                      or not all(c.get("name") and c.get("type") for c in bom["components"])):
+                  raise SystemExit(f"Invalid or duplicate image SBOM: {path}")
+              image_ids.add(ids[0])
+              sboms.append(path.name)
+              shutil.copyfile(path, dist / path.name)
+
+          shutil.copyfile("install.sh", dist / "install.sh")
           today = datetime.now(timezone.utc).date()
           metadata = {
               "schema_version": 2,
-              "tag": os.environ["GITHUB_REF_NAME"],
+              "tag": tag,
               "source_commit": os.environ["EXPECTED_RELEASE_COMMIT"],
               "support": {
                   "owner": "Sediment maintainers",
@@ -159,10 +184,12 @@ jobs:
               },
               "sboms": sboms,
           }
-          Path("security-support.json").write_text(json.dumps(metadata, indent=2) + "\n")
-          PYTHON
-          sha256sum -- * > SHA256SUMS
-          sha256sum --check --strict SHA256SUMS
+          (dist / "security-support.json").write_text(json.dumps(metadata, indent=2) + "\n")
+          lines = []
+          for path in sorted(dist.iterdir()):
+              with path.open("rb") as stream:
+                  lines.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {path.name}\n")
+          (dist / "SHA256SUMS").write_text("".join(lines))
 
       # ponytail: Sigstore keyless uses Fulcio classical ECDSA; switch to
       # ML-DSA when cosign/Fulcio ship it. RSA-3072/P-384 keys are the offline stopgap.
@@ -171,6 +198,7 @@ jobs:
       - name: Sign SHA256SUMS with Sigstore
         run: |
           set -euo pipefail
+          (cd dist && sha256sum --check --strict SHA256SUMS)
           cosign sign-blob \
             --yes \
             --bundle dist/SHA256SUMS.sigstore.json \

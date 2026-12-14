@@ -159,24 +159,31 @@ jobs:
           echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
       - name: Build and scan the exact final image
         env:
-          RELEASE_WHEELS: ${{ inputs.wheels-artifact }}
           ARTIFACT: ${{ matrix.artifact }}
           ARCHITECTURE: ${{ matrix.architecture }}
           DOCKERFILE: ${{ matrix.dockerfile }}
         run: |
           set -euo pipefail
           image="sediment-security:${ARTIFACT}-${ARCHITECTURE}"
-          source_digest="$(git archive HEAD | sha256sum | cut -d ' ' -f 1)"
+          source_digest="$(python3 scripts/create_deploy_env.py --source-digest)"
           docker build --pull --platform "linux/$ARCHITECTURE" -f "$DOCKERFILE" -t "$image" \
             --build-arg "SEDIMENT_SOURCE_REVISION=$GITHUB_SHA" \
             --build-arg "SEDIMENT_SOURCE_DIGEST=$source_digest" .
           trivy image --severity HIGH,CRITICAL --ignore-unfixed --vex security/vex.json \
             --scanners vuln --exit-code 1 "$image"
-          if [[ -n "$RELEASE_WHEELS" ]]; then
-            trivy image --format cyclonedx --output "$ARTIFACT-$ARCHITECTURE.cdx.json" "$image"
-          fi
+      - name: Generate the image SBOM for release or manual verification
+        if: inputs.wheels-artifact != '' || github.event_name == 'workflow_dispatch'
+        env:
+          TARGET: ${{ matrix.artifact }}-${{ matrix.architecture }}
+        run: |
+          image="sediment-security:$TARGET"
+          trivy image --format cyclonedx --output "$TARGET.cdx.json" "$image"
+          jq -e --arg id "$(docker image inspect --format '{{.Id}}' "$image")" '
+            any(.metadata.component.properties[];
+              .name == "aquasecurity:trivy:ImageID" and .value == $id)
+          ' "$TARGET.cdx.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.wheels-artifact != ''
+        if: inputs.wheels-artifact != '' || github.event_name == 'workflow_dispatch'
         with:
           name: sbom-${{ matrix.artifact }}-${{ matrix.architecture }}
           path: ${{ matrix.artifact }}-${{ matrix.architecture }}.cdx.json
