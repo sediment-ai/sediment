@@ -206,7 +206,6 @@ def exercise_installed_smoke(
         ).render_as_string(hide_password=False),
     }
     engine = create_engine(env["SEDIMENT_DATABASE_URL"])
-    server = None
     try:
         with (workspace / "server.log").open("w", encoding="utf-8") as log:
             server = subprocess.Popen(
@@ -223,56 +222,66 @@ def exercise_installed_smoke(
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
-            deadline = time.monotonic() + 30
-            while True:
-                try:
-                    if httpx.get(f"{url}/health", timeout=1).status_code == 200:
-                        break
-                except httpx.HTTPError:
-                    pass
-                require(
-                    server.poll() is None and time.monotonic() < deadline,
-                    "installed server did not become ready",
-                )
-                time.sleep(0.05)
+            try:
+                deadline = time.monotonic() + 30
+                while True:
+                    try:
+                        if httpx.get(f"{url}/health", timeout=1).status_code == 200:
+                            break
+                    except httpx.HTTPError:
+                        pass
+                    require(
+                        server.poll() is None and time.monotonic() < deadline,
+                        "installed server did not become ready",
+                    )
+                    time.sleep(0.05)
 
-            payload = {
-                "provider": "litellm",
-                "session_id": "rehearsal-smoke-session",
-                "user_id": "rehearsal-user",
-                "payload": {
-                    "litellm_call_id": "rehearsal-smoke-call-0",
-                    "model": "synthetic-model",
-                    "messages": [{"role": "user", "content": "smoke prompt"}],
-                    "response": {
-                        "choices": [
-                            {
-                                "message": {
-                                    "role": "assistant",
-                                    "content": "smoke completion",
+                payload = {
+                    "provider": "litellm",
+                    "session_id": "rehearsal-smoke-session",
+                    "user_id": "rehearsal-user",
+                    "payload": {
+                        "litellm_call_id": "rehearsal-smoke-call-0",
+                        "model": "synthetic-model",
+                        "messages": [{"role": "user", "content": "smoke prompt"}],
+                        "response": {
+                            "choices": [
+                                {
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "smoke completion",
+                                    }
                                 }
-                            }
-                        ]
+                            ]
+                        },
                     },
-                },
-            }
-            response = httpx.post(
-                f"{url}/ingest/gateway",
-                headers={"Authorization": f"Bearer {token}"},
-                json=payload,
-                timeout=10,
-            )
-            require(response.status_code == 200, "gateway ingest failed")
-            receipt = response.json()
-            require(
-                receipt.get("stored") is True and bool(receipt.get("fact_id")),
-                "gateway ingest did not store inference call",
-            )
-            calls = FactStore(engine).read_inference_calls(org)
-            require(
-                len(calls) == 1 and calls[0].inference_call_id == receipt["fact_id"],
-                "stored inference call mismatch",
-            )
+                }
+                response = httpx.post(
+                    f"{url}/ingest/gateway",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=payload,
+                    timeout=10,
+                )
+                require(response.status_code == 200, "gateway ingest failed")
+                receipt = response.json()
+                require(
+                    receipt.get("stored") is True and bool(receipt.get("fact_id")),
+                    "gateway ingest did not store inference call",
+                )
+                calls = FactStore(engine).read_inference_calls(org)
+                require(
+                    len(calls) == 1
+                    and calls[0].inference_call_id == receipt["fact_id"],
+                    "stored inference call mismatch",
+                )
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.wait(timeout=10)
 
         bundle_dir, export_dir = workspace / "bundle", workspace / "export"
         command("derive", "--out", str(bundle_dir))
@@ -309,13 +318,6 @@ def exercise_installed_smoke(
             "exports": ["sft", "dpo", "rlvr"],
         }
     finally:
-        if server is not None and server.poll() is None:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=10)
         engine.dispose()
 
 

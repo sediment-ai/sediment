@@ -485,15 +485,39 @@ def test_pull_request_and_tag_workflows_run_the_same_rehearsal() -> None:
 
 def test_tag_release_uses_one_validated_artifact_handoff() -> None:
     release = (REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text()
+
     assert "concurrency:" in release
     assert "release-${{ github.ref }}" in release
     assert "releases remain disabled while the repository is private" in release
     assert 'git cat-file -t "$GITHUB_REF_NAME"' in release
     assert "git merge-base --is-ancestor HEAD origin/main" in release
     assert release.count('git rev-parse "$GITHUB_REF_NAME^{commit}"') == 3
+    assert "release-commit:" in release
+    assert "EXPECTED_RELEASE_COMMIT" in release
     assert "persist-credentials: false" in release
+    assert "actions/upload-artifact@" in release
+    assert release.count("actions/download-artifact@") == 4
+    assert release.count("uv run python scripts/release_rehearsal.py") == 1
+
+    assert "publish-pypi:" in release
+    assert "needs: build" in release
+    assert "name: pypi" in release
+    publish_pypi = release.split("  publish-pypi:", 1)[1].split("  publish-github:", 1)[
+        0
+    ]
+    assert "actions/checkout@" in publish_pypi
+    assert "EXPECTED_RELEASE_COMMIT" in publish_pypi
+    assert "git merge-base --is-ancestor HEAD origin/main" in publish_pypi
+    assert publish_pypi.index('git rev-parse "$GITHUB_REF_NAME^{commit}"') < (
+        publish_pypi.index("uv publish")
+    )
     assert release.count("id-token: write") == 2
+    assert "id-token: write # Sigstore keyless signing for SHA256SUMS" in release
+    assert "id-token: write # PyPI trusted publishing" in publish_pypi
+    assert "uv publish" in release
     assert "--trusted-publishing always" in release
+    assert "--publish-url https://upload.pypi.org/legacy/" in release
+    assert "--check-url https://pypi.org/simple/" in release
     publish_order = (
         "dist/sediment_api-*",
         "dist/sediment_capture-*",
@@ -505,6 +529,21 @@ def test_tag_release_uses_one_validated_artifact_handoff() -> None:
     assert [release.index(pattern) for pattern in publish_order] == sorted(
         release.index(pattern) for pattern in publish_order
     )
+
+    assert "publish-github:" in release
+    assert "needs: [build, security, prepare-release, publish-pypi]" in release
+    assert "contents: write" in release
+    assert "SHA256SUMS" in release
+    assert "SHA256SUMS.sigstore.json" in release
+    assert "cosign sign-blob" in release
+    assert "install.sh" in release
+    assert "gh release create" in release
+    assert "--draft" in release
+    assert "gh release delete-asset" in release
+    assert "expected_assets" in release
+    assert "actual_assets" in release
+    assert "gh release edit" in release
+    assert "--prerelease" in release
 
 
 def test_installed_hook_validator_rejects_checkout_commands(tmp_path: Path) -> None:
@@ -587,6 +626,17 @@ def test_scratch_database_owns_and_cleans_exact_database(
             name = make_url(scratch_url).database
             assert name != make_url(admin_url).database
             assert re.fullmatch(r"sediment_rehearsal_[0-9a-f]{32}", name)
+            runtime_engine = create_engine(scratch_url)
+            try:
+                with runtime_engine.connect() as connection:
+                    assert (
+                        connection.exec_driver_sql(
+                            "SELECT current_database()"
+                        ).scalar_one()
+                        == name
+                    )
+            finally:
+                runtime_engine.dispose()
             with engine.connect() as connection:
                 assert (
                     connection.execute(
@@ -595,6 +645,28 @@ def test_scratch_database_owns_and_cleans_exact_database(
                     ).scalar_one()
                     == 1
                 )
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM pg_database WHERE datname=:name"),
+                    {"name": name},
+                ).scalar_one()
+                == 0
+            )
+    finally:
+        engine.dispose()
+
+
+def test_scratch_database_cleans_up_when_body_raises(postgres_admin_url: str) -> None:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    with pytest.raises(ValueError, match="synthetic stop"):
+        with _load_rehearsal().scratch_database(postgres_admin_url) as scratch_url:
+            name = make_url(scratch_url).database
+            raise ValueError("synthetic stop")
+    engine = create_engine(postgres_admin_url)
+    try:
         with engine.connect() as connection:
             assert (
                 connection.execute(
@@ -659,15 +731,21 @@ def test_smoke_report_accepts_complete_report(tmp_path: Path) -> None:
     )
 
 
+_MISSING = object()
+
+
 @pytest.mark.parametrize(
     ("label", "path", "value"),
     [
         ("runtime versions", ("runtime_versions", "sediment-core"), "9.9.9"),
         ("installed modules", ("installed_modules", "sediment_core"), "/checkout/x.py"),
+        ("installed modules", ("installed_modules",), ["not-a-dict"]),
         ("installed modules", ("venv",), "/elsewhere"),
         ("Python version", ("python_version",), "3.13.0"),
         ("health status", ("health_status",), 503),
+        ("health status", ("health_status",), True),
         ("ingested fact", ("ingested_fact_id",), ""),
+        ("ingested fact", ("ingested_fact_id",), _MISSING),
         ("derived inference calls", ("inference_calls",), True),
         ("export entrypoints", ("exports",), ["sft"]),
     ],
@@ -680,7 +758,10 @@ def test_smoke_report_rejects_missing_or_invalid_fields(
     target = report
     for key in path[:-1]:
         target = target[key]
-    target[path[-1]] = value
+    if value is _MISSING:
+        target.pop(path[-1])
+    else:
+        target[path[-1]] = value
     assert rehearsal.validate_smoke_report(
         report, venv=tmp_path, release_version="0.1.0"
     ) == [f"runtime rehearsal: {label} evidence absent or contradictory"]
