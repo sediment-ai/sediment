@@ -46,9 +46,9 @@ MANIFEST_KEYS = {
 
 
 @pytest.fixture(scope="module")
-def sim_run(tmp_path_factory, postgres_database_factory):
+def sim_run(tmp_path_factory, module_postgres_database_factory):
     return scenarios.run_all(
-        tmp_path_factory.mktemp("sim"), postgres_database_factory()
+        tmp_path_factory.mktemp("sim"), module_postgres_database_factory()
     )
 
 
