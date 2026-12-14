@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 import os
 import subprocess
+import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -215,27 +217,16 @@ def workflow(name):
 
 
 def test_quality_checks_precede_database_setup_and_prose_keeps_contracts():
-    steps = workflow("ci.yml")["jobs"]["suite"]["steps"]
+    jobs = workflow("ci.yml")["jobs"]
+    steps = jobs["preflight"]["steps"]
     commands = [step.get("run", "") for step in steps]
-    database = next(
-        i for i, text in enumerate(commands) if "docker build --pull" in text
-    )
-    for command in ("uv run ruff check .", "uv run ruff format --check ."):
-        assert commands.index(command) < database
+    assert "uv run ruff check ." in commands
+    assert "uv run ruff format --check ." in commands
     assert any("ci_preflight.py scope" in command for command in commands)
-    for step in steps:
-        command = step.get("run", "")
-        if any(
-            text in command
-            for text in (
-                "docker build --pull",
-                "sediment db upgrade",
-                "pytest -q -m cluster_roles --durations=10",
-                'pytest -q -n 4 -m "not cluster_roles and not serial" --durations=30',
-                "pytest -q -m serial --durations=10",
-            )
-        ):
-            assert step["if"] == "steps.scope.outputs.full == 'true'"
+    assert not any("docker build --pull" in command for command in commands)
+    assert jobs["preflight"]["outputs"]["full"] == "${{ steps.scope.outputs.full }}"
+    assert jobs["pytest"]["needs"] == "preflight"
+    assert jobs["pytest"]["if"] == "needs.preflight.outputs.full == 'true'"
     prose = next(step for step in steps if step.get("name") == "Check prose contracts")
     assert prose["if"] == "steps.scope.outputs.full == 'false'"
     assert "scripts/tests/test_contributor_contract.py" in prose["run"]
@@ -246,9 +237,9 @@ def test_quality_checks_precede_database_setup_and_prose_keeps_contracts():
 
 def test_compose_and_rehearsal_runs_beside_suite_under_the_full_gate():
     jobs = workflow("ci.yml")["jobs"]
-    suite = jobs["suite"]
+    suite = jobs["pytest"]
     compose = jobs["compose-and-rehearsal"]
-    assert compose["if"] == suite["if"]
+    assert compose["if"] == jobs["preflight"]["if"]
     assert compose["runs-on"] == suite["runs-on"]
     assert compose["env"] == suite["env"]
     suite_checkout = next(
@@ -283,6 +274,61 @@ def test_compose_and_rehearsal_runs_beside_suite_under_the_full_gate():
     assert not any(
         "test_pilot_compose.py" in step.get("run", "") for step in suite["steps"]
     )
+
+
+def test_pytest_matrix_partitions_collection():
+    job = workflow("ci.yml")["jobs"]["pytest"]
+    shards = job["strategy"]["matrix"]["shard"]
+    assert shards.count("isolated") == 1
+
+    def collect(*args):
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", *args],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        nodes = result.stdout.split("\n\n", 1)[0].splitlines()
+        assert nodes and all("::" in node for node in nodes)
+        return Counter(nodes)
+
+    expected = collect()
+    actual = collect("-m", "cluster_roles") + collect("-m", "serial")
+    sizes = []
+    for shard in shards:
+        if shard != "isolated":
+            selected = collect(
+                "-m", "not cluster_roles and not serial", f"--ci-shard={shard}"
+            )
+            sizes.append(selected.total())
+            actual.update(selected)
+    assert max(sizes) - min(sizes) <= 1
+    assert actual == expected
+    assert set(actual.values()) == {1}
+
+
+@pytest.mark.parametrize(
+    "preflight_result,full,result,expected",
+    [
+        ("success", "true", "success", 0),
+        ("success", "false", "skipped", 0),
+        ("success", "true", "skipped", 1),
+        ("success", "true", "failure", 1),
+        ("success", "true", "cancelled", 1),
+        ("failure", "false", "skipped", 1),
+        ("success", "", "skipped", 1),
+    ],
+)
+def test_suite_gate(preflight_result, full, result, expected):
+    job = workflow("ci.yml")["jobs"]["suite"]
+    assert job["needs"] == ["preflight", "pytest"]
+    assert job["if"].startswith("always() &&")
+    gate = subprocess.run(
+        ["bash", "-e", "-c", job["steps"][0]["run"]],
+        env={"PREFLIGHT": preflight_result, "FULL": full, "PYTEST_RESULT": result},
+    )
+    assert gate.returncode == expected
 
 
 def test_required_test_check_rejects_failed_suite_or_compose():
@@ -326,7 +372,7 @@ def test_security_drafts_wait_for_ready_and_release_remains_full():
     events = security.get("on", security.get(True))
     assert "ready_for_review" in events["pull_request"]["types"]
     jobs = security["jobs"]
-    assert jobs["source"]["if"] == workflow("ci.yml")["jobs"]["suite"]["if"]
+    assert jobs["source"]["if"] == workflow("ci.yml")["jobs"]["preflight"]["if"]
     for name in ("client", "pi", "images"):
         assert jobs[name]["needs"] == "source"
         assert jobs[name]["if"] == "needs.source.outputs.scans == 'true'"

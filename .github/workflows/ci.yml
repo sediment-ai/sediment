@@ -27,7 +27,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  suite:
+  preflight:
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
     # Draft pushes stay off the hosted runner: authors validate drafts with
     # the local battery, and the ready_for_review trigger above runs the
     # full suite before any merge decision.
@@ -37,9 +39,6 @@ jobs:
     # Pin ubuntu-24.04: theseus-rs PostgreSQL 17.11 binaries need
     # libxml2.so.2 and ICU 74, which ubuntu-latest (26.04) does not ship.
     runs-on: ${{ vars.SEDIMENT_CI_RUNNER || 'ubuntu-24.04' }}
-    env:
-      SEDIMENT_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
-      SEDIMENT_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,15 +100,84 @@ jobs:
       # README figure freshness: both theme SVGs are compiled from one
       # timeline, so a hand edit or a one-theme change cannot ship.
       - run: uv run python scripts/gen_data_flow_figure.py --check
+      - name: Check prose contracts
+        if: steps.scope.outputs.full == 'false'
+        run: >-
+          uv run pytest -q
+          scripts/tests/test_contributor_contract.py
+          scripts/tests/test_check_docs.py
+          scripts/tests/test_postgresql_only_repository.py
+          scripts/tests/test_pilot_enrollment.py
+          -k test_release_rehearsal_block
+      # Manual draft validation scans the proposal from its common ancestor
+      # with the default branch. Without explicit bounds, the action scans
+      # unrelated fetched refs and all pre-existing repository history.
+      - name: Resolve manual secret scan range
+        id: secret-range
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
+      # The history scan picks its own range from the event: PR
+      # base..head, push before..after, and exits 0 when there is nothing to
+      # scan — the checkout above is already unshallow, which is what it needs.
+      # It has no merge_group range, so a merge group passes its own bounds;
+      # without them the action would scan the entire history.
+      # `verified,unknown` is the low-false-positive posture: a live credential
+      # or a detector that could not reach its verifier fails the job; a
+      # detector that actively verified the match as dead does not. The
+      # unreachable-verifier half means a runner egress flake reads as a
+      # finding — measured, not theoretical. Treat a lone `unknown` whose text
+      # is a verification error as infra, and re-run.
+      # Dependabot bumps the action SHA and its version comment below; the
+      # `version` input and the complete-tree image tag and digest are separate
+      # pins it does not track. Bump all three together; the contributor
+      # contract test fails until they agree.
+      # Lob is excluded (twice-measured false-positive class):
+      # its detector matches any `test_<35-36 word chars>` token near a
+      # "lob" substring ("blob", "global"), i.e. ordinary pytest function
+      # names, and its verifier "verifies" them. This repo will never hold
+      # a real Lob (postal mail API) credential; re-include if one is ever
+      # actually adopted.
+      - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        # The complete-tree scan still runs when a manual run has no proposal.
+        if: github.event_name != 'workflow_dispatch' || steps.secret-range.outputs.base != github.sha
+        with:
+          base: ${{ steps.secret-range.outputs.base || github.event.merge_group.base_sha || '' }}
+          head: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && github.sha || '' }}
+          version: "3.100.1"
+          extra_args: --results=verified,unknown --exclude-detectors=lob
+
+  pytest:
+    needs: preflight
+    if: needs.preflight.outputs.full == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [isolated, even, odd]
+    runs-on: ${{ vars.SEDIMENT_CI_RUNNER || 'ubuntu-24.04' }}
+    env:
+      SEDIMENT_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+      SEDIMENT_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Repository tests inspect Git history.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          python-version: "3.12.16"
+      - run: uv sync --locked
       - name: Start the maintained PostgreSQL test image
-        if: steps.scope.outputs.full == 'true'
         run: |
           set -euo pipefail
           docker build --pull -f docker/postgres/Dockerfile -t sediment-ci-postgres .
-          # ponytail: the four-worker suite peaks near 4 GB of cluster data
-          # (measured 2026-09-27); the tmpfs defaults to half the runner's
-          # memory, 8 GB hosted. A smaller self-hosted runner needs a disk
-          # volume here instead.
+          # tmpfs defaults to half the runner's memory. Use a disk volume
+          # on self-hosted runners with limited RAM.
           docker run --detach --name sediment-ci-postgres \
             -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql/data \
             -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
@@ -123,7 +191,6 @@ jobs:
           docker logs sediment-ci-postgres
           exit 1
       - name: Install the maintained PostgreSQL clients and libraries
-        if: steps.scope.outputs.full == 'true'
         run: |
           set -euo pipefail
           # Hosted runner images remove the PostgreSQL package source after build.
@@ -161,73 +228,33 @@ jobs:
           /usr/lib/postgresql/17/bin/pg_dump --version
           /usr/lib/postgresql/17/bin/pg_restore --version
       - run: uv run sediment db upgrade
-        if: steps.scope.outputs.full == 'true'
-      - name: Check prose contracts
-        if: steps.scope.outputs.full == 'false'
-        run: >-
-          uv run pytest -q
-          scripts/tests/test_contributor_contract.py
-          scripts/tests/test_check_docs.py
-          scripts/tests/test_postgresql_only_repository.py
-          scripts/tests/test_pilot_enrollment.py
-          -k test_release_rehearsal_block
-      # Three passes. The role contract runs first, before any real server
-      # provisions the fixed deployment roles. Four workers then match the
-      # hosted runner's four vCPUs; the conftest gives each its own databases
-      # cloned from one migrated template. Deadline-bound installed rehearsals
-      # run last, without concurrent load. Compose image tests and the
-      # release rehearsal run in compose-and-rehearsal on a separate cluster.
+      # Run role contracts before any server provisions fixed deployment roles.
+      # Serial tests then have this runner to themselves.
       - run: uv run pytest -q -m cluster_roles --durations=10
-        if: steps.scope.outputs.full == 'true'
-      - run: uv run pytest -q -n 4 -m "not cluster_roles and not serial" --durations=30
-        if: steps.scope.outputs.full == 'true'
+        if: matrix.shard == 'isolated'
       - run: uv run pytest -q -m serial --durations=10
-        if: steps.scope.outputs.full == 'true'
-      # Manual draft validation scans the proposal from its common ancestor
-      # with the default branch. Without explicit bounds, the action scans
-      # unrelated fetched refs and all pre-existing repository history.
-      - name: Resolve manual secret scan range
-        id: secret-range
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
-          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
-      # History secret scan, last so a false positive still leaves the test
-      # results visible. The action picks its own range from the event: PR
-      # base..head, push before..after, and exits 0 when there is nothing to
-      # scan — the checkout above is already unshallow, which is what it needs.
-      # It has no merge_group range, so a merge group passes its own bounds;
-      # without them the action would scan the entire history.
-      # `verified,unknown` is the low-false-positive posture: a live credential
-      # or a detector that could not reach its verifier fails the job; a
-      # detector that actively verified the match as dead does not. The
-      # unreachable-verifier half means a runner egress flake reads as a
-      # finding — measured, not theoretical. Treat a lone `unknown` whose text
-      # is a verification error as infra, and re-run.
-      # Dependabot bumps the action SHA and its version comment below; the
-      # `version` input and the complete-tree image tag and digest are separate
-      # pins it does not track. Bump all three together; the contributor
-      # contract test fails until they agree.
-      # Lob is excluded (twice-measured false-positive class):
-      # its detector matches any `test_<35-36 word chars>` token near a
-      # "lob" substring ("blob", "global"), i.e. ordinary pytest function
-      # names, and its verifier "verifies" them. This repo will never hold
-      # a real Lob (postal mail API) credential; re-include if one is ever
-      # actually adopted.
-      - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
-        # The complete-tree scan still runs when a manual run has no proposal.
-        if: github.event_name != 'workflow_dispatch' || steps.secret-range.outputs.base != github.sha
-        with:
-          base: ${{ steps.secret-range.outputs.base || github.event.merge_group.base_sha || '' }}
-          head: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && github.sha || '' }}
-          version: "3.100.1"
-          extra_args: --results=verified,unknown --exclude-detectors=lob
+        if: matrix.shard == 'isolated'
+      - run: uv run pytest -q -n 4 -m "not cluster_roles and not serial" --ci-shard=${{ matrix.shard }} --durations=30
+        if: matrix.shard != 'isolated'
       - name: Remove the disposable test database
-        if: always() && steps.scope.outputs.full == 'true'
+        if: always()
         run: docker rm -f sediment-ci-postgres
+
+  suite:
+    needs: [preflight, pytest]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ${{ vars.SEDIMENT_CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Require preflight and all selected shards
+        env:
+          PREFLIGHT: ${{ needs.preflight.result }}
+          FULL: ${{ needs.preflight.outputs.full }}
+          PYTEST_RESULT: ${{ needs.pytest.result }}
+        run: |
+          echo "preflight=$PREFLIGHT full=$FULL pytest=$PYTEST_RESULT"
+          [[ "$PREFLIGHT" == success ]] &&
+            [[ "$FULL:$PYTEST_RESULT" == true:success || "$FULL:$PYTEST_RESULT" == false:skipped ]]
 
   # Compose image tests and the release rehearsal used to follow pytest in
   # the same job (~4 min after ~12 min of suite work). They share no cluster
@@ -260,10 +287,8 @@ jobs:
         run: |
           set -euo pipefail
           docker build --pull -f docker/postgres/Dockerfile -t sediment-ci-postgres .
-          # ponytail: the four-worker suite peaks near 4 GB of cluster data
-          # (measured 2026-09-27); the tmpfs defaults to half the runner's
-          # memory, 8 GB hosted. A smaller self-hosted runner needs a disk
-          # volume here instead.
+          # tmpfs defaults to half the runner's memory. Use a disk volume
+          # on self-hosted runners with limited RAM.
           docker run --detach --name sediment-ci-postgres \
             -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql/data \
             -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
