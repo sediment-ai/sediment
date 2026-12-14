@@ -3,33 +3,27 @@
 
 from __future__ import annotations
 
-import json
-from hashlib import sha256
 import importlib.util
+import json
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
-
-from sediment_derive import (
-    AbandonmentPolicy,
-    AttributionPolicy,
-    RolloutPolicy,
-    AcceptedSessionOutcome,
-    Fate,
-    MergeMembershipOutcome,
-)
+from sediment_derive import AbandonmentPolicy, AttributionPolicy, RolloutPolicy
+from sediment_derive.abandonment import AcceptedSessionOutcome
+from sediment_derive.merge_retention import MergeMembershipOutcome
+from sediment_derive.survival import Fate
 from sediment_export import AttributedCompletionPolicy
 from sediment_export.rlvr import (
     NemoGymMetadata,
-    SWEBenchMetadata,
     SedimentRolloutRow,
     SedimentTaskRow,
+    SWEBenchMetadata,
 )
 from sediment_export.schema_contracts import CONTRACTS, SCHEMA_DIALECT
-
 
 REPO_ROOT = Path(__file__).parents[2]
 CATALOG_PATH = REPO_ROOT / "schemas" / "catalog.json"
@@ -471,20 +465,17 @@ def test_bundle_manifest_schema_matches_the_closed_recursive_reader_contract() -
 
 
 def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
-    from sediment_derive import (
-        AttributionSharePolicy,
-        CIResolutionPolicy,
-        FatePolicy,
-        MergeRetentionPolicy,
-        RecoveryPolicy,
-    )
-    from sediment_export import (
-        LabelConfidencePolicy,
-        LifecycleReportPolicy,
-        OutcomeReportPolicy,
-    )
-    from sediment_export.derived_bundle import BundleImplementationVersions
     from typing import get_args, get_type_hints
+
+    from sediment_derive.attribution_share import AttributionSharePolicy
+    from sediment_derive.ci_resolution import CIResolutionPolicy
+    from sediment_derive.merge_retention import MergeRetentionPolicy
+    from sediment_derive.recovery import RecoveryPolicy
+    from sediment_derive.survival import FatePolicy
+    from sediment_export import LabelConfidencePolicy
+    from sediment_export.accepted_work_lifecycle import LifecycleReportPolicy
+    from sediment_export.derived_bundle import BundleImplementationVersions
+    from sediment_export.outcome_report import OutcomeReportPolicy
 
     owners = {
         AttributionPolicy: "3",

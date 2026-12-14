@@ -12,11 +12,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from sediment_derive import (
-    is_eval,
-    session_eval_score,
-    split_of,
-)
+from sediment_derive import split_of
+from sediment_derive.split import is_eval, session_eval_score
 
 # A deterministically generated corpus — f-string ids, no RNG, so the suite
 # reproduces byte-for-byte on every run and machine.

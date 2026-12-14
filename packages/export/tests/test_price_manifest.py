@@ -10,7 +10,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from sediment_export import ModelPrice, PriceManifest
+from sediment_export.price_manifest import ModelPrice, PriceManifest
 from sediment_export.schema_contracts import CONTRACTS
 
 

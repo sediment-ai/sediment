@@ -14,7 +14,7 @@ from dataclasses import asdict
 
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
-from sediment_export import (
+from sediment_export.recovery import (
     DiffSizeStats,
     RecoveryYieldReport,
     generate_recovery_yield_report,

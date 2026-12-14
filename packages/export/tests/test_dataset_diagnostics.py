@@ -3,18 +3,20 @@
 
 from __future__ import annotations
 
-
 from sediment_derive import (
     Provenance,
 )
-
-from sediment_export import (
+from sediment_export.dataset_diagnostics import (
+    build_dataset_diagnostics,
+)
+from sediment_export.dpo import (
     DPOMetadata,
     DPOPair,
     DPOProvenance,
+)
+from sediment_export.sft import (
     SFTMetadata,
     SFTSample,
-    build_dataset_diagnostics,
 )
 
 ORG = "acme-corp"
@@ -237,6 +239,7 @@ def test_clean_cross_split_prompts_report_zero_duplicates() -> None:
 
 def test_dpo_diagnostics_use_recipe_owner_and_preserve_historical_strata():
     from dataclasses import replace
+
     from sediment_export.dpo import DPO_RECIPE_VERSION
 
     historical = _dpo_pair(

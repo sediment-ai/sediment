@@ -56,9 +56,9 @@ override a rejected environment approval.
    `gh release edit --notes-file`. Preserve the generated change list.
 2. Download assets to a fresh directory. Verify `SHA256SUMS` with cosign and
    `SHA256SUMS.sigstore.json`, then the twelve Python distribution filenames,
-   installer, support metadata, and security evidence. Read
-   `scripts/rescan_releases.py` for the live bundle contract instead of
-   hard-coding the total asset count. See
+   installer, support metadata and four CycloneDX SBOMs for the API and
+   PostgreSQL images on amd64 and arm64. Check all hashes with
+   `sha256sum --check SHA256SUMS`. See
    [Verify a release](../../../docs/operate/security.md#verify-a-release).
 3. Read `https://pypi.org/pypi/PROJECT/VERSION/json` for `sediment-api`,
    `sediment-capture`, `sediment-cli`, `sediment-core`, `sediment-derive`, and

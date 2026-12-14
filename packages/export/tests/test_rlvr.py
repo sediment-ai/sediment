@@ -23,30 +23,30 @@ from pathlib import Path
 from typing import get_type_hints
 
 import pytest
-
+import sediment_export as export_api
+import sediment_export.rlvr as rlvr_module
+from export_factories import inference_call, message
 from sediment_core import (
+    AgentHarness,
     CIOutcome,
     CIProvider,
     CIResult,
-    AgentHarness,
+    CommitSha,
     DeveloperDecision,
-    InteractionMode,
     ForgeProvider,
     InferenceCall,
     InferenceMessage,
-    Push,
-    SessionCommitObservation,
-    CommitSha,
+    InteractionMode,
     NonEmptyId,
     OrgId,
+    Push,
     RepoSlug,
-    ToolCallPart,
+    SessionCommitObservation,
     TextPart,
+    ToolCallPart,
 )
 from sediment_core.store import FactStore
 from sediment_derive import (
-    AttributionSource,
-    CIResolution,
     CommitRef,
     MirrorManager,
     Provenance,
@@ -57,10 +57,9 @@ from sediment_derive import (
     derive_rollouts,
     split_of,
 )
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import CIResolution
 from sediment_derive.diff import parse_unified_diff
-
-import sediment_export as export_api
-import sediment_export.rlvr as rlvr_module
 from sediment_export import (
     VerifierCommands,
     project_sediment_rollouts,
@@ -68,7 +67,6 @@ from sediment_export import (
     write_jsonl,
 )
 from sediment_export.rlvr import _first_user_message
-from export_factories import inference_call, message
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
@@ -1590,7 +1588,7 @@ def test_export_rlvr_from_rollouts_rejects_missing_mirror_for_patched_targets(
 def test_rollout_and_all_rlvr_targets_preserve_only_emitted_commit_observations(
     tmp_path, postgres_store_factory
 ):
-    from sediment_core import SessionCommitObservation, FactTable
+    from sediment_core import FactTable, SessionCommitObservation
 
     rollouts, mirrors, _work, scaffold, head, store = _scenario(
         postgres_store_factory, tmp_path, stamp=False
@@ -1819,10 +1817,10 @@ def test_rlvr_prepares_all_artifacts_before_publishing_any(
 
 
 def test_rlvr_public_export_bounds_lazy_rollout_payloads(tmp_path):
-    from collections.abc import Sequence
     import gc
     import tracemalloc
     import weakref
+    from collections.abc import Sequence
 
     class Histories(Sequence):
         previous = None

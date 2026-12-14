@@ -117,12 +117,12 @@ from collections.abc import Iterable
 from typing import Literal
 
 from sediment_core import CIOutcome, CIResult, AgentHarness
-from sediment_derive import (
-    AttributionSource,
+from sediment_derive import derive_ci_resolution_result
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import (
     CIResolution,
     CIResolutionPolicy,
     CIResolutionResult,
-    derive_ci_resolution_result,
 )
 
 from .attributed_completions import AttributedCompletion

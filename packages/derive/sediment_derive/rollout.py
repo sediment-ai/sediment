@@ -81,11 +81,6 @@ ROLLOUT_IMPLEMENTATION_VERSION = "4"
 RolloutFragmentReason = Literal[
     "prior_output_absent", "input_history_changed", "prior_output_not_replayed"
 ]
-ROLLOUT_FRAGMENT_REASONS: tuple[RolloutFragmentReason, ...] = (
-    "prior_output_absent",
-    "input_history_changed",
-    "prior_output_not_replayed",
-)
 
 
 @dataclass(frozen=True)

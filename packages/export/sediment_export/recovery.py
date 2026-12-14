@@ -59,24 +59,24 @@ from math import ceil
 from statistics import median
 from typing import Literal
 
-from sediment_core import CIOutcome, CIResult, FactStore
+from sediment_core import CIOutcome, CIResult, FactStore, InferenceCall
 from sediment_derive import (
-    EVAL,
-    TRAIN,
-    InferenceCall,
     MirrorManager,
     Provenance,
-    RecoveryPolicy,
-    RecoveryResult,
     RecoverySample,
     Split,
     derive_recovery_result,
     read_repository_context,
     split_of,
 )
-from sediment_derive.recovery import RecoveryAttributionEvidence
+from sediment_derive.recovery import (
+    RecoveryAttributionEvidence,
+    RecoveryPolicy,
+    RecoveryResult,
+)
 from sediment_derive.repository_context import validate_context_boundary
 from sediment_derive.repository_identity import RepositoryContext, RepositoryIdentity
+from sediment_derive.split import EVAL, TRAIN
 
 from .jsonl import ExportRow
 from .schema_identity import RECOVERY_ROW_SCHEMA_ID, RECOVERY_ROW_SCHEMA_VERSION

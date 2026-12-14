@@ -1,27 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Canonical assembly resolves complete CI lineages before selecting commits."""
 
-from datetime import timedelta
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
-
 from sediment_core import CIOutcome
 from sediment_derive import read_repository_context
 from sediment_export.attributed_completions import (
-    assemble_attributed_completion_result,
     assemble_attributed_completions_result,
 )
-from sediment_export.sft import project_sft, SFTPolicy
 from sediment_export.derived_bundle import (
     build_derived_bundle,
     read_derived_bundle,
-    write_derived_bundle,
     validate_derived_bundle,
+    write_derived_bundle,
 )
 from sediment_export.label_confidence import resolve_ci_resolution
+from sediment_export.sft import SFTPolicy, project_sft
+from test_derived_bundle import ORG, REPO, T0, _inference_call, _scenario
 from test_identity_export_review_regressions import _alias_scenario, _attribution
-from test_derived_bundle import ORG, T0, _scenario, _inference_call, REPO
 
 
 def _context(store):
@@ -51,10 +49,10 @@ def test_complete_conflicting_run_cannot_become_a_verified_training_pass(
     postgres_store.store_ci_outcome(conflicting)
     context = _context(postgres_store)
     if selection == "all":
-        result = assemble_attributed_completion_result(
+        result = assemble_attributed_completions_result(
             postgres_store, mirrors, ORG, repository_context=context
         )
-        rows = result.attributed_completions
+        rows = result.rows
     else:
         kwargs = (
             {"ci_population": (conflicting, outcome)}
@@ -305,3 +303,38 @@ def test_selected_source_missing_from_declared_population_rejects(
             ci_population=[],
             repository_context=context,
         )
+
+
+@pytest.mark.parametrize("scoped_report", [False, True])
+def test_store_ci_population_hydrates_each_selected_fact_once(
+    tmp_path, postgres_store, monkeypatch, scoped_report
+):
+    from sediment_core.store import _FactReadMixin
+    from sediment_export.operational_scope import OperationalReportScope
+    from sediment_export.outcome_report import generate_operational_model_report
+
+    _, mirrors, context, _, outcome, _ = _alias_scenario(tmp_path, postgres_store)
+    reads = []
+    read = _FactReadMixin.read_ci_outcomes_by_ids
+
+    def record_read(snapshot, org_id, ids):
+        reads.append(set(ids))
+        return read(snapshot, org_id, ids)
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("The cohort already holds the complete CI projections")
+
+    monkeypatch.setattr(_FactReadMixin, "read_ci_outcomes", unexpected_read)
+    monkeypatch.setattr(_FactReadMixin, "read_ci_outcomes_by_ids", record_read)
+    if scoped_report:
+        scope = OperationalReportScope.trailing_days(1, as_of=T0 + timedelta(minutes=1))
+        rows = generate_operational_model_report(
+            postgres_store, mirrors, ORG, scope
+        ).attributed_completions
+    else:
+        rows = assemble_attributed_completions_result(
+            postgres_store, mirrors, ORG, repository_context=context
+        ).rows
+    assert reads == [{outcome.outcome_id}]
+    assert len(rows) == 2
+    assert all(row.ci_outcomes == [outcome] for row in rows)

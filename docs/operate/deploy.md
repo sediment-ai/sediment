@@ -57,7 +57,7 @@ Use an empty database for a new deployment. When moving an existing single-owner
      Run `sediment-roles.sql` as administrator in `sediment`. Set passwords from `~/.sediment/database-roles.env` separately.
 
 ## Configure the server
-Substitute your organization, host, percent-encoded passwords, and allowed Git hosts.
+Substitute your organization, database host, percent-encoded passwords, and allowed Git hosts.
 ```bash
 export SEDIMENT_ORG_ID=acme
 export SEDIMENT_MIGRATOR_DATABASE_URL='postgresql+psycopg://sediment_migrator:<migrator password>@db.internal:5432/sediment'
@@ -65,7 +65,8 @@ export SEDIMENT_DATABASE_URL='postgresql+psycopg://sediment_runtime:<runtime pas
 export SEDIMENT_ALLOWED_CLONE_HOSTS='["github.com"]'
 export SEDIMENT_DEV_MODE=false
 ```
-Give the supervisor these private values on every start. Never include administrator credentials. URL options support only TLS settings such as `sslmode` and `sslrootcert`.
+`SEDIMENT_ALLOWED_CLONE_HOSTS` lists Git hosts the mirror may fetch. `SEDIMENT_GITHUB_HOST` is the hostname GitHub webhook routes store on Facts. It defaults to `github.com`. The routes don't read that host from the payload URL. For a self-hosted GitHub forge, export `SEDIMENT_GITHUB_HOST` in this environment, set to that forge's DNS hostname, with no scheme or port. If you change it on a running server, restart the server before it accepts webhooks. Match each checkout's `sediment.repositoryHost`. `sediment server` reads the process environment at startup. It doesn't load this variable from `~/.sediment/server/server.env`.
+Give the supervisor this private environment on every start. Never include administrator credentials. URL options support only TLS settings such as `sslmode` and `sslrootcert`.
 ```bash
 SEDIMENT_DATABASE_URL="$SEDIMENT_MIGRATOR_DATABASE_URL" sediment db check
 ```

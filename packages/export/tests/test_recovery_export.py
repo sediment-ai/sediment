@@ -13,11 +13,8 @@ import pytest
 from sediment_core import InferenceCall
 from sediment_derive import Provenance, RecoverySample, RepositoryIdentity, split_of
 
-from sediment_export import (
-    ExportRow,
-    project_recovery,
-    recovery_to_export_rows,
-)
+from sediment_export import ExportRow, project_recovery
+from sediment_export.recovery import to_export_rows as recovery_to_export_rows
 from export_factories import inference_call, message
 
 ORG = "acme-corp"
@@ -231,7 +228,7 @@ def test_to_export_rows_carries_split_and_body() -> None:
 
 def test_recovery_preserves_symmetric_inferred_enrichment_and_counts_gaps():
     from dataclasses import replace
-    from sediment_derive import AttributionSource
+    from sediment_derive.attribution import AttributionSource
     from sediment_derive.recovery import RecoveryAttributionEvidence
 
     failed = RecoveryAttributionEvidence(

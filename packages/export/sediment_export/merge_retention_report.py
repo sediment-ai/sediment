@@ -9,28 +9,29 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 
-from sediment_derive.session_commit import bind_session_commit_keys_result
-from sediment_derive.repository_identity import (
-    CommitKey,
-    RepositoryContext,
-    RepositoryKey,
-    build_repository_context,
-    repository_identity_evidence_of,
-)
-from sediment_derive.repository_context import read_repository_context
-
 from sediment_core import FactStore
 from sediment_derive import (
     AttributionPolicy,
-    MergeRetention,
-    MergeRetentionPolicy,
-    MergeRetentionResult,
     MirrorManager,
     Provenance,
     derive_attribution_result,
     derive_merge_retention_result,
-    join_decisions_by_call_id_result,
 )
+from sediment_derive.attachment import join_decisions_by_call_id_result
+from sediment_derive.merge_retention import (
+    MergeRetention,
+    MergeRetentionPolicy,
+    MergeRetentionResult,
+)
+from sediment_derive.repository_context import read_repository_context
+from sediment_derive.repository_identity import (
+    CommitKey,
+    RepositoryContext,
+    RepositoryKey,
+    resolve_repository_rows,
+    repository_identity_evidence_of,
+)
+from sediment_derive.session_commit import bind_session_commit_keys_result
 
 from .jsonl import ExportRow
 from .significance import _percentile
@@ -111,7 +112,7 @@ def _factual_merge_result(
         raise ValueError(
             "repository context must match report organization and boundary"
         )
-    binding_context = repository_context or build_repository_context(
+    binding_context = repository_context or resolve_repository_rows(
         (
             repository_identity_evidence_of(item)
             for item in result.session_commit_observations

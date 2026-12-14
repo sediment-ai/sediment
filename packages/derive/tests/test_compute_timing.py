@@ -13,11 +13,11 @@ from sediment_core import (
     GatewayProvider,
     InferenceCall,
 )
-from sediment_derive import (
+from sediment_derive import derive_compute_timing_result
+from sediment_derive.compute_timing import (
     COMPUTE_TIMING_SKIP_REASONS,
     ComputeArm,
     compute_arm_sort_key,
-    derive_compute_timing_result,
 )
 
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)

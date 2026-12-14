@@ -60,12 +60,6 @@ AcceptedSessionStatus = Literal[
     "in_flight",
     "attribution_unavailable",
 ]
-ACCEPTED_SESSION_STATUSES: tuple[AcceptedSessionStatus, ...] = (
-    "committed",
-    "abandoned",
-    "in_flight",
-    "attribution_unavailable",
-)
 
 
 @dataclass(frozen=True)

@@ -7,13 +7,13 @@ from datetime import UTC, datetime
 import pytest
 from sediment_core import CIOutcome, CIResult, Push, SessionCommitObservation
 from sediment_derive import (
-    AbandonmentResult,
     Attribution,
-    AttributionSource,
     MirrorManager,
     Provenance,
     read_repository_context,
 )
+from sediment_derive.abandonment import AbandonmentResult
+from sediment_derive.attribution import AttributionSource
 from sediment_derive.repository_identity import repository_identity_of
 from sediment_export.attributed_completions import (
     assemble_attributed_completions_result,

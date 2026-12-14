@@ -16,23 +16,24 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 
 from sediment_core import INFERENCE_REPORT_ROW_LIMIT, normalize_org_id
-from sediment_derive import (
+from sediment_derive import MirrorManager, Provenance
+from sediment_derive.attribution_share import (
     AttributionShareAlert,
-    MirrorManager,
-    Provenance,
     RepoAttributionShare,
 )
-from sediment_export import (
-    AbandonmentSummary,
+from sediment_export.attributed_completions import AbandonmentSummary
+from sediment_export.outcome_report import (
     CIGrain,
-    ModelComparison,
     ModelOutcomeReport,
     ModelOutcomeReportResult,
     OutcomeReportPolicy,
-    ProportionComparison,
     base_model_report_payload,
-    compare_models,
     generate_model_report_result,
+)
+from sediment_export.significance import (
+    ModelComparison,
+    ProportionComparison,
+    compare_models,
 )
 
 from ._common import (

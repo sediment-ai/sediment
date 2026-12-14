@@ -15,12 +15,12 @@ from dataclasses import asdict
 
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
-from sediment_export import (
+from sediment_export import write_jsonl
+from sediment_export.merge_retention_report import (
     MergeRetentionReport,
     RetentionScoreSummary,
     generate_merge_retention_report_result,
     merge_retention_to_export_rows,
-    write_jsonl,
 )
 
 from ._common import (

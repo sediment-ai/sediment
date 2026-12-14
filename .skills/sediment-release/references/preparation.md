@@ -20,26 +20,15 @@ versions. Put logs and artifacts outside the checkout.
 Search tracked files for the old version. CDEvents protocol values, historical
 changelog entries, and arbitrary installer-test versions aren't release values.
 
-## Security review bindings
+## Security checks
 
-`scripts/ci_preflight.py reviews` checks dispositions against
-`security_image_assurance.review_digest`. Read its live input set.
-`source_digest` is a separate identity for image provenance.
-
-If a version-only lockfile edit stales the review digest:
-
-1. Parse base and candidate lockfiles. Normalize only the seven first-party
-   version values in a copy and assert complete equality with the base.
-   Inspect every other changed input included in `review_digest`.
-2. Reconstruct the base digest from the same input set. Verify every retained
-   record matches it; inspect its predicates and expiry. Mismatched records,
-   expired reviews, changed dependencies, or changed image inputs require
-   substantive review and fresh evidence.
-3. If only verified release labels changed, bind existing decisions to the
-   candidate digest. Preserve targets, reasons, predicates, dates, and expiry.
-   Explain that comparison in the pull request.
-4. Run `ci_preflight.py reviews` again and require fresh hosted artifact scans.
-   A valid binding alone doesn't establish that an image passes security policy.
+Follow [the contributor checks](../../../CONTRIBUTING.md#security-verification-and-release-policy).
+Require strict pip-audit on dependencies resolved from the exact release wheels,
+npm audit on pi production dependencies and Trivy on both architectures of each
+image. Review any changes to `security/vex.json` against the affected packages.
+A manual security run produces the same four image SBOMs as a tag build.
+Verify each report identifies its Docker image. Release preparation rejects
+duplicate image IDs, unexpected files and distributions for a different tag.
 
 ## Checks
 
@@ -59,14 +48,13 @@ uv run python scripts/gen_cli_docs.py --check
 uv run python scripts/gen_api_docs.py --check
 uv run python scripts/gen_schema_docs.py --check --compatibility-base origin/main
 uv run python scripts/gen_compatibility_docs.py --check
-uv run python scripts/ci_preflight.py reviews
 uv run python scripts/check_commit_msg.py --title "chore(deps): release version $RELEASE_VERSION"
 git diff --check
 ```
 
 Focused coverage includes `apps/api/tests/test_v1.py`,
-`cli/tests/test_cli_help.py`, and the release-rehearsal, security-policy, and
-retained-release-security suites under `scripts/tests/`. Include documentation
+`cli/tests/test_cli_help.py`, and the release rehearsal, CI preflight and
+local security rule tests under `scripts/tests/`. Include documentation
 contract tests when changing guides. Don't add tests that only mirror version edits.
 
 Run the complete rehearsal with an absent or empty output directory:

@@ -7,10 +7,9 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
-from sediment_derive import MirrorManager, Provenance
-from sediment_export import OperationalReportScope
-
 from sediment_api.services import operational_reports
+from sediment_derive import MirrorManager, Provenance
+from sediment_export.operational_scope import OperationalReportScope
 
 
 @dataclass(frozen=True)

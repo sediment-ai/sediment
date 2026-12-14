@@ -15,20 +15,22 @@ from datetime import UTC, datetime, timedelta
 
 from sediment_core import FactStore, Push, normalize_org_id
 from sediment_derive import (
-    AttributionSharePolicy,
     MirrorManager,
-    RepoAttributionShare,
     RepositoryContext,
     RepositoryIdentity,
-    check_attribution_share_alerts,
     derive_attribution_share,
     read_repository_context,
+)
+from sediment_derive.attribution_share import (
+    AttributionSharePolicy,
+    RepoAttributionShare,
+    check_attribution_share_alerts,
 )
 from sediment_derive.stats import (
     required_labelled_examples_for_proportion_margin,
 )
 from sediment_derive.repository_identity import declared_repository_key
-from sediment_export import (
+from sediment_export.outcome_report import (
     attribution_share_alert_payload,
     attribution_share_row_payload,
 )

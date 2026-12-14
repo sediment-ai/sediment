@@ -22,28 +22,26 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-
+from export_factories import inference_call, message
 from sediment_core import (
+    AgentHarness,
     CIOutcome,
     CIProvider,
     CIResult,
-    AgentHarness,
     DeveloperDecision,
     EditObservation,
-    InteractionMode,
     FactTable,
     ForgeProvider,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
+    InteractionMode,
     Push,
     SessionCommitObservation,
 )
 from sediment_core.store import FactStore
 from sediment_derive import (
     AbandonmentPolicy,
-    AbandonmentResult,
-    AttributionSource,
     AttributionPolicy,
     MirrorManager,
     Provenance,
@@ -52,15 +50,17 @@ from sediment_derive import (
     SimilarityPolicy,
     split_of,
 )
-
+from sediment_derive.abandonment import AbandonmentResult
+from sediment_derive.attribution import AttributionSource
 from sediment_export import (
     AttributedCompletion,
     AttributedCompletionPolicy,
-    assemble_attributed_completion_result,
     assemble_attributed_completions,
 )
 from sediment_export import attributed_completions as attributed_completions_module
-from export_factories import inference_call, message
+from sediment_export.attributed_completions import (
+    assemble_attributed_completions_result,
+)
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
@@ -743,7 +743,7 @@ def test_abandonment_summary_covers_derivation_and_projection_counts() -> None:
     row = _attributed_completion_variant(
         abandonment=explicit, session_id="sess-explicit"
     )
-    assembly = attributed_completions_module.AttributedCompletionAssemblyResult(
+    assembly = attributed_completions_module.AttributedCompletionResult(
         rows=[row],
         abandonment=AbandonmentResult(
             sessions=[implicit, explicit],
@@ -771,20 +771,20 @@ def test_abandonment_summary_covers_derivation_and_projection_counts() -> None:
 
 
 def test_abandonment_summary_preserves_empty_provenance_and_is_deterministic() -> None:
-    empty = attributed_completions_module.AttributedCompletionAssemblyResult(
+    empty = attributed_completions_module.AttributedCompletionResult(
         abandonment=AbandonmentResult(provenance=_provenance("2", 4))
     )
     empty_summary = attributed_completions_module.build_abandonment_summary(empty)
     assert empty_summary.abandoned_sessions == 0
     assert empty_summary.provenance == _provenance("2", 4)
 
-    first = attributed_completions_module.AttributedCompletionAssemblyResult(
+    first = attributed_completions_module.AttributedCompletionResult(
         abandonment=AbandonmentResult(
             skipped=Counter({"z": 2, "a": 1}), provenance=_provenance("2")
         ),
         abandonment_skipped=Counter({"explicit_accept_unjoined": 1}),
     )
-    second = attributed_completions_module.AttributedCompletionAssemblyResult(
+    second = attributed_completions_module.AttributedCompletionResult(
         abandonment=AbandonmentResult(
             skipped=Counter({"a": 1, "z": 2}), provenance=_provenance("2")
         ),
@@ -878,10 +878,8 @@ def test_ambiguous_call_id_shared_by_two_completions_drops_decision(
     )
     store.store_decision(_decision("sess-1", "dup"))
 
-    result = assemble_attributed_completion_result(store, mirrors, ORG)
-    attributed_completion = _only(
-        result.attributed_completions, attributed.inference_call_id
-    )
+    result = assemble_attributed_completions_result(store, mirrors, ORG)
+    attributed_completion = _only(result.rows, attributed.inference_call_id)
     assert attributed_completion.decisions == []
     assert result.skipped == {"ambiguous_decision_call_id": 1}
 
@@ -1207,8 +1205,8 @@ def test_no_attributions_yields_no_attributed_completions(
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     assert assemble_attributed_completions(store, mirrors, ORG) == []
 
-    result = assemble_attributed_completion_result(store, mirrors, ORG)
-    assert result.attributed_completions == []
+    result = assemble_attributed_completions_result(store, mirrors, ORG)
+    assert result.rows == []
     assert result.skipped == {}
 
 
@@ -1216,7 +1214,8 @@ def test_no_attributions_yields_no_attributed_completions(
 def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
     tmp_path: Path, postgres_store_factory, matched: bool
 ) -> None:
-    from sediment_export import resolve_confidence, SFTPolicy, project_sft
+    from sediment_export import SFTPolicy, project_sft
+    from sediment_export.label_confidence import resolve_confidence
 
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
@@ -1240,13 +1239,15 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
                 store.store_inference_call(fact)
             else:
                 store.store_decision(fact)
-    result = assemble_attributed_completion_result(first_store, mirrors, ORG)
-    row = _only(result.attributed_completions, call.inference_call_id)
+    result = assemble_attributed_completions_result(first_store, mirrors, ORG)
+    row = _only(result.rows, call.inference_call_id)
     assert row.decisions == (decisions[1:] if matched else [])
     assert result.skipped == {"decision_session_mismatch": 1}
     assert row.provenance.policy_version == "5"
-    assert assemble_attributed_completion_result(first_store, mirrors, ORG) == result
-    assert assemble_attributed_completion_result(shuffled_store, mirrors, ORG) == result
+    assert assemble_attributed_completions_result(first_store, mirrors, ORG) == result
+    assert (
+        assemble_attributed_completions_result(shuffled_store, mirrors, ORG) == result
+    )
     assert (resolve_confidence(row) is not None) is matched
     training = project_sft([row], {call.inference_call_id: call}, SFTPolicy())
     assert bool(training.rows) is matched
@@ -1267,7 +1268,7 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
 def test_canonical_assembly_carries_only_eligible_captured_observation_facts(
     tmp_path, postgres_store, case
 ):
-    from sediment_core import SessionCommitObservation, FactTable
+    from sediment_core import FactTable, SessionCommitObservation
     from sediment_derive import Attribution
 
     boundary = datetime(2026, 9, 6, tzinfo=UTC)
@@ -1425,10 +1426,10 @@ def test_public_observation_defaults_keep_both_fold_instants(
             result = derive_rollout_result(postgres_store, mirrors, ORG, **kwargs)
             [row] = result.rollouts
         else:
-            result = assemble_attributed_completion_result(
+            result = assemble_attributed_completions_result(
                 postgres_store, mirrors, ORG, **kwargs
             )
-            [row] = result.attributed_completions
+            [row] = result.rows
         return tuple(item.observation_id for item in row.session_commit_observations)
 
     stored = derive(None)

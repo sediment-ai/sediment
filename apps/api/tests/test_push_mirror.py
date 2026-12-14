@@ -16,14 +16,13 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sediment_api.config import settings
+from sediment_api.main import app
+from sediment_api.routers import forge
 from sediment_capture import parse_push, sign_payload
 from sediment_core import Push
 from sediment_derive import MirrorManager
 from sqlalchemy.exc import OperationalError
-
-from sediment_api.config import settings
-from sediment_api.main import app
-from sediment_api.routers import forge
 
 REPO = "acme-corp/backend-service"
 
@@ -531,13 +530,11 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     Reversing stored Fact arrival preserves the exact artifact and row bytes.
     """
     from datetime import timedelta
-    from sqlalchemy import create_engine
+
     from sediment_core import FactStore, FactTable
     from sediment_derive import split_of
     from sediment_export import (
         SFTPolicy,
-        OperationalReportScope,
-        generate_accepted_work_lifecycle_report,
         VerifierCommands,
         build_derived_bundle,
         project_sediment_rollouts,
@@ -546,8 +543,13 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         read_derived_bundle,
         write_derived_bundle,
     )
+    from sediment_export.accepted_work_lifecycle import (
+        generate_accepted_work_lifecycle_report,
+    )
     from sediment_export.jsonl import write_jsonl
+    from sediment_export.operational_scope import OperationalReportScope
     from sediment_export.sft import to_export_rows
+    from sqlalchemy import create_engine
 
     prompt = '[{"type":"text","text":"literal, not an encoded message"}]\nλ\x00'
     completion = 'counter = 1\n++counter\nlabel = "λ"\n'

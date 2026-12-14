@@ -7,31 +7,12 @@ commits per model. Attach decisions independently of commit evidence (ADR 0014).
 
 from __future__ import annotations
 
-from sediment_core.store import (
-    CIOutcomeProjection,
-    InferenceCallIdentity,
-    InferenceCallSummary,
-)
-from sediment_derive.session_commit import bind_session_commit_keys_result
-from sediment_derive.stats import wilson_score_interval
-from sediment_derive.repository_identity import (
-    CommitKey,
-    RepositoryContext,
-    RepositoryKey,
-    REPOSITORY_IDENTITY_SKIP_REASONS,
-    build_repository_context,
-    declared_repository_key,
-    repository_identity_evidence_of,
-    repository_identity_of,
-)
-from sediment_derive.attachment import index_ci_outcomes_by_commit_key_result
-
+import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-import logging
 from math import ceil
 
 from sediment_core import (
@@ -39,42 +20,66 @@ from sediment_core import (
     CIResult,
     DeveloperDecision,
     FactStore,
-    Push,
-    NonEmptyId,
     FactTable,
+    InferenceCall,
+    NonEmptyId,
+    Push,
+)
+from sediment_core.store import (
+    CIOutcomeProjection,
+    InferenceCallIdentity,
+    InferenceCallSummary,
 )
 from sediment_derive import (
-    AttributionShareAlert,
-    AttributionSharePolicy,
-    CIResolutionPolicy,
-    CIResolution,
-    CIResolutionResult,
+    MirrorManager,
+    Provenance,
     derive_abandonment,
     derive_attribution_result,
+    derive_attribution_share,
     derive_ci_resolution_result,
-    FatePolicy,
-    FateResult,
-    MIN_DRIFT_CASES,
-    MirrorManager,
-    InferenceCall,
+    derive_fate_result,
+    read_repository_context,
+)
+from sediment_derive.attachment import (
+    index_ci_outcomes_by_commit_key_result,
+    join_decisions_by_call_id_result,
+)
+from sediment_derive.attribution_share import (
+    AttributionShareAlert,
+    AttributionSharePolicy,
     RepoAttributionShare,
     check_attribution_share_alerts,
-    derive_attribution_share,
-    derive_fate_result,
-    Provenance,
+)
+from sediment_derive.ci_resolution import (
+    CIResolution,
+    CIResolutionPolicy,
+    CIResolutionResult,
+)
+from sediment_derive.inference_call import (
     inference_fact_id,
     inference_model,
     inference_observed_at,
-    four_gram_containment,
-    join_decisions_by_call_id_result,
-    read_repository_context,
 )
+from sediment_derive.repository_identity import (
+    REPOSITORY_IDENTITY_SKIP_REASONS,
+    CommitKey,
+    RepositoryContext,
+    RepositoryKey,
+    declared_repository_key,
+    repository_identity_evidence_of,
+    repository_identity_of,
+    resolve_repository_rows,
+)
+from sediment_derive.session_commit import bind_session_commit_keys_result
+from sediment_derive.stats import MIN_DRIFT_CASES, wilson_score_interval
+from sediment_derive.survival import FatePolicy, FateResult
+from sediment_derive.survival_scoring import four_gram_containment
 
 from .attributed_completions import (
     AbandonmentSummary,
     AttributedCompletion,
     AttributedCompletionPolicy,
-    AttributedCompletionAssemblyResult,
+    AttributedCompletionResult,
     assemble_attributed_completions_result,
     build_abandonment_summary,
 )
@@ -82,7 +87,7 @@ from .operational_scope import (
     SUPPORTING_FACT_LIMIT,
     OperationalReportScope,
     load_operational_cohort,
-    read_scoped_ci_outcomes,
+    scoped_attribution_commits,
 )
 
 logger = logging.getLogger(__name__)
@@ -385,7 +390,7 @@ def model_report_inputs_result(
             (fact for row in all_rows for fact in row.ci_outcomes), "outcome_id"
         )
         contexts = {
-            org_id: build_repository_context(
+            org_id: resolve_repository_rows(
                 (
                     repository_identity_evidence_of(fact)
                     for fact in (*observations, *outcomes)
@@ -821,7 +826,7 @@ def build_model_report_result(
 
 def with_model_assembly_diagnostics(
     result: ModelOutcomeReportResult,
-    assembly: AttributedCompletionAssemblyResult,
+    assembly: AttributedCompletionResult,
 ) -> ModelOutcomeReportResult:
     """Retain assembly losses even when no canonical row can carry its source.
 
@@ -1170,14 +1175,7 @@ def generate_operational_model_report(
                 repository_context=repository_context,
                 as_of=now,
             )
-            _, ci_outcomes = read_scoped_ci_outcomes(
-                snapshot,
-                org_id,
-                attribution.attributions,
-                repository_context,
-                now,
-                limit=supporting_fact_limit,
-            )
+            scoped_attribution_commits(attribution.attributions, repository_context)
             abandonment = derive_abandonment(
                 snapshot,
                 mirrors,
@@ -1202,7 +1200,7 @@ def generate_operational_model_report(
                 decisions=cohort.decisions,
                 decision_identities=cohort.decision_identities,
                 edit_observations=cohort.observations,
-                ci_outcomes=ci_outcomes,
+                # Assembly resolves the entire cohort and hydrates only emitted CI Facts.
                 ci_population=cohort.ci_population,
                 abandonment=abandonment,
                 session_commit_observations=cohort.commit_observations,

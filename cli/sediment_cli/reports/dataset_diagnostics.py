@@ -14,10 +14,9 @@ from dataclasses import asdict
 
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
-from sediment_export import (
-    DPOPolicy,
+from sediment_export import DPOPolicy, SFTPolicy
+from sediment_export.dataset_diagnostics import (
     DatasetDiagnostics,
-    SFTPolicy,
     generate_dataset_diagnostics,
 )
 

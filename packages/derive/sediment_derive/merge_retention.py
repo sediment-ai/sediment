@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Literal, assert_never, get_args
+from typing import Literal, assert_never
 
 from sediment_core import (
     CIOutcome,
@@ -25,7 +25,7 @@ from sediment_core import (
 )
 
 from .attribution import Attribution, AttributionSource, derive_attribution_result
-from .diff import DiffSkipReason, DiffParseResult, parse_diff_sections
+from .diff import DiffParseResult, DiffSkipReason, parse_diff_sections
 from .mirror import (
     AbsentFile,
     BinaryFile,
@@ -36,18 +36,18 @@ from .mirror import (
     RepoMirror,
 )
 from .provenance import Provenance
+from .repository_context import resolve_derivation_context
 from .repository_identity import (
-    RepositoryIdentity,
-    RepositoryContext,
-    RepositoryKey,
     CommitKey,
+    RepositoryContext,
+    RepositoryIdentity,
     RepositoryIdentitySkipReason,
+    RepositoryKey,
     commit_sort_key,
     repository_sort_key,
 )
-from .repository_context import resolve_derivation_context
-from .survival_scoring import four_gram_containment
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
+from .survival_scoring import four_gram_containment
 
 logger = logging.getLogger("sediment.derive.merge_retention")
 
@@ -82,8 +82,6 @@ MergeScoringSkipReason = Literal[
     DiffSkipReason,
     MergeFileSkipReason,
 ]
-MERGE_RETENTION_SKIP_REASONS = frozenset(get_args(MergeScoringSkipReason))
-MERGE_MEMBERSHIP_REASONS = frozenset(get_args(MergeMembershipReason))
 
 RetentionScorer = Callable[[str, str], float]
 
@@ -93,12 +91,6 @@ MergeMembershipStatus = Literal[
     "ambiguous",
     "ancestry_unresolved",
 ]
-MERGE_MEMBERSHIP_STATUSES: tuple[MergeMembershipStatus, ...] = (
-    "joined",
-    "without_merge",
-    "ambiguous",
-    "ancestry_unresolved",
-)
 
 
 @dataclass(frozen=True)

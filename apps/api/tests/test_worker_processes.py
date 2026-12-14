@@ -422,7 +422,8 @@ def test_forge_mirror_logs_stay_closed_without_raw_stderr_or_secrets(
 ):
     from sediment_api.config import settings
     from sediment_api.routers import forge
-    from sediment_derive import MirrorError, MirrorManager, MirrorPolicyError
+    from sediment_derive import MirrorManager
+    from sediment_derive.mirror import MirrorError, MirrorPolicyError
 
     error_cls = (
         MirrorPolicyError if error_cls_name == "MirrorPolicyError" else MirrorError
@@ -468,7 +469,8 @@ def test_in_process_mirror_refresh_error_omits_git_stderr(
 ):
     from sediment_api.config import settings
     from sediment_api.routers import forge
-    from sediment_derive import MirrorError, MirrorManager
+    from sediment_derive import MirrorManager
+    from sediment_derive.mirror import MirrorError
 
     # Split so the history scan does not see a contiguous credential URL literal.
     secret = "https://" + "user:token@host/repo.git"

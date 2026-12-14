@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 
 from sediment_cli.reports import dataset_diagnostics as report_module
-from sediment_export import (
+from sediment_export.dataset_diagnostics import (
     ConfidenceDistributionRow,
     CrossSplitDuplicateReport,
     DatasetDiagnostics,

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Lifecycle and merge reports retain exact qualified repository evidence."""
 
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "derive" / "tests"))
 
 import pytest
-
 from gitfixtures import FIB, commit_all, make_remote, make_work_repo
 from sediment_core import (
     CIOutcome,
@@ -25,13 +24,13 @@ from sediment_derive import (
     MirrorManager,
     read_repository_context,
 )
-
-from sediment_export import (
+from sediment_export.accepted_work_lifecycle import (
     generate_accepted_work_lifecycle_report,
-    generate_merge_retention_report_result,
-    OperationalReportScope,
 )
-
+from sediment_export.merge_retention_report import (
+    generate_merge_retention_report_result,
+)
+from sediment_export.operational_scope import OperationalReportScope
 
 ORG = "acme-corp"
 A, B = "acme-corp/alpha", "acme-corp/beta"
@@ -272,14 +271,15 @@ def test_merge_report_pure_population_separates_same_slug_and_pr_lifetimes(
 ):
     from collections import Counter
     from dataclasses import replace
+
     from sediment_derive import (
-        derive_merge_retention_result,
-        build_repository_context,
-        repository_identity_evidence_of,
-        RepositoryIdentity,
         Provenance,
+        RepositoryIdentity,
+        build_repository_context,
+        derive_merge_retention_result,
     )
-    from sediment_export import build_merge_retention_report
+    from sediment_derive.repository_identity import repository_identity_evidence_of
+    from sediment_export.merge_retention_report import build_merge_retention_report
 
     mirrors, context, push, _, observation, _, _, merge = _setup(
         tmp_path, postgres_store
@@ -451,9 +451,12 @@ def test_lifecycle_and_merge_historical_boundary_does_not_use_future_merge(
 def test_direct_and_scoped_model_reports_keep_assembly_source_loss(
     tmp_path, postgres_store
 ):
-    from sediment_export import generate_model_report_result, generate_model_report
     from sediment_api.services.operational_reports import (
         generate_operational_model_report,
+    )
+    from sediment_export.outcome_report import (
+        generate_model_report,
+        generate_model_report_result,
     )
 
     mirrors, _, source, *_ = _setup(tmp_path, postgres_store)

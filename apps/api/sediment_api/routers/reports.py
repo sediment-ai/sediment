@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import AwareDatetime, BaseModel
 from sediment_core import FactStore, OperationalReportLimitExceeded
 from sediment_derive import MirrorManager
-from sediment_export import OperationalReportScope
+from sediment_export.operational_scope import OperationalReportScope
 
 from ..config import settings
 from ..deps import verify_operator_token

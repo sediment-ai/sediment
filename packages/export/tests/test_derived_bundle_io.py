@@ -3,15 +3,15 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import stat
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-
+from export_factories import inference_call, message
 from sediment_core import (
     AgentHarness,
     CIOutcome,
@@ -22,9 +22,9 @@ from sediment_core import (
     InteractionMode,
     Push,
 )
+from sediment_core.store import InferenceCallIdentity
 from sediment_derive import (
     AttributionPolicy,
-    AttributionSource,
     CommitRef,
     Provenance,
     RepositoryIdentity,
@@ -32,22 +32,20 @@ from sediment_derive import (
     SessionAbandonment,
     SimilarityPolicy,
     Turn,
-    render_scoring_text,
     split_of,
 )
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.inference_call import model_call_ids, render_scoring_text
+from sediment_derive.repository_identity import repository_identity_evidence_of
 from sediment_export import (
+    AttributedCompletion,
     BundleValidationError,
     DerivationPolicy,
     DerivationScope,
     DerivedBundle,
-    AttributedCompletion,
     read_derived_bundle,
     write_derived_bundle,
 )
-from export_factories import inference_call, message
-from sediment_derive.repository_identity import repository_identity_evidence_of
-from sediment_core.store import InferenceCallIdentity
-from sediment_derive import model_call_ids
 
 ORG = "acme-corp"
 AT = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
@@ -845,6 +843,7 @@ def test_reader_rejects_ambiguous_json_layers(tmp_path: Path, layer, defect) -> 
 )
 def test_bundle_observation_identity_and_time(tmp_path: Path, boundary, change) -> None:
     from datetime import timedelta
+
     from sediment_core import SessionCommitObservation
 
     bundle = _bundle()
@@ -1105,6 +1104,7 @@ def test_nested_facts_and_turns_keep_lossless_values_and_stable_bytes(
     tmp_path: Path,
 ) -> None:
     import math
+
     from sediment_core import InferenceMessage, TextPart, ToolCallPart
     from sediment_derive import project_session_turns
 
@@ -1565,6 +1565,7 @@ def test_repository_source_claims_are_checked_at_every_bundle_boundary(
     tmp_path, boundary, mutation
 ):
     from datetime import timedelta
+
     from sediment_export.derived_bundle import encode_bundle_record
     from sediment_export.rlvr import export_rlvr_from_bundle
 
@@ -1634,8 +1635,8 @@ def test_declared_observation_retains_exact_identity_through_roundtrip(tmp_path)
 def test_bundle_bounds_each_repository_population_independently(
     tmp_path, monkeypatch, population
 ):
-    from sediment_core import RepositoryRename
     import sediment_export.derived_bundle as implementation
+    from sediment_core import RepositoryRename
 
     monkeypatch.setattr(implementation, "REPOSITORY_IDENTITY_LIMIT", 1)
     if population == "repository_identities":
@@ -1714,3 +1715,61 @@ def test_bundle_checks_complete_carried_ci_run_union_before_publication(tmp_path
     with pytest.raises(BundleValidationError, match="conflicting CI run"):
         write_derived_bundle(populated(second), tmp_path / "bad")
     assert not (tmp_path / "bad").exists()
+
+
+def test_in_memory_validation_never_decodes_json(monkeypatch):
+    from sediment_export import validate_derived_bundle
+
+    bundle = _bundle()
+
+    def reject_decode(*args, **kwargs):
+        pytest.fail("in-memory records must not be decoded from JSON")
+
+    monkeypatch.setattr(json, "loads", reject_decode)
+    validate_derived_bundle(bundle)
+    invalid = bundle.inference_calls[0].model_copy(update={"input_tokens": True})
+    with pytest.raises(BundleValidationError, match="input_tokens"):
+        validate_derived_bundle(replace(bundle, inference_calls=(invalid,)))
+
+
+def test_protocol_validation_rejects_cycles_and_unencodable_integers(tmp_path):
+    import sys
+
+    from sediment_export import validate_derived_bundle
+
+    base = _bundle()
+    cycle = {}
+    cycle["self"] = cycle
+    invalid = [cycle]
+    if limit := sys.get_int_max_str_digits():
+        invalid.append({"integer": 10**limit})
+    for raw in invalid:
+        call = base.inference_calls[0].model_copy(update={"raw": raw})
+        bundle = replace(base, inference_calls=(call,))
+        with pytest.raises(BundleValidationError):
+            validate_derived_bundle(bundle)
+        with pytest.raises(BundleValidationError):
+            write_derived_bundle(bundle, tmp_path / "invalid")
+        assert not (tmp_path / "invalid").exists()
+
+
+def test_protocol_nesting_limit_matches_v4_reader(tmp_path):
+    from sediment_export import validate_derived_bundle
+
+    base = _bundle()
+    payload = None
+    for _ in range(254):
+        payload = [payload]
+    call = base.inference_calls[0].model_copy(update={"raw": {"data": payload}})
+    bundle = replace(base, inference_calls=(call,))
+    path = tmp_path / "nested"
+    write_derived_bundle(bundle, path)
+    read_derived_bundle(path)
+    deeper = {"data": [payload]}
+    with pytest.raises(BundleValidationError):
+        validate_derived_bundle(
+            replace(bundle, inference_calls=(call.model_copy(update={"raw": deeper}),))
+        )
+    _rewrite_record(path, "inference_calls", lambda row: row.update(raw=deeper))
+    with pytest.raises(BundleValidationError):
+        read_derived_bundle(path)

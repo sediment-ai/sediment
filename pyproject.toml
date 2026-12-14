@@ -88,6 +88,15 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Ruff S checks on production code. Git and PostgreSQL use argument lists.
+"cli/sediment_cli/attribution.py" = ["S603", "S607"]
+"cli/sediment_cli/local_postgres.py" = ["S603", "S607", "S202"]  # custom tarfile.data_filter
+"packages/derive/sediment_derive/mirror.py" = ["S603", "S607"]
+"packages/core/sediment_core/postgres_engine.py" = ["S607", "S105"]  # password help text
+"packages/core/sediment_core/alembic/versions/0016_require_repository_identity.py" = ["S608"]  # fixed table names
+"packages/core/sediment_core/redaction.py" = ["S105"]  # token pattern
+"packages/export/sediment_export/outcome_report.py" = ["S105"]  # pass rate label
+"packages/export/sediment_export/significance.py" = ["S311"]  # reproducible sampling
 # Semgrep ruleid/ok markers look like commented-out code to eradicate.
 "security/**" = ["ERA001"]
 # Hand-derived expected values in calibration/significance tests.

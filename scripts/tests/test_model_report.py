@@ -28,13 +28,13 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_derive import MirrorManager, Provenance
-from sediment_export import (
+from sediment_export import derive_model_report_attribution_share
+from sediment_export.outcome_report import (
     CIGrain,
     ModelOutcomeReport,
     ModelOutcomeReportResult,
-    compare_models,
-    derive_model_report_attribution_share,
 )
+from sediment_export.significance import compare_models
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"

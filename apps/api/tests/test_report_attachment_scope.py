@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Report cohorts cannot hide organization-wide decision ambiguity."""
 
-from datetime import UTC, datetime, timedelta
 import random
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from sediment_api.services.operational_reports import generate_operational_model_report
 from sediment_core import (
     AgentHarness,
     DeveloperDecision,
@@ -18,12 +19,11 @@ from sediment_core import (
     ToolCallPart,
 )
 from sediment_derive import MirrorManager
-from sediment_export import (
-    OperationalReportScope,
+from sediment_export.accepted_work_lifecycle import (
     generate_accepted_work_lifecycle_report,
-    generate_model_report_result,
 )
-from sediment_api.services.operational_reports import generate_operational_model_report
+from sediment_export.operational_scope import OperationalReportScope
+from sediment_export.outcome_report import generate_model_report_result
 
 
 def _population(
@@ -260,14 +260,11 @@ def test_older_unique_call_in_cohort_session_does_not_become_cohort_work(
 def test_preloaded_identity_population_is_authoritative_for_public_builders(
     postgres_store, tmp_path, preloaded, expected
 ):
-    from sediment_derive import (
-        AbandonmentResult,
-        Attribution,
-        AttributionSource,
-        Provenance,
-    )
-    from sediment_export import (
-        assemble_attributed_completions_result,
+    from sediment_derive import Attribution, Provenance
+    from sediment_derive.abandonment import AbandonmentResult
+    from sediment_derive.attribution import AttributionSource
+    from sediment_export import assemble_attributed_completions_result
+    from sediment_export.outcome_report import (
         build_model_report,
         build_model_report_result,
     )
@@ -417,6 +414,7 @@ def test_model_cli_ambiguity_ignores_unrelated_identity_count(
 ):
     import json
     from contextlib import nullcontext
+
     from sediment_cli.reports import model_report
     from sediment_export import outcome_report
 
@@ -488,8 +486,8 @@ def test_model_cli_ambiguity_ignores_unrelated_identity_count(
 def test_scoped_report_witnesses_match_complete_identity_oracle(
     postgres_store, postgres_engine, tmp_path, monkeypatch, case, seed
 ):
-    from sqlalchemy import event
     from sediment_core.store import _FactSnapshot
+    from sqlalchemy import event
 
     boundary = datetime(2026, 9, 1, tzinfo=UTC)
     _, outside, decisions = _population(
@@ -649,6 +647,7 @@ def test_operational_canonical_assembly_uses_complete_identity_witnesses(
     postgres_store, tmp_path
 ):
     import subprocess
+
     from sediment_core import ForgeProvider, Push, SessionCommitObservation
 
     boundary = datetime.now(UTC)

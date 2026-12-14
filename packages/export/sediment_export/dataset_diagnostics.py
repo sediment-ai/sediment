@@ -21,13 +21,16 @@ from typing import Literal
 
 from sediment_core import FactStore
 from sediment_derive import (
-    EVAL,
-    TRAIN,
     MirrorManager,
     Split,
-    inference_fact_id,
 )
+from sediment_derive.inference_call import inference_fact_id
+from sediment_derive.split import EVAL, TRAIN
 
+from .attributed_completions import (
+    AttributedCompletionPolicy,
+    assemble_attributed_completions_result,
+)
 from .dpo import (
     DPOPair,
     DPOPolicy,
@@ -37,10 +40,6 @@ from .sft import (
     SFTPolicy,
     SFTSample,
     project_sft,
-)
-from .attributed_completions import (
-    AttributedCompletionPolicy,
-    assemble_attributed_completions_result,
 )
 
 DatasetKind = Literal["dpo", "sft"]

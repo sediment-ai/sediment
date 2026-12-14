@@ -3,16 +3,19 @@
 
 from datetime import UTC, datetime, timedelta
 
-from sediment_core import ForgeProvider, Push, SessionCommitObservation
-from sediment_export import OperationalReportScope
-from sediment_derive import MirrorManager
 import pytest
+from sediment_core import ForgeProvider, Push, SessionCommitObservation
+from sediment_derive import MirrorManager
+from sediment_export.operational_scope import OperationalReportScope
 
 
 @pytest.mark.parametrize("entry_point", ["scoped", "rows", "result"])
 def test_model_report_generators_keep_direct_decisions_and_fates_without_commits(
     postgres_store, tmp_path, entry_point
 ):
+    from sediment_api.services.operational_reports import (
+        generate_operational_model_report,
+    )
     from sediment_core import (
         AgentHarness,
         DeveloperDecision,
@@ -24,9 +27,9 @@ def test_model_report_generators_keep_direct_decisions_and_fates_without_commits
         InteractionMode,
         ToolCallPart,
     )
-    from sediment_export import generate_model_report, generate_model_report_result
-    from sediment_api.services.operational_reports import (
-        generate_operational_model_report,
+    from sediment_export.outcome_report import (
+        generate_model_report,
+        generate_model_report_result,
     )
 
     end = datetime.now(UTC)
@@ -332,9 +335,9 @@ def test_operational_model_report_rejects_oversized_derived_keys_before_read(
     from types import SimpleNamespace
 
     from sediment_api.services import operational_reports
+    from sediment_core import store as store_module
     from sediment_derive import RepositoryIdentity
     from sediment_export import outcome_report
-    from sediment_core import store as store_module
 
     scope = OperationalReportScope.trailing_days(
         30, as_of=datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
@@ -389,10 +392,10 @@ def test_operational_model_report_rejects_oversized_derived_keys_before_read(
 def test_scoped_model_service_keeps_cohort_when_evidence_cutoff_advances(
     postgres_store, tmp_path, evidence_lag_days
 ):
-    from sediment_core import GatewayProvider, InferenceCall
     from sediment_api.services.operational_reports import (
         generate_operational_model_report,
     )
+    from sediment_core import GatewayProvider, InferenceCall
 
     at = datetime(2026, 8, 1, 12, tzinfo=UTC)
     scope = OperationalReportScope(
@@ -437,15 +440,16 @@ def test_public_reports_do_not_materialize_large_unused_histories(
 ):
     import gc
     import tracemalloc
-    from sqlalchemy import event
-    from sediment_core import GatewayProvider, InferenceCall, InferenceMessage, TextPart
-    from sediment_export import (
-        generate_model_report_result,
-        generate_accepted_work_lifecycle_report,
-    )
+
     from sediment_api.services.operational_reports import (
         generate_operational_model_report,
     )
+    from sediment_core import GatewayProvider, InferenceCall, InferenceMessage, TextPart
+    from sediment_export.accepted_work_lifecycle import (
+        generate_accepted_work_lifecycle_report,
+    )
+    from sediment_export.outcome_report import generate_model_report_result
+    from sqlalchemy import event
 
     boundary = datetime(2026, 9, 6, tzinfo=UTC)
     payload = "x" * (1024 * 1024)
@@ -512,7 +516,7 @@ def test_model_trailing_window_matches_pure_builder_at_both_bounds(
     postgres_store, tmp_path
 ):
     from sediment_core import GatewayProvider, InferenceCall
-    from sediment_export import (
+    from sediment_export.outcome_report import (
         build_model_report,
         generate_model_report_result,
         generate_operational_model_report,
@@ -553,7 +557,8 @@ def test_history_uses_projected_evidence_and_only_scores_calls_near_pushes(
     from sqlalchemy import event
     from sediment_core import GatewayProvider, InferenceCall
     from sediment_derive import AttributionPolicy
-    from sediment_export import generate_model_report_result, operational_scope
+    from sediment_export import operational_scope
+    from sediment_export.outcome_report import generate_model_report_result
 
     at = datetime(2026, 9, 1, tzinfo=UTC)
     policy = AttributionPolicy()

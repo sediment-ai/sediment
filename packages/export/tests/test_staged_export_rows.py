@@ -4,7 +4,6 @@
 from pathlib import Path
 
 import pytest
-
 from sediment_export.derived_bundle import BundleCapacityError, BundleLimits
 from sediment_export.jsonl import ExportRow
 
@@ -49,8 +48,8 @@ def test_private_row_names_cannot_escape_owner(tmp_path, name):
 
 
 def test_staged_rows_preserve_projector_dictionary_order(tmp_path):
-    from sediment_export.staged_rows import ExportRowStore
     from sediment_export.jsonl import write_jsonl
+    from sediment_export.staged_rows import ExportRowStore
 
     row = ExportRow("train", {"z": {"y": 1, "a": 2}, "a": "last"})
     write_jsonl([row], tmp_path / "expected.jsonl", split_enabled=False)
