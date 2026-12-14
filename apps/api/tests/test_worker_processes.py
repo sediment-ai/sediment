@@ -573,6 +573,9 @@ def test_close_kills_active_git_process_groups(tmp_path, monkeypatch):
                 pytest.fail("git process group did not start")
             leader = int(leader_path.read_text())
             child = int(child_path.read_text())
+            # Another application in the same process has its own shutdown.
+            await workers.WorkerSupervisor().close()
+            assert not finished.wait(timeout=0.1)
             began = time.monotonic()
             await supervisor.close()
             assert time.monotonic() - began < workers.TERMINATION_GRACE_SECONDS + 2.0
@@ -615,3 +618,167 @@ def test_mirror_statement_timeout_is_not_completed():
 
     with pytest.raises(OperationalError):
         forge._refresh_mirror(_push(0), _Store())
+
+
+def test_queued_duplicate_timeout_does_not_cancel_original(monkeypatch):
+    from sediment_api import workers
+    from sediment_api.routers import forge
+
+    monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def refresh(push, store, **kwargs):
+        calls.append(push.push_id)
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(forge, "_refresh_mirror", refresh)
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        try:
+            running = supervisor.submit_push(_push(0))
+            await _wait_event(started)
+            original = supervisor.submit_push(_push(1))
+            monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 0.05)
+            duplicate = supervisor.submit_push(_push(1))
+            assert (await duplicate).status_code == 503
+            release.set()
+            assert (await running).status_code == (await original).status_code == 200
+            assert calls == ["push-0", "push-1"]
+        finally:
+            release.set()
+            await supervisor.close()
+
+    asyncio.run(check())
+
+
+def test_close_stops_late_sql_on_checked_out_connection(monkeypatch):
+    from sediment_api import workers
+
+    entered = threading.Event()
+    resume = threading.Event()
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 0.05)
+
+    def late_sql(store):
+        with store.read_snapshot() as snapshot:
+            entered.set()
+            resume.wait(5)
+            snapshot._connection.exec_driver_sql("SELECT 1")
+        return JSONResponse({})
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        pending = asyncio.create_task(supervisor.run("session", late_sql))
+        try:
+            await _wait_event(entered)
+            await supervisor.close()
+        finally:
+            resume.set()
+        assert (await pending).status_code == 503
+
+    asyncio.run(check())
+
+
+def test_close_stops_late_git_in_nested_budget(monkeypatch):
+    from sediment_api import workers
+    from sediment_derive.mirror import MirrorError, _git, git_timeout_budget
+
+    started = threading.Event()
+    resume = threading.Event()
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 0.05)
+
+    def late_git(store):
+        started.set()
+        resume.wait(5)
+        with git_timeout_budget(30):
+            with pytest.raises(MirrorError, match="cancelled"):
+                _git(None, "--version")
+        return JSONResponse({})
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        pending = asyncio.create_task(supervisor.run("commit", late_git))
+        try:
+            await _wait_event(started)
+            await supervisor.close()
+        finally:
+            resume.set()
+        assert (await pending).status_code == 200
+
+    asyncio.run(check())
+
+
+def test_close_cannot_queue_behind_unrelated_default_executor_work(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from sediment_api import workers
+
+    started = threading.Event()
+    release = threading.Event()
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 0.1)
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+
+        def block():
+            started.set()
+            release.wait(5)
+
+        busy = loop.run_in_executor(None, block)
+        supervisor = workers.WorkerSupervisor()
+        try:
+            await _wait_event(started)
+            closing = asyncio.create_task(supervisor.close())
+            await asyncio.sleep(0)
+            refused = await supervisor.run("session", lambda store: JSONResponse({}))
+            assert refused.status_code == 503
+            await asyncio.wait_for(asyncio.gather(closing, supervisor.close()), 1)
+        finally:
+            release.set()
+            await busy
+
+    asyncio.run(check())
+
+
+def test_close_cancels_queued_push_and_all_duplicate_waiters(monkeypatch):
+    from sediment_api import workers
+    from sediment_api.routers import forge
+
+    monkeypatch.setattr(workers, "MIRROR_SLOTS", 1)
+    monkeypatch.setattr(workers, "TERMINATION_GRACE_SECONDS", 0.1)
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def refresh(push, store, **kwargs):
+        calls.append(push.push_id)
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(forge, "_refresh_mirror", refresh)
+
+    async def check():
+        supervisor = workers.WorkerSupervisor()
+        running = supervisor.submit_push(_push(0))
+        try:
+            await _wait_event(started)
+            queued = supervisor.submit_push(_push(1))
+            duplicate = supervisor.submit_push(_push(1))
+            closing = asyncio.create_task(supervisor.close())
+            await asyncio.sleep(0)
+            closing.cancel()
+            await asyncio.gather(closing, return_exceptions=True)
+            await supervisor.close()
+            assert (await queued).status_code == (await duplicate).status_code == 503
+            with pytest.raises(HTTPException) as refused:
+                supervisor.submit_push(_push(0))
+            assert refused.value.status_code == 503
+        finally:
+            release.set()
+            await running
+        assert calls == ["push-0"]
+
+    asyncio.run(check())

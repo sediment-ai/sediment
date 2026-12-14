@@ -69,20 +69,24 @@ def _sqlalchemy_error_response(exc: SQLAlchemyError) -> JSONResponse:
     )
 
 
-async def _wait(kind: str, future: Future[Response], deadline: float) -> Response:
+async def _wait(
+    kind: str, future: Future[Response], deadline: float, *, owner: bool = True
+) -> Response:
     try:
         return await asyncio.wait_for(
             asyncio.shield(asyncio.wrap_future(future)),
             timeout=deadline - time.monotonic(),
         )
     except asyncio.CancelledError:
-        if not future.cancelled():
+        task = asyncio.current_task()
+        if not future.cancelled() or (task is not None and task.cancelling()):
             raise
         return _unavailable("work budget exceeded")
     except TimeoutError:
         # A queued job can expire before a thread is free. Running jobs keep
         # their slot and remain available to other waiters until completion.
-        future.cancel()
+        if owner:
+            future.cancel()
         logger.warning("worker_budget_exceeded kind=%s", kind)
         return _unavailable("work budget exceeded")
 
@@ -113,26 +117,34 @@ class WorkerSupervisor:
         self._mirror_executor = ThreadPoolExecutor(
             max_workers=MIRROR_SLOTS, thread_name_prefix="sediment-mirror"
         )
-        self._closed = False
+        self._stopping = threading.Event()
+        self._shutdown_future: Future[None] | None = None
         self._engine = create_postgres_engine(
             settings.database_url.get_secret_value(), api_work=True
         )
         # Track physical connections only for shutdown. This engine is exclusive to workers.
         self._connections: WeakSet[psycopg.Connection] = WeakSet()
         event.listen(self._engine, "connect", self._connected)
+        event.listen(self._engine, "before_cursor_execute", self._check_open)
+
+    def _check_open(self, *args: object) -> None:
+        # A checked-out connection can be idle when shutdown sends cancellation.
+        if self._stopping.is_set():
+            raise DisconnectionError()
 
     def _connected(self, connection: psycopg.Connection, record: object) -> None:
         with self._lock:
-            if self._closed:
-                raise DisconnectionError()
+            self._check_open()
             self._connections.add(connection)
 
     def _execute(self, kind: str, fn: WorkFn, deadline: float) -> Response:
+        if self._stopping.is_set():
+            return _unavailable("work capacity exceeded")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             logger.warning("worker_budget_exceeded kind=%s", kind)
             return _unavailable("work budget exceeded")
-        with git_timeout_budget(remaining):
+        with git_timeout_budget(remaining, stopping=self._stopping):
             try:
                 store = FactStore(self._engine, statement_deadline=deadline)
                 response = fn(store)
@@ -160,7 +172,7 @@ class WorkerSupervisor:
     async def run(self, kind: str, fn: WorkFn) -> Response:
         deadline = time.monotonic() + QUERY_BUDGET_SECONDS
         with self._lock:
-            if self._closed or self._active_queries >= QUERY_SLOTS:
+            if self._stopping.is_set() or self._active_queries >= QUERY_SLOTS:
                 return _unavailable("work capacity exceeded")
             future = self._query_executor.submit(self._execute, kind, fn, deadline)
             self._active_queries += 1
@@ -172,6 +184,20 @@ class WorkerSupervisor:
         # Register outside the lock. A completed future runs callbacks inline.
         future.add_done_callback(release)
         return await _wait(kind, future, deadline)
+
+    def _admit_push(self, key: tuple[str, str]) -> Future[Response] | None:
+        """Under the admission lock, find live work or check room for a new push."""
+        if self._stopping.is_set():
+            raise HTTPException(status_code=503, detail="mirror capacity exceeded")
+        existing = self._push_futures.get(key)
+        if existing is not None:
+            if not existing.done():
+                return existing
+            # A callback can still be waiting for this lock.
+            del self._push_futures[key]
+        if len(self._push_futures) >= MIRROR_SLOTS + MIRROR_QUEUE_SIZE:
+            raise HTTPException(status_code=503, detail="mirror capacity exceeded")
+        return None
 
     def submit_push(
         self,
@@ -193,15 +219,19 @@ class WorkerSupervisor:
             return JSONResponse({"completed": True})
 
         deadline = time.monotonic() + MIRROR_BUDGET_SECONDS
+        # Do not hold the admission lock across filesystem calls. Recheck
+        # after preflight in case shutdown or another delivery won the race.
         with self._lock:
-            if self._closed:
-                raise HTTPException(status_code=503, detail="mirror capacity exceeded")
-            existing = self._push_futures.get(key)
+            existing = self._admit_push(key)
+        if existing is not None:
+            return asyncio.create_task(_wait("push", existing, deadline, owner=False))
+        _check_storage()
+        with self._lock:
+            existing = self._admit_push(key)
             if existing is not None:
-                return asyncio.create_task(_wait("push", existing, deadline))
-            if len(self._push_futures) >= MIRROR_SLOTS + MIRROR_QUEUE_SIZE:
-                raise HTTPException(status_code=503, detail="mirror capacity exceeded")
-            _check_storage()
+                return asyncio.create_task(
+                    _wait("push", existing, deadline, owner=False)
+                )
             future = self._mirror_executor.submit(
                 self._execute, "push", run_push, deadline
             )
@@ -209,7 +239,8 @@ class WorkerSupervisor:
 
         def release(done: Future[Response]) -> None:
             with self._lock:
-                del self._push_futures[key]
+                if self._push_futures.get(key) is done:
+                    del self._push_futures[key]
 
         future.add_done_callback(release)
         return asyncio.create_task(_wait("push", future, deadline))
@@ -223,22 +254,35 @@ class WorkerSupervisor:
                 "mirror_background_work_failed status=%s", response.status_code
             )
 
-    def _shutdown(self) -> None:
-        with self._lock:
-            self._closed = True
-            connections = tuple(self._connections)
-        deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
+    def _shutdown(self, deadline: float) -> None:
         executors = (self._query_executor, self._mirror_executor)
         for executor in executors:
             executor.shutdown(wait=False, cancel_futures=True)
+        cancel_active_git_processes(self._stopping)
+        with self._lock:
+            connections = tuple(self._connections)
         for connection in connections:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             with suppress(psycopg.Error):
-                connection.cancel()
-        cancel_active_git_processes()
+                connection.cancel_safe(timeout=remaining)
         for executor in executors:
             for thread in executor._threads:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
         self._engine.dispose()
 
     async def close(self) -> None:
-        await asyncio.to_thread(self._shutdown)
+        # Start cleanup once, independent of caller cancellation, event loop
+        # lifetime, or saturation of the loop's default executor.
+        with self._lock:
+            if self._shutdown_future is None:
+                self._stopping.set()
+                deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
+                cleanup = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="sediment-close"
+                )
+                self._shutdown_future = cleanup.submit(self._shutdown, deadline)
+                cleanup.shutdown(wait=False)
+            finished = self._shutdown_future
+        await asyncio.shield(asyncio.wrap_future(finished))
