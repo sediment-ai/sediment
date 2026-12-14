@@ -111,7 +111,7 @@ request metadata persist in `InferenceCall.raw`.
 
 **Upgrade order: server before callback.** A server that predates `capture` rejects
 the envelope with 422. Buffered requests remain blocked until an explicit retry.
-The callback, `post-commit` stamper, and transcript client share `cli/sediment_cli/delivery.py`; pi invokes `enqueue --fallback-direct`. Fleet bundles package `cli/sediment_cli` as `sediment-hooks.pyz`, while standalone gateway proxies mount `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. See [Sender replay operations](../capture/local-capture.md#preserve-prepared-payloads-through-outages)
+The callback, `post-commit` stamper, and transcript client share `cli/sediment_cli/delivery.py`; pi invokes `enqueue --fallback-direct`. The fleet archive contains only the stdlib hook runtime and its delivery dependency. `cli/sediment_cli/capture.py` owns installation and diagnostics. Standalone gateway proxies mount `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. See [Sender replay operations](../capture/local-capture.md#preserve-prepared-payloads-through-outages)
 for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 ## Environment contract

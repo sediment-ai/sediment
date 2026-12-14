@@ -186,7 +186,7 @@ Use the same absolute prefix on each managed machine.
 
 | File | Fleet destination |
 |---|---|
-| `sediment-hooks.pyz` | `<prefix>/sediment-hooks.pyz` (stdlib `zipapp` packaging attribution, transcript, and delivery hooks; it doesn't enable transcript capture) |
+| `sediment-hooks.pyz` | `<prefix>/sediment-hooks.pyz` (stdlib archive for `mark`, `cursor-hook`, and `stamp` only). Use the installed CLI for transcript extraction, delivery replay, and fleet management. |
 | git hook template | `<prefix>/git-template/hooks/post-commit` |
 | `gitconfig` fragment | System git configuration |
 | Claude Code managed settings | The platform's `managed-settings.json` |

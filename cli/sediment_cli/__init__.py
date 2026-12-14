@@ -69,7 +69,17 @@ def main(argv: list[str] | None = None) -> int:
 
     args = sys.argv[1:] if argv is None else argv
     if os.name == "nt" and args[:1] == ["install"]:
-        from .attribution import main as run
-    else:
-        from .cli import main as run
+        if {"-h", "--help"}.intersection(args[1:]):
+            # The full CLI imports the POSIX mirror lock. Only load the
+            # capture parser here, and let argparse handle option boundaries.
+            from .capture import build_parser
+
+            build_parser().parse_args(args)
+        print(
+            "Windows capture is unsupported; run sediment install on macOS or Linux",
+            file=sys.stderr,
+        )
+        return 1
+    from .cli import main as run
+
     return run(args)

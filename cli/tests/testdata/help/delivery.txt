@@ -1,7 +1,7 @@
 USAGE:
   sediment delivery [-h] {enqueue,status,replay} ...
 
-  Deliver prepared capture payloads; OTLP acknowledgment is not a Fact count.
+  Deliver prepared gateway and events requests.
 
 ARGUMENTS:
   enqueue               durably enqueue a bounded JSON request from stdin

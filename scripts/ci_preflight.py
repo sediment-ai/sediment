@@ -32,6 +32,7 @@ FULL_VALIDATION_MARKDOWN_PREFIXES = (
 SHIM_FILES = {
     "cli/hatch_build.py",
     "cli/sediment_cli/attribution.py",
+    "cli/sediment_cli/capture.py",
     "cli/sediment_cli/delivery.py",
     "cli/sediment_cli/cli.py",
     "cli/pyproject.toml",

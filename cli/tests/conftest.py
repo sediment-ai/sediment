@@ -59,13 +59,13 @@ def client(postgres_database_url, postgres_engine, monkeypatch):
 def app_transport(tmp_path, client, monkeypatch):
     """Point the client seam at the in-process app; config lands in tmp.
 
-    The seam's ``_http()`` returns a fresh ``httpx.Client`` per call; here it
-    returns the in-process ``TestClient`` (an ``httpx.Client`` subclass) so
-    the remote verbs exercise the real app without a socket."""
+    Each short-lived CLI client forwards to the same in-process app."""
+    import httpx
+
     import sediment_cli.client as api_client
 
     monkeypatch.setattr(api_client, "CONFIG_PATH", tmp_path / "config.json")
-    monkeypatch.setattr(api_client, "_http", lambda: client)
+    monkeypatch.setattr(api_client, "_transport", httpx.MockTransport(client.send))
     monkeypatch.delenv("SEDIMENT_SESSION_TOKEN", raising=False)
     return tmp_path
 

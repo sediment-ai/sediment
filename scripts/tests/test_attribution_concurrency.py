@@ -214,7 +214,7 @@ def test_interrupted_stamp_releases_locks_without_partial_marker_file(tmp_path, 
 def test_doctor_does_not_create_marker_state(tmp_path):
     repo = h.make_repo(tmp_path / "repo")
     before = set(h.git_dir(repo).iterdir())
-    mod = h._load_module()
+    mod = h.capture
     findings = []
     mod._doctor_markers(findings, "repo", repo)
     assert findings == [(mod.DOCTOR_OK, "markers[repo]", "no unconsumed markers")]
@@ -228,7 +228,7 @@ def test_doctor_reports_refreshed_generation_as_pending(tmp_path):
         mark(repo)
         finish(process, resume)
     before = h.marker_file(repo).read_bytes()
-    mod = h._load_module()
+    mod = h.capture
     findings = []
     mod._doctor_markers(findings, "repo", repo)
     assert findings[0][0] == mod.DOCTOR_INFO
@@ -268,7 +268,7 @@ def test_parallel_marks_preserve_every_session(tmp_path):
 def test_delivery_failure_retains_markers(tmp_path, monkeypatch, capsys):
     repo = h.make_repo(tmp_path / "repo")
     mark(repo)
-    mod = h._load_module()
+    mod = h.attribution
     monkeypatch.chdir(repo)
     monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:9")
     assert mod.cmd_stamp() == 0
@@ -280,7 +280,7 @@ def test_marker_replace_failure_preserves_population(tmp_path, monkeypatch, caps
     repo = h.make_repo(tmp_path / "repo")
     mark(repo)
     before = h.marker_file(repo).read_bytes()
-    mod = h._load_module()
+    mod = h.attribution
 
     def fail(*args, **kwargs):
         raise OSError("private payload")
@@ -298,7 +298,7 @@ def test_marker_replace_failure_preserves_population(tmp_path, monkeypatch, caps
 def test_cleanup_failure_retains_successful_snapshot(tmp_path, monkeypatch, capsys):
     repo = h.make_repo(tmp_path / "repo")
     mark(repo)
-    mod = h._load_module()
+    mod = h.attribution
     monkeypatch.chdir(repo)
     unlink = Path.unlink
 
@@ -320,7 +320,7 @@ def test_directory_sync_failure_reports_unconfirmed_complete_state(
 ):
     repo = h.make_repo(tmp_path / "repo")
     mark(repo)
-    mod = h._load_module()
+    mod = h.attribution
 
     def fail(directory):
         raise OSError("private payload")
@@ -395,7 +395,7 @@ def test_file_sync_failure_leaves_previous_complete_population(
     repo = h.make_repo(tmp_path / "repo")
     mark(repo)
     before = h.marker_file(repo).read_bytes()
-    mod = h._load_module()
+    mod = h.attribution
 
     def fail(fd):
         raise OSError("private payload")
@@ -413,7 +413,7 @@ def test_file_sync_failure_leaves_previous_complete_population(
 def test_unwritable_diagnostic_path_remains_fail_soft(tmp_path, monkeypatch, capsys):
     repo = h.make_repo(tmp_path / "repo")
     mark(repo)
-    mod = h._load_module()
+    mod = h.attribution
     monkeypatch.chdir(repo)
     monkeypatch.setenv("SEDIMENT_ATTRIBUTION_LOG", str(tmp_path))
     assert mod.cmd_stamp() == 0

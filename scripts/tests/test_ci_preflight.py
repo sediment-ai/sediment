@@ -427,6 +427,7 @@ def test_routine_dependency_updates_are_grouped_without_changing_daily_checks():
         ("docs/capture/agents/pi.md", False),
         ("cli/hatch_build.py", True),
         ("cli/sediment_cli/attribution.py", True),
+        ("cli/sediment_cli/capture.py", True),
         ("packages/export/example.py", False),
     ],
 )

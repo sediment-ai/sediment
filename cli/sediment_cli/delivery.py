@@ -2,7 +2,7 @@
 """Bounded, opt-in SQLite WAL transport of immutable prepared HTTP bodies (ADR 0017).
 
 Python 3.12 stdlib-only so a standalone copy is also a supported gateway/fleet
-implementation. Transport receipts never establish OTLP Fact counts.
+implementation. Transport receipts do not establish Fact counts.
 """
 
 from __future__ import annotations
@@ -32,15 +32,12 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import FrameType
-from typing import Literal, assert_never
+from typing import Literal, assert_never, cast
 
 FORMAT_VERSION = 2
-# Version 1 is the pre-events buffer. Opening it rewrites the table and
-# advances user_version so a worker still on that format refuses the file
-# instead of replaying events-channel rows as OTLP.
-_OPENABLE_VERSIONS = frozenset({0, 1, FORMAT_VERSION})
 DB_FILENAME = "delivery.sqlite3"
 MAX_ACTIVE_BYTES = 256 * 1024 * 1024
 MAX_ACTIVE_ENTRIES = 2048
@@ -66,7 +63,7 @@ _UUID_GLOB = (
     + "[0-9a-fA-F]" * 12
 )
 
-Channel = Literal["gateway", "otlp", "events"]
+Channel = Literal["gateway", "events"]
 DispositionStatus = Literal[
     "queued", "pending", "blocked", "acknowledged", "skipped", "declined"
 ]
@@ -80,7 +77,7 @@ _SCHEMA = (
             length(delivery_id) = 36
             AND delivery_id GLOB '{_UUID_GLOB}'
         ),
-        channel TEXT CHECK (channel IS NULL OR channel IN ('gateway', 'otlp', 'events')),
+        channel TEXT CHECK (channel IS NULL OR channel IN ('gateway', 'events')),
         destination TEXT,
         body BLOB,
         sha256 TEXT,
@@ -105,7 +102,7 @@ _SCHEMA = (
                 OR (status = 'acknowledged' AND reason = 'gateway_duplicate'
                     AND stored = 0 AND length(fact_id) BETWEEN 1 AND 1024)
                 OR (fact_id IS NULL AND stored IS NULL AND (
-                    (status = 'acknowledged' AND reason IN ('otlp_delivered', 'events_delivered'))
+                    (status = 'acknowledged' AND reason = 'events_delivered')
                     OR (status = 'skipped' AND reason = 'no_session')
                     OR (status = 'declined'
                         AND reason IN ('buffer_full', 'expired', 'invalid_record'))
@@ -191,19 +188,82 @@ def _instant(val: object) -> str:
         raise DeliveryError("invalid_request") from None
 
 
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
+def _valid_server_host(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        candidate = host[:-1] if host.endswith(".") else host
+        try:
+            candidate = candidate.encode("idna").decode("ascii")
+        except UnicodeError:
+            return False
+        if "." in candidate and all(
+            character.isdigit() or character == "." for character in candidate
+        ):
+            return False
+        labels = candidate.split(".")
+        return (
+            bool(candidate)
+            and len(candidate) <= 253
+            and all(
+                label
+                and len(label) <= 63
+                and label[0].isalnum()
+                and label[-1].isalnum()
+                and all(character.isalnum() or character == "-" for character in label)
+                for label in labels
+            )
+        )
+    return True
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether *host* is localhost or a literal loopback IP address."""
+    if host.lower() == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    return address.is_loopback and (
+        isinstance(address, ipaddress.IPv4Address)
+        or address == ipaddress.IPv6Address("::1")
+    )
+
+
+def _server_parts(value: str, *, gateway: bool = False) -> urllib.parse.SplitResult:
+    parsed = urllib.parse.urlsplit(value)
+    host = parsed.hostname
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or not _valid_server_host(host)
+        or parsed.username is not None
+        or parsed.password is not None
+        or any(ch in value for ch in "?#\\")
+        or parsed.netloc.endswith(":")
+        or parsed.port == 0
+        or (not gateway and parsed.scheme == "http" and not is_loopback_host(host))
+    ):
+        raise ValueError
+    return parsed
+
+
+def normalized_server_url(url: str) -> str | None:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return None
+    value = url.strip()
+    try:
+        parsed = _server_parts(value)
+    except ValueError:
+        return None
+    return value.rstrip("/") if parsed.path in {"", "/"} else None
 
 
 def _destination(channel: object, value: object) -> str:
     if (
         not isinstance(channel, str)
-        or channel not in {"gateway", "otlp", "events"}
+        or channel not in {"gateway", "events"}
         or not isinstance(value, str)
         or len(value) > 2048
     ):
@@ -212,32 +272,11 @@ def _destination(channel: object, value: object) -> str:
     if not value or any(ord(c) < 33 or ord(c) == 127 for c in value):
         raise DeliveryError("invalid_request")
     try:
-        p = urllib.parse.urlsplit(value)
-        host, port = p.hostname, p.port
-        if channel == "gateway":
-            path = "/ingest/gateway"
-            allowed_paths = {"", "/", "/ingest/gateway"}
-        elif channel == "events":
-            path = "/v1/events"
-            allowed_paths = {"", "/", "/v1/events", "/v1/logs"}
-        else:
-            path = "/v1/logs"
-            allowed_paths = {"", "/", "/v1/logs", "/v1/events"}
-        bad_http = (
-            channel in {"otlp", "events"}
-            and p.scheme == "http"
-            and not _is_loopback(host or "")
-        )
-        if (
-            p.scheme not in {"http", "https"}
-            or not host
-            or p.username is not None
-            or p.password is not None
-            or any(ch in value for ch in "?#\\")
-            or p.netloc.endswith(":")
-            or port == 0
-            or p.path not in allowed_paths
-            or bad_http
+        p = _server_parts(value, gateway=channel == "gateway")
+        host, port = p.hostname or "", p.port
+        path = "/ingest/gateway" if channel == "gateway" else "/v1/events"
+        if p.path not in {"", path} and not (
+            channel == "events" and p.path == "/v1/logs"
         ):
             raise ValueError
         host.encode("ascii")
@@ -261,20 +300,10 @@ def prepare_request(
         raise DeliveryError("invalid_request")
     if len(body) > MAX_ENTRY_BYTES:
         raise DeliveryError("entry_too_large")
-    chan: Channel
-    if channel == "gateway":
-        chan = "gateway"
-    elif channel == "otlp":
-        chan = "otlp"
-    elif channel == "events":
-        chan = "events"
-    else:
-        raise DeliveryError("invalid_request")
     ts = datetime.now(UTC).isoformat() if captured_at is None else captured_at
     did = str(uuid.uuid4()) if delivery_id is None else _uuid(delivery_id)
-    return DeliveryRequest(
-        chan, _destination(chan, destination), body, _instant(ts), did
-    )
+    endpoint = _destination(channel, destination)
+    return DeliveryRequest(cast(Channel, channel), endpoint, body, _instant(ts), did)
 
 
 def _validated(req: DeliveryRequest) -> DeliveryRequest:
@@ -315,6 +344,14 @@ def _json(data: bytes | str) -> object:
         raise ValueError from None
 
 
+def resource_user_id() -> str | None:
+    for part in os.environ.get("OTEL_RESOURCE_ATTRIBUTES", "").split(","):
+        key, sep, value = part.partition("=")
+        if sep and key.strip() == "user.id" and value.strip():
+            return value.strip()
+    return None
+
+
 def configured_destination(channel: str, env: Mapping[str, str] | None = None) -> str:
     env = os.environ if env is None else env
     key = "SEDIMENT_INGEST_URL" if channel == "gateway" else "SEDIMENT_OTLP_ENDPOINT"
@@ -325,7 +362,7 @@ def configured_destination(channel: str, env: Mapping[str, str] | None = None) -
         dest = _destination(channel, val)
         p = urllib.parse.urlsplit(dest)
         host = p.hostname or ""
-        if channel == "gateway" and p.scheme == "http" and not _is_loopback(host):
+        if channel == "gateway" and p.scheme == "http" and not is_loopback_host(host):
             origin = env.get("SEDIMENT_GATEWAY_LOCAL_HTTP_ORIGIN", "")
             if any(ord(c) < 33 or ord(c) == 127 for c in origin):
                 raise DeliveryError("configuration_invalid")
@@ -347,7 +384,7 @@ def _credential(channel: str, env: Mapping[str, str]) -> str:
         "SEDIMENT_API_BEARER_TOKEN" if channel == "gateway" else "SEDIMENT_INGEST_TOKEN"
     )
     tok = env.get(key, "")
-    if not tok and channel in {"otlp", "events"}:
+    if not tok and channel == "events":
         for field in env.get("OTEL_EXPORTER_OTLP_HEADERS", "").split(","):
             k, sep, v = field.partition("=")
             if sep and k.strip().lower() == "authorization":
@@ -388,12 +425,6 @@ def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
         return invalid
     if not isinstance(res, dict):
         return invalid
-    if req.channel == "otlp":
-        return (
-            Disposition(req.delivery_id, "acknowledged", "otlp_delivered")
-            if res == {}
-            else invalid
-        )
     if req.channel == "events":
         skipped = _events_skip_total(res.get("skipped"))
         if (
@@ -414,7 +445,7 @@ def _acknowledgment(req: DeliveryRequest, body: bytes) -> Disposition:
             isinstance(fid, str)
             and 0 < len(fid) <= 1024
             and fid.strip() == fid
-            and not any(ord(c) < 32 for c in fid)
+            and not any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in fid)
         )
         if valid_fid and type(stored) is bool and isinstance(fid, str):
             rsn = "gateway_stored" if stored else "gateway_duplicate"
@@ -488,6 +519,12 @@ def send_once(
         did, token = request.delivery_id, _configuration(request, env)
     except DeliveryError as exc:
         return _report(Disposition(did, "blocked", exc.reason))
+
+    return _send_prepared(request, token)
+
+
+def _send_prepared(request: DeliveryRequest, token: str) -> Disposition:
+    did = request.delivery_id
     p = urllib.parse.urlsplit(request.destination)
     host, secure = p.hostname or "", p.scheme == "https"
     cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
@@ -629,12 +666,42 @@ def _tx(conn: sqlite3.Connection) -> Iterator[None]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
+        if conn.in_transaction:
+            conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    if conn.in_transaction:
-        conn.execute("COMMIT")
+
+
+def _retry_busy[T](operation: Callable[[], T], *, windows: int = 1) -> T:
+    deadline = time.monotonic() + windows * BUSY_TIMEOUT_MS / 1000
+    while True:
+        try:
+            return operation()
+        except (sqlite3.OperationalError, DeliveryError) as exc:
+            if _failure(exc) != "storage_busy" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _buffer_version(conn: sqlite3.Connection) -> int:
+    # Read both in one snapshot so a concurrent first publisher cannot appear
+    # to have installed a table without its format version.
+    version, schema = conn.execute(
+        "SELECT user_version, (SELECT sql FROM sqlite_master WHERE type='table' AND name='deliveries') "
+        "FROM pragma_user_version"
+    ).fetchone()
+    if version == 0 and schema is None:
+        return 0
+    if (
+        version != FORMAT_VERSION
+        or not schema
+        or _UUID_GLOB not in schema
+        or "'events'" not in schema
+    ):
+        raise DeliveryError("invalid_record")
+    return version
 
 
 @contextmanager
@@ -667,103 +734,71 @@ def _open_db(
                 target, uri=read_only, timeout=timeout, isolation_level=None
             )
         ) as conn:
+            current = _buffer_version(conn)
             if read_only:
                 conn.execute("PRAGMA query_only=ON")
-                yield conn, dir_fd
+                yield conn if current else None, dir_fd
                 return
-            deadline = time.monotonic() + timeout
-            while True:
-                try:
-                    mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()
-                except sqlite3.OperationalError as exc:
-                    if _failure(exc) != "storage_busy" or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.01)
-                    continue
-                if mode is not None and str(mode[0]).lower() == "wal":
-                    break
-                if time.monotonic() >= deadline:
-                    raise sqlite3.OperationalError("journal_mode")
-                time.sleep(0.01)
+
+            def enable_wal() -> None:
+                mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+                if not mode or mode[0] != "wal":
+                    raise DeliveryError("storage_busy")
+
+            _retry_busy(enable_wal)
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute("PRAGMA secure_delete=ON")
-            ver = conn.execute("PRAGMA user_version").fetchone()
-            current = 0 if not ver else int(ver[0])
-            if current not in _OPENABLE_VERSIONS:
-                raise DeliveryError("invalid_record")
-            stored = ""
-            if current == FORMAT_VERSION:
-                row = conn.execute(
-                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
-                ).fetchone()
-                stored = "" if row is None or row[0] is None else str(row[0])
-            if (
-                current != FORMAT_VERSION
-                or _UUID_GLOB not in stored
-                or "'events'" not in stored
-            ):
+            if current == 0:
                 with _tx(conn):
-                    _install_deliveries(conn)
-                    if current != FORMAT_VERSION:
-                        conn.execute(f"PRAGMA user_version = {int(FORMAT_VERSION)}")
+                    if _buffer_version(conn) == 0:
+                        for statement in _SCHEMA:
+                            conn.execute(statement)
+                        conn.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
             yield conn, dir_fd
     finally:
         os.close(dir_fd)
 
 
-def _install_deliveries(conn: sqlite3.Connection) -> None:
-    conn.execute("DROP TABLE IF EXISTS deliveries_next")
-    conn.execute(
-        _SCHEMA[0].replace(
-            "CREATE TABLE IF NOT EXISTS deliveries",
-            "CREATE TABLE deliveries_next",
-            1,
-        )
-    )
-    if conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
-    ).fetchone():
-        conn.execute("INSERT INTO deliveries_next SELECT * FROM deliveries")
-        conn.execute("DROP TABLE deliveries")
-    conn.execute("ALTER TABLE deliveries_next RENAME TO deliveries")
-    conn.execute(_SCHEMA[1])
-
-
 def _checkpoint(conn: sqlite3.Connection) -> None:
-    # wal_checkpoint reports a blocked truncate in column 0 and does not raise.
-    # A non-zero busy_timeout consumes that wait inside one call, so poll with
-    # the handler disabled and retry until BUSY_TIMEOUT_MS.
+    def truncate() -> None:
+        row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if not row or row[0]:
+            raise DeliveryError("storage_busy")
+
     conn.execute("PRAGMA busy_timeout=0")
-    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
     try:
-        while True:
-            try:
-                row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            except sqlite3.OperationalError as exc:
-                if _failure(exc) != "storage_busy":
-                    raise
-                row = None
-            if row is not None and int(row[0]) == 0:
-                return
-            if time.monotonic() >= deadline:
-                logger.warning("delivery_checkpoint reason=storage_busy")
-                return
-            time.sleep(0.01)
+        _retry_busy(truncate)
+    except (sqlite3.OperationalError, DeliveryError) as exc:
+        if _failure(exc) != "storage_busy":
+            raise
+        logger.warning("delivery_checkpoint reason=storage_busy")
     finally:
         conn.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}")
 
 
-def _record_receipt(conn: sqlite3.Connection, disp: Disposition, now: float) -> None:
+def _record_receipt(
+    conn: sqlite3.Connection,
+    disp: Disposition,
+    now: float,
+    enqueued_at: float | None = None,
+) -> bool:
     stored = None if disp.stored is None else int(disp.stored)
-    sql = (
-        "INSERT INTO deliveries (delivery_id, status, reason, fact_id, stored, "
-        "completed_at, body, sha256) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL) "
-        "ON CONFLICT(delivery_id) DO UPDATE SET status=excluded.status, "
-        "reason=excluded.reason, fact_id=excluded.fact_id, stored=excluded.stored, "
-        "completed_at=excluded.completed_at, body=NULL, sha256=NULL"
-    )
-    conn.execute(
-        sql, (disp.delivery_id, disp.status, disp.reason, disp.fact_id, stored, now)
+    values = (disp.status, disp.reason, disp.fact_id, stored, now, disp.delivery_id)
+    if enqueued_at is None:
+        conn.execute(
+            "INSERT INTO deliveries (status, reason, fact_id, stored, completed_at, delivery_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            values,
+        )
+        return True
+    # Enqueue maintenance can expire and prune the row while HTTP is in flight.
+    return (
+        conn.execute(
+            "UPDATE deliveries SET status=?, reason=?, fact_id=?, stored=?, completed_at=?, "
+            "body=NULL, sha256=NULL WHERE delivery_id=? AND enqueued_at=? AND completed_at IS NULL",
+            (*values, enqueued_at),
+        ).rowcount
+        == 1
     )
 
 
@@ -899,23 +934,25 @@ def enqueue(request: DeliveryRequest, directory: str | Path) -> Disposition:
     try:
         request = _validated(request)
         did = request.delivery_id
-        deadline = time.monotonic() + 3 * BUSY_TIMEOUT_MS / 1000
-        while True:
-            try:
-                with _open_db(directory, create=True) as (conn, _):
-                    if conn is None:
-                        raise DeliveryError("storage_unavailable")
-                    with _tx(conn):
-                        now = time.time()
-                        deleted = _maintenance(conn, now)
-                        result = _enqueue_tx(conn, request, now)
-                    if deleted:
+
+        def publish() -> Disposition:
+            with _open_db(directory, create=True) as (conn, _):
+                if conn is None:
+                    raise DeliveryError("storage_unavailable")
+                with _tx(conn):
+                    now = time.time()
+                    deleted = _maintenance(conn, now)
+                    result = _enqueue_tx(conn, request, now)
+                if deleted:
+                    # Publication is durable. A later scrub failure cannot undo
+                    # it or authorize a duplicate direct delivery.
+                    try:
                         _checkpoint(conn)
-                return _report(result)
-            except (OSError, ValueError, sqlite3.Error) as exc:
-                if _failure(exc) != "storage_busy" or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.01)
+                    except (OSError, sqlite3.Error, DeliveryError) as exc:
+                        logger.warning("delivery_checkpoint reason=%s", _failure(exc))
+            return _report(result)
+
+        return _retry_busy(publish, windows=3)
     except (OSError, ValueError, sqlite3.Error) as exc:
         return _report(Disposition(did, "declined", _failure(exc)))
 
@@ -957,11 +994,51 @@ def _summary(**extra: int | bool | str) -> _Summary:
     }
 
 
+def _store_result(
+    conn: sqlite3.Connection, result: Disposition, attempts: int, enqueued_at: float
+) -> bool:
+    with _tx(conn):
+        now = time.time()
+        match result.status:
+            case "acknowledged" | "skipped" | "declined":
+                return _record_receipt(conn, result, now, enqueued_at)
+            case "pending" | "blocked":
+                nxt = attempts + 1
+                ceil = min(MAX_BACKOFF_SECONDS, 2 ** min(nxt, 6))
+                delay = ceil / 2 + secrets.randbelow(1001) / 1000 * ceil / 2
+                cursor = conn.execute(
+                    "UPDATE deliveries SET status=?, attempts=?, next_attempt=?, reason=? "
+                    "WHERE delivery_id=? AND enqueued_at=? AND completed_at IS NULL",
+                    (
+                        result.status,
+                        nxt,
+                        now + delay,
+                        result.reason,
+                        result.delivery_id,
+                        enqueued_at,
+                    ),
+                )
+                return cursor.rowcount == 1
+            case "queued":
+                raise DeliveryError("invalid_record")
+            case _ as unreachable:
+                assert_never(unreachable)
+
+
+def _blocked_ids(conn: sqlite3.Connection) -> set[str]:
+    return {
+        row[0]
+        for row in conn.execute(
+            "SELECT delivery_id FROM deliveries WHERE status='blocked'"
+        )
+    }
+
+
 def _batch(
     conn: sqlite3.Connection,
     env: Mapping[str, str],
     *,
-    retry_blocked: bool,
+    retry_blocked: set[str],
     stop_event: threading.Event | None = None,
 ) -> _Summary:
     summary = _summary()
@@ -971,95 +1048,64 @@ def _batch(
         now = time.time()
         deleted = _maintenance(conn, now)
         due_sql = (
-            "SELECT delivery_id FROM deliveries WHERE completed_at IS NULL "
+            "SELECT delivery_id, status FROM deliveries WHERE completed_at IS NULL "
             "AND (? OR status = 'pending') AND (status = 'blocked' OR next_attempt <= ?) "
             "ORDER BY CASE WHEN next_attempt > 0 THEN next_attempt ELSE enqueued_at END, "
             "enqueued_at, delivery_id"
         )
         candidates = [
-            str(r[0]) for r in conn.execute(due_sql, (int(retry_blocked), now))
+            did
+            for did, status in conn.execute(due_sql, (bool(retry_blocked), now))
+            if status == "pending" or did in retry_blocked
         ]
     for did in candidates:
         if int(summary["attempted"]) >= MAX_BATCH_ATTEMPTS or (
             stop_event and stop_event.is_set()
         ):
             break
+        retry_blocked.discard(did)
         row = conn.execute(
-            "SELECT channel, destination, body, sha256, captured_at, attempts "
+            "SELECT channel, destination, body, sha256, captured_at, attempts, enqueued_at "
             "FROM deliveries WHERE delivery_id = ? AND completed_at IS NULL",
             (did,),
         ).fetchone()
         if row is None:
             continue
-        chan, dest, body, digest, cap_at, attempts = row
-        with _tx(conn):
-            if _expire_overdue(conn, time.time(), did):
-                deleted = True
-                continue
+
+        chan, dest, body, digest, cap_at, attempts, enqueued_at = row
+        if time.time() - enqueued_at >= REPLAY_WINDOW_SECONDS:
+            with _tx(conn):
+                deleted |= _expire_overdue(conn, time.time(), did)
+            continue
+        try:
             if (
-                conn.execute(
-                    "SELECT 1 FROM deliveries WHERE delivery_id = ? AND completed_at IS NULL",
-                    (did,),
-                ).fetchone()
-                is None
+                not isinstance(body, bytes)
+                or not isinstance(cap_at, str)
+                or hashlib.sha256(body).hexdigest() != digest
             ):
-                continue
-        if not isinstance(body, bytes) or hashlib.sha256(body).hexdigest() != digest:
-            with _tx(conn):
-                _record_receipt(
-                    conn, _report(Disposition(did, "declined", "invalid_record")), now
-                )
-            deleted = True
-            continue
-        if chan == "gateway":
-            chan_lit: Channel = "gateway"
-        elif chan == "events":
-            chan_lit = "events"
-        else:
-            chan_lit = "otlp"
-        try:
-            req = _validated(
-                DeliveryRequest(chan_lit, str(dest), body, str(cap_at), did)
-            )
+                raise DeliveryError("invalid_record")
+            req = prepare_request(chan, dest, body, captured_at=cap_at, delivery_id=did)
         except DeliveryError:
-            with _tx(conn):
-                _record_receipt(
-                    conn,
-                    _report(Disposition(did, "declined", "invalid_record")),
-                    time.time(),
-                )
-            deleted = True
-            continue
-        try:
-            _configuration(req, env)
-        except DeliveryError as exc:
-            result = _report(Disposition(did, "blocked", exc.reason))
+            # Preserve unsupported requests from older version-2 buffers until expiry.
+            result = _report(
+                Disposition(did, "blocked", "unsupported_channel")
+                if chan not in {"gateway", "events"}
+                else Disposition(did, "declined", "invalid_record")
+            )
         else:
-            result = send_once(req, env=env)
-            summary["attempted"] = int(summary["attempted"]) + 1
-        with _tx(conn):
-            now = time.time()
-            match result.status:
-                case "acknowledged" | "skipped" | "declined":
-                    _record_receipt(conn, result, now)
-                    deleted = True
-                    if result.status != "declined":
-                        summary[result.status] = int(summary[result.status]) + 1
-                case "pending" | "blocked":
-                    nxt = int(attempts) + 1
-                    ceil = min(MAX_BACKOFF_SECONDS, 2 ** min(nxt, 6))
-                    delay = ceil / 2 + secrets.randbelow(1001) / 1000 * ceil / 2
-                    cur = conn.execute(
-                        "UPDATE deliveries SET status=?, attempts=?, next_attempt=?, reason=? "
-                        "WHERE delivery_id=? AND completed_at IS NULL",
-                        (result.status, nxt, now + delay, result.reason, did),
-                    )
-                    if cur.rowcount:
-                        summary[result.status] = int(summary[result.status]) + 1
-                case "queued":
-                    raise DeliveryError("invalid_record")
-                case _ as unreachable:
-                    assert_never(unreachable)
+            try:
+                token = _configuration(req, env)
+            except DeliveryError as exc:
+                result = _report(Disposition(did, "blocked", exc.reason))
+            else:
+                result = _send_prepared(req, token)
+                summary["attempted"] = int(summary["attempted"]) + 1
+        # A contending writer must never cause the retry loop to repeat HTTP.
+        persist = partial(_store_result, conn, result, attempts, enqueued_at)
+        if _retry_busy(persist, windows=3):
+            deleted |= result.status in {"acknowledged", "skipped", "declined"}
+            if result.status != "declined":
+                summary[result.status] = int(summary[result.status]) + 1
     if deleted:
         with _tx(conn):
             _prune_receipts(conn, time.time())
@@ -1080,7 +1126,11 @@ def replay(
             return _summary()
         try:
             with _worker_lock(dir_fd):
-                return _batch(conn, env, retry_blocked=retry_blocked)
+                return _batch(
+                    conn,
+                    env,
+                    retry_blocked=_blocked_ids(conn) if retry_blocked else set(),
+                )
         except DeliveryError as exc:
             if exc.reason != "worker_busy":
                 raise
@@ -1105,12 +1155,14 @@ def watch(
             if conn is None:
                 raise DeliveryError("storage_unavailable")
             with _worker_lock(dir_fd):
+                # A deliberate retry covers the initial backlog across batches,
+                # never rows that become blocked again in this worker.
+                blocked = _blocked_ids(conn) if retry_blocked else set()
                 while not stopped.is_set():
                     try:
                         result = _batch(
-                            conn, env, retry_blocked=retry_blocked, stop_event=stopped
+                            conn, env, retry_blocked=blocked, stop_event=stopped
                         )
-                        retry_blocked = False
                     except (OSError, ValueError, sqlite3.Error) as exc:
                         logger.warning("delivery_worker reason=%s", _failure(exc))
                         result = _summary(error=_failure(exc))
@@ -1129,15 +1181,13 @@ def _status_snapshot(conn: sqlite3.Connection, dir_fd: int, out: _Status) -> _St
         "SELECT status, COUNT(*), COALESCE(SUM(LENGTH(body)), 0), MAX(? - enqueued_at) "
         "FROM deliveries WHERE completed_at IS NULL GROUP BY status"
     )
+    active_bytes = 0
     for st, cnt, nbytes, max_age in conn.execute(agg, (now,)):
+        active_bytes += int(nbytes)
         out[str(st)], out[f"{st}_bytes"] = int(cnt), int(nbytes)
         if st == "pending" and max_age is not None:
             out["oldest_pending_age_seconds"] = max(0.0, float(max_age))
-    active = conn.execute(
-        "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM deliveries "
-        "WHERE completed_at IS NULL"
-    ).fetchone()
-    out["active_bytes"] = int(active[0])
+    out["active_bytes"] = active_bytes
     out["receipts"] = dict(
         conn.execute(
             "SELECT reason, COUNT(*) FROM deliveries "
@@ -1149,11 +1199,7 @@ def _status_snapshot(conn: sqlite3.Connection, dir_fd: int, out: _Status) -> _St
 
 
 def status(directory: str | Path) -> _Status:
-    """Inspect without creating directories, records, or worker enrollment.
-
-    A version-1 buffer is upgraded in place so the reported format matches
-    the file an older worker will refuse.
-    """
+    """Inspect the current format without creating or upgrading storage."""
     out: _Status = {
         "format_version": FORMAT_VERSION,
         "pending": 0,
@@ -1167,20 +1213,9 @@ def status(directory: str | Path) -> _Status:
     }
     try:
         with _open_db(directory, create=False, read_only=True) as (conn, dir_fd):
-            if (
-                conn is None
-                or not (ver := conn.execute("PRAGMA user_version").fetchone())
-                or ver[0] == 0
-            ):
-                return out
-            current = int(ver[0])
-            if current not in _OPENABLE_VERSIONS:
-                raise DeliveryError("invalid_record")
-            if current == FORMAT_VERSION:
-                return _status_snapshot(conn, dir_fd, out)
-        with _open_db(directory, create=False) as (conn, dir_fd):
             if conn is None:
                 return out
+            conn.execute("BEGIN")
             return _status_snapshot(conn, dir_fd, out)
     except FileNotFoundError:
         return out
@@ -1189,7 +1224,7 @@ def status(directory: str | Path) -> _Status:
 
 
 def build_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
-    desc = "Deliver prepared capture payloads; OTLP acknowledgment is not a Fact count."
+    desc = "Deliver prepared gateway and events requests."
     parser = argparse.ArgumentParser(prog=prog, description=desc)
     sub = parser.add_subparsers(dest="command", required=True)
     for command, help_text in (

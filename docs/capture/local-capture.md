@@ -187,7 +187,7 @@ Outages can lose direct sends. With participant approval, set `SEDIMENT_DELIVERY
 
 The buffer covers `post-commit` Session-to-commit observations, pi decisions, transcript extraction, and the LiteLLM gateway callback. It doesn't cover Cursor hooks, native Codex telemetry, or forge webhooks.
 
-Before upgrading, stop `sediment delivery replay --watch`. Opening a version-1 buffer upgrades it to version 2. Older workers refuse that format.
+Before upgrading, drain pending deliveries with the old CLI and stop `sediment delivery replay --watch`. The CLI accepts version 2 buffers only. It leaves version 1 files untouched. After draining a version 1 buffer, set `SEDIMENT_DELIVERY_DIR` to a fresh private directory for both sender and worker. The worker replays gateway and events requests. Native OTLP telemetry goes directly to `/v1/logs`.
 
 1. Run the replay worker under your process supervisor, as the same user and with the same environment as the sender. Skip this step for the LiteLLM callback, which runs its own worker:
 

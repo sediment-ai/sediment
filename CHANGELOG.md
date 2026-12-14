@@ -64,9 +64,10 @@
   holds first-party OTLP batches, drain it with `sediment delivery replay`
   before you upgrade the server.
 - The delivery buffer format is version 2. Stop `sediment delivery replay
-  --watch` before you upgrade the CLI. The CLI upgrades a version-1 buffer when
-  it opens the file. A worker that is still running the previous CLI refuses a
-  version-2 buffer. Update a standalone `sediment-hooks.pyz` bundle or
+  --watch` after draining pending deliveries with the old CLI. The new CLI
+  refuses version 1 buffers and no longer queues OTLP. Use a fresh directory
+  after draining version 1. The fleet archive runs only `mark`, `cursor-hook`,
+  and `stamp`. Use the installed CLI for operator commands (#466). Update a standalone `sediment-hooks.pyz` bundle or
   `sediment_delivery.py` copy in the same upgrade. The pi shim accepts delivery
   receipts at format version 2.
 - Retire `refs/notes/sediment` Git-notes stamping, pushing, and server-side

@@ -9,7 +9,7 @@ Three parser sources, because the CLI dispatches three ways:
 
 - ``sediment_cli.cli.build_parser`` — the argparse tree (`facts`, `login`,
   `export …`, quarantine verbs, `server`).
-- ``sediment_cli.attribution.build_parser`` — `install`/`uninstall`/`doctor`/
+- ``sediment_cli.capture.build_parser`` — `install`/`uninstall`/`doctor`/
   `stamp`, whose arguments live only there; `cli.py` carries help stubs.
 - the report modules, ``sediment_api.mirror_gc``, ``sediment_cli.delivery``,
   and ``sediment_cli.transcript``, dispatched pre-argparse with argv
@@ -47,7 +47,7 @@ OUT_PATH = REPO_ROOT / "docs" / "reference" / "cli.md"
 _PLUMBING = {"cursor-hook", "mark"}
 
 # Help stubs in cli.py whose real parser lives elsewhere: install/uninstall/
-# doctor/stamp come from the attribution tree; transcript,
+# doctor/stamp come from the capture tree; transcript,
 # mirror-gc, delivery, and each report from their own module's build_parser.
 # Rendering the stub would document a verb as flagless.
 _STUBS = {
@@ -171,16 +171,16 @@ def _render(parser: argparse.ArgumentParser, path: tuple[str, ...]) -> list[str]
 
 def render() -> str:
     cli = importlib.import_module("sediment_cli.cli")
-    attribution = importlib.import_module("sediment_cli.attribution")
+    capture = importlib.import_module("sediment_cli.capture")
 
     lines: list[str] = []
     lines += _render(cli.build_parser(), ())
 
     # install/uninstall/doctor/stamp: cli.py holds help stubs,
-    # the real arguments are in the attribution parser. Rendered here so the
+    # the real arguments are in the capture parser. Rendered here so the
     # page is complete.
-    attribution_tree = attribution.build_parser()
-    action = _subparsers(attribution_tree)
+    capture_tree = capture.build_parser()
+    action = _subparsers(capture_tree)
     for name, child in action.choices.items():
         if name in _PLUMBING:
             continue

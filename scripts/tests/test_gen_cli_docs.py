@@ -46,7 +46,8 @@ def _command_section(page: str, path: tuple[str, ...]) -> str:
 
 def test_every_command_and_flag_is_on_the_page() -> None:
     page = mod.render()
-    from sediment_cli import attribution, cli
+    from sediment_cli import capture
+    from sediment_cli import cli
 
     def walk(parser, path=()):
         if path:
@@ -63,10 +64,10 @@ def test_every_command_and_flag_is_on_the_page() -> None:
             walk(child, (*path, name))
 
     walk(cli.build_parser())
-    # These carry their arguments only in the attribution tree.
-    attribution_sub = mod._subparsers(attribution.build_parser())
+    # These carry their arguments only in the capture tree.
+    capture_sub = mod._subparsers(capture.build_parser())
     for name in ("install", "uninstall", "doctor", "stamp"):
-        walk(attribution_sub.choices[name], (name,))
+        walk(capture_sub.choices[name], (name,))
     # transcript, mirror-gc, delivery, and each report own their parser too.
     walk(mod._module_parser("sediment_cli.transcript"), ("transcript",))
     walk(mod._module_parser("sediment_api.mirror_gc"), ("mirror-gc",))
@@ -119,11 +120,12 @@ def test_plumbing_verbs_stay_off_the_page() -> None:
 def test_hand_run_capture_commands_describe_themselves() -> None:
     # The docs tell people to run these three, so each says what it does and
     # no argument ships without help text.
-    from sediment_cli import attribution, transcript
+    from sediment_cli import capture
+    from sediment_cli import transcript
 
-    attribution_sub = mod._subparsers(attribution.build_parser()).choices
+    capture_sub = mod._subparsers(capture.build_parser()).choices
     for parser in (
-        attribution_sub["stamp"],
+        capture_sub["stamp"],
         transcript.build_parser(),
     ):
         assert parser.description, parser.prog

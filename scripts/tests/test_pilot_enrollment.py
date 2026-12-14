@@ -9,12 +9,13 @@ import sys
 import threading
 import textwrap
 import tomllib
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from sediment_cli import attribution
+from sediment_cli import capture
 
 
 RELEASE_GUIDE = Path(__file__).parents[2] / "CONTRIBUTING.md"
@@ -147,21 +148,14 @@ def test_transcript_install_warns_about_rejected_endpoint(enrollment):
     assert "private-token" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize(
-    "name", ["sediment_cli/transcript.py", "sediment_transcript.py", "bin/sediment"]
-)
 @pytest.mark.parametrize("dangling", [False, True])
-def test_doctor_recognizes_transcript_command_generations(enrollment, name, dangling):
+def test_doctor_checks_installed_transcript_command(enrollment, dangling):
     repo, home = enrollment
-    script = home / name
+    script = home / "bin/sediment"
     script.parent.mkdir(parents=True, exist_ok=True)
     if not dangling:
         script.touch()
-    invocation = (
-        f'"{script}" transcript'
-        if name == "bin/sediment"
-        else f'"{sys.executable}" "{script}"'
-    )
+    invocation = f'"{script}" transcript'
     settings_path = home / ".claude/settings.json"
     settings = json.loads(settings_path.read_text())
     for event, args in (
@@ -393,38 +387,22 @@ def test_uninstall_agents_reports_unreadable_codex_profiles(enrollment, kind):
         assert path.is_symlink()
 
 
-@pytest.mark.parametrize("entry", ["standalone", "installed"])
 @pytest.mark.parametrize("args", [["install"], ["install", "--fleet"]])
-def test_windows_install_refuses_before_posix_imports(
-    enrollment, tmp_path, entry, args
-):
+def test_windows_install_refuses_before_posix_imports(enrollment, tmp_path, args):
     repo, home = enrollment
     before = {
         str(path.relative_to(home)): path.read_bytes()
         for path in home.rglob("*")
         if path.is_file()
     }
-    archive = attribution.build_hooks_zipapp(
-        tmp_path / attribution.HOOK_BUNDLE_FILENAME
-    )
     probe = """
 import importlib.metadata, os, sys
-entry, archive, *args = sys.argv[1:]
-console = next(iter(importlib.metadata.entry_points(group="console_scripts", name="sediment")))
 sys.modules["fcntl"] = None
-if entry == "standalone":
-    sys.path.insert(0, archive)
-    from sediment_cli._hook_main import main
-else:
-    main = console.load()
-os.name = "nt"
-raise SystemExit(main(args))
+main = next(iter(importlib.metadata.entry_points(group="console_scripts", name="sediment"))).load()
+os.name="nt"
+raise SystemExit(main(sys.argv[1:]))
 """
-    cmd = (
-        [sys.executable, "-I", "-c", probe, entry, str(archive), *args]
-        if entry == "standalone"
-        else [sys.executable, "-c", probe, entry, str(archive), *args]
-    )
+    cmd = [sys.executable, "-c", probe, *args]
     result = subprocess.run(
         cmd,
         cwd=repo,
@@ -446,14 +424,12 @@ raise SystemExit(main(args))
 
 def test_marker_missing_posix_locks_logs_and_degrades(enrollment, tmp_path):
     repo, home = enrollment
-    archive = attribution.build_hooks_zipapp(
-        tmp_path / attribution.HOOK_BUNDLE_FILENAME
-    )
+    archive = capture.build_hooks_zipapp(tmp_path / capture.HOOK_BUNDLE_FILENAME)
     probe = """
 import sys
 sys.modules["fcntl"] = None
 sys.path.insert(0, sys.argv[1])
-from sediment_cli._hook_main import main
+from sediment_cli.attribution import main
 raise SystemExit(main(["mark", "--tool", "codex"]))
 """
     result = subprocess.run(
@@ -851,26 +827,6 @@ def test_release_rehearsal_block_executes_as_an_atomic_record(
     assert not acceptance.with_suffix(".log.tmp").exists()
 
 
-def test_fleet_bundle_ships_standalone_transport_implementation(enrollment, tmp_path):
-    repo, _ = enrollment
-    bundle = tmp_path / "fleet"
-    result = run(repo, "install", "--fleet", "--out", str(bundle))
-    assert result.returncode == 0, result.stderr
-    archive = bundle / attribution.HOOK_BUNDLE_FILENAME
-    assert archive.exists(), "fleet bundle omitted zipapp hook archive"
-    result = subprocess.run(
-        [sys.executable, "-I", str(archive), "delivery", "status"],
-        env={**os.environ, "SEDIMENT_DELIVERY_DIR": str(tmp_path / "absent")},
-        capture_output=True,
-        text=True,
-        timeout=10,
-        cwd=bundle,
-    )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["pending"] == 0
-    assert not (tmp_path / "absent").exists()
-
-
 def test_delivery_doctor_observes_real_worker_without_writes(enrollment, tmp_path):
     from sediment_cli import delivery
 
@@ -1015,38 +971,28 @@ def test_fleet_zipapp_runs_standalone_and_regenerates_cleanly(enrollment, tmp_pa
     repo, _ = enrollment
     bundle = tmp_path / "fleet"
     assert run(repo, "install", "--fleet", "--out", str(bundle)).returncode == 0
-    archive = bundle / attribution.HOOK_BUNDLE_FILENAME
+    archive = bundle / capture.HOOK_BUNDLE_FILENAME
     assert archive.is_file()
-    probe = """
-import json, sys, zipimport
-sys.path.insert(0, sys.argv[1])
-from sediment_cli import attribution, delivery, transcript
-print(json.dumps({
-    'has_delivery': callable(delivery.deliver),
-    'has_transcript': callable(transcript.main),
-    'invocation': attribution._transcript_invocation(),
-}))
-"""
+    with zipfile.ZipFile(archive) as app:
+        assert {name for name in app.namelist() if name.endswith(".py")} == {
+            "__main__.py",
+            "sediment_cli/__init__.py",
+            "sediment_cli/attribution.py",
+            "sediment_cli/delivery.py",
+        }
     result = subprocess.run(
-        [sys.executable, "-I", "-c", probe, str(archive)],
+        [sys.executable, "-IS", str(archive), "--help"],
         cwd=bundle,
         capture_output=True,
         text=True,
-        env=os.environ,
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
-    observed = json.loads(result.stdout)
-    assert observed["has_delivery"] is True
-    assert observed["has_transcript"] is True
-    assert str(archive) in observed["invocation"]
-    assert "transcript" in observed["invocation"]
+    assert "{cursor-hook,mark,stamp}" in result.stdout
     regenerated = tmp_path / "regenerated"
     result = subprocess.run(
         [
-            sys.executable,
-            "-I",
-            str(archive),
+            str(Path(sys.executable).with_name("sediment")),
             "install",
             "--fleet",
             "--out",
@@ -1058,7 +1004,7 @@ print(json.dumps({
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
-    assert (regenerated / attribution.HOOK_BUNDLE_FILENAME).is_file()
+    assert (regenerated / capture.HOOK_BUNDLE_FILENAME).is_file()
     assert (regenerated / "git-template" / "hooks" / "post-commit").read_text() == (
         bundle / "git-template" / "hooks" / "post-commit"
     ).read_text()
@@ -1066,10 +1012,10 @@ print(json.dumps({
 
 def test_whitespace_buffer_setting_is_disabled_in_enrollment_and_doctor(monkeypatch):
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", "   ")
-    assert attribution._delivery_directory([]) is None
-    finding = attribution._doctor_delivery("   ")
+    assert capture._delivery_directory({}) is None
+    finding = capture._doctor_delivery("   ")
     assert finding == (
-        attribution.DOCTOR_INFO,
+        capture.DOCTOR_INFO,
         "delivery",
         "best_effort; buffering is disabled",
     )
@@ -1152,3 +1098,26 @@ def test_recovery_session_query_uses_operator_transport(enrollment, mode):
     if mode == "success":
         assert "recovery Fact verified: recovery-edit" in result.stdout
     assert "recovery-ingest" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_windows_install_help_without_posix_imports(enrollment, flag):
+    repo, _ = enrollment
+    # Load platform-dependent stdlib modules before simulating Windows.
+    probe = """
+import os, sys
+sys.modules["fcntl"] = None
+from sediment_cli import capture, main
+os.name = "nt"
+raise SystemExit(main(sys.argv[1:]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, "install", flag],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage: sediment install" in result.stdout
+    assert "--transcripts" in result.stdout and "--fleet" in result.stdout

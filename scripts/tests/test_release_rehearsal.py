@@ -972,7 +972,7 @@ def _installed_report(rehearsal, venv: Path) -> dict:
             "max_active_bytes": 256 * 1024 * 1024,
             "replay_window_seconds": 24 * 60 * 60,
         },
-        receipts=[{}] * 6,
+        receipts=[{}] * 5,
     )
     stages["transcript_batch"].update(
         call_ids=[f"rehearsal-batch-{index:02d}" for index in range(32)],
