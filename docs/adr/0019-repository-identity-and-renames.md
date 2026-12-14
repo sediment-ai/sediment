@@ -37,8 +37,9 @@ identity from clone URLs, mirror directories, commit SHAs, or Session IDs.
 Repository identity is `(org_id, repository_provider, repository_host,
 repository_id)`. The provider ID identifies one repository lifetime within a
 forge instance. The organization remains the deployment tenancy boundary.
-The configured forge host supplies the instance namespace; a clone URL or
-request Host header cannot supply it.
+The configured forge host supplies the instance namespace. That host is
+`SEDIMENT_GITHUB_HOST`. It defaults to `github.com`. The API reads it when
+the process starts. A clone URL or request Host header can't supply it.
 
 Push, CIOutcome, SessionCommitObservation, PullRequestMerge, and
 PullRequestRevision require the flat fields `repository_provider`,

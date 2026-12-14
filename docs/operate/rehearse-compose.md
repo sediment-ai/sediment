@@ -34,8 +34,22 @@ Edit these deployment settings in `.env`:
 | Setting | Action |
 | --- | --- |
 | `SEDIMENT_ORG_ID` | Set the deployment's organization identifier. |
-| `SEDIMENT_ALLOWED_CLONE_HOSTS` | Set the permitted Git hosts; the default is `["github.com"]`. |
+| `SEDIMENT_ALLOWED_CLONE_HOSTS` | Set the permitted Git hosts. The default is `["github.com"]`. |
 | `SEDIMENT_DEV_MODE` | Keep `false`. |
+
+`SEDIMENT_ALLOWED_CLONE_HOSTS` lists Git hosts the mirror may fetch. `SEDIMENT_GITHUB_HOST` is the hostname GitHub webhook routes store on Facts. It defaults to `github.com`. The routes don't read that host from the payload URL. The API service in `docker-compose.yml` doesn't pass `SEDIMENT_GITHUB_HOST`. While that service omits the variable, a value in `.env` doesn't reach the API. For a self-hosted GitHub forge, add this entry to that service's `environment`:
+
+```yaml
+SEDIMENT_GITHUB_HOST: "${SEDIMENT_GITHUB_HOST:-github.com}"
+```
+
+Set `SEDIMENT_GITHUB_HOST` in `.env` to the forge's DNS hostname, with no scheme or port. Recreate the API before it accepts webhooks:
+
+```bash
+docker compose up -d --no-deps api
+```
+
+Match each checkout's `sediment.repositoryHost`. If the hostnames differ, webhook Facts can't join Session-to-commit observations.
 
 Privately distribute only each machine’s entry in `SEDIMENT_INGEST_TOKENS`. Reserve `SEDIMENT_OPERATOR_TOKEN` for reads. [Rotate credentials](#upgrade-the-deployment) to add clients.
 

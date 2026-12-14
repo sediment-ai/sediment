@@ -39,6 +39,7 @@ Never give an agent the operator token, `server.env`, or a database credential. 
 
 - `GET /health` and the API schema pages (`/docs`, `/redoc`, and `/openapi.json`) need no credential and return no captured content. To turn off the schema pages, set `SEDIMENT_ENABLE_DOCS=false`. Every other route needs a capture token, an operator token, a retrieval token, or a valid webhook signature. Keep PostgreSQL off the public network.
 - Each entry in `SEDIMENT_ALLOWED_CLONE_HOSTS` is a host that Sediment trusts to fetch from. An explicit entry can permit a private address.
+- GitHub webhook Facts use `SEDIMENT_GITHUB_HOST`. The default is `github.com`. The API reads the variable when the process starts. For a self-hosted GitHub forge, set it to each checkout's `sediment.repositoryHost`. Restart the API before it accepts webhooks. The procedure is [Configure push and CI capture](../capture/managed-capture.md#configure-push-and-ci-capture).
 - Sediment sends no analytics, crash reports, or update checks. Your model endpoint, not Sediment, decides where inference content goes. To keep all content inside your network, run the gateway, model endpoint, and Git remotes there too.
 
 ### Inbound Traefik TLS
