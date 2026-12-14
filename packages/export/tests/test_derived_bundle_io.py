@@ -1730,3 +1730,46 @@ def test_in_memory_validation_never_decodes_json(monkeypatch):
     invalid = bundle.inference_calls[0].model_copy(update={"input_tokens": True})
     with pytest.raises(BundleValidationError, match="input_tokens"):
         validate_derived_bundle(replace(bundle, inference_calls=(invalid,)))
+
+
+def test_protocol_validation_rejects_cycles_and_unencodable_integers(tmp_path):
+    import sys
+
+    from sediment_export import validate_derived_bundle
+
+    base = _bundle()
+    cycle = {}
+    cycle["self"] = cycle
+    invalid = [cycle]
+    if limit := sys.get_int_max_str_digits():
+        invalid.append({"integer": 10**limit})
+    for raw in invalid:
+        call = base.inference_calls[0].model_copy(update={"raw": raw})
+        bundle = replace(base, inference_calls=(call,))
+        with pytest.raises(BundleValidationError):
+            validate_derived_bundle(bundle)
+        with pytest.raises(BundleValidationError):
+            write_derived_bundle(bundle, tmp_path / "invalid")
+        assert not (tmp_path / "invalid").exists()
+
+
+def test_protocol_nesting_limit_matches_v4_reader(tmp_path):
+    from sediment_export import validate_derived_bundle
+
+    base = _bundle()
+    payload = None
+    for _ in range(254):
+        payload = [payload]
+    call = base.inference_calls[0].model_copy(update={"raw": {"data": payload}})
+    bundle = replace(base, inference_calls=(call,))
+    path = tmp_path / "nested"
+    write_derived_bundle(bundle, path)
+    read_derived_bundle(path)
+    deeper = {"data": [payload]}
+    with pytest.raises(BundleValidationError):
+        validate_derived_bundle(
+            replace(bundle, inference_calls=(call.model_copy(update={"raw": deeper}),))
+        )
+    _rewrite_record(path, "inference_calls", lambda row: row.update(raw=deeper))
+    with pytest.raises(BundleValidationError):
+        read_derived_bundle(path)

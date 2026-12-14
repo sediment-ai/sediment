@@ -269,20 +269,18 @@ class RepositoryContext:
         """Require the supplied Fact's complete projection to match its source."""
         try:
             projection = _project_fact(fact, role)
-            if projection.captured_at.utcoffset() is None:
-                raise ValueError("naive capture time")
-        except (ValueError, TypeError, AttributeError):
+            key = _source_key(projection)
+            row = self._sources.get(key)
+            if row is None:
+                # A missing witness cannot establish that caller-supplied keys are valid.
+                _validate_evidence(projection)
+            elif projection.captured_at.utcoffset() is None or _evidence_signature(
+                projection
+            ) != _evidence_signature(row):
+                return RepositoryResolution(reason="repository_identity_conflict")
+            return self.resolve_source(key[0], key[1], role=key[2])
+        except (ValueError, TypeError, AttributeError, OverflowError):
             return RepositoryResolution(reason="repository_identity_conflict")
-        key = _source_key(projection)
-        result = self.resolve_source(key[0], key[1], role=key[2])
-        if result.reason == "repository_identity_conflict":
-            return result
-        row = self._sources.get(key)
-        if row is None:
-            return RepositoryResolution(reason="repository_source_absent")
-        if _evidence_signature(projection) != _evidence_signature(row):
-            return RepositoryResolution(reason="repository_identity_conflict")
-        return result
 
     def resolve_reference(
         self,

@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 import tomllib
 from collections import Counter
@@ -1040,44 +1041,92 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
     return bundle
 
 
-def _annotation_is_protocol(annotation: object) -> bool:
-    return annotation is Any or Any in get_args(annotation)
+# The v4 recursive protocol adapter accepted 255 values along a path.
+# The outer dict of raw/arguments is a typed container, outside that union.
+_PROTOCOL_DEPTH = 255
 
 
-def _canonical_tree(value: object, *, protocol: bool = False) -> object:
-    """Project typed fields to JSON without coercing opaque protocol data."""
+def _protocol_depth(annotation: object) -> int | None:
+    if annotation is Any:
+        return _PROTOCOL_DEPTH
+    if Any in get_args(annotation):
+        return _PROTOCOL_DEPTH + 1
+    return None
+
+
+def _check_protocol(value: object, remaining: int) -> None:
+    """Check opaque JSON in place, bounding recursion even for cyclic Python inputs."""
+    if remaining <= 0:
+        raise BundleValidationError(
+            "canonical protocol value is cyclic or too deeply nested"
+        )
+    if value is None or type(value) in (str, bool, float):
+        return
+    if type(value) is int:
+        # Match the interpreter's decimal conversion limit without formatting normal ints.
+        if value.bit_length() > sys.int_info.str_digits_check_threshold:
+            try:
+                str(value)
+            except ValueError as exc:
+                raise BundleValidationError(
+                    "canonical protocol integer exceeds digit limit"
+                ) from exc
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise BundleValidationError(
+                    "canonical record object keys must be strings"
+                )
+            _check_protocol(item, remaining - 1)
+        return
+    if isinstance(value, list):
+        for item in value:
+            _check_protocol(item, remaining - 1)
+        return
+    raise BundleValidationError(
+        f"unsupported canonical value type {type(value).__name__}"
+    )
+
+
+def _canonical_tree(value: object, *, for_validation: bool = False) -> object:
+    """Project typed fields, sharing opaque trees with the encoder and validator."""
     if value is None or type(value) in (str, int, float, bool):
         return value
-    if not protocol:
-        if isinstance(value, BaseModel):
-            return {
-                name: _canonical_tree(
-                    getattr(value, name),
-                    protocol=_annotation_is_protocol(info.annotation),
-                )
-                for name, info in type(value).model_fields.items()
-            }
-        if isinstance(value, datetime):
-            if value.utcoffset() is None:
-                raise BundleValidationError(
-                    "canonical timestamp must be timezone-aware"
-                )
-            return value.astimezone(UTC).isoformat()
-        if isinstance(value, Enum):
-            return value.value
-        if is_dataclass(value) and not isinstance(value, type):
-            return {
-                item.name: _canonical_tree(getattr(value, item.name))
-                for item in fields(value)
-            }
-    if isinstance(value, dict) or (not protocol and isinstance(value, Mapping)):
+    if isinstance(value, BaseModel):
+        result = {}
+        for name, info in type(value).model_fields.items():
+            item = getattr(value, name)
+            if (depth := _protocol_depth(info.annotation)) is not None:
+                # _check_wire_fields checks these once for both validation paths.
+                if not for_validation:
+                    _check_protocol(item, depth)
+                result[name] = item
+            else:
+                result[name] = _canonical_tree(item, for_validation=for_validation)
+        return result
+    if isinstance(value, datetime):
+        if value.utcoffset() is None:
+            raise BundleValidationError("canonical timestamp must be timezone-aware")
+        return value.astimezone(UTC).isoformat()
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: _canonical_tree(
+                getattr(value, item.name), for_validation=for_validation
+            )
+            for item in fields(value)
+        }
+    if isinstance(value, Mapping):
         if any(not isinstance(key, str) for key in value):
             raise BundleValidationError("canonical record object keys must be strings")
         return {
-            key: _canonical_tree(item, protocol=protocol) for key, item in value.items()
+            key: _canonical_tree(item, for_validation=for_validation)
+            for key, item in value.items()
         }
-    if isinstance(value, list) or (not protocol and isinstance(value, tuple)):
-        return [_canonical_tree(item, protocol=protocol) for item in value]
+    if isinstance(value, list | tuple):
+        return [_canonical_tree(item, for_validation=for_validation) for item in value]
     raise BundleValidationError(
         f"unsupported canonical value type {type(value).__name__}"
     )
@@ -1148,7 +1197,7 @@ def parse_strict_json(text: str, name: str, *, extended: bool = False) -> object
         return json.loads(
             text, object_pairs_hook=reject_duplicates, parse_constant=handle_constant
         )
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         if isinstance(exc, BundleValidationError):
             raise
         raise BundleValidationError(f"{name} is invalid JSON: {exc}") from exc
@@ -1213,6 +1262,11 @@ def _check_wire_fields(raw: object, parsed: object, name: str) -> None:
                 f"{label} fields do not match the bundle schema"
             )
         for key in names:
+            if isinstance(parsed, BaseModel):
+                annotation = type(parsed).model_fields[key].annotation
+                if (depth := _protocol_depth(annotation)) is not None:
+                    _check_protocol(raw[key], depth)
+                    continue
             _check_wire_fields(raw[key], getattr(parsed, key), f"{name}.{key}")
         return
     if isinstance(parsed, list | tuple):
@@ -1220,9 +1274,6 @@ def _check_wire_fields(raw: object, parsed: object, name: str) -> None:
             raise BundleValidationError(f"{name} must be an array")
         for source, item in zip(raw, parsed, strict=True):
             _check_wire_fields(source, item, name)
-        return
-    if isinstance(parsed, dict):
-        # Opaque protocol objects have already passed the JSON tree boundary.
         return
     if isinstance(parsed, datetime):
         raw = _strict_rfc3339(raw)
@@ -1241,11 +1292,11 @@ def _parse_record(adapter: TypeAdapter[_T], raw: object, name: str) -> _T:
         _check_artifact_fields(row)
         return row
     except (TypeError, ValueError) as exc:
-        raise BundleValidationError(f"{name} is invalid: {exc}") from exc
+        raise BundleValidationError(f"canonical {name} is invalid: {exc}") from exc
 
 
 def _check_record(row: object, adapter: TypeAdapter[_T], name: str) -> None:
-    _parse_record(adapter, _canonical_tree(row), name)
+    _parse_record(adapter, _canonical_tree(row, for_validation=True), name)
 
 
 def _bundle_scope(scope: DerivationScope) -> BundleScope:

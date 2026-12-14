@@ -198,6 +198,8 @@ def test_conflicting_source_copies_never_select_a_winner(identity_api):
             context.resolve_source(FactTable.PUSHES, "same").reason
             == "repository_identity_conflict"
         )
+        for row in population:
+            assert context.resolve_fact(row).reason == "repository_identity_conflict"
         assert context.skipped == {"repository_identity_conflict": 1}
     context = identity_api.build_repository_context(
         (rows[0], rows[0]), (), ORG, as_of=T1
@@ -791,3 +793,15 @@ def test_store_context_reuses_validated_repository_rows(identity_api, monkeypatc
     context = read_repository_context(snapshot, ORG, as_of=T1)
     resolved = context.resolve_source(FactTable.PUSHES, "push")
     assert context.observed_repo_slugs(resolved.key) == (SLUG_A, SLUG_B)
+
+
+@pytest.mark.parametrize("source_id", ["missing", []])
+def test_malformed_source_is_a_conflict_even_without_matching_evidence(
+    identity_api, source_id
+):
+    context = identity_api.build_repository_context((), (), ORG, as_of=T1)
+    malformed = evidence(source_id, repository_id="001")
+    assert context.resolve_fact(malformed).reason == "repository_identity_conflict"
+    assert (
+        context.resolve_fact(evidence("missing")).reason == "repository_source_absent"
+    )

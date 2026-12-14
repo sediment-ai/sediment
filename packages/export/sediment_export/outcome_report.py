@@ -110,7 +110,6 @@ from .operational_scope import (
     SUPPORTING_FACT_LIMIT,
     OperationalReportScope,
     load_operational_cohort,
-    read_scoped_ci_outcomes,
 )
 
 _DIFF_SIZE_BUCKET_LIMITS = (0, 5, 10, 25, 50, 100, 200, 500, 1000)
@@ -2239,14 +2238,6 @@ def generate_operational_model_report(
                 repository_context=repository_context,
                 as_of=scope.as_of,
             )
-            _, ci_outcomes = read_scoped_ci_outcomes(
-                snapshot,
-                org_id,
-                attribution.attributions,
-                repository_context,
-                scope.as_of,
-                limit=supporting_fact_limit,
-            )
             abandonment = derive_abandonment(
                 snapshot,
                 mirrors,
@@ -2271,7 +2262,7 @@ def generate_operational_model_report(
                 decisions=cohort.decisions,
                 decision_identities=cohort.decision_identities,
                 edit_observations=cohort.observations,
-                ci_outcomes=ci_outcomes,
+                # Assembly resolves the entire cohort and hydrates only emitted CI Facts.
                 ci_population=cohort.ci_population,
                 abandonment=abandonment,
                 session_commit_observations=cohort.commit_observations,
