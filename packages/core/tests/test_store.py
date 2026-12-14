@@ -2546,7 +2546,8 @@ def test_postgres_push_gc_iteration_is_keyset_bounded_and_quarantine_aware(
         (push.repo, push.captured_at) for push in pushes if push is not pushes[2]
     ]
     assert all(
-        not hasattr(row, "raw") and not hasattr(row, "clone_url") for row in rows
+        row.ref is None and not hasattr(row, "raw") and not hasattr(row, "clone_url")
+        for row in rows
     )
     with store.read_snapshot() as snapshot:
         with pytest.raises(ValueError, match="batch_size"):

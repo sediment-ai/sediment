@@ -56,6 +56,7 @@ from sediment_derive import (
     RolloutPolicy,
     SimilarityPolicy,
     Turn,
+    derive_abandonment,
     derive_ci_resolution_result,
     derive_rollout_result,
     inference_fact_id,
@@ -82,7 +83,8 @@ from .attributed_completions import (
     ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
     AttributedCompletion,
     AttributedCompletionPolicy,
-    assemble_attributed_completion_result,
+    AttributedCompletionAssemblyResult,
+    assemble_attributed_completions_result,
 )
 
 _ARTIFACT_FILES = {
@@ -626,21 +628,41 @@ def _build_derived_bundle(
                 for key in disk_repositories
                 if (mirror := mirror_snapshot.open_repository(key)) is not None
             }
-            attributed_result = assemble_attributed_completion_result(
+            assembly_policy = AttributedCompletionPolicy(
+                attribution=policy.attribution,
+                abandonment=AbandonmentPolicy(attribution=policy.attribution),
+                policy_version=ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
+                eval_fraction=policy.eval_fraction,
+            )
+            abandonment = derive_abandonment(
                 snapshot,
                 mirror_snapshot,
                 org_id,
-                AttributedCompletionPolicy(
-                    attribution=policy.attribution,
-                    abandonment=AbandonmentPolicy(attribution=policy.attribution),
-                    policy_version=ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
-                    eval_fraction=policy.eval_fraction,
-                ),
+                assembly_policy.abandonment,
+                decisions=decisions,
+                pushes=pushes,
+                completions=inference_calls,
                 policy_digest=policy.digest,
                 session_commit_observations=session_observations,
                 as_of=context.as_of,
                 repository_context=context,
             )
+            attributed_result = assemble_attributed_completions_result(
+                snapshot,
+                mirror_snapshot,
+                org_id,
+                assembly_policy,
+                decisions=decisions,
+                edit_observations=edit_observations,
+                ci_population=ci_outcomes,
+                ci_population_includes_raw=False,
+                abandonment=abandonment,
+                policy_digest=policy.digest,
+                session_commit_observations=session_observations,
+                as_of=context.as_of,
+                repository_context=context,
+            )
+            del abandonment, edit_observations
             by_id = {inference_fact_id(call): call for call in inference_calls}
             excluded: Counter[str] = Counter()
             skipped: Counter[str] = Counter()
@@ -673,8 +695,11 @@ def _build_derived_bundle(
                 session_commit_observations=session_observations,
                 as_of=context.as_of,
                 repository_context=context,
+                decisions=decisions,
+                ci_population=ci_outcomes,
                 rollout_sink=collect_rollout,
             )
+            del decisions, ci_outcomes
             selected_rollouts.seal()
             skipped.update(
                 {
@@ -713,7 +738,7 @@ def _build_derived_bundle(
 
 
 def _stage_attributed_completions(
-    result: object,
+    result: AttributedCompletionAssemblyResult,
     by_id: Mapping[str, object],
     scope: DerivationScope,
     rows: StagedRecords[object],
@@ -727,7 +752,7 @@ def _stage_attributed_completions(
     ):
         skipped.update({f"{prefix}.{key}": value for key, value in counts.items()})
     referenced_ids: set[str] = set()
-    for row in result.attributed_completions:
+    for row in result.rows:
         completion = by_id.get(row.inference_call_id)
         if completion is None:
             skipped["attributed_completion.inference_call_not_found"] += 1

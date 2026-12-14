@@ -270,6 +270,7 @@ def test_compatibility_evidence_accepts_lossless_canonical_content(
     call = InferenceCall(
         org_id=ORG,
         session_id="opaque-session",
+        model_call_id="tool-opaque",
         gateway_provider=GatewayProvider.LITELLM,
         input_messages=[],
         output_messages=[

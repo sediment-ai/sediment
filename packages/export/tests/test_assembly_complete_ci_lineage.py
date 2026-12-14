@@ -238,9 +238,25 @@ def test_declared_full_ci_population_retains_original_fact(tmp_path, postgres_st
     projected = postgres_store.read_ci_outcomes(ORG, include_raw=False)
     assert projected[0].raw == {}
     hydrated = assemble_attributed_completions_result(
-        postgres_store, mirrors, ORG, ci_population=projected
+        postgres_store,
+        mirrors,
+        ORG,
+        ci_population=projected,
+        ci_population_includes_raw=False,
     )
     assert hydrated.rows[0].ci_outcomes == [outcome]
+    default_raw = CIOutcome.model_validate(outcome.model_dump(exclude={"raw"}))
+    explicit_raw = default_raw.model_copy(update={"raw": {}})
+    for selected in (default_raw, explicit_raw):
+        for population in (None, [outcome]):
+            with pytest.raises(ValueError, match="contradicts its population"):
+                assemble_attributed_completions_result(
+                    postgres_store,
+                    mirrors,
+                    ORG,
+                    ci_population=population,
+                    ci_outcomes=[selected],
+                )
 
 
 def test_future_selected_source_cannot_select_an_earlier_commit(

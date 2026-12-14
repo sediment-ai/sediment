@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from typing import Annotated, Literal, TypeVar
 
 from pydantic import Field, TypeAdapter
@@ -136,6 +137,7 @@ INFERENCE_REPORT_ROW_LIMIT = 50_000
 INFERENCE_CALL_ROW_BYTES_LIMIT = 64 * 1024 * 1024
 INFERENCE_SESSION_BYTES_LIMIT = 256 * 1024 * 1024
 INFERENCE_PROJECTION_BYTES_LIMIT = 256 * 1024 * 1024
+INFERENCE_ALIAS_BYTES_LIMIT = 256 * 1024 * 1024
 
 
 class RepositoryIdentityConflict(ValueError):
@@ -575,8 +577,6 @@ class PushSummary:
     """Push metadata for navigation, Attribution and Mirror retention."""
 
     provider: str
-    ref: str
-
     push_id: NonEmptyId
     org_id: OrgId
     repo: RepoSlug
@@ -587,6 +587,7 @@ class PushSummary:
     repository_provider: ForgeProvider
     repository_host: ForgeHost
     repository_id: ProviderRepositoryId
+    ref: NonEmptyId | None = None  # Only delivery navigation needs the ref.
 
 
 @dataclass(frozen=True)
@@ -1346,7 +1347,7 @@ class _FactReadMixin:
             if captured_through.utcoffset() is None:
                 raise ValueError("captured_through must be timezone-aware")
             statement = (
-                select(*(pushes.c[name] for name in PushSummary.__dataclass_fields__))
+                _select_push_summary()
                 .where(
                     *_fact_conditions(org_id, FactTable.PUSHES, False),
                     pushes.c.captured_at <= captured_through,
@@ -1487,7 +1488,7 @@ class _FactReadMixin:
                 push_bounds.append(pushes.c.captured_at <= captured_through)
                 ci_bounds.append(ci_outcomes.c.captured_at <= captured_through)
             push_statement = (
-                select(*(pushes.c[name] for name in PushSummary.__dataclass_fields__))
+                _select_push_summary(include_ref=True)
                 .where(
                     *_fact_conditions(org_id, FactTable.PUSHES, False),
                     push_condition,
@@ -1747,34 +1748,77 @@ class _FactReadMixin:
             if type(limit) is not int or limit <= 0:
                 raise ValueError("Inference call identity limit must be positive")
             _require_aware(observed_through, "observed_through must be timezone-aware")
-            statement = (
+            population = (
                 select(
                     inference_calls.c.inference_call_id,
                     inference_calls.c.org_id,
                     inference_calls.c.session_id,
                     inference_calls.c.observed_at,
-                    _call_aliases().label("call_ids"),
                 )
                 .where(
                     *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
                     inference_calls.c.observed_at <= observed_through,
                 )
+                .limit(limit + 1)
+                .subquery()
+            )
+            aliases = inference_call_aliases.c
+            sources = population.outerjoin(
+                inference_call_aliases,
+                and_(
+                    aliases.inference_call_id == population.c.inference_call_id,
+                    aliases.org_id == population.c.org_id,
+                ),
+            )
+            # Count parents, including those without aliases. Charge the length
+            # prefix too, so a large number of short identifiers has a cost.
+            sizes = (
+                select(
+                    func.coalesce(
+                        func.sum(func.octet_length(aliases.call_id) + 4), 0
+                    ).label("bytes")
+                )
+                .select_from(sources)
+                .group_by(population.c.inference_call_id)
+                .subquery()
+            )
+            count, largest, total = snapshot._connection.execute(
+                select(func.count(), func.max(sizes.c.bytes), func.sum(sizes.c.bytes))
+            ).one()
+            if count > limit:
+                raise OperationalReportLimitExceeded(
+                    f"Inference call identity population exceeds {limit}"
+                )
+            if not count:
+                return []
+            if (
+                largest > INFERENCE_CALL_ROW_BYTES_LIMIT
+                or total > INFERENCE_ALIAS_BYTES_LIMIT
+            ):
+                raise OperationalReportLimitExceeded(
+                    "Inference call aliases exceed encoded byte budget"
+                )
+
+            # Both capture and migration assign ordinals in Python lexical order.
+            statement = (
+                select(population, aliases.call_id)
+                .select_from(sources)
                 .order_by(
-                    inference_calls.c.observed_at, inference_calls.c.inference_call_id
+                    population.c.observed_at,
+                    population.c.inference_call_id,
+                    aliases.ordinal,
                 )
             )
-            rows = _bounded_fact_rows(
-                snapshot._connection,
-                statement,
-                limit,
-                "Inference call identity population",
-            )
-            return [
-                InferenceCallIdentity(
-                    **{**row, "call_ids": tuple(sorted(row["call_ids"] or ()))}
-                )
-                for row in rows
-            ]
+            with snapshot._connection.execute(
+                statement.execution_options(yield_per=64)
+            ) as rows:
+                return [
+                    InferenceCallIdentity(
+                        *identity,
+                        tuple(row.call_id for row in group if row.call_id is not None),
+                    )
+                    for identity, group in groupby(rows, key=lambda row: row[:4])
+                ]
 
     def read_attribution_candidates(
         self,
@@ -1911,12 +1955,7 @@ class _FactReadMixin:
                     )
                 rows = (
                     snapshot._connection.execute(
-                        select(
-                            *(
-                                pushes.c[name]
-                                for name in PushSummary.__dataclass_fields__
-                            )
-                        )
+                        _select_push_summary()
                         .where(*conditions)
                         .order_by(pushes.c.captured_at, pushes.c.push_id)
                         .limit(batch_size)
@@ -2137,28 +2176,50 @@ class FactStore(_FactReadMixin):
     def read_compatibility_inference_evidence(
         self, org_id: str, session_id: str, *, limit: int = 50
     ) -> list[CompatibilityInferenceEvidence]:
-        statement = (
-            select(_call_aliases(tools_only=True).label("tool_ids"))
+        """Use output parts when a provider ID could also name a tool."""
+        calls = inference_calls.c
+        aliases = inference_call_aliases.c
+        # ADR 0023 stores a shared provider/tool ID once. Only calls with
+        # no provider ID have an unambiguous tool-only alias population.
+        tool_ids = (
+            select(func.array_agg(aliases.call_id))
             .where(
-                *_fact_conditions(
-                    org_id, FactTable.INFERENCE_CALLS, include_quarantined=False
-                ),
-                inference_calls.c.session_id == session_id,
+                aliases.org_id == calls.org_id,
+                aliases.inference_call_id == calls.inference_call_id,
             )
-            .order_by(
-                inference_calls.c.observed_at,
-                inference_calls.c.inference_call_id,
+            .scalar_subquery()
+        )
+        statement = (
+            select(
+                case((calls.model_call_id.is_(None), tool_ids)),
+                case((calls.model_call_id.is_not(None), calls.output_messages)),
             )
+            .where(
+                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                calls.session_id == session_id,
+            )
+            .order_by(calls.observed_at, calls.inference_call_id)
             .limit(limit + 1)
         )
-        with self._engine.connect() as connection:
-            rows = connection.execute(statement).mappings().all()
-        if len(rows) > limit:
-            raise ValueError("Session exceeds the compatibility limit")
-        return [
-            CompatibilityInferenceEvidence(tuple(sorted(row["tool_ids"] or ())))
-            for row in rows
-        ]
+        result = []
+        with (
+            self._engine.connect() as connection,
+            connection.execute(statement.execution_options(yield_per=8)) as rows,
+        ):
+            for identifiers, output in rows:
+                if len(result) == limit:
+                    raise ValueError("Session exceeds the compatibility limit")
+                if output is not None:
+                    identifiers = {
+                        part.id
+                        for message in _messages(output)
+                        for part in message.parts
+                        if isinstance(part, ToolCallPart)
+                    }
+                result.append(
+                    CompatibilityInferenceEvidence(tuple(sorted(identifiers or ())))
+                )
+        return result
 
     def read_compatibility_evidence(
         self, org_id: str, session_id: str, *, limit: int = 1000
@@ -3635,19 +3696,14 @@ def _session_dossier_timeline(
     return timeline
 
 
-def _call_aliases(*, tools_only: bool = False):
-    aliases = inference_call_aliases.c
-    statement = select(func.array_agg(aliases.call_id)).where(
-        aliases.org_id == inference_calls.c.org_id,
-        aliases.inference_call_id == inference_calls.c.inference_call_id,
-    )
-    if tools_only:
-        # ADR 0023 stores a shared provider/tool identifier only once.
-        # The alias alone cannot establish a tool occurrence in that case.
-        statement = statement.where(
-            aliases.call_id.is_distinct_from(inference_calls.c.model_call_id)
+def _select_push_summary(*, include_ref: bool = False):
+    return select(
+        *(
+            pushes.c[name]
+            for name in PushSummary.__dataclass_fields__
+            if include_ref or name != "ref"
         )
-    return statement.scalar_subquery()
+    )
 
 
 def _push_summary(row: Mapping) -> PushSummary:

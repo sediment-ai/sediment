@@ -95,3 +95,11 @@ def test_encoder_validates_frozen_dataclass_fields():
     )
     with pytest.raises(ValueError, match="timezone"):
         evidence.encode_evidence_json(item, EvidenceReadItem)
+
+
+@pytest.mark.parametrize("invalid", [float("inf"), {float("nan"): 1}])
+def test_nonfinite_precedes_overflow_in_either_order(invalid):
+    large = "x" * 4096
+    for value in ([large, invalid], [invalid, large]):
+        with pytest.raises(evidence.EvidenceReadError, match="non_finite_number"):
+            evidence.encode_evidence_json(value, list, max_bytes=32)

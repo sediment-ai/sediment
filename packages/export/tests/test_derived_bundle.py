@@ -590,10 +590,12 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
     )
     store.store_session_commit_observation(observation)
     observed = []
-    for name in ("assemble_attributed_completion_result", "derive_rollout_result"):
+    populations = []
+    for name in ("assemble_attributed_completions_result", "derive_rollout_result"):
         original = getattr(derived_bundle_module, name)
 
         def inspect_boundary(*args, _original=original, **kwargs):
+            populations.append((kwargs["decisions"], kwargs["ci_population"]))
             observed.append(
                 (kwargs.get("as_of"), kwargs.get("session_commit_observations"))
             )
@@ -602,6 +604,8 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
         monkeypatch.setattr(derived_bundle_module, name, inspect_boundary)
     bundle = build_derived_bundle(store, mirrors, ORG)
     assert observed == [(observation.captured_at, [observation])] * 2
+    assert populations[0][0] is populations[1][0]
+    assert populations[0][1] is populations[1][1]
     assert bundle.as_of == observation.captured_at
 
 

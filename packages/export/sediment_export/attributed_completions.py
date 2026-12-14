@@ -331,6 +331,7 @@ def assemble_attributed_completions_result(
     edit_observations: list[EditObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
     ci_population: Iterable[CIOutcome] | None = None,
+    ci_population_includes_raw: bool = True,
     abandonment: AbandonmentResult | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
@@ -342,7 +343,8 @@ def assemble_attributed_completions_result(
     attachment witnesses outside a caller's completion cohort. Omission uses the
     full supplied completion population, or the organization-wide store read.
     ``ci_population`` declares complete CI evidence through the boundary; omission
-    reads it from the same snapshot. Exact ``ci_outcomes`` copies select commits,
+    reads it from the same snapshot. Set ``ci_population_includes_raw=False``
+    for a population read with ``include_raw=False``. Exact ``ci_outcomes`` copies select commits,
     retaining every qualified attempt for each selected commit.
     """
 
@@ -360,6 +362,7 @@ def assemble_attributed_completions_result(
             edit_observations=edit_observations,
             ci_outcomes=ci_outcomes,
             ci_population=ci_population,
+            ci_population_includes_raw=ci_population_includes_raw,
             abandonment=abandonment,
             session_commit_observations=session_commit_observations,
             as_of=as_of,
@@ -406,6 +409,8 @@ def _load_and_verify_ci_population(
     ci_population: Iterable[CIOutcome] | None,
     ci_outcomes: list[CIOutcome] | None,
     as_of: datetime | None,
+    *,
+    projected: bool,
 ) -> tuple[
     tuple[CIOutcome, ...],
     tuple[CIOutcome, ...] | list[CIOutcome],
@@ -431,33 +436,26 @@ def _load_and_verify_ci_population(
         if key in population_by_id:
             raise ValueError("CI population repeats a source Outcome")
         population_by_id[key] = item
-    selected = loaded if ci_outcomes is None else ci_outcomes
-    # A raw-omitting read leaves the model default unset. Hydrate only
-    # explicitly selected full Outcomes before comparing their payloads.
-    full_ids = {
-        item.outcome_id
-        for item in selected
-        if "raw" in item.model_fields_set
-        and (source := population_by_id.get((item.org_id, item.outcome_id))) is not None
-        and "raw" not in source.model_fields_set
-    }
-    full_sources = (
-        {
-            item.outcome_id: item
-            for item in store.read_ci_outcomes(org_id, outcome_ids=full_ids)
-        }
-        if full_ids
-        else {}
-    )
-    for item in selected:
+    if ci_outcomes is None:
+        return loaded, loaded
+    for item in ci_outcomes:
         source = population_by_id.get((item.org_id, item.outcome_id))
-        if source is None or not _same_ci_source(item, source):
+        if source is None or not _same_ci_source(
+            item, source, compare_raw=not projected
+        ):
             raise ValueError("selected CI evidence contradicts its population")
-        if item.outcome_id in full_ids:
+    if projected and ci_outcomes:
+        full_sources = {
+            item.outcome_id: item
+            for item in store.read_ci_outcomes(
+                org_id, outcome_ids={row.outcome_id for row in ci_outcomes}
+            )
+        }
+        for item in ci_outcomes:
             exact = full_sources.get(item.outcome_id)
-            if exact is None or not _same_ci_source(item, exact):
+            if exact is None or not _same_ci_source(item, exact, compare_raw=True):
                 raise ValueError("selected CI evidence contradicts its population")
-    return loaded, selected
+    return loaded, ci_outcomes
 
 
 def _derive_default_attributions(
@@ -658,29 +656,26 @@ def _hydrate_completion_facts(
     store: FactStore,
     org_id: str,
     rows: list[AttributedCompletion],
-    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]],
+    *,
+    projected_ci: bool,
 ) -> list[AttributedCompletion]:
     """Replace projected decisions and CI outcomes with exact stored Facts."""
     decision_ids = {decision.decision_id for row in rows for decision in row.decisions}
-    outcome_ids = {outcome.outcome_id for row in rows for outcome in row.ci_outcomes}
     exact_decisions = {
         decision.decision_id: decision
         for decision in store.read_decisions(org_id, decision_ids=decision_ids)
     }
-    exact_outcomes = {
-        outcome.outcome_id: outcome
-        for outcome in store.read_ci_outcomes(org_id, outcome_ids=outcome_ids)
-    }
-    for items in outcomes_by_commit.values():
-        for item in items:
-            if item.outcome_id not in outcome_ids:
-                continue
-            if "raw" in item.model_fields_set:
-                exact_outcomes[item.outcome_id] = item
-            else:
-                exact = exact_outcomes.get(item.outcome_id)
-                if exact is None or not _same_ci_source(item, exact):
-                    raise ValueError("CI population lacks its exact captured Fact")
+    exact_outcomes = {}
+    if projected_ci:
+        selected = {item.outcome_id: item for row in rows for item in row.ci_outcomes}
+        exact_outcomes = {
+            outcome.outcome_id: outcome
+            for outcome in store.read_ci_outcomes(org_id, outcome_ids=set(selected))
+        }
+        for identifier, item in selected.items():
+            exact = exact_outcomes.get(identifier)
+            if exact is None or not _same_ci_source(item, exact, compare_raw=False):
+                raise ValueError("CI population lacks its exact captured Fact")
     return [
         replace(
             row,
@@ -691,7 +686,8 @@ def _hydrate_completion_facts(
                 for decision in row.decisions
             ],
             ci_outcomes=[
-                exact_outcomes[outcome.outcome_id] for outcome in row.ci_outcomes
+                exact_outcomes[outcome.outcome_id] if projected_ci else outcome
+                for outcome in row.ci_outcomes
             ],
         )
         for row in rows
@@ -712,6 +708,7 @@ def _assemble_attributed_completion_result(
     edit_observations: list[EditObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
     ci_population: Iterable[CIOutcome] | None = None,
+    ci_population_includes_raw: bool = True,
     abandonment: AbandonmentResult | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
@@ -727,8 +724,9 @@ def _assemble_attributed_completion_result(
         policy_digest=policy_digest,
     )
     as_of = validate_context_boundary(org_id, as_of, repository_context)
+    projected_ci = ci_population is None or not ci_population_includes_raw
     loaded_ci, selected_ci = _load_and_verify_ci_population(
-        store, org_id, ci_population, ci_outcomes, as_of
+        store, org_id, ci_population, ci_outcomes, as_of, projected=projected_ci
     )
     observation_facts = (
         store.read_session_commit_observations(org_id, as_of=as_of)
@@ -868,7 +866,7 @@ def _assemble_attributed_completion_result(
     )
     result.attributed_completions.sort(key=_evidence_sort_key)
     result.attributed_completions = _hydrate_completion_facts(
-        store, org_id, result.attributed_completions, outcomes_by_commit
+        store, org_id, result.attributed_completions, projected_ci=projected_ci
     )
     result.abandonment = abandonment
     result.abandonment_skipped.update(abandonment_skipped)
@@ -886,7 +884,7 @@ def _assemble_attributed_completion_result(
     return result
 
 
-def _same_ci_source(left: CIOutcome, right: CIOutcome) -> bool:
+def _same_ci_source(left: CIOutcome, right: CIOutcome, *, compare_raw: bool) -> bool:
     """Compare every projected source field by value and UTC instant."""
     for name in CIOutcome.model_fields:
         if name == "raw":
@@ -899,7 +897,7 @@ def _same_ci_source(left: CIOutcome, right: CIOutcome) -> bool:
             )
         if left_value != right_value:
             return False
-    if "raw" in left.model_fields_set and "raw" in right.model_fields_set:
+    if compare_raw:
         # JSON spelling makes non-finite raw values reflexive without treating
         # strings, booleans, or changed provider payloads as the same evidence.
         return json.dumps(

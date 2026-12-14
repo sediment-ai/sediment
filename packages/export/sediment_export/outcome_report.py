@@ -2048,13 +2048,20 @@ def generate_model_report_result(
             org_id, include_raw=False, captured_through=now, limit=SUPPORTING_FACT_LIMIT
         )
         completions = snapshot.read_report_inference_calls(org_id)
+        decisions = snapshot.read_decisions(org_id, include_raw=False)
+        observations = snapshot.read_edit_observations(
+            org_id, include_raw=False, captured_through=now
+        )
         assembly = assemble_attributed_completions_result(
             snapshot,
             mirrors,
             org_id,
             policy,
             ci_population=ci_population,
+            ci_population_includes_raw=False,
             completions=completions,
+            decisions=decisions,
+            edit_observations=observations,
             repository_context=repository_context,
             as_of=now,
         )
@@ -2068,13 +2075,7 @@ def generate_model_report_result(
         )
         quarantine_revision = snapshot.quarantine_revision(org_id)
         fate_result = derive_fate_result(
-            [
-                observation
-                for observation in snapshot.read_edit_observations(
-                    org_id, include_raw=False
-                )
-                if observation.captured_at <= now
-            ],
+            observations,
             four_gram_containment,
             fate_policy,
             quarantine_revision=quarantine_revision,
@@ -2084,7 +2085,7 @@ def generate_model_report_result(
             assembly.rows,
             since_days=since_days,
             now=now,
-            decisions=snapshot.read_decisions(org_id, include_raw=False),
+            decisions=decisions,
             policy=report_policy,
             attribution_share=attribution_share,
             attribution_alerts=attribution_alerts,
@@ -2272,6 +2273,7 @@ def generate_operational_model_report(
                 edit_observations=cohort.observations,
                 ci_outcomes=ci_outcomes,
                 ci_population=cohort.ci_population,
+                ci_population_includes_raw=False,
                 abandonment=abandonment,
                 session_commit_observations=cohort.commit_observations,
                 as_of=scope.as_of,

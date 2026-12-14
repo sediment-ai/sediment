@@ -38,6 +38,7 @@ from sediment_core import (
     ToolCallPart,
     CommitSha,
     RepoSlug,
+    OperationalReportLimitExceeded,
     REPOSITORY_IDENTITY_LIMIT,
     INFERENCE_REPORT_ROW_LIMIT,
 )
@@ -199,11 +200,17 @@ def derive_rollout_result(
     *,
     policy_digest: str | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
+    decisions: list[DeveloperDecision] | None = None,
+    ci_population: list[CIOutcome] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
 ) -> RolloutResult:
     """Derive complete Sessions and return their structured diagnostics.
+
+    Supplied Decisions and CI outcomes must cover the whole organization
+    through the boundary in the same snapshot. Raw payloads may be omitted.
+    The store still supplies all Session calls and final captured payloads.
 
     Without ``rollout_sink``, the result materializes all Rollouts. With a sink,
     each finalized Rollout is delivered in Session order and ``result.rollouts``
@@ -220,6 +227,8 @@ def derive_rollout_result(
             policy,
             policy_digest=policy_digest,
             session_commit_observations=session_commit_observations,
+            decisions=decisions,
+            ci_population=ci_population,
             as_of=as_of,
             repository_context=repository_context,
             rollout_sink=rollout_sink,
@@ -234,6 +243,8 @@ def _derive_rollout_result(
     *,
     policy_digest: str | None = None,
     session_commit_observations: list[SessionCommitObservation] | None = None,
+    decisions: list[DeveloperDecision] | None = None,
+    ci_population: list[CIOutcome] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
@@ -245,7 +256,10 @@ def _derive_rollout_result(
     call_summaries = store.read_inference_call_summaries(
         org_id, limit=INFERENCE_REPORT_ROW_LIMIT
     )
-    decisions = store.read_decisions(org_id, include_raw=False)
+    if decisions is None:
+        decisions = store.read_decisions(org_id, include_raw=False)
+    elif any(item.org_id != org_id for item in decisions):
+        raise ValueError("Rollout Decisions must belong to the requested organization")
     repository_context = resolve_derivation_context(
         store,
         org_id,
@@ -301,12 +315,19 @@ def _derive_rollout_result(
             for row in decisions
             if row.captured_at.astimezone(UTC) <= as_of.astimezone(UTC)
         ]
-    ci_outcomes = store.read_ci_outcomes(
-        org_id,
-        include_raw=False,
-        captured_through=as_of,
-        limit=REPOSITORY_IDENTITY_LIMIT,
-    )
+    if ci_population is None:
+        ci_population = store.read_ci_outcomes(
+            org_id,
+            include_raw=False,
+            captured_through=as_of,
+            limit=REPOSITORY_IDENTITY_LIMIT,
+        )
+    elif len(ci_population) > REPOSITORY_IDENTITY_LIMIT:
+        raise OperationalReportLimitExceeded("CI population exceeds limit")
+    elif any(item.org_id != org_id for item in ci_population):
+        raise ValueError(
+            "Rollout CI outcomes must belong to the requested organization"
+        )
     session_ids = {call.session_id for call in call_summaries}
     decs_by_session: dict[str, list[DeveloperDecision]] = defaultdict(list)
     for d in decisions:
@@ -349,7 +370,7 @@ def _derive_rollout_result(
     # A conflicting retry can refer to another repository or commit. Qualify
     # complete runs before selecting this Session's terminal evidence.
     ci_index = derive_ci_resolution_result(
-        ci_outcomes, repository_context=repository_context
+        ci_population, repository_context=repository_context
     )
     result.skipped.update(ci_index.skipped)
     ci_by_commit = ci_index.outcomes_by_commit

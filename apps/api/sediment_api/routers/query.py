@@ -908,6 +908,8 @@ def _ci_filter_key(
 
 
 def _push_summary(push: StoredPushSummary) -> PushSummary:
+    if push.ref is None:
+        raise ValueError("Delivery summary is missing its Push ref")
     return PushSummary(
         push_id=push.push_id,
         provider=ForgeProvider(push.provider),

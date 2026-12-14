@@ -1494,3 +1494,53 @@ def test_rollout_session_capacity_failure_propagates_after_prior_staging(
             rollout_sink=lambda row: staged.append(row.session_id),
         )
     assert staged == ["session-a"]
+
+
+def test_preloaded_rollout_populations_preserve_scope_and_capacity(
+    tmp_path, postgres_store, monkeypatch
+):
+    from sediment_core import OperationalReportLimitExceeded
+    from sediment_derive import rollout
+
+    postgres_store.store_inference_call(
+        _inference_call("s1", [], FIB_OUT, call_id="r1")
+    )
+    decision = _decision("s1", "r1")
+    postgres_store.store_decision(decision)
+    outcome = CIOutcome(
+        org_id=ORG,
+        provider=CIProvider.GITHUB_ACTIONS,
+        run_id="r1",
+        repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
+        commit_sha="a" * 40,
+        branch="main",
+        result=CIResult.PASSED,
+    )
+    postgres_store.store_ci_outcome(outcome)
+    mirrors = _mirrors(tmp_path)
+    with postgres_store.read_snapshot() as snapshot:
+        decisions = snapshot.read_decisions(ORG, include_raw=False)
+        outcomes = snapshot.read_ci_outcomes(ORG, include_raw=False)
+        assert derive_rollout_result(
+            snapshot, mirrors, ORG, decisions=decisions, ci_population=outcomes
+        ) == derive_rollout_result(snapshot, mirrors, ORG)
+        with pytest.raises(ValueError, match="organization"):
+            derive_rollout_result(
+                snapshot,
+                mirrors,
+                ORG,
+                decisions=[decision.model_copy(update={"org_id": "other"})],
+            )
+        with pytest.raises(ValueError, match="organization"):
+            derive_rollout_result(
+                snapshot,
+                mirrors,
+                ORG,
+                ci_population=[outcome.model_copy(update={"org_id": "other"})],
+            )
+        monkeypatch.setattr(rollout, "REPOSITORY_IDENTITY_LIMIT", 1)
+        with pytest.raises(OperationalReportLimitExceeded, match="CI population"):
+            derive_rollout_result(snapshot, mirrors, ORG, ci_population=outcomes * 2)

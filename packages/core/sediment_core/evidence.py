@@ -445,9 +445,14 @@ def encode_evidence_json(
     validated = adapter.validate_python(value)
     payload = adapter.dump_python(validated, mode="python", exclude_none=exclude_none)
     bounded = bytearray()
+    overflow = False
     for chunk in _json_chunks(payload):
         # All output is ASCII; characters and bytes have the same length.
         if max_bytes is not None and len(bounded) + len(chunk) > max_bytes:
-            raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
-        bounded.extend(chunk.encode("ascii"))
+            # Keep checking later numbers: non-finite content takes precedence.
+            overflow = True
+        if not overflow:
+            bounded.extend(chunk.encode("ascii"))
+    if overflow:
+        raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
     return bytes(bounded)
