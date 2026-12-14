@@ -282,3 +282,16 @@ def test_last_users_group_selects_the_derive_cohort(values):
     cmd = cli.commands["derive"]
     with cmd.make_context(cmd.name, ["--out", "bundle", *values]) as ctx:
         assert ctx.params["users"] == ("Bob", "Carol")
+
+
+def test_help_does_not_import_alembic():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from sediment_cli.cli import main; "
+            "assert main(['--help']) == 0; assert 'alembic' not in sys.modules",
+        ],
+        check=True,
+        capture_output=True,
+    )

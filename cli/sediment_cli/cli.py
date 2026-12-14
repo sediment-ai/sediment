@@ -1831,8 +1831,6 @@ for name, spec in _FORMATS.items():
 
 
 def main(argv: list[str] | None = None) -> int:
-    from sediment_core.postgres_migrations import MigrationError
-
     try:
         return int(
             bool(cli.main(args=argv, prog_name="sediment", standalone_mode=False))
@@ -1865,13 +1863,14 @@ def main(argv: list[str] | None = None) -> int:
                 err=True,
             )
         raise SystemExit(2) from exc
-    except (
-        ClientError,
-        DatabaseOperationError,
-        MigrationError,
-        OSError,
-        ValueError,
-    ) as exc:
+    except (ClientError, DatabaseOperationError, OSError, ValueError) as exc:
+        return _fail(str(exc))
+    except RuntimeError as exc:
+        # Loading migration errors imports Alembic even for help and hooks.
+        from sediment_core.postgres_migrations import MigrationError
+
+        if not isinstance(exc, MigrationError):
+            raise
         return _fail(str(exc))
 
 
