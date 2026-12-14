@@ -1853,7 +1853,7 @@ def test_guide_prints_packaged_guide_without_settings(monkeypatch, capsys) -> No
     ) in out
     assert (
         "https://raw.githubusercontent.com/sediment-ai/sediment/v1.2.3/"
-        "docs/capture/local-capture.md#uninstall-capture"
+        "docs/capture/local.md#uninstall-capture"
     ) in out
     assert "](../" not in out
     assert "https://docs.sediment.so" not in out
@@ -1867,7 +1867,7 @@ def test_guide_resolves_relative_links_and_preserves_external_links(
     import sediment_cli.cli as cli_module
 
     (tmp_path / "agent_guide.txt").write_text(
-        "[Deploy](deploy.md) [Capture](../capture/local-capture.md#install-capture)\n"
+        "[Deploy](deploy.md) [Capture](../capture/local.md#install-capture)\n"
         "[External](https://example.com/page#anchor)\n"
     )
     monkeypatch.setattr(resources, "files", lambda _package: tmp_path)
@@ -1877,7 +1877,7 @@ def test_guide_resolves_relative_links_and_preserves_external_links(
         "[Deploy](https://raw.githubusercontent.com/sediment-ai/sediment/"
         "v2.0.0rc1/docs/operate/deploy.md) "
         "[Capture](https://raw.githubusercontent.com/sediment-ai/sediment/"
-        "v2.0.0rc1/docs/capture/local-capture.md#install-capture)\n"
+        "v2.0.0rc1/docs/capture/local.md#install-capture)\n"
         "[External](https://example.com/page#anchor)\n"
     )
 

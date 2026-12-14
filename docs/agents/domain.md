@@ -37,6 +37,8 @@ implementation. Record the replacement decision and update the [glossary](../../
 
 ## Derivations
 
+- Trace Attributed completion assembly through
+  `attributed_completions.py::assemble_attributed_completions_result`.
 - Resolve repository scope in `repository_context`. Apply `Unique-or-drop`
   before narrowing candidates, except for Session-scoped Rollout attachment.
 - Tune `attribution.py::AttributionPolicy` alongside Confidence thresholds.

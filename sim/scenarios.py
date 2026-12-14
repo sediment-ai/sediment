@@ -2403,7 +2403,7 @@ def scenario_rlvr_round_trip(world: SimWorld) -> None:
     """Group 6: ``export_rlvr`` over the sim DB, then the executable
     round-trip — check out the exported ``base_commit`` from the mirror, run
     ``verification_command``, assert red; apply the exported ``reference_patch``, assert
-    green. Plain subprocess pytest only (the ``docs/exports/rlvr-export.md``
+    green. Plain subprocess pytest only (the ``docs/exports/training-data.md#rlvr``
     posture: no Verifiers / NeMo Gym imports anywhere).
 
     The story: a human lands a buggy rounding module with its failing test

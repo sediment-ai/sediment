@@ -39,11 +39,15 @@ def _heading_anchors(path: Path) -> set[str]:
 
 
 def _unresolved(text: str) -> list[str]:
-    """Links without a published source page or a matching source heading."""
+    """Links outside published guides and generated references, or missing headings."""
     pages = {
         (REPO_ROOT / page["source"]).resolve()
         for page in json.loads(MANIFEST.read_text("utf-8"))["pages"]
     }
+    pages.update(
+        REPO_ROOT / "docs/reference" / name
+        for name in ("cli.md", "api.md", "schema.md")
+    )
     missing = []
     for match in _DOCS_LINK.finditer(text):
         link = match.group(1)
@@ -51,8 +55,10 @@ def _unresolved(text: str) -> list[str]:
         if parts.scheme or parts.netloc:
             continue
         path = (DOCS_COPY.parent / parts.path).resolve()
-        if path not in pages or (
-            parts.fragment and parts.fragment not in _heading_anchors(path)
+        if (
+            not path.is_file()
+            or path not in pages
+            or (parts.fragment and parts.fragment not in _heading_anchors(path))
         ):
             missing.append(link)
     return missing
@@ -76,7 +82,7 @@ def test_guide_is_static_text() -> None:
         assert forbidden not in text
 
 
-def test_guide_links_resolve_to_published_pages() -> None:
+def test_guide_links_resolve_to_published_pages_or_references() -> None:
     text = _packaged()
     assert _DOCS_LINK.search(text), "the guide should link the published docs"
     assert _unresolved(text) == []
@@ -96,7 +102,7 @@ def test_source_checkout_links_main_not_the_previous_release() -> None:
 
 def test_link_check_flags_unpublished_pages_and_missing_headings() -> None:
     assert _unresolved("[Missing](../capture/nope.md)") == ["../capture/nope.md"]
-    bad_fragment = "../capture/local-capture.md#no-such-heading"
+    bad_fragment = "../capture/local.md#no-such-heading"
     assert _unresolved(f"[Missing heading]({bad_fragment})") == [bad_fragment]
-    good = "../capture/local-capture.md#what-the-installer-changes"
+    good = "../capture/local.md#what-the-installer-changes"
     assert _unresolved(f"[Install]({good}) [External](https://example.com)") == []

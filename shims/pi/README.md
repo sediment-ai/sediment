@@ -169,7 +169,7 @@ retrieval with a safe configuration diagnostic.
 - `SEDIMENT_DELIVERY_DIR` — opt-in private prepared-payload storage. Run
   `sediment delivery replay --watch` under your existing process supervisor.
   Startup requests a bounded drain; it doesn't install a background service.
-  See [Sender replay operations](../../docs/capture/local-capture.md#preserve-prepared-payloads-through-outages)
+  See [Sender replay operations](../../docs/capture/local.md#preserve-prepared-payloads-through-outages)
   for content consent, limits, retention, active credentials, and recovery.
 
 Child processes have a bounded deadline. On macOS and Linux, the runner stops

@@ -60,7 +60,7 @@ case "$staged" in
 *sediment_export/schema_contracts.py*|*sediment_export/schema_identity.py*|\
 *sediment_export/sft.py*|*sediment_export/trainer.py*|\
 *scripts/gen_*docs.py*|*scripts/_doc_gen.py*|*scripts/schema_descriptions.json*|*scripts/dump_openapi.py*|*openapi.yaml*|\
-*docs/reference/*|*schemas/*|*pyproject.toml*|*uv.lock*) ;;
+*docs/exports/consumers.md*|*docs/reference/*|*schemas/*|*pyproject.toml*|*uv.lock*) ;;
     *) exit 0 ;;
 esac
 
@@ -91,4 +91,4 @@ regen scripts/dump_openapi.py openapi.yaml
 regen scripts/gen_cli_docs.py docs/reference/cli.md
 regen scripts/gen_api_docs.py docs/reference/api.md
 regen scripts/gen_schema_docs.py docs/reference/schema.md
-regen scripts/gen_compatibility_docs.py docs/reference/compatibility.md
+regen scripts/gen_compatibility_docs.py docs/exports/consumers.md

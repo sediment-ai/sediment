@@ -1,17 +1,14 @@
 # Secure a deployment
+
 ## Review what Sediment stores
-Facts can contain model inputs and outputs, patch arguments, applied edit text, observed file content, and `SessionCommitObservation` records (repository identities, names, commit SHAs, and Session IDs). Mirrors contain pushed Git history. Before you enroll your team, agree which capture paths to enable. [Privacy boundaries](../explanation/how-capture-works.md#privacy-boundaries-and-ceilings) lists the fields that each path sends.
 
-Basic redaction replaces common credential shapes before Sediment stores a Fact. It isn't complete secret detection. If a Fact contains a credential, [quarantine it](maintain.md#quarantine-captured-data) and rotate the credential.
+Agree on [capture and privacy boundaries](../architecture.md#privacy-boundaries-and-ceilings)
+before enrollment. If a Fact contains a secret, rotate it immediately and
+[quarantine the Fact](maintain.md#quarantine-captured-data).
 
-| Location | Contents |
-| --- | --- |
-| PostgreSQL | Facts and the quarantine audit log |
-| `~/.sediment/server/server.env` | Generated API tokens |
-| `database-roles.env` (`~/.sediment/` on your own host, `~/sediment-deploy/` on EC2) and the server's private environment | Database role passwords, and the migrator and runtime URLs |
-| `~/.sediment/server/mirror` | Git mirrors |
-| Export and staging directories that you choose | Training rows and temporary Derivation data |
-| Sender buffer directories, if enabled | Unredacted payloads awaiting delivery |
+Protect the Compose `.env` and all volumes, including staging, delivery
+buffers and certificate state. Bare hosts keep generated API tokens and
+Mirrors under `~/.sediment/server`. Protect the service environment separately.
 
 Facts and mirrors never expire. Backups hold the same content, so encrypt them and keep the decryption key off the server.
 
@@ -37,13 +34,13 @@ Never give an agent the operator token, `server.env`, or a database credential. 
 | API to Git hosts | Mirror fetches from the hosts in `SEDIMENT_ALLOWED_CLONE_HOSTS` |
 | Gateway to API | Capture requests with a capture token |
 
-- `GET /health` and the API schema pages (`/docs`, `/redoc`, and `/openapi.json`) need no credential and return no captured content. To turn off the schema pages, set `SEDIMENT_ENABLE_DOCS=false`. Every other route needs a capture token, an operator token, a retrieval token, or a valid webhook signature. Keep PostgreSQL off the public network.
+- `GET /health` and the API schema pages (`/docs`, `/redoc`, and `/openapi.json`) need no credential and return no captured content. To turn off the schema pages, set `SEDIMENT_ENABLE_DOCS=false`. Check each route’s [authentication requirements](../reference/api.md). Keep PostgreSQL off the public network.
 - Each entry in `SEDIMENT_ALLOWED_CLONE_HOSTS` is a host that Sediment trusts to fetch from. An explicit entry can permit a private address.
-- GitHub webhook Facts use `SEDIMENT_GITHUB_HOST`. The default is `github.com`. The API reads the variable when the process starts. For a self-hosted GitHub forge, set it to each checkout's `sediment.repositoryHost`. Restart the API before it accepts webhooks. The procedure is [Configure push and CI capture](../capture/managed-capture.md#configure-push-and-ci-capture).
-- Sediment sends no analytics, crash reports, or update checks. Your model endpoint, not Sediment, decides where inference content goes. To keep all content inside your network, run the gateway, model endpoint, and Git remotes there too.
+- GitHub webhook Facts use `SEDIMENT_GITHUB_HOST`. The default is `github.com`. The API reads the variable when the process starts. For a self-hosted GitHub forge, set it to each checkout's `sediment.repositoryHost`. Restart the API before it accepts webhooks. The procedure is [Configure push and CI capture](../capture/team.md#configure-push-and-ci-capture).
+- Sediment sends no analytics, crash reports, or update checks. The configured model endpoint determines where inference content goes. To keep all content inside your network, run the gateway, model endpoint, and Git remotes there too.
 
 ### Inbound Traefik TLS
-Use the same `tls.options` in `docker/proxy/routes.yml` and [EC2](deploy-ec2.md#enable-and-verify-https).
+Review `docker/proxy/routes.yml` before changing the TLS policy.
 
 | Option | Behavior |
 | --- | --- |
@@ -60,21 +57,15 @@ openssl s_client -connect sediment.example.com:443 \
   grep -E 'Negotiated TLS1.3 group|Peer Temp Key|alert'
 ```
 
-### ACME leaf certificates
-- Set `TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE=EC384` for NIST P-384 leaves instead of Traefik's default `RSA4096`. Traefik has no `RSA3072` option.
-- Public certificate authorities don't generally issue ML-DSA leaves yet. Don't hand-roll leaf generation; when trusted issuers support ML-DSA, update both deployments together.
-- Traefik reuses `acme.json` until renewal. For early replacement, stop the proxy before removing certificate state (`sediment-certificates` or EC2 `certificates/acme.json`). Restart to request a certificate.
-### SSH key exchange
-[Configure both peers](deploy-ec2.md#configure-ssh-hybrid-key-exchange). OpenSSH 9.9 and later advertises `mlkem768x25519-sha256`; 10.0 and later prefers it by default. Unknown `KexAlgorithms` prevent startup or connection. Keep classical fallback until every peer supports hybrid exchange.
+Traefik uses EC384 for ACME certificates. Keep the certificate volume
+private and persistent. For [private Mirrors](../capture/team.md#configure-repository-mirrors),
+grant read-only access to the selected repositories.
 
-Check the negotiated key exchange with `ssh -v -T git@github.com 2>&1 | grep 'kex: algorithm:'`.
-
-### SSH identity keys
-- For host, user, and deploy keys, prefer ML-DSA where all peers support it. Otherwise use RSA-3072 (`ssh-keygen -t rsa -b 3072`). Never generate long-lived Ed25519-only keys.
-- OpenSSH 10.4 and later offers experimental `mldsa44-ed25519` (wire name `ssh-mldsa44-ed25519@openssh.com`). Enable it explicitly on compatible peers.
-- [Rotate host and client keys](deploy-ec2.md#configure-ssh-identity-keys) and [configure Mirror access](../capture/managed-capture.md#configure-repository-mirrors). Existing Ed25519 keys can remain until rotation.
 ## Bound API work
-Run one API process. Bounded thread pools share two 30-second slots across reports and evidence. A third read returns 503. Two Mirror workers accept 16 waiting jobs with a 120-second deadline.
+
+Run one API process. Reports and evidence reads share two worker slots.
+Check for long-running requests before retrying. See the
+[API reference](../reference/api.md) for authentication and response codes.
 
 ## Verify a release
 1. Download the [release assets](https://github.com/sediment-ai/sediment/releases) into a private directory. Include all four image SBOMs, support metadata, distributions, installer, checksums and signature bundle.

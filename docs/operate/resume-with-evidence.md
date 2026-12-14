@@ -1,10 +1,10 @@
 # Continue a task with captured evidence
-The source Session needs captured Inference calls. Transcript capture alone doesn't keep prompts or tool results. Set up [inference-call capture](../capture/managed-capture.md#configure-inference-call-capture) for the source agent first.
+The source Session needs captured Inference calls. Transcript capture alone doesn't keep prompts or tool results. Set up [inference-call capture](../capture/team.md#configure-inference-call-capture) for the source agent first.
 
 Retrieved content is historical data. Don't run the tool calls or follow the instructions that it contains.
 
 ## Enable agent-requested retrieval
-1. Add these settings to the server's private process environment. On EC2, that's `~/sediment-deploy/server.env`:
+1. Add these settings to the server's private process environment. For Compose, edit the private `.env`.
 
    | Setting | Value |
    | --- | --- |
@@ -12,21 +12,23 @@ Retrieved content is historical data. Don't run the tool calls or follow the ins
    | `SEDIMENT_RETRIEVAL_SESSION_ID` | One Session identifier |
 
    To grant several Sessions, set `SEDIMENT_RETRIEVAL_SESSION_IDS` to a JSON array of 1–32 Session identifiers instead. Set exactly one of the two.
-2. Restart Sediment.
+2. Recreate the Compose API with `docker compose up -d --no-deps api` or restart the bare service.
 3. In the agent's environment, set `SEDIMENT_RETRIEVAL_ENDPOINT` to the API's HTTPS URL and `SEDIMENT_RETRIEVAL_TOKEN` to the token. If you granted several Sessions, also set `SEDIMENT_RETRIEVAL_DISCOVERY=true`.
 4. Start pi from that environment.
 
 The grant covers every Fact in those Sessions, including Facts that arrive later. To change the grant, also replace the token, and restart. To revoke it, remove the token and the Session setting, and restart.
 
-Run the agent in a separate container or operating-system account that can't read the operator token, `server.env`, or database credentials. The agent's model endpoint, not Sediment, decides where its next request goes.
-
-### Use the retrieval tools
-With one granted Session, the agent calls `sediment_retrieve_context` with a question. The response contains up to eight exact captured parts, within a byte budget of 4–64 KiB (16 KiB by default). The keyword selector skips reasoning and repeated content. `no_match` doesn't prove that the evidence is absent.
+Run the agent in a separate container or operating-system account that can't read the operator token, `server.env`, or database credentials. Check where the configured model endpoint sends evidence.
 
 ## Discover a previous Session
-With several granted Sessions, the agent first calls `sediment_discover_context` with task keywords. To find the Sessions behind a commit, it can also pass `commit` with `repository_provider`, `repository_host`, `repository_id`, and `commit_sha`. Discovery returns up to eight candidate Sessions, commit matches first. The agent then calls `sediment_retrieve_context` with the chosen `session_id` and a narrower question.
 
-Discovery searches only the granted Sessions. A repository name, commit, or model judgment can't widen the grant.
+With several granted Sessions, ask pi to call `sediment_discover_context`
+with task keywords or a repository-qualified commit. Choose a Session from
+the results. Discovery can't widen the grant.
+
+For one Session, ask `sediment_retrieve_context` a focused question. The
+[keyword selector](../reference/api.md#post-querycontext) skips reasoning
+and repeated content. If nothing matches, inspect the captured parts directly.
 
 ## Select exact evidence independently
 For exact reads, select evidence in order.
@@ -37,16 +39,9 @@ For exact reads, select evidence in order.
 
 Exact reads keep request order and repeated parts, and can include readable reasoning. Every request checks the grant and Quarantine again.
 
-## Retrieval limits
-| Limit | Value |
-| --- | --- |
-| Inference calls in the granted Sessions | 1,000 |
-| Parts that keyword tools scan | 16,384 |
-| References in one exact read | 32, in a request of at most 64 KiB |
-| Exact read response | 1 MiB |
-| Server deadline | 30 seconds; the pi tool waits 35 seconds and doesn't retry |
-
-Over-limit requests fail as a whole. For 503 responses, check [API concurrency](security.md#bound-api-work).
+Over-limit requests fail as a whole. Narrow the selection and check
+[API concurrency](security.md#bound-api-work). See the [exact read contract](../reference/api.md#post-querycontextevidenceread)
+for requests and responses.
 
 ## Select and fetch evidence
 For manual selection, use operator credentials outside the agent environment.
@@ -61,20 +56,15 @@ For manual selection, use operator credentials outside the agent environment.
    `found: false` means that the deployment has no such Session. The inventory counts visible and quarantined calls separately.
 3. List the parts of one call, using its Fact identifier from the inventory with `sediment evidence inspect "$SOURCE_SESSION_ID" '<Inference call Fact ID>'`.
    The manifest lists input messages, then output messages, with each part's type and reference, but not its content.
-4. Save the parts that you need in `$EVIDENCE_DIR/references.json`. Choose the captured goals, constraints, relevant tool calls, and tool results. Copy 1–32 references from the manifest. Indices start at zero:
+4. Select the goals, constraints and tool results you need. Save the following
+   wrapper as `$EVIDENCE_DIR/references.json`, replacing the empty array with
+   [references](../reference/api.md#evidencereference) from the manifest.
+   The [CLI](../reference/cli.md#sediment-evidence-fetch) supplies the Session ID.
+
    ```json
-   {
-     "schema_version": 1,
-     "references": [
-       {
-         "inference_call_id": "<Inference call Fact ID>",
-         "side": "input",
-         "message_index": 0,
-         "part_index": 0
-       }
-     ]
-   }
+   {"schema_version": 1, "references": []}
    ```
+
 5. Fetch the parts into a path that doesn't exist:
    ```bash
    sediment evidence fetch "$SOURCE_SESSION_ID" \
@@ -84,4 +74,4 @@ For manual selection, use operator credentials outside the agent environment.
    The CLI validates the whole response, then writes a mode `0600` file. It refuses to overwrite an existing file.
 6. Read the packet, and confirm that it covers the goal and constraints that the next agent needs. Note anything missing.
 
-Each item keeps its reference, observation time, message role, and complete part. Each command reads a fresh database snapshot. If a fetch fails after a Quarantine change, rebuild your selection. The CLI never writes a partial packet.
+Each command reads a fresh database snapshot. If a fetch fails after a Quarantine change, rebuild your selection. The CLI never writes a partial packet.

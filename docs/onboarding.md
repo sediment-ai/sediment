@@ -20,20 +20,20 @@ locally, and how to contribute your first pull request.
 |---|---|
 | Local try | [Quickstart](quickstart.md) |
 | Operator / developer guide | [Help operators and developers use Sediment](operate/agent-guide.md) |
-| Generated references | [CLI reference](reference/cli.md), [HTTP API reference](reference/api.md), [Schema reference](reference/schema.md), [Consumer compatibility reference](reference/compatibility.md) |
-| Concepts | [How Sediment works](explanation/how-sediment-works.md), [Architecture](explanation/architecture.md), [Why Sediment?](explanation/operational-value.md), [How capture works](explanation/how-capture-works.md), [How Derivation works](explanation/how-derivation-works.md), [Attribution](explanation/attribution.md) |
-| Deploy / enroll | [Deploy Sediment on EC2](operate/deploy-ec2.md), [Deploy Sediment on your own host](operate/deploy.md), [Enroll your team](operate/run-pilot.md) |
+| Generated references | [CLI reference](reference/cli.md), [HTTP API reference](reference/api.md), [Schema reference](reference/schema.md), [Consumer compatibility reference](exports/consumers.md#profiles) |
+| Concepts | [How Sediment works](architecture.md), [Architecture](architecture.md), [Why Sediment?](../README.md#why-sediment), [How capture works](architecture.md#capture), [How Derivation works](architecture.md#derivation), [Attribution](architecture.md#attribution) |
+| Deploy / enroll | [Deploy Sediment on EC2](operate/deploy.md#bare-hosts-and-ec2), [Deploy Sediment on your own host](operate/deploy.md), [Enroll your team](capture/team.md) |
 | Maintain / security | [Maintain a deployment](operate/maintain.md), [Secure a deployment](operate/security.md) |
-| Derivations / measure | [Run derivations](operate/run-derivations.md), [Profile reports and Derivations](../CONTRIBUTING.md#profile-reports-and-derivations), [Bounded Derivation execution](adr/0020-bounded-derivation-execution.md), [Measure agent work](operate/measure-agent-work.md) |
-| Compose rehearsal | [Rehearse the single-host Compose deployment](operate/rehearse-compose.md) |
+| Derivations / measure | [Run derivations](exports/training-data.md#build-a-bundle), [Profile reports and Derivations](../CONTRIBUTING.md#profile-reports-and-derivations), [Bounded Derivation execution](adr/0020-bounded-derivation-execution.md), [Measure agent work](operate/measure-agent-work.md) |
+| Compose rehearsal | [Rehearse the single-host Compose deployment](operate/deploy.md) |
 | Managed PostgreSQL | [Qualify a managed PostgreSQL service](../CONTRIBUTING.md#qualify-a-managed-postgresql-service), [PostgreSQL without superuser](adr/0027-postgresql-without-superuser.md) |
 | Evidence reads | [Continue a task with captured evidence](operate/resume-with-evidence.md); ADRs 0021, 0022, 0025, 0026 |
 | Synthetic scenarios | [Scenarios](../sim/README.md) |
-| Local capture | [Configure local capture](capture/local-capture.md) |
-| Agent integrations | [Agent integrations](capture/agent-integrations.md), [Capture Claude Code work](capture/agents/claude-code.md), [Capture Codex work](capture/agents/codex.md), [Capture Cursor work](capture/agents/cursor.md), [Capture pi work](capture/agents/pi.md) |
-| Managed capture | [Roll out managed capture](capture/managed-capture.md) |
-| Training exports | [Choose a training export](exports/training-exports.md), [Export for a consumer](exports/consumer-compatibility.md) |
-| DPO / SFT / Recovery / RLVR | [Export DPO pairs](exports/dpo.md), [Export SFT and diff-SFT rows](exports/sft.md), [Export Recovery rows](exports/recovery.md), [Export RLVR tasks and trajectories](exports/rlvr-export.md) |
+| Local capture | [Configure local capture](capture/local.md) |
+| Agent integrations | [Agent integrations](capture/local.md#compare-integrations), [Capture Claude Code work](capture/local.md#claude-code), [Capture Codex work](capture/local.md#codex), [Capture Cursor work](capture/local.md#cursor), [Capture pi work](capture/local.md#pi) |
+| Managed capture | [Roll out managed capture](capture/team.md) |
+| Training exports | [Choose a training export](exports/training-data.md), [Export for a consumer](exports/consumers.md) |
+| DPO / SFT / Recovery / RLVR | [Export DPO pairs](exports/training-data.md#dpo), [Export SFT and diff-SFT rows](exports/training-data.md#sft-and-diff-sft), [Export Recovery rows](exports/training-data.md#recovery), [Export RLVR tasks and trajectories](exports/training-data.md#rlvr) |
 
 ## Local setup
 

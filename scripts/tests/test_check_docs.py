@@ -253,7 +253,7 @@ def _published_tree(tmp_path: Path) -> tuple[Path, list[dict[str, str]]]:
     for relative, destination in (
         ("docs/quickstart.md", "quickstart"),
         ("docs/capture/local.md", "capture/local"),
-        ("docs/explanation/system.md", "system"),
+        ("docs/architecture.md", "architecture"),
         ("docs/exports/training.md", "exports/training"),
         ("docs/operate/deploy.md", "operate/deploy"),
     ):
@@ -312,7 +312,7 @@ def test_published_page_manifest_rejects_invalid_entries(tmp_path):
     check_docs.check_published_pages(problems, root)
     text = "\n".join(problems)
     assert "published page source does not exist: docs/absent.md" in text
-    assert "duplicate published destination: system" in text
+    assert "duplicate published destination: architecture" in text
     assert "published page has no description: docs/exports/training.md" in text
     assert "invalid published source: docs/operate/../../outside.md" in text
     assert "invalid published source: docs/operate/Upper.md" in text
