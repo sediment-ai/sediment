@@ -210,7 +210,7 @@ test("installed sediment command drives attribution and transcripts", async () =
   }
 });
 
-test("zipapp bundle drives attribution and transcripts when sediment is not on PATH", async () => {
+test("zipapp bundle drives only attribution when sediment is not on PATH", async () => {
   const root = mkdtempSync(join(tmpdir(), "sediment-pi-zipapp-"));
   const scripts = join(root, "scripts");
   const calls = join(root, "calls.txt");
@@ -266,10 +266,6 @@ test("zipapp bundle drives attribution and transcripts when sediment is not on P
       bundle,
       "mark",
       "--tool",
-      "pi",
-      bundle,
-      "transcript",
-      "--agent",
       "pi",
     ]);
   } finally {

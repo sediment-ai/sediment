@@ -17,9 +17,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 
-from sediment_cli import attribution as attribution_mod
+from sediment_cli import attribution, capture, client, delivery
 from sediment_cli.client import validate_server_url
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "sediment_attribution.py"
@@ -41,6 +42,7 @@ def _isolate_real_state(
 ) -> None:
     isolated = tmp_path_factory.mktemp("attribution-home")
     monkeypatch.setenv("HOME", str(isolated))
+    monkeypatch.setattr(client, "CONFIG_PATH", isolated / ".sediment/config.json")
     monkeypatch.setenv("SEDIMENT_ATTRIBUTION_LOG", str(isolated / "attribution.log"))
     for name in (
         "SEDIMENT_OTLP_ENDPOINT",
@@ -50,10 +52,6 @@ def _isolate_real_state(
         "SEDIMENT_DELIVERY_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
-
-
-def _load_module():
-    return attribution_mod
 
 
 def run_cli(
@@ -67,8 +65,13 @@ def run_cli(
         "SEDIMENT_ATTRIBUTION_LOG": str(attribution_log(cwd)),
         **(extra_env or {}),
     }
+    command = (
+        [str(Path(sys.executable).with_name("sediment"))]
+        if "--fleet" in args
+        else [sys.executable, str(SCRIPT)]
+    )
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
+        [*command, *args],
         cwd=cwd,
         input=stdin,
         capture_output=True,
@@ -653,12 +656,11 @@ def test_mark_hooked_repo_logs_mark_but_no_miss(tmp_path: Path) -> None:
 def test_attribution_log_rotates_at_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mod = _load_module()
     log = tmp_path / "attribution.log"
     monkeypatch.setenv("SEDIMENT_ATTRIBUTION_LOG", str(log))
-    monkeypatch.setattr(mod, "ATTRIBUTION_LOG_CAP_BYTES", 64)
+    monkeypatch.setattr(attribution, "ATTRIBUTION_LOG_CAP_BYTES", 64)
     log.write_text("x" * 100 + "\n")
-    mod._log_event(
+    attribution._log_event(
         "unhooked-repo",
         git_dir=str(tmp_path / ".git"),
         tool="claude-code",
@@ -670,8 +672,7 @@ def test_attribution_log_rotates_at_cap(
 
 
 def test_repo_slug_from_remote_covers_url_forms() -> None:
-    mod = _load_module()
-    parse = mod._repo_slug_from_remote
+    parse = attribution._repo_slug_from_remote
     assert parse("https://github.com/Acme/Repo.git") == "acme/repo"
     assert parse("git@github.com:acme/repo.git") == "acme/repo"
     assert parse("git@localhost:acme/repo.git") == "acme/repo"
@@ -693,11 +694,11 @@ def test_repo_slug_from_remote_covers_url_forms() -> None:
 
 
 def test_safe_server_url_trims_before_removing_trailing_slash() -> None:
-    mod = _load_module()
-    assert mod._normalized_server_url("https://example.com/ ") == "https://example.com"
+    assert (
+        delivery.normalized_server_url("https://example.com/ ") == "https://example.com"
+    )
     assert validate_server_url("https://example.com/ ") == "https://example.com"
-    assert mod._normalized_server_url("https://example.com/\n") is None
-    assert mod._safe_server_url("https://example.com/\n") is False
+    assert delivery.normalized_server_url("https://example.com/\n") is None
 
 
 def test_stamp_delivers_session_commit_observations_and_clears_markers(
@@ -882,7 +883,6 @@ def test_stamp_clears_markers_when_an_event_is_stored_or_duplicated(
 def test_stamp_env_fills_delivery_dir_beside_a_process_endpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mod = _load_module()
     home = tmp_path / "home"
     env_file = home / ".sediment" / "env.sh"
     env_file.parent.mkdir(parents=True)
@@ -895,7 +895,7 @@ def test_stamp_env_fills_delivery_dir_beside_a_process_endpoint(
     monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://from-process")
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     monkeypatch.delenv("SEDIMENT_DELIVERY_DIR", raising=False)
-    env = mod._stamp_env()
+    env = attribution._stamp_env()
     assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-process"
     assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
     assert env["SEDIMENT_DELIVERY_DIR"] == "/from/file"
@@ -904,7 +904,6 @@ def test_stamp_env_fills_delivery_dir_beside_a_process_endpoint(
 def test_stamp_env_keeps_process_delivery_dir_when_file_supplies_endpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mod = _load_module()
     home = tmp_path / "home"
     env_file = home / ".sediment" / "env.sh"
     env_file.parent.mkdir(parents=True)
@@ -917,7 +916,7 @@ def test_stamp_env_keeps_process_delivery_dir_when_file_supplies_endpoint(
     monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", "/from/process")
-    env = mod._stamp_env()
+    env = attribution._stamp_env()
     assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-file"
     assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
     assert env["SEDIMENT_DELIVERY_DIR"] == "/from/process"
@@ -947,7 +946,7 @@ def test_stamp_reads_managed_env_file_when_hook_env_is_bare(
 def test_zipapp_runs_hooks_outside_checkout(
     tmp_path: Path, cursor_decision_endpoint: str
 ) -> None:
-    mod = _load_module()
+    mod = capture
     bundle = mod.build_hooks_zipapp(tmp_path / "isolated" / mod.HOOK_BUNDLE_FILENAME)
     repo = make_repo(tmp_path / "repo")
     env = {
@@ -1057,7 +1056,7 @@ def test_installed_hook_preserves_repository_status(
         result = _run_hook(hook, repo)
         assert result.returncode == status, result.stderr
     assert hook.read_text().count("# >>> sediment-attribution >>>") == 1
-    _load_module()._remove_hook_block(hook)
+    capture._remove_hook_block(hook)
     assert hook.read_text() == original
     assert _run_hook(hook, repo).returncode == status
 
@@ -1088,7 +1087,7 @@ def test_reinstalled_hook_preserves_tail_code_and_incoming_status(
     result = _run_hook(hook, repo)
     assert result.returncode == 31, result.stderr
     assert result.stdout == f"tail:{status}\n"
-    _load_module()._remove_hook_block(hook)
+    capture._remove_hook_block(hook)
     assert hook.read_text() == original + tail
 
 
@@ -1102,7 +1101,7 @@ def test_capture_failure_preserves_hook_status(
         pytest.skip(f"{shell} is unavailable")
     hook = tmp_path / "post-commit"
     hook.write_text(f"#!{executable}\nset -eu\n(exit {status}) && :\n")
-    assert _load_module()._install_hook_block(
+    assert capture._install_hook_block(
         hook, "printf 'capture attempted\\n'; (exit 71) || true"
     )
     result = subprocess.run([str(hook)], capture_output=True, text=True, timeout=60)
@@ -1411,7 +1410,7 @@ def test_cursor_hook_install_is_additive_idempotent_and_uninstall_is_scoped(
 
 @pytest.fixture
 def cursor_managed_install(tmp_path, monkeypatch, cursor_decision_endpoint):
-    mod = _load_module()
+    mod = capture
     repo = make_repo(tmp_path / "repo")
     assert (
         run_cli(["install", str(repo), "--no-agents", "--no-env"], cwd=repo).returncode
@@ -1734,7 +1733,7 @@ def test_stamp_skips_when_repository_identity_is_unconfigured(
 def test_reinstall_hook_block_with_backslash_command_does_not_crash(
     tmp_path: Path,
 ) -> None:
-    mod = _load_module()
+    mod = capture
     hook = tmp_path / "post-commit"
     command = r'"C:\Program Files\py.exe" "C:\opt\gamma_1.pyz" stamp || true'
 
@@ -1746,22 +1745,22 @@ def test_reinstall_hook_block_with_backslash_command_does_not_crash(
 
 
 def test_is_our_hook_tolerates_non_string_command() -> None:
-    mod = _load_module()
+    mod = capture
     assert mod._is_our_hook({"command": None}) is False
     assert mod._is_our_hook({"command": 123}) is False
     assert mod._is_our_hook({}) is False
-    assert mod._is_our_hook({"command": 'x "y/sediment_attribution.py" z'}) is True
+    assert mod._is_our_hook({"command": 'x "y/sediment_attribution.py" z'}) is False
     assert mod._is_our_hook({"command": 'x "y/sediment-hooks.pyz" z'}) is True
-    assert mod._is_our_hook({"command": '"p" "q/attribution.py" mark'}) is True
+    assert mod._is_our_hook({"command": '"p" "q/attribution.py" mark'}) is False
     assert (
         mod._is_our_hook({"command": '"/u/.local/bin/sediment" mark || true'}) is True
     )
 
 
 def test_transcript_hook_ownership_requires_a_sediment_invocation() -> None:
-    mod = _load_module()
+    mod = capture
     for command in (
-        'python3 "/opt/sediment/sediment_transcript.py" --agent claude-code',
+        "python3 -m sediment_cli.transcript --agent claude-code",
         'python3 "/opt/sediment/sediment-hooks.pyz" transcript --agent claude-code',
         '"/u/.local/bin/sediment" transcript --agent claude-code || true',
     ):
@@ -1826,8 +1825,17 @@ def test_fleet_flags_require_and_exclude(tmp_path: Path) -> None:
         ["install", "--fleet", "--no-agents"],
         ["install", "--fleet", "--out", "x", "--apply"],
     ):
-        result = run_cli(args, cwd=tmp_path)
-        assert result.returncode == 2, args
+        result = subprocess.run(
+            [str(Path(sys.executable).with_name("sediment")), *args],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        # argparse rejects mutually exclusive arguments before CLI dispatch.
+        assert result.returncode == (
+            2 if "--out" in args and "--apply" in args else 1
+        ), args
         assert "error" in result.stderr, args
 
 
@@ -1836,7 +1844,7 @@ def test_fleet_rejects_unsafe_prefix(tmp_path: Path) -> None:
     # best-effort); backslashes corrupt the gitconfig fragment's escaping.
     for prefix in ("opt/sediment", "C:\\Sediment", '/opt/sedi"ment', "/opt/$x"):
         result = run_cli(["install", "--fleet", "--prefix", prefix], cwd=tmp_path)
-        assert result.returncode == 2, prefix
+        assert result.returncode == 1, prefix
         assert "absolute POSIX path" in result.stderr, prefix
     assert not (tmp_path / "sediment-fleet").exists()  # nothing emitted
 
@@ -1847,7 +1855,7 @@ def fleet_apply(
     """Load the module wired for a safe --apply: system gitconfig redirected
     via GIT_CONFIG_SYSTEM, managed settings into tmp. Returns
     (module, prefix, system gitconfig path, managed-settings path)."""
-    mod = _load_module()
+    mod = capture
     prefix = tmp_path / "opt" / "sediment"
     system_gitconfig = tmp_path / "system-gitconfig"
     managed = tmp_path / "managed" / "managed-settings.json"
@@ -2016,12 +2024,12 @@ def test_transcripts_flag_installs_session_end_hook(tmp_path: Path) -> None:
     settings = json.loads((home / ".claude" / "settings.json").read_text())
     [block] = settings["hooks"]["SessionEnd"]
     [hook] = block["hooks"]
-    assert "sediment-hooks.pyz" in hook["command"]
+    assert "-m sediment_cli.transcript" in hook["command"]
     assert hook["command"].endswith("transcript --agent claude-code || true")
     codex = json.loads((codex_home / "hooks.json").read_text())
     [codex_block] = codex["hooks"]["SessionEnd"]
     [codex_hook] = codex_block["hooks"]
-    assert "sediment-hooks.pyz" in codex_hook["command"]
+    assert "-m sediment_cli.transcript" in codex_hook["command"]
     assert codex_hook["command"].endswith("transcript --agent codex || true")
 
     # uninstall --agents removes the transcript entry along with the marks.
@@ -2098,13 +2106,8 @@ def test_transcript_uninstall_preserves_a_foreign_transcript_hook(
 
 
 def test_transcripts_flag_rejected_with_fleet(tmp_path: Path) -> None:
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "install", "--fleet", "--transcripts"],
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
-    )
-    assert result.returncode == 2
+    result = run_cli(["install", "--fleet", "--transcripts"], cwd=tmp_path)
+    assert result.returncode == 1
     assert "--transcripts" in result.stderr
 
 
@@ -2281,7 +2284,7 @@ def test_cursor_install_write_failure_is_fail_soft(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    mod = _load_module()
+    mod = capture
     home = tmp_path / "home"
     (home / ".cursor").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -2305,7 +2308,7 @@ def test_cursor_uninstall_write_failure_is_fail_soft(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    mod = _load_module()
+    mod = capture
     home = tmp_path / "home"
     cursor_dir = home / ".cursor"
     cursor_dir.mkdir(parents=True)
@@ -2366,10 +2369,11 @@ def test_doctor_finds_claude_entry_in_managed_settings(
     # in the MDM-managed file. Calling that machine unhooked would send an
     # operator chasing a working install. In-process so the managed path can
     # be redirected off the real /Library or /etc location.
-    mod = _load_module()
+    mod = capture
     home = tmp_path / "home"
     managed = tmp_path / "managed" / "managed-settings.json"
     managed.parent.mkdir(parents=True)
+    archive = mod.build_hooks_zipapp(tmp_path / mod.HOOK_BUNDLE_FILENAME)
     managed.write_text(
         json.dumps(
             {
@@ -2379,7 +2383,7 @@ def test_doctor_finds_claude_entry_in_managed_settings(
                             "hooks": [
                                 {
                                     "type": "command",
-                                    "command": f'python3 "{SCRIPT}" '
+                                    "command": f'python3 "{archive}" '
                                     "mark --tool claude-code || true",
                                 }
                             ]
@@ -2428,7 +2432,7 @@ def test_doctor_flags_hook_pointing_at_a_moved_script(tmp_path: Path) -> None:
     hook = repo / ".git" / "hooks" / "post-commit"
     moved = tmp_path / "moved-checkout" / "sediment-hooks.pyz"
     text = hook.read_text()
-    bundle = _load_module()._referenced_script(text)
+    bundle = capture._referenced_script(text)
     assert bundle is not None
     hook.write_text(text.replace(str(bundle), str(moved)))
     result = doctor(repo, home, str(repo))
@@ -2487,11 +2491,7 @@ def test_doctor_unreadable_fleet_bundle_degrades_not_tracebacks(
     assert "could not read" in fleet
 
 
-def test_doctor_flags_markers_older_than_head(tmp_path: Path) -> None:
-    # stamp deletes the marker file when it writes a note, so markers left
-    # behind a newer commit mean the post-commit hook did not run — the
-    # consumption failure that otherwise shows up months later as a commit
-    # with no note.
+def test_doctor_never_infers_consumption_from_marker_age(tmp_path: Path) -> None:
     home = tmp_path / "home"
     repo = installed_repo(tmp_path, home)
     marker_file(repo).write_text(
@@ -2505,49 +2505,8 @@ def test_doctor_flags_markers_older_than_head(tmp_path: Path) -> None:
         + "\n"
     )
     result = doctor(repo, home, str(repo))
-    assert result.returncode == 1
-    markers = findings(result)[f"markers[{repo}]"]
-    assert markers.startswith("FAIL")
-    assert "older than HEAD" in markers
-
-
-def test_doctor_compares_marker_instants_not_strings(tmp_path: Path) -> None:
-    # Regression: markers are stamped in UTC and git reports %cI in the
-    # committer's local offset. Comparing the strings called a marker at
-    # 12:57+00:00 older than a commit at 20:47+09:00 — the same instant two
-    # hours apart — so every machine east of UTC got a false consumption
-    # failure.
-    home = tmp_path / "home"
-    repo = installed_repo(tmp_path, home)
-    (repo / "b.py").write_text("y = 2\n")
-    git(repo, "add", "-A")
-    subprocess.run(
-        ["git", "commit", "-qm", "east of utc"],
-        cwd=repo,
-        check=True,
-        timeout=60,
-        env={
-            **os.environ,
-            "GIT_COMMITTER_DATE": "2026-08-05T20:47:29+09:00",
-            "GIT_AUTHOR_DATE": "2026-08-05T20:47:29+09:00",
-        },
-    )
-    # 12:57Z is 21:57+09:00 — ten minutes AFTER the commit, but a lower string.
-    marker_file(repo).write_text(
-        json.dumps(
-            {
-                "tool": "claude-code",
-                "session_id": "sess-later",
-                "stamped_at": "2026-08-05T12:57:17+00:00",
-            }
-        )
-        + "\n"
-    )
-    result = doctor(repo, home, str(repo))
-    markers = findings(result)[f"markers[{repo}]"]
-    assert markers.startswith("info"), markers
-    assert "not yet committed" in markers
-    assert result.returncode == 0, result.stdout
+    assert result.returncode == 0
+    assert "info 1 pending generation" in findings(result)[f"markers[{repo}]"]
 
 
 def test_doctor_summarizes_log_misses_without_failing(tmp_path: Path) -> None:
@@ -2714,7 +2673,7 @@ def test_doctor_pi_missing_packaged_extension_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A missing extension cannot pass enrollment on a machine with pi."""
-    module = _load_module()
+    module = capture
     settings = tmp_path / ".pi" / "agent" / "settings.json"
     settings.parent.mkdir(parents=True)
     shim = tmp_path / "checkout" / "shims" / "pi"
@@ -2741,7 +2700,7 @@ def test_mark_accepts_pi_tool(tmp_path: Path) -> None:
 
 
 def test_script_invocation_prefers_installed_sediment(tmp_path, monkeypatch) -> None:
-    mod = _load_module()
+    mod = capture
     exe = tmp_path / "bin" / "sediment"
     exe.parent.mkdir()
     exe.write_text("#!/bin/sh\n")
@@ -2753,7 +2712,7 @@ def test_script_invocation_prefers_installed_sediment(tmp_path, monkeypatch) -> 
 def test_script_invocation_skips_venv_shims(tmp_path, monkeypatch) -> None:
     # A worktree venv is the deleted-checkout rot this feature ends — its
     # shim must never be embedded even when it is first on PATH.
-    mod = _load_module()
+    mod = capture
     venv_root = tmp_path / "custom-env"
     venv_exe = venv_root / "bin" / "sediment"
     venv_exe.parent.mkdir(parents=True)
@@ -2769,7 +2728,7 @@ def test_script_invocation_skips_venv_shims(tmp_path, monkeypatch) -> None:
 def test_script_invocation_skips_venv_nested_under_sys_prefix(
     tmp_path, monkeypatch
 ) -> None:
-    mod = _load_module()
+    mod = capture
     prefix = tmp_path / "usr"
     nested = prefix / "src" / "app" / ".venv"
     venv_exe = nested / "bin" / "sediment"
@@ -2787,15 +2746,15 @@ def test_script_invocation_skips_venv_nested_under_sys_prefix(
 def test_mark_tools_match_agent_harness_without_copilot() -> None:
     from sediment_core import AgentHarness
 
-    mod = _load_module()
     expected = tuple(
         sorted(h.value for h in AgentHarness if h is not AgentHarness.COPILOT)
     )
-    assert tuple(sorted(mod._MARK_TOOLS)) == expected
+    assert tuple(sorted(attribution._MARK_TOOLS)) == expected
 
 
 def _login_config(home: Path, url: str = "http://127.0.0.1:8000") -> None:
     cfg_dir = home / ".sediment"
+    client.CONFIG_PATH = cfg_dir / "config.json"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     (cfg_dir / "config.json").write_text(
         json.dumps(
@@ -2822,7 +2781,7 @@ def _login_config(home: Path, url: str = "http://127.0.0.1:8000") -> None:
 def test_private_write_failure_preserves_original(
     tmp_path, monkeypatch, existing, failure
 ):
-    mod = _load_module()
+    mod = capture
     path = tmp_path / "private.config.toml"
     original = b'# preserve bytes\r\nmodel="custom"\r\n'
     if existing:
@@ -2863,7 +2822,7 @@ def test_private_write_failure_preserves_original(
 def test_codex_profile_symlink_cleanup_is_selective(
     tmp_path, monkeypatch, capsys, managed
 ):
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
     directory = tmp_path / ".codex"
     directory.mkdir()
@@ -2888,7 +2847,7 @@ def test_codex_profile_symlink_cleanup_is_selective(
 
 @pytest.mark.parametrize("target_exists", [False, True])
 def test_private_write_refuses_existing_symlink(tmp_path, target_exists):
-    mod = _load_module()
+    mod = capture
     target = tmp_path / "owned-elsewhere"
     original = b"# preserve the target bytes\n"
     if target_exists:
@@ -2953,7 +2912,7 @@ def test_install_refuses_environment_symlink_without_replacing_it(
 def test_codex_profile_edit_failure_keeps_user_content(
     tmp_path, monkeypatch, operation
 ):
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
     _login_config(tmp_path)
@@ -2983,7 +2942,7 @@ def test_codex_profile_edit_failure_keeps_user_content(
 def test_env_wiring_writes_0600_files_with_the_runbook_block(
     tmp_path, monkeypatch
 ) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path)
     summary = mod.cmd_install_env("developer")
@@ -3004,7 +2963,7 @@ def test_env_wiring_writes_0600_files_with_the_runbook_block(
 
 
 def test_env_wiring_profile_block_is_idempotent(tmp_path, monkeypatch) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path)
     profile = tmp_path / ".zprofile"
@@ -3017,7 +2976,7 @@ def test_env_wiring_profile_block_is_idempotent(tmp_path, monkeypatch) -> None:
 
 
 def test_env_wiring_skips_when_not_logged_in(tmp_path, monkeypatch) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     summary = mod.cmd_install_env(None)
     assert "capture credential is absent" in summary
@@ -3025,7 +2984,7 @@ def test_env_wiring_skips_when_not_logged_in(tmp_path, monkeypatch) -> None:
 
 
 def test_unwire_env_removes_files_and_blocks(tmp_path, monkeypatch) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path)
     profile = tmp_path / ".profile"
@@ -3037,31 +2996,15 @@ def test_unwire_env_removes_files_and_blocks(tmp_path, monkeypatch) -> None:
     assert not (tmp_path / ".sediment" / "env.sh").exists()
 
 
-class _FakeResponse:
-    def __init__(self, body: bytes) -> None:
-        self._body = body
+def _respond(monkeypatch, body):
+    requests = []
 
-    def read(self, limit: int = -1) -> bytes:
-        return self._body if limit < 0 else self._body[:limit]
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, content=body)
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc) -> None:
-        return None
-
-
-class _FakeOpener:
-    def __init__(self, response=None, error=None) -> None:
-        self._response = response
-        self._error = error
-        self.request = None
-
-    def open(self, request, timeout):
-        self.request = request
-        if self._error is not None:
-            raise self._error
-        return self._response
+    monkeypatch.setattr(client, "_transport", httpx.MockTransport(handle))
+    return requests
 
 
 def _session_dossier(repo: str, sha: str) -> bytes:
@@ -3089,7 +3032,7 @@ def _commit_observation_finding(findings: list) -> tuple[str, str, str]:
 def test_doctor_session_observation_requires_the_current_repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mod = _load_module()
+    mod = capture
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     _login_config(home)
@@ -3097,10 +3040,7 @@ def test_doctor_session_observation_requires_the_current_repo(
     sha = git(repo, "rev-parse", "HEAD")
 
     def check(body: bytes) -> tuple[str, str, str]:
-        opener = _FakeOpener(_FakeResponse(body))
-        monkeypatch.setattr(
-            mod.urllib.request, "build_opener", lambda *_handlers: opener
-        )
+        _respond(monkeypatch, body)
         findings: list = []
         mod._doctor_session_evidence(
             findings, repo, "claude-code", "sess-doctor", False, False
@@ -3116,8 +3056,7 @@ def test_doctor_session_observation_requires_the_current_repo(
 
     unresolved = make_repo(tmp_path / "bare", repo_slug="")
     bare_sha = git(unresolved, "rev-parse", "HEAD")
-    opener = _FakeOpener(_FakeResponse(_session_dossier("other/fork", bare_sha)))
-    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *_handlers: opener)
+    _respond(monkeypatch, _session_dossier("other/fork", bare_sha))
     findings: list = []
     mod._doctor_session_evidence(
         findings, unresolved, "claude-code", "sess-doctor", False, False
@@ -3128,18 +3067,12 @@ def test_doctor_session_observation_requires_the_current_repo(
 
 
 def test_doctor_server_ok_and_skew(tmp_path, monkeypatch) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path)
-    opener = _FakeOpener(
-        _FakeResponse(
-            b'{"org_id": "acme", "version": "9.9.9", "authority": "operator"}'
-        )
-    )
-    monkeypatch.setattr(
-        mod.urllib.request,
-        "build_opener",
-        lambda *_handlers: opener,
+    requests = _respond(
+        monkeypatch,
+        b'{"org_id":"acme","version":"9.9.9","authority":"operator","client_id":"alice"}',
     )
     findings: list = []
     mod._doctor_server(findings)
@@ -3149,10 +3082,9 @@ def test_doctor_server_ok_and_skew(tmp_path, monkeypatch) -> None:
     # from 9.9.9 → skew is info, never FAIL.
     assert status in (mod.DOCTOR_OK, mod.DOCTOR_INFO)
     assert "token valid (org acme)" in detail
-    assert opener.request.get_header("User-agent") == "sediment-doctor/1"
+    assert requests[0].headers["User-Agent"] == "sediment-doctor/1"
 
 
-@pytest.mark.parametrize("standalone", [False, True], ids=["package", "standalone"])
 @pytest.mark.parametrize(
     ("org_id", "display"),
     [
@@ -3163,21 +3095,15 @@ def test_doctor_server_ok_and_skew(tmp_path, monkeypatch) -> None:
     ids=["ascii", "unicode", "controls"],
 )
 def test_doctor_prints_only_display_identity(
-    tmp_path, monkeypatch, capsys, standalone, org_id, display
+    tmp_path, monkeypatch, capsys, org_id, display
 ):
-    if standalone:
-        mod = _load_module()
-    else:
-        from sediment_cli import attribution as mod
-
+    mod = capture
     for key, value in doctor_env(tmp_path).items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("SEDIMENT_URL", raising=False)
     _login_config(tmp_path)
     response = {"org_id": org_id, "authority": "operator", "client_id": "operator"}
-    opener = _FakeOpener(_FakeResponse(json.dumps(response).encode()))
-    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *_: opener)
-
+    _respond(monkeypatch, json.dumps(response).encode())
     mod.cmd_doctor([])
 
     output = capsys.readouterr()
@@ -3187,15 +3113,14 @@ def test_doctor_prints_only_display_identity(
 
 
 def test_doctor_server_unreachable_fails(tmp_path, monkeypatch) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path)
 
-    monkeypatch.setattr(
-        mod.urllib.request,
-        "build_opener",
-        lambda *_handlers: _FakeOpener(error=mod.urllib.error.URLError("refused")),
-    )
+    def refuse(request):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(client, "_transport", httpx.MockTransport(refuse))
     findings: list = []
     mod._doctor_server(findings)
     [(status, _check, detail)] = findings
@@ -3205,12 +3130,13 @@ def test_doctor_server_unreachable_fails(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.parametrize("authority", ["ingest", "operator"])
 def test_doctor_checks_capture_only_enrollment(tmp_path, monkeypatch, authority):
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("SEDIMENT_URL", raising=False)
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     url = "http://127.0.0.1:8000"
     (tmp_path / ".sediment").mkdir()
+    monkeypatch.setattr(client, "CONFIG_PATH", tmp_path / ".sediment/config.json")
     (tmp_path / ".sediment/config.json").write_text(
         json.dumps(
             {
@@ -3225,26 +3151,19 @@ def test_doctor_checks_capture_only_enrollment(tmp_path, monkeypatch, authority)
             }
         )
     )
-    opener = _FakeOpener(
-        _FakeResponse(
-            json.dumps(
-                {
-                    "org_id": "pilot",
-                    "authority": authority,
-                    "client_id": "alice",
-                }
-            ).encode()
-        )
+    requests = _respond(
+        monkeypatch,
+        json.dumps(
+            {"org_id": "pilot", "authority": authority, "client_id": "alice"}
+        ).encode(),
     )
-    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *_: opener)
-
     findings = []
     mod._doctor_server(findings)
 
     [(status, check, detail)] = findings
     assert check == f"server[{url}]"
     assert "private-capture-token" not in detail
-    assert opener.request.get_header("Authorization") == "Bearer private-capture-token"
+    assert requests[0].headers["Authorization"] == "Bearer private-capture-token"
     if authority == "ingest":
         assert status == mod.DOCTOR_OK
         assert "ingest token valid" in detail
@@ -3306,11 +3225,7 @@ def test_doctor_verifies_sourced_capture_credentials_behind_a_user_agent_filter(
         assert findings(result)[f"server[{url}]"] == (
             "ok reachable, ingest token valid (org acme)"
         )
-        assert received
-        assert all(
-            request == ("/v1/me", "Bearer tok-405", "sediment-doctor/1")
-            for request in received
-        )
+        assert received == [("/v1/me", "Bearer tok-405", "sediment-doctor/1")]
     finally:
         server.shutdown()
         server.server_close()
@@ -3329,15 +3244,14 @@ def test_doctor_verifies_sourced_capture_credentials_behind_a_user_agent_filter(
 def test_doctor_rejects_an_unsafe_saved_url_before_urlopen(
     url, tmp_path, monkeypatch
 ) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path, url)
     monkeypatch.setattr(
-        mod.urllib.request,
-        "build_opener",
-        lambda *_handlers: pytest.fail("opened an unsafe saved URL"),
+        client,
+        "_transport",
+        httpx.MockTransport(lambda request: pytest.fail("opened an unsafe saved URL")),
     )
-
     findings: list = []
     mod._doctor_server(findings)
 
@@ -3354,7 +3268,7 @@ def test_doctor_rejects_an_unsafe_saved_url_before_urlopen(
 def test_doctor_rejects_redirect_without_opening_the_target(
     location, tmp_path, monkeypatch
 ) -> None:
-    mod = _load_module()
+    mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     requests: list[tuple[str, str | None]] = []
 
@@ -3415,7 +3329,7 @@ def test_transcripts_flag_installs_snapshot_hook(tmp_path: Path) -> None:
     # Only the write tools: the hook reads the file each call is about to
     # change, so Bash and the read-only tools have nothing for it to do.
     assert block["matcher"] == "Edit|Write|MultiEdit"
-    assert "sediment-hooks.pyz" in hook["command"]
+    assert "-m sediment_cli.transcript" in hook["command"]
     assert hook["command"].endswith("transcript snapshot --agent claude-code || true")
 
     run_cli(["uninstall", str(repo), "--agents"], cwd=repo, extra_env=env)

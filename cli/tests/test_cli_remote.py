@@ -118,21 +118,16 @@ def test_login_rejects_unsafe_urls_before_reading_or_sending_a_token(
 def test_login_accepts_https_and_literal_loopback_http(
     url, tmp_path, monkeypatch
 ) -> None:
-    class _Accepted:
-        status_code = 200
+    import httpx
 
-        @staticmethod
-        def json():
-            return {"org_id": ORG, "authority": "operator", "client_id": "operator"}
-
-    class _Http:
-        @staticmethod
-        def get(*_args, **_kwargs):
-            return _Accepted()
+    def accept(request):
+        return httpx.Response(
+            200, json={"org_id": ORG, "authority": "operator", "client_id": "operator"}
+        )
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(api_client, "CONFIG_PATH", tmp_path / "config.json")
-    monkeypatch.setattr(api_client, "_http", lambda: _Http())
+    monkeypatch.setattr(api_client, "_transport", httpx.MockTransport(accept))
     monkeypatch.setattr(cli, "_prompt_token", lambda: "test-operator-token-3a7e-2f6c")
 
     assert cli.main(["login", url]) == 0

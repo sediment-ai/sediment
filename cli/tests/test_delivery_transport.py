@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+EVENTS_ACK = b'{"stored":1,"duplicates":0,"skipped":{}}'
+
 
 def test_shared_owner_exists():
     assert importlib.util.find_spec("sediment_cli.delivery") is not None
@@ -61,7 +63,7 @@ def server(replies):
 def test_enqueue_publishes_private_exact_bytes_without_network(delivery, tmp_path):
     queue = tmp_path / "queue"
     body = b'{ "resourceLogs": [], "text":"private source" }\n'
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", body)
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", body)
     receipt = delivery.enqueue(request, queue)
     assert receipt.as_dict() == {
         "format_version": 2,
@@ -88,8 +90,8 @@ def test_status_never_enables_buffering(delivery, tmp_path):
 def test_restart_replays_exact_bytes_using_active_credentials(delivery, tmp_path):
     queue = tmp_path / "queue"
     body = b'{"resourceLogs":[]}\n '
-    with server([(503, b"private failure body"), (200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, body)
+    with server([(503, b"private failure body"), (200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, body)
         assert delivery.enqueue(request, queue).status == "queued"
         first = delivery.replay(
             queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "old"}
@@ -119,12 +121,12 @@ def test_restart_replays_exact_bytes_using_active_credentials(delivery, tmp_path
             result = delivery.replay(queue, env=env)
         assert result["attempted"] == 1
         assert received == [
-            ("/v1/logs", body, "Bearer old"),
-            ("/v1/logs", body, "Bearer rotated"),
+            ("/v1/events", body, "Bearer old"),
+            ("/v1/events", body, "Bearer rotated"),
         ]
     summary = delivery.status(queue)
     assert summary["pending"] == 0
-    assert summary["receipts"] == {"otlp_delivered": 1}
+    assert summary["receipts"] == {"events_delivered": 1}
     persisted = b"".join(path.read_bytes() for path in queue.iterdir())
     assert (
         body not in persisted
@@ -149,7 +151,7 @@ def test_restart_replays_exact_bytes_using_active_credentials(delivery, tmp_path
             "gateway_duplicate",
         ),
         ("gateway", b'{"skipped":true,"reason":"no_session"}', "skipped", "no_session"),
-        ("otlp", b"{}", "acknowledged", "otlp_delivered"),
+        ("events", EVENTS_ACK, "acknowledged", "events_delivered"),
         ("gateway", b"{}", "pending", "invalid_acknowledgment"),
         ("gateway", b'{"fact_id":"x","stored":1}', "pending", "invalid_acknowledgment"),
         (
@@ -158,7 +160,7 @@ def test_restart_replays_exact_bytes_using_active_credentials(delivery, tmp_path
             "pending",
             "invalid_acknowledgment",
         ),
-        ("otlp", b'{"partialSuccess":{}}', "pending", "invalid_acknowledgment"),
+        ("events", b'{"partialSuccess":{}}', "pending", "invalid_acknowledgment"),
         (
             "gateway",
             b'{"stored":true,"stored":false,"fact_id":"x"}',
@@ -189,9 +191,9 @@ def test_acknowledgments_do_not_overclaim_facts(
 
 def test_blocked_auth_needs_deliberate_replay(delivery, tmp_path):
     queue = tmp_path / "queue"
-    with server([(401, b"secret response"), (200, b"{}")]) as (url, received):
+    with server([(401, b"secret response"), (200, EVENTS_ACK)]) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
-        delivery.enqueue(delivery.prepare_request("otlp", url, b"{}"), queue)
+        delivery.enqueue(delivery.prepare_request("events", url, b"{}"), queue)
         assert delivery.replay(queue, env=env)["attempted"] == 1
         assert delivery.status(queue)["blocked"] == 1
         assert delivery.replay(queue, env=env)["attempted"] == 0
@@ -201,8 +203,8 @@ def test_blocked_auth_needs_deliberate_replay(delivery, tmp_path):
 
 def test_missing_or_changed_configuration_never_sends(delivery, tmp_path):
     queue = tmp_path / "queue"
-    with server([(200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, b"{}")
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"{}")
         assert delivery.send_once(request, env={}).reason == "configuration_missing"
         delivery.enqueue(request, queue)
         result = delivery.replay(queue, env={"SEDIMENT_OTLP_ENDPOINT": url + "evil"})
@@ -212,12 +214,14 @@ def test_missing_or_changed_configuration_never_sends(delivery, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "channel,path", [("otlp", "/v1/logs"), ("gateway", "/ingest/gateway")]
+    "channel,path", [("events", "/v1/events"), ("gateway", "/ingest/gateway")]
 )
 def test_replay_normalizes_supported_endpoint_formats(
     delivery, tmp_path, channel, path
 ):
-    reply = b"{}" if channel == "otlp" else b'{"fact_id":"retained","stored":true}'
+    reply = (
+        EVENTS_ACK if channel == "events" else b'{"fact_id":"retained","stored":true}'
+    )
     with server([(200, reply)]) as (url, received):
         request = delivery.prepare_request(channel, url + path, b"{}")
         queue = tmp_path / "queue"
@@ -225,7 +229,7 @@ def test_replay_normalizes_supported_endpoint_formats(
         configured = " \t" + url + path + "/ \n"
         env = (
             {"SEDIMENT_OTLP_ENDPOINT": configured, "SEDIMENT_INGEST_TOKEN": "active"}
-            if channel == "otlp"
+            if channel == "events"
             else {
                 "SEDIMENT_INGEST_URL": configured,
                 "SEDIMENT_API_BEARER_TOKEN": "active",
@@ -236,7 +240,7 @@ def test_replay_normalizes_supported_endpoint_formats(
 
 
 def test_private_directory_and_entries_are_required(delivery, tmp_path):
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"{}")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"{}")
     unsafe = tmp_path / "unsafe"
     unsafe.mkdir(mode=0o755)
     assert delivery.enqueue(request, unsafe).reason == "unsafe_storage"
@@ -253,8 +257,8 @@ def test_private_directory_and_entries_are_required(delivery, tmp_path):
 def test_capacity_declines_without_evicting_entries(delivery, tmp_path, monkeypatch):
     queue = tmp_path / "queue"
     monkeypatch.setattr(delivery, "MAX_ACTIVE_ENTRIES", 1)
-    first = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"one")
-    second = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"two")
+    first = delivery.prepare_request("events", "http://127.0.0.1:9", b"one")
+    second = delivery.prepare_request("events", "http://127.0.0.1:9", b"two")
     assert delivery.enqueue(first, queue).status == "queued"
     assert delivery.enqueue(second, queue).reason == "buffer_full"
     assert delivery.status(queue)["pending_bytes"] == 3
@@ -262,11 +266,11 @@ def test_capacity_declines_without_evicting_entries(delivery, tmp_path, monkeypa
 
 
 def test_same_transport_id_cannot_replace_prepared_payload(delivery, tmp_path):
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"one")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"one")
     assert delivery.enqueue(request, tmp_path / "queue").reason == "buffered"
     assert delivery.enqueue(request, tmp_path / "queue").reason == "already_buffered"
     changed = delivery.prepare_request(
-        "otlp",
+        "events",
         "http://127.0.0.1:9",
         b"two",
         delivery_id=request.delivery_id,
@@ -278,7 +282,7 @@ def test_same_transport_id_cannot_replace_prepared_payload(delivery, tmp_path):
 def test_expiration_removes_body_and_bounds_receipts(delivery, tmp_path, monkeypatch):
     queue = tmp_path / "queue"
     request = delivery.prepare_request(
-        "otlp", "http://127.0.0.1:9", b"private expired body"
+        "events", "http://127.0.0.1:9", b"private expired body"
     )
     delivery.enqueue(request, queue)
     original = delivery.time.time
@@ -306,7 +310,7 @@ def test_expiration_removes_body_and_bounds_receipts(delivery, tmp_path, monkeyp
 
 def test_cli_request_roundtrip_and_bounded_stdin(delivery, tmp_path):
     queue = tmp_path / "queue"
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b' {"x":1}\n')
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b' {"x":1}\n')
     env = {**os.environ, "SEDIMENT_DELIVERY_DIR": str(queue)}
     result = subprocess.run(
         [sys.executable, "-m", "sediment_cli.delivery", "enqueue"],
@@ -332,13 +336,13 @@ def test_cli_request_roundtrip_and_bounded_stdin(delivery, tmp_path):
 
 
 def test_direct_mode_does_not_create_storage(delivery, tmp_path, caplog):
-    with server([(200, b"{}")]) as (url, _):
-        request = delivery.prepare_request("otlp", url, b"{}")
+    with server([(200, EVENTS_ACK)]) as (url, _):
+        request = delivery.prepare_request("events", url, b"{}")
         result = delivery.deliver(
             request,
             env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"},
         )
-        assert result.reason == "otlp_delivered"
+        assert result.reason == "events_delivered"
     assert "best_effort" in caplog.text
     assert list(tmp_path.iterdir()) == []
 
@@ -346,7 +350,7 @@ def test_direct_mode_does_not_create_storage(delivery, tmp_path, caplog):
 @pytest.mark.parametrize(
     "fault", ["unsafe_storage", "storage_unavailable", "storage_busy"]
 )
-@pytest.mark.parametrize("channel", ["otlp", "gateway"])
+@pytest.mark.parametrize("channel", ["events", "gateway"])
 def test_storage_fault_falls_back_once_with_original_request(
     delivery, tmp_path, monkeypatch, caplog, fault, channel
 ):
@@ -362,7 +366,7 @@ def test_storage_fault_falls_back_once_with_original_request(
 
         monkeypatch.setattr(delivery, "_insert_entry", disk_full)
     elif fault == "storage_busy":
-        seed = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"seed")
+        seed = delivery.prepare_request("events", "http://127.0.0.1:9", b"seed")
         assert delivery.enqueue(seed, queue).status == "queued"
         monkeypatch.setattr(delivery, "BUSY_TIMEOUT_MS", 100)
         blocker = sqlite3.connect(
@@ -370,7 +374,9 @@ def test_storage_fault_falls_back_once_with_original_request(
         )
         blocker.execute("BEGIN IMMEDIATE")
     body = b'{ "source": "synthetic private payload", "timeUnixNano":"123" }\n'
-    reply = b"{}" if channel == "otlp" else b'{"fact_id":"retained","stored":false}'
+    reply = (
+        EVENTS_ACK if channel == "events" else b'{"fact_id":"retained","stored":false}'
+    )
     try:
         with server([(200, reply)]) as (url, received):
             request = delivery.prepare_request(channel, url, body)
@@ -415,8 +421,8 @@ def test_terminal_enqueue_decline_never_falls_back(
     delivery, tmp_path, monkeypatch, fault
 ):
     queue = tmp_path / "queue"
-    with server([(200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, b"original")
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"original")
         if fault == "buffer_full":
             monkeypatch.setattr(delivery, "MAX_ACTIVE_ENTRIES", 0)
         elif fault == "entry_too_large":
@@ -445,7 +451,7 @@ def test_failed_fallback_is_not_queued_or_acknowledged(delivery, tmp_path, reply
     queue.mkdir(mode=0o755)
     with server([reply]) as (url, received):
         result = delivery.deliver(
-            delivery.prepare_request("otlp", url, b"{}"),
+            delivery.prepare_request("events", url, b"{}"),
             env={
                 "SEDIMENT_DELIVERY_DIR": str(queue),
                 "SEDIMENT_OTLP_ENDPOINT": url,
@@ -467,8 +473,8 @@ def test_full_buffer_receipt_failure_preserves_terminal_decline(
         raise sqlite3.OperationalError("synthetic private filesystem detail")
 
     monkeypatch.setattr(delivery, "_record_receipt", receipt_disk_full)
-    with server([(200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, b"original")
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"original")
         result = delivery.deliver(
             request,
             env={
@@ -488,9 +494,9 @@ def test_whitespace_buffer_setting_is_direct_without_files(
     delivery, tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    with server([(200, b"{}")]) as (url, received):
+    with server([(200, EVENTS_ACK)]) as (url, received):
         result = delivery.deliver(
-            delivery.prepare_request("otlp", url, b"{}"),
+            delivery.prepare_request("events", url, b"{}"),
             env={
                 "SEDIMENT_DELIVERY_DIR": " \t\n ",
                 "SEDIMENT_OTLP_ENDPOINT": url,
@@ -506,8 +512,8 @@ def test_whitespace_buffer_setting_is_direct_without_files(
 def test_cli_strict_enqueue_and_explicit_fallback(delivery, tmp_path, allow_fallback):
     queue = tmp_path / "unsafe"
     queue.mkdir(mode=0o755)
-    with server([(200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, b"original bytes")
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"original bytes")
         result = subprocess.run(
             [sys.executable, delivery.__file__, "enqueue", "--directory", str(queue)]
             + (["--fallback-direct"] if allow_fallback else []),
@@ -552,13 +558,13 @@ def test_status_existing_empty_directory_does_not_write(delivery, tmp_path):
 
 def test_malformed_receipt_cannot_delete_pending_payload(delivery, tmp_path):
     queue = tmp_path / "queue"
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve me")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"preserve me")
     delivery.enqueue(request, queue)
     with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
                 "INSERT INTO deliveries (delivery_id, status, reason, completed_at) "
-                "VALUES ('bad-id', 'acknowledged', 'otlp_delivered', 1.0)"
+                "VALUES ('bad-id', 'acknowledged', 'events_delivered', 1.0)"
             )
         row = conn.execute(
             "SELECT body FROM deliveries WHERE delivery_id = ?", (request.delivery_id,)
@@ -568,9 +574,9 @@ def test_malformed_receipt_cannot_delete_pending_payload(delivery, tmp_path):
 
 def test_corrupt_state_is_declined_without_starving_other_entries(delivery, tmp_path):
     queue = tmp_path / "queue"
-    with server([(200, b"{}")]) as (url, received):
-        first = delivery.prepare_request("otlp", url, b"first")
-        second = delivery.prepare_request("otlp", url, b"second")
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        first = delivery.prepare_request("events", url, b"first")
+        second = delivery.prepare_request("events", url, b"second")
         delivery.enqueue(first, queue)
         delivery.enqueue(second, queue)
         with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
@@ -590,13 +596,13 @@ def test_corrupt_state_is_declined_without_starving_other_entries(delivery, tmp_
         assert received[0][1] == b"second"
         assert delivery.status(queue)["receipts"] == {
             "invalid_record": 1,
-            "otlp_delivered": 1,
+            "events_delivered": 1,
         }
 
 
 def test_watch_owns_worker_between_batches_and_stops(delivery, tmp_path):
     queue = tmp_path / "queue"
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"{}")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"{}")
     delivery.enqueue(request, queue)
     stopped = threading.Event()
     ready = threading.Event()
@@ -620,7 +626,9 @@ def test_watch_owns_worker_between_batches_and_stops(delivery, tmp_path):
             assert delivery.status(queue)["worker_running"] is True
             assert delivery.replay(queue, env={})["worker_busy"] is True
             # Enqueue remains available while the worker owns its independent lock.
-            another = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"second")
+            another = delivery.prepare_request(
+                "events", "http://127.0.0.1:9", b"second"
+            )
             assert delivery.enqueue(another, queue).status == "queued"
         finally:
             stopped.set()
@@ -656,7 +664,7 @@ def test_response_header_drip_cannot_extend_total_timeout(delivery, monkeypatch)
     started = time.monotonic()
     try:
         result = delivery.send_once(
-            delivery.prepare_request("otlp", url, b"{}"),
+            delivery.prepare_request("events", url, b"{}"),
             env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
         )
         assert result.reason == "transport_failure"
@@ -670,7 +678,7 @@ def test_response_header_drip_cannot_extend_total_timeout(delivery, monkeypatch)
 def test_untrusted_nested_json_and_huge_numbers_are_declined(delivery, tmp_path):
     with server([(200, b"[" * 2000 + b"]" * 2000)]) as (url, _):
         result = delivery.send_once(
-            delivery.prepare_request("otlp", url, b"{}"),
+            delivery.prepare_request("events", url, b"{}"),
             env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
         )
         assert result.reason == "invalid_acknowledgment"
@@ -678,7 +686,7 @@ def test_untrusted_nested_json_and_huge_numbers_are_declined(delivery, tmp_path)
         with pytest.raises(delivery.DeliveryError):
             delivery.request_from_dict(
                 {
-                    "channel": "otlp",
+                    "channel": "events",
                     "destination": "http://localhost:9",
                     "body_base64": "e30=",
                     **field,
@@ -699,8 +707,8 @@ def _process(code, env, *, stdin=None):
 
 def test_process_death_before_publication_never_sends_partial_body(delivery, tmp_path):
     queue = tmp_path / "queue"
-    with server([(200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, b"complete prepared body")
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"complete prepared body")
         code = """
 import json, os, sys
 from sediment_cli import delivery as d
@@ -829,10 +837,10 @@ def test_batch_limit_and_retryable_failure_do_not_starve_siblings(
     clock = [delivery.time.time()]
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
     monkeypatch.setattr(delivery.secrets, "randbelow", lambda _bound: 0)
-    with server([(503, b"fail")] + [(200, b"{}")] * 33) as (url, received):
+    with server([(503, b"fail")] + [(200, EVENTS_ACK)] * 33) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         requests = [
-            delivery.prepare_request("otlp", url, str(i).encode()) for i in range(34)
+            delivery.prepare_request("events", url, str(i).encode()) for i in range(34)
         ]
         for request in requests:
             assert delivery.enqueue(request, queue).status == "queued"
@@ -865,14 +873,14 @@ def test_byte_capacity_receipt_cap_and_fixed_defaults(delivery, tmp_path, monkey
     monkeypatch.setattr(delivery, "MAX_RECEIPTS", 2)
     assert (
         delivery.enqueue(
-            delivery.prepare_request("otlp", "http://localhost:9", b"12345"), queue
+            delivery.prepare_request("events", "http://localhost:9", b"12345"), queue
         ).status
         == "queued"
     )
     for _ in range(4):
         assert (
             delivery.enqueue(
-                delivery.prepare_request("otlp", "http://localhost:9", b"x"), queue
+                delivery.prepare_request("events", "http://localhost:9", b"x"), queue
             ).reason
             == "buffer_full"
         )
@@ -884,7 +892,7 @@ def test_standalone_file_and_public_cli_dispatch(delivery, tmp_path):
     standalone = tmp_path / "delivery.py"
     standalone.write_bytes(Path(delivery.__file__).read_bytes())
     queue = tmp_path / "queue"
-    request = delivery.prepare_request("otlp", "http://localhost:9", b"{}")
+    request = delivery.prepare_request("events", "http://localhost:9", b"{}")
     run = subprocess.run(
         [sys.executable, "-I", str(standalone), "enqueue", "--directory", str(queue)],
         input=json.dumps(request.as_dict()),
@@ -918,7 +926,7 @@ def test_ancestor_symlink_and_nonterminal_receipt_are_rejected(delivery, tmp_pat
     target.mkdir(mode=0o700)
     link = tmp_path / "link"
     link.symlink_to(target, target_is_directory=True)
-    request = delivery.prepare_request("otlp", "http://localhost:9", b"preserve")
+    request = delivery.prepare_request("events", "http://localhost:9", b"preserve")
     assert delivery.enqueue(request, link / "queue").reason == "unsafe_storage"
     assert not (target / "queue").exists()
     queue = tmp_path / "queue"
@@ -943,21 +951,21 @@ def test_slow_failing_full_batch_cannot_starve_fresh_entry(
     queue = tmp_path / "queue"
     clock = [delivery.time.time()]
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
-    original = delivery.send_once
+    original = delivery._send_prepared
 
-    def slow_failure(request, *, env):
-        result = original(request, env=env)
+    def slow_failure(request, token):
+        result = original(request, token)
         if result.status == "pending":
             clock[0] += 5
         return result
 
-    monkeypatch.setattr(delivery, "send_once", slow_failure)
+    monkeypatch.setattr(delivery, "_send_prepared", slow_failure)
     # Model elapsed time for the actual HTTP failures; don't spend160s sleeping.
-    with server([(503, b"{}")] * 32 + [(200, b"{}")]) as (url, received):
+    with server([(503, b"{}")] * 32 + [(200, EVENTS_ACK)]) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         for index in range(33):
             delivery.enqueue(
-                delivery.prepare_request("otlp", url, str(index).encode()), queue
+                delivery.prepare_request("events", url, str(index).encode()), queue
             )
             clock[0] += 1
         first = delivery.replay(queue, env=env)
@@ -980,9 +988,9 @@ def test_already_expired_row_is_not_sent(delivery, tmp_path, monkeypatch):
         return False
 
     monkeypatch.setattr(delivery, "_expire_overdue", hide_completed_expire)
-    with server([(200, b"{}")]) as (url, received):
+    with server([(200, EVENTS_ACK)]) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
-        request = delivery.prepare_request("otlp", url, b"do-not-send")
+        request = delivery.prepare_request("events", url, b"do-not-send")
         assert delivery.enqueue(request, queue).status == "queued"
         clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
         assert delivery.replay(queue, env=env)["attempted"] == 0
@@ -990,9 +998,9 @@ def test_already_expired_row_is_not_sent(delivery, tmp_path, monkeypatch):
         assert delivery.status(queue)["receipts"] == {"expired": 1}
 
 
-def test_existing_buffer_gains_hex_id_check(delivery, tmp_path):
+def test_weakened_buffer_is_refused_without_rewriting_rows(delivery, tmp_path):
     queue = tmp_path / "queue"
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"preserve")
     assert delivery.enqueue(request, queue).status == "queued"
     database = queue / delivery.DB_FILENAME
     with sqlite3.connect(database) as conn:
@@ -1008,24 +1016,11 @@ def test_existing_buffer_gains_hex_id_check(delivery, tmp_path):
         conn.execute("DROP TABLE deliveries_old")
     assert (
         delivery.enqueue(
-            delivery.prepare_request("otlp", "http://127.0.0.1:9", b"more"), queue
+            delivery.prepare_request("events", "http://127.0.0.1:9", b"more"), queue
         ).status
-        == "queued"
+        == "declined"
     )
     with sqlite3.connect(database) as conn:
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(
-                "INSERT INTO deliveries (delivery_id, channel, destination, body, "
-                "sha256, captured_at, enqueued_at, status, reason) VALUES "
-                "(?, 'otlp', 'http://127.0.0.1:9/v1/logs', X'78', ?, ?, ?, "
-                "'pending', 'buffered')",
-                (
-                    "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
-                    "00" * 32,
-                    request.captured_at,
-                    delivery.time.time(),
-                ),
-            )
         assert conn.execute(
             "SELECT body FROM deliveries WHERE delivery_id = ?",
             (request.delivery_id,),
@@ -1038,23 +1033,26 @@ def test_expiration_is_rechecked_before_each_http_attempt(
     queue = tmp_path / "queue"
     clock = [delivery.time.time()]
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
-    original = delivery.send_once
+    original = delivery._send_prepared
 
-    def cross_expiration(request, *, env):
-        result = original(request, env=env)
+    def cross_expiration(request, token):
+        result = original(request, token)
         clock[0] += 5
         return result
 
-    monkeypatch.setattr(delivery, "send_once", cross_expiration)
-    with server([(200, b"{}")]) as (url, received):
+    monkeypatch.setattr(delivery, "_send_prepared", cross_expiration)
+    with server([(200, EVENTS_ACK)]) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         for body in (b"first", b"second"):
-            delivery.enqueue(delivery.prepare_request("otlp", url, body), queue)
+            delivery.enqueue(delivery.prepare_request("events", url, body), queue)
             clock[0] += 0.01
         clock[0] += delivery.REPLAY_WINDOW_SECONDS - 2
         assert delivery.replay(queue, env=env)["attempted"] == 1
         assert len(received) == 1
-        assert delivery.status(queue)["receipts"] == {"otlp_delivered": 1, "expired": 1}
+        assert delivery.status(queue)["receipts"] == {
+            "events_delivered": 1,
+            "expired": 1,
+        }
 
 
 def test_dns_timeout_has_no_late_payload_and_bounded_resolver(delivery, monkeypatch):
@@ -1071,10 +1069,10 @@ def test_dns_timeout_has_no_late_payload_and_bounded_resolver(delivery, monkeypa
         release.wait(3)
         return original(*args, **kwargs)
 
-    with server([(200, b"{}")]) as (url, received):
+    with server([(200, EVENTS_ACK)]) as (url, received):
         monkeypatch.setattr(delivery.socket, "getaddrinfo", blocked)
         monkeypatch.setattr(delivery, "HTTP_TIMEOUT_SECONDS", 0.1)
-        request = delivery.prepare_request("otlp", url, b"{}")
+        request = delivery.prepare_request("events", url, b"{}")
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         try:
             started = time.monotonic()
@@ -1093,7 +1091,7 @@ def test_dns_timeout_has_no_late_payload_and_bounded_resolver(delivery, monkeypa
 def test_maximum_body_fits_bounded_cli_request(delivery, tmp_path):
     queue = tmp_path / "queue"
     body = b"x" * delivery.MAX_ENTRY_BYTES
-    request = delivery.prepare_request("otlp", "http://localhost:9", body)
+    request = delivery.prepare_request("events", "http://localhost:9", body)
     result = subprocess.run(
         [
             sys.executable,
@@ -1111,12 +1109,12 @@ def test_maximum_body_fits_bounded_cli_request(delivery, tmp_path):
     assert result.returncode == 0, result.stderr
     assert delivery.status(queue)["pending_bytes"] == delivery.MAX_ENTRY_BYTES
     with pytest.raises(delivery.DeliveryError, match="entry_too_large"):
-        delivery.prepare_request("otlp", "http://localhost:9", body + b"x")
+        delivery.prepare_request("events", "http://localhost:9", body + b"x")
 
 
 def test_corrupt_payload_is_declined_and_private_files_required(delivery, tmp_path):
     queue = tmp_path / "queue"
-    request = delivery.prepare_request("otlp", "http://localhost:9", b"preserve")
+    request = delivery.prepare_request("events", "http://localhost:9", b"preserve")
     delivery.enqueue(request, queue)
     buffer_file = queue / delivery.DB_FILENAME
     with sqlite3.connect(str(buffer_file)) as conn:
@@ -1129,7 +1127,7 @@ def test_corrupt_payload_is_declined_and_private_files_required(delivery, tmp_pa
     buffer_file.chmod(0o640)
     assert (
         delivery.enqueue(
-            delivery.prepare_request("otlp", "http://localhost:9", b"another"), queue
+            delivery.prepare_request("events", "http://localhost:9", b"another"), queue
         ).reason
         == "unsafe_storage"
     )
@@ -1137,7 +1135,7 @@ def test_corrupt_payload_is_declined_and_private_files_required(delivery, tmp_pa
     os.link(buffer_file, tmp_path / "linked-db")
     assert (
         delivery.enqueue(
-            delivery.prepare_request("otlp", "http://localhost:9", b"another"), queue
+            delivery.prepare_request("events", "http://localhost:9", b"another"), queue
         ).reason
         == "unsafe_storage"
     )
@@ -1153,7 +1151,9 @@ def test_fsync_failure_has_no_success_or_sensitive_diagnostic(
         raise OSError("sensitive filesystem exception")
 
     monkeypatch.setattr(delivery.os, "fsync", unavailable)
-    request = delivery.prepare_request("otlp", "http://localhost:9", b"secret payload")
+    request = delivery.prepare_request(
+        "events", "http://localhost:9", b"secret payload"
+    )
     result = delivery.enqueue(request, queue)
     assert (result.status, result.reason) == ("declined", "storage_unavailable")
     assert request.delivery_id in caplog.text
@@ -1175,7 +1175,7 @@ def test_fsync_failure_has_no_success_or_sensitive_diagnostic(
 def test_http_failure_statuses_are_classified(delivery, code, expected):
     with server([(code, b"private body")]) as (url, received):
         result = delivery.send_once(
-            delivery.prepare_request("otlp", url, b"{}"),
+            delivery.prepare_request("events", url, b"{}"),
             env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
         )
         assert result.status == expected
@@ -1188,7 +1188,7 @@ def test_concurrent_publishers_preserve_every_complete_record(delivery, tmp_path
     try:
         for index in range(8):
             request = delivery.prepare_request(
-                "otlp", "http://localhost:9", str(index).encode()
+                "events", "http://localhost:9", str(index).encode()
             )
             process = subprocess.Popen(
                 [
@@ -1260,7 +1260,7 @@ for line in sys.stdin:
                     [
                         str(queue),
                         delivery.prepare_request(
-                            "otlp", "http://localhost:9", b"x"
+                            "events", "http://localhost:9", b"x"
                         ).as_dict(),
                     ]
                 )
@@ -1318,7 +1318,7 @@ def test_gateway_exception_does_not_widen_destination(delivery, origin):
         )
 
 
-def test_exact_gateway_origin_exception_does_not_apply_to_otlp(delivery):
+def test_exact_gateway_origin_exception_does_not_apply_to_events(delivery):
     env = {
         "SEDIMENT_INGEST_URL": "http://api:8000",
         "SEDIMENT_OTLP_ENDPOINT": "http://api:8000",
@@ -1329,7 +1329,7 @@ def test_exact_gateway_origin_exception_does_not_apply_to_otlp(delivery):
         == "http://api:8000/ingest/gateway"
     )
     with pytest.raises(delivery.DeliveryError, match="configuration_invalid"):
-        delivery.configured_destination("otlp", env)
+        delivery.configured_destination("events", env)
 
 
 def test_gateway_replay_policy_removal_preserves_prepared_bytes(
@@ -1395,7 +1395,7 @@ def test_concurrent_multiprocess_enqueue_and_drain_loses_zero_envelopes(
 
     queue = tmp_path / "queue"
     expected = {f'{{"seq":{i}}}'.encode() for i in range(16)}
-    with server([(200, b"{}")]) as (url, received):
+    with server([(200, EVENTS_ACK)]) as (url, received):
         env = {
             **os.environ,
             "SEDIMENT_DELIVERY_DIR": str(queue),
@@ -1412,7 +1412,7 @@ def test_concurrent_multiprocess_enqueue_and_drain_loses_zero_envelopes(
         publishers = []
         try:
             for body in expected:
-                req = delivery.prepare_request("otlp", url, body)
+                req = delivery.prepare_request("events", url, body)
                 proc = subprocess.Popen(
                     [
                         sys.executable,
@@ -1453,7 +1453,7 @@ def test_concurrent_multiprocess_enqueue_and_drain_loses_zero_envelopes(
         assert {body for _, body, _ in received} == expected
         assert len(received) == len(expected)
         assert delivery.status(queue)["pending"] == 0
-        assert delivery.status(queue)["receipts"] == {"otlp_delivered": len(expected)}
+        assert delivery.status(queue)["receipts"] == {"events_delivered": len(expected)}
 
 
 def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
@@ -1464,42 +1464,42 @@ def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
     legacy = queue / "00000000-0000-4000-8000-000000000099.entry"
     legacy.write_bytes(b"legacy-spool-bytes")
     legacy.chmod(0o600)
-    with server([(200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, b'{"sqlite":true}')
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b'{"sqlite":true}')
         assert delivery.enqueue(request, queue).status == "queued"
         assert delivery.status(queue)["pending"] == 1
         result = delivery.replay(
             queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         )
         assert result["acknowledged"] == 1
-        assert received == [("/v1/logs", b'{"sqlite":true}', "Bearer t")]
+        assert received == [("/v1/events", b'{"sqlite":true}', "Bearer t")]
         assert legacy.read_bytes() == b"legacy-spool-bytes"
 
 
 def test_inprocess_status_does_not_drop_worker_lock(delivery, tmp_path, monkeypatch):
     queue = tmp_path / "queue"
-    original = delivery.send_once
+    original = delivery._send_prepared
     seen: dict[str, object] = {}
 
-    def during_send(request, *, env):
+    def during_send(request, token):
         seen["running"] = delivery.status(queue)["worker_running"]
         seen["busy"] = delivery.replay(queue, env=env)["worker_busy"]
-        return original(request, env=env)
+        return original(request, token)
 
-    monkeypatch.setattr(delivery, "send_once", during_send)
-    with server([(200, b"{}")]) as (url, received):
+    monkeypatch.setattr(delivery, "_send_prepared", during_send)
+    with server([(200, EVENTS_ACK)]) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
-        request = delivery.prepare_request("otlp", url, b"held")
+        request = delivery.prepare_request("events", url, b"held")
         assert delivery.enqueue(request, queue).status == "queued"
         assert delivery.replay(queue, env=env)["acknowledged"] == 1
-        assert received == [("/v1/logs", b"held", "Bearer t")]
+        assert received == [("/v1/events", b"held", "Bearer t")]
     assert seen == {"running": True, "busy": True}
 
 
 def test_corrupt_destination_is_scrubbed_as_invalid_record(delivery, tmp_path):
     queue = tmp_path / "queue"
-    with server([(200, b"{}")]) as (url, received):
-        request = delivery.prepare_request("otlp", url, b"keep-shape")
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"keep-shape")
         assert delivery.enqueue(request, queue).status == "queued"
         with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
             conn.execute(
@@ -1521,22 +1521,22 @@ def test_worker_lock_blocks_second_worker_across_long_batch(
     queue = tmp_path / "queue"
     clock = [delivery.time.time()]
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
-    original = delivery.send_once
+    original = delivery._send_prepared
     busy_observations: list[bool] = []
 
-    def slow_send(request, *, env):
+    def slow_send(request, token):
         clock[0] += 20
         if len(busy_observations) == 0 and clock[0] > start + 60:
             busy_observations.append(
                 bool(delivery.replay(queue, env=env)["worker_busy"])
             )
-        return original(request, env=env)
+        return original(request, token)
 
-    monkeypatch.setattr(delivery, "send_once", slow_send)
-    with server([(200, b"{}")] * 5) as (url, received):
+    monkeypatch.setattr(delivery, "_send_prepared", slow_send)
+    with server([(200, EVENTS_ACK)] * 5) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         for i in range(5):
-            req = delivery.prepare_request("otlp", url, f"msg-{i}".encode())
+            req = delivery.prepare_request("events", url, f"msg-{i}".encode())
             assert delivery.enqueue(req, queue).status == "queued"
         start = clock[0]
         summary = delivery.replay(queue, env=env)
@@ -1552,7 +1552,7 @@ def test_enqueue_early_return_still_checkpoints_expired_payloads(
     clock = [delivery.time.time()]
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
     secret = b"expired-secret-body-must-vanish-from-wal"
-    old_req = delivery.prepare_request("otlp", "http://127.0.0.1:9", secret)
+    old_req = delivery.prepare_request("events", "http://127.0.0.1:9", secret)
     assert delivery.enqueue(old_req, queue).status == "queued"
     clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
     dup = delivery.enqueue(old_req, queue)
@@ -1566,7 +1566,7 @@ def test_non_hex_delivery_id_is_rejected(delivery, tmp_path):
     import hashlib
 
     queue = tmp_path / "queue"
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"preserve")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"preserve")
     assert delivery.enqueue(request, queue).status == "queued"
     body = b"x"
     with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
@@ -1574,7 +1574,7 @@ def test_non_hex_delivery_id_is_rejected(delivery, tmp_path):
             conn.execute(
                 "INSERT INTO deliveries (delivery_id, channel, destination, body, "
                 "sha256, captured_at, enqueued_at, status, reason) "
-                "VALUES (?, 'otlp', 'http://127.0.0.1:9/v1/logs', ?, ?, ?, ?, "
+                "VALUES (?, 'events', 'http://127.0.0.1:9/v1/events', ?, ?, ?, ?, "
                 "'pending', 'buffered')",
                 (
                     "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
@@ -1586,20 +1586,21 @@ def test_non_hex_delivery_id_is_rejected(delivery, tmp_path):
             )
 
 
-def test_unknown_buffer_version_is_declined(delivery, tmp_path):
+@pytest.mark.parametrize("version", [1, 99])
+def test_unknown_buffer_version_is_declined(delivery, tmp_path, version):
     queue = tmp_path / "queue"
-    kept = delivery.prepare_request("otlp", "http://127.0.0.1:9", b"keep-me")
+    kept = delivery.prepare_request("events", "http://127.0.0.1:9", b"keep-me")
     assert delivery.enqueue(kept, queue).status == "queued"
     with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
-        conn.execute("PRAGMA user_version = 99")
+        conn.execute(f"PRAGMA user_version = {version}")
     declined = delivery.enqueue(
-        delivery.prepare_request("otlp", "http://127.0.0.1:9", b"next"), queue
+        delivery.prepare_request("events", "http://127.0.0.1:9", b"next"), queue
     )
     assert (declined.status, declined.reason) == ("declined", "invalid_record")
     with pytest.raises(delivery.DeliveryError, match="invalid_record"):
         delivery.status(queue)
     with sqlite3.connect(str(queue / delivery.DB_FILENAME)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (99,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (version,)
         assert conn.execute("SELECT body FROM deliveries").fetchall() == [(b"keep-me",)]
 
 
@@ -1610,7 +1611,7 @@ def test_checkpoint_retries_until_the_reader_releases(delivery, tmp_path, monkey
     clock = [time.time()]
     monkeypatch.setattr(time, "time", lambda: clock[0])
     secret = b"reader-blocked-secret-must-leave-wal"
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", secret)
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", secret)
     assert delivery.enqueue(request, queue).status == "queued"
     reader = sqlite3.connect(str(queue / delivery.DB_FILENAME), isolation_level=None)
     reader.execute("BEGIN")
@@ -1643,7 +1644,7 @@ def test_checkpoint_timeout_preserves_terminal_disposition(
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
     monkeypatch.setattr(delivery, "BUSY_TIMEOUT_MS", 40)
     secret = b"checkpoint-timeout-secret-stays-until-retry"
-    request = delivery.prepare_request("otlp", "http://127.0.0.1:9", secret)
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", secret)
     assert delivery.enqueue(request, queue).status == "queued"
     reader = sqlite3.connect(str(queue / delivery.DB_FILENAME), isolation_level=None)
     reader.execute("BEGIN")
@@ -1765,92 +1766,25 @@ def test_events_channel_sqlite_enqueue_and_replay(delivery, tmp_path) -> None:
         assert delivery.status(queue)["receipts"] == {"events_delivered": 1}
 
 
-@pytest.mark.parametrize(
-    ("configured", "expected"),
-    [
-        ("https://ingest.example.com", "https://ingest.example.com/v1/logs"),
-        ("https://ingest.example.com/v1/logs", "https://ingest.example.com/v1/logs"),
-        ("https://ingest.example.com/v1/events", "https://ingest.example.com/v1/logs"),
-        ("http://127.0.0.1:8000/v1/events/", "http://127.0.0.1:8000/v1/logs"),
-    ],
-)
-def test_otlp_channel_normalizes_events_path_to_logs(
-    delivery, configured: str, expected: str
-) -> None:
-    assert (
-        delivery.configured_destination("otlp", {"SEDIMENT_OTLP_ENDPOINT": configured})
-        == expected
-    )
+def test_retired_otlp_channel_is_rejected(delivery):
+    with pytest.raises(delivery.DeliveryError, match="invalid_request"):
+        delivery.prepare_request("otlp", "http://localhost:9", b"{}")
 
 
-def test_retired_first_party_otlp_batch_stays_blocked(delivery, tmp_path):
-    body = (
-        b'{"resourceLogs":[{"scopeLogs":[{"logRecords":'
-        b'[{"body":{"stringValue":"sediment.tool_decision"}}]}]}]}'
-    )
+def test_old_channel_bytes_are_never_retargeted_or_consumed(delivery, tmp_path):
     queue = tmp_path / "queue"
-    detail = b'{"detail":"first-party OTLP records are not accepted on /v1/logs"}'
-    with server([(409, detail)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
-        request = delivery.prepare_request("otlp", url, body)
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"old body")
         assert delivery.enqueue(request, queue).status == "queued"
-        summary = delivery.replay(queue, env=env)
-        assert summary["blocked"] == 1
-        assert summary["acknowledged"] == 0
-        assert delivery.replay(queue, env=env)["attempted"] == 0
-        assert len(received) == 1
-    with sqlite3.connect(queue / delivery.DB_FILENAME) as conn:
-        assert conn.execute(
-            "SELECT status, reason, body FROM deliveries"
-        ).fetchone() == (
-            "blocked",
-            "client_rejected",
-            body,
-        )
-
-
-def test_version_1_buffer_upgrades_without_dropping_otlp_rows(delivery, tmp_path):
-    queue = tmp_path / "queue"
-    queue.mkdir()
-    os.chmod(queue, 0o700)
-    db = queue / delivery.DB_FILENAME
-    ddl = (
-        delivery._SCHEMA[0]
-        .replace("CREATE TABLE IF NOT EXISTS deliveries", "CREATE TABLE deliveries")
-        .replace(
-            "channel IN ('gateway', 'otlp', 'events')",
-            "channel IN ('gateway', 'otlp')",
-        )
-        .replace(
-            "reason IN ('otlp_delivered', 'events_delivered')",
-            "reason = 'otlp_delivered'",
-        )
-    )
-    assert "'events'" not in ddl
-    body = b"queued-otlp-body"
-    did = "11111111-1111-4111-8111-111111111111"
-    with sqlite3.connect(db) as conn:
-        conn.execute("PRAGMA user_version = 1")
-        conn.execute(ddl)
-        conn.execute(delivery._SCHEMA[1])
-        conn.execute(
-            "INSERT INTO deliveries (delivery_id, channel, destination, body, sha256, "
-            "captured_at, enqueued_at, status, attempts, next_attempt, reason) "
-            "VALUES (?, 'otlp', 'http://127.0.0.1:9/v1/logs', ?, ?, ?, ?, "
-            "'pending', 0, 0, 'buffered')",
-            (did, body, "ab" * 32, "2026-07-08T21:55:25+00:00", 1.0),
-        )
-    os.chmod(db, 0o600)
-    state = delivery.status(queue)
-    assert state["format_version"] == delivery.FORMAT_VERSION == 2
-    assert state["pending"] == 1
-    assert state["pending_bytes"] == len(body)
-    with sqlite3.connect(db) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
-        stored = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name = 'deliveries'"
-        ).fetchone()
-        assert stored is not None and "'events'" in stored[0]
-        assert conn.execute(
-            "SELECT body FROM deliveries WHERE delivery_id = ?", (did,)
-        ).fetchone() == (body,)
+        with sqlite3.connect(queue / delivery.DB_FILENAME) as conn:
+            # Simulate a row allowed by a previous version-2 CHECK constraint.
+            conn.execute("PRAGMA ignore_check_constraints=ON")
+            conn.execute("UPDATE deliveries SET channel='otlp'")
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        result = delivery.replay(queue, env=env)
+        assert result["blocked"] == 1 and result["attempted"] == 0
+        assert not received
+        with sqlite3.connect(queue / delivery.DB_FILENAME) as conn:
+            assert conn.execute("SELECT body FROM deliveries").fetchone() == (
+                request.body,
+            )

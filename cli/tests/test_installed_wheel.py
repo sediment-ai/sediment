@@ -785,7 +785,7 @@ def test_installed_wheel_zipapp_post_commit_delivers_via_wal_outside_checkout(
     thread.start()
     try:
         replay = subprocess.run(
-            [sys.executable, "-I", str(archive), "delivery", "replay"],
+            [str(sediment), "delivery", "replay"],
             cwd=tmp_path,
             env=hook_env,
             check=False,

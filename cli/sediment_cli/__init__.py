@@ -69,7 +69,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = sys.argv[1:] if argv is None else argv
     if os.name == "nt" and args[:1] == ["install"]:
-        from .attribution import main as run
-    else:
-        from .cli import main as run
+        print(
+            "Windows capture is unsupported; run sediment install on macOS or Linux",
+            file=sys.stderr,
+        )
+        return 1
+    from .cli import main as run
+
     return run(args)

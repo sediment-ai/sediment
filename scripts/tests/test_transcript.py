@@ -96,8 +96,10 @@ def test_authenticated_transport_rejects_redirect_without_second_request(
     endpoint = f"http://127.0.0.1:{server.server_port}/v1/events"
     monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", endpoint)
     try:
-        with pytest.raises(RuntimeError, match="redirect_rejected"):
-            mod._post(endpoint, {})
+        from sediment_cli import delivery
+
+        request = delivery.prepare_request("events", endpoint, b"{}")
+        assert delivery.send_once(request).reason == "redirect_rejected"
         assert requests == [("/v1/events", "Bearer secret-token")]
     finally:
         server.shutdown()
@@ -2448,7 +2450,7 @@ def test_32_observation_hook_posts_complete_bounded_requests(tmp_path, capture_s
 
 @pytest.mark.parametrize("headroom", [0, -1])
 def test_transcript_packing_uses_exact_encoded_boundary(monkeypatch, headroom):
-    delivery = mod._delivery
+    delivery = mod.delivery
     events = [
         {"kind": "edit_observation", "text": text, "user_id": "雪"}
         for text in ['é雪 😀 "\\\n', "next"]
@@ -2519,7 +2521,7 @@ def test_transcript_packing_preserves_mixed_records_and_encodes_each_once(monkey
         return original_dumps(value, *args, **kwargs)
 
     monkeypatch.setattr(mod.json, "dumps", count_encoding)
-    monkeypatch.setattr(mod._delivery, "MAX_ENTRY_BYTES", largest_single)
+    monkeypatch.setattr(mod.delivery, "MAX_ENTRY_BYTES", largest_single)
     prepared, oversized = mod._prepare_requests("http://127.0.0.1:9", payload)
     assert oversized == 0
     assert len(prepared) == 3
@@ -2569,7 +2571,7 @@ def _small_emission(tmp_path, monkeypatch, count=4):
             )
         ),
     )
-    monkeypatch.setattr(mod._delivery, "MAX_ENTRY_BYTES", 450)
+    monkeypatch.setattr(mod.delivery, "MAX_ENTRY_BYTES", 450)
     return target, transcript
 
 
@@ -2599,7 +2601,7 @@ def test_individually_oversized_record_keeps_valid_siblings_and_snapshots(
     assert summary["outcome"] == "partial"
     assert "snapshots cannot reconstruct" in diagnostic
     assert list(delta_cache.rglob("*.json"))
-    assert mod._delivery.status(tmp_path / "delivery")["pending"] == 2
+    assert mod.delivery.status(tmp_path / "delivery")["pending"] == 2
 
 
 @pytest.mark.parametrize(
@@ -2609,7 +2611,7 @@ def test_partial_publication_counts_attempts_and_unsubmitted_suffix(
     tmp_path, monkeypatch, delta_cache, capsys, status
 ):
     _small_emission(tmp_path, monkeypatch)
-    delivery = mod._delivery
+    delivery = mod.delivery
     actual_deliver = delivery.deliver
     attempted = []
 
@@ -2648,7 +2650,7 @@ def test_full_buffer_declines_chunks_without_losing_accepted_prefix(
     tmp_path, monkeypatch, delta_cache, capsys
 ):
     _small_emission(tmp_path, monkeypatch)
-    delivery = mod._delivery
+    delivery = mod.delivery
     monkeypatch.setattr(delivery, "MAX_ACTIVE_ENTRIES", 2)
     assert mod.main(["--agent", "claude-code"]) == 0
     summary, _ = _emission_summary(capsys)

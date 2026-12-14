@@ -127,8 +127,8 @@ PIPELINE_EXPECTATIONS = {
     },
     "delivery": {
         "gateway_queued": 4,
-        "otlp_queued": 2,
-        "terminal_receipts": 6,
+        "events_queued": 1,
+        "terminal_receipts": 5,
         "pending": 0,
         "sender_restarted": True,
         "callback_worker_stopped": True,
@@ -355,7 +355,7 @@ def validate_installed_evidence(
             and stage["callback_runtime"] == "synthetic CustomLogger import stand-in"
             and stage["configuration"]["max_active_bytes"] == 256 * 1024 * 1024
             and stage["configuration"]["replay_window_seconds"] == 24 * 60 * 60
-            and len(stage["receipts"]) == 6
+            and len(stage["receipts"]) == stage["terminal_receipts"]
         )
 
     def batch() -> bool:
@@ -998,20 +998,6 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 .encode()
             )
             stop_api()
-            decision_request = delivery.prepare_request(
-                "otlp", delivery_url, decision_payload
-            )
-            decision_enqueue = json.loads(
-                command(
-                    "delivery", "enqueue", input=json.dumps(decision_request.as_dict())
-                )
-            )
-            require(
-                decision_enqueue["status"] == "queued"
-                and decision_enqueue["delivery_id"] == decision_request.delivery_id,
-                "OTLP delivery request was not durably enqueued",
-            )
-
             # Synthetic Claude Code JSONL grammar v1: an explicit refusal, then
             # a successful Write to the same absolute path in the same Session.
             target = str(work / "a.py")
@@ -1031,28 +1017,26 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 {"session_id": session, "transcript_path": str(transcript)}
             )
             command("transcript", "--agent", "claude-code", input=hook)
-            otlp_requests = queued_requests()
-            require(len(otlp_requests) == 2, "installed transcript did not enqueue")
-            transcript_request = next(
-                request
-                for request in otlp_requests
-                if request.delivery_id != decision_request.delivery_id
-            )
+            event_requests = queued_requests()
+            require(len(event_requests) == 1, "installed transcript did not enqueue")
+            [transcript_request] = event_requests
             replay_batch()
             require(
                 not store.read_decisions(org)
                 and not store.read_edit_observations(org)
-                and json.loads(command("delivery", "status"))["pending"] == 2,
-                "OTLP outage failed to retain prepared observations",
+                and json.loads(command("delivery", "status"))["pending"] == 1,
+                "events outage failed to retain prepared observations",
             )
             (work / "a.py").write_text("changed after durable capture\n")
             transcript_file_changed = (work / "a.py").read_text() != completion
             require(
-                set(queued_requests()) == set(otlp_requests),
+                set(queued_requests()) == set(event_requests),
                 "changing the source file rewrote a prepared observation",
             )
             start_api()
             drain()
+            # Native vendor telemetry goes directly to the OTLP receiver.
+            post("/v1/logs", decision_payload)
             decisions = store.read_decisions(org)
             require(
                 len(decisions) == 3
@@ -1391,12 +1375,12 @@ print(json.dumps(delivery.status(callback.os.environ['SEDIMENT_DELIVERY_DIR'])))
                 for item in terminal_receipts
                 if item["delivery_id"] == lost_ack["delivery_id"]
             )
-            prepared_requests = [*gateway_requests, *otlp_requests]
+            prepared_requests = [*gateway_requests, *event_requests]
             prepared_bodies = {request.body for request in prepared_requests}
             final_delivery_status = json.loads(command("delivery", "status"))
             delivery_stage = {
                 "gateway_queued": callback_status["pending"],
-                "otlp_queued": len(otlp_requests),
+                "events_queued": len(event_requests),
                 "terminal_receipts": len(terminal_receipts),
                 "pending": final_delivery_status["pending"],
                 "sender_restarted": len(replay_runs) >= 3,
