@@ -1098,3 +1098,26 @@ def test_recovery_session_query_uses_operator_transport(enrollment, mode):
     if mode == "success":
         assert "recovery Fact verified: recovery-edit" in result.stdout
     assert "recovery-ingest" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_windows_install_help_without_posix_imports(enrollment, flag):
+    repo, _ = enrollment
+    # Load platform-dependent stdlib modules before simulating Windows.
+    probe = """
+import os, sys
+sys.modules["fcntl"] = None
+from sediment_cli import capture, main
+os.name = "nt"
+raise SystemExit(main(sys.argv[1:]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, "install", flag],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage: sediment install" in result.stdout
+    assert "--transcripts" in result.stdout and "--fleet" in result.stdout

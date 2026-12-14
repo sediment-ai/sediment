@@ -3335,3 +3335,49 @@ def test_transcripts_flag_installs_snapshot_hook(tmp_path: Path) -> None:
     run_cli(["uninstall", str(repo), "--agents"], cwd=repo, extra_env=env)
     settings = json.loads((home / ".claude" / "settings.json").read_text())
     assert settings["hooks"]["PreToolUse"] == []
+
+
+def test_transcript_fallback_is_independent_of_agent_repository(tmp_path):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    repo = make_repo(tmp_path / "agent repo")
+    result = run_cli(
+        ["install", str(repo), "--transcripts", "--no-env"],
+        cwd=repo,
+        extra_env={"HOME": str(home)},
+    )
+    assert result.returncode == 0, result.stderr
+    settings = home / ".claude/settings.json"
+    config = json.loads(settings.read_text())
+    hook = config["hooks"]["SessionEnd"][0]["hooks"][0]
+    shadow = repo / "sediment_cli"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("raise RuntimeError('shadow package')\n")
+    result = subprocess.run(
+        ["/bin/sh", "-c", hook["command"].removesuffix(" || true")],
+        cwd=repo,
+        env={"HOME": str(home), "PYTHONPATH": str(repo)},
+        input="{}",
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+    def check():
+        return capture._doctor_agent_hook(
+            "transcript",
+            [settings],
+            " transcript --agent claude-code",
+            event="SessionEnd",
+        )[0]
+
+    assert check() == capture.DOCTOR_OK
+    hook["command"] = hook["command"].replace(
+        str(Path(capture.__file__).resolve().parents[1]), str(tmp_path / "gone")
+    )
+    settings.write_text(json.dumps(config))
+    assert check() == capture.DOCTOR_FAIL
+    hook["command"] = "python3 -m sediment_cli.transcript --agent claude-code || true"
+    settings.write_text(json.dumps(config))
+    assert check() == capture.DOCTOR_FAIL

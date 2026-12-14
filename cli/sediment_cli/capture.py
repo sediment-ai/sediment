@@ -214,6 +214,32 @@ def _agent_hook_commands(path: Path, event: str) -> list[str] | None:
     ]
 
 
+def _transcript_source_available(command: str) -> bool:
+    # Never execute an interpreter or shell command read from agent settings.
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if (
+        len(words) < 6
+        or not words[0].startswith("PYTHONPATH=")
+        or words[2:6] != ["-P", "-S", "-m", "sediment_cli.transcript"]
+    ):
+        return False
+    package = Path(words[0].removeprefix("PYTHONPATH=")) / "sediment_cli"
+    python = Path(words[1])
+    return (
+        python.is_absolute()
+        and python.is_file()
+        and os.access(python, os.X_OK)
+        and package.is_absolute()
+        and all(
+            (package / name).is_file()
+            for name in ("__init__.py", "transcript.py", "delivery.py")
+        )
+    )
+
+
 def _doctor_agent_hook(
     check: str,
     paths: list[Path],
@@ -255,7 +281,17 @@ def _doctor_agent_hook(
             if subcommand in c.replace(" -m sediment_cli.transcript ", " transcript ")
         ]
         if matching:
-            script = _referenced_script(matching[0])
+            command = matching[0]
+            if (
+                " -m sediment_cli.transcript " in command
+                and not _transcript_source_available(command)
+            ):
+                return (
+                    DOCTOR_FAIL,
+                    check,
+                    f"{path} has an unavailable transcript interpreter or package — re-run install --transcripts",
+                )
+            script = _referenced_script(command)
             if script is not None and not script.exists():
                 return (
                     DOCTOR_FAIL,
@@ -720,7 +756,7 @@ def _sediment_executable() -> str | None:
                     continue
             except OSError:
                 continue
-        return str(cand)
+        return str(cand.absolute())
     return None
 
 
@@ -1106,7 +1142,14 @@ def _transcript_invocation(subcommand: str = "", *, agent: str = "claude-code") 
     executable = _sediment_executable()
     if executable is not None:
         return f'"{executable}" transcript{argument} --agent {agent} || true'
-    return f'"{sys.executable}" -m sediment_cli.transcript{argument} --agent {agent} || true'
+    # A bare checkout may only be on the installer's sys.path. Keep the
+    # edited repository and its site customizations out of the hook imports.
+    root = shlex.quote(str(Path(__file__).resolve().parents[1]))
+    python = shlex.quote(sys.executable)
+    return (
+        f"PYTHONPATH={root} {python} -P -S -m sediment_cli.transcript"
+        f"{argument} --agent {agent} || true"
+    )
 
 
 def _install_transcript_hook() -> str:
