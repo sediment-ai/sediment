@@ -220,6 +220,7 @@ test("client validates the entire response before publishing any evidence", asyn
         (v: any) => { v.coverage.scanned_parts = 10; },
         (v: any) => { v.skipped.unknown = 0; }, (v: any) => { delete v.skipped.no_match; },
         (v: any) => { v.items[0].evidence.reference.side = "raw"; },
+        (v: any) => { v.items[0].evidence.reference.side = ["input"]; },
         (v: any) => { v.items[0].evidence.reference.part_index = -1; },
         (v: any) => { v.items[0].evidence.part = { type: "reasoning", content: "secret" }; },
         (v: any) => { v.items[0].evidence.part.raw = "secret"; },

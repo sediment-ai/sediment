@@ -417,7 +417,7 @@ export function registerRetrieval(pi: Partial<Pick<ExtensionAPI, "registerTool">
   const setting = env.SEDIMENT_RETRIEVAL_DISCOVERY;
   const discovery = setting === "true";
   if ((setting === undefined || setting === "false") && env.SEDIMENT_RETRIEVAL_ENDPOINT === undefined && token === undefined) return;
-  const registerTool = pi.registerTool;
+  const registerTool = pi.registerTool?.bind(pi);
   // Reuse capture's network policy; retrieval accepts only an API base URL.
   const url = endpoint ? resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: endpoint }) : undefined;
   let baseOnly = false;

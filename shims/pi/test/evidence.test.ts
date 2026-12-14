@@ -24,6 +24,19 @@ const calls = [
   [NAMES[3], { session_id: source, references }, readBody],
 ] as const;
 
+test("retrieval registers every tool with the harness as the method receiver", () => {
+  const harness = {
+    names: [] as string[],
+    registerTool(tool: { name: string }) { this.names.push(tool.name); },
+  };
+  registerRetrieval(harness, {
+    SEDIMENT_RETRIEVAL_ENDPOINT: "https://retrieval.example.com",
+    SEDIMENT_RETRIEVAL_TOKEN: "factual-test-token",
+    SEDIMENT_RETRIEVAL_DISCOVERY: "true",
+  });
+  assert.deepEqual(harness.names, [...NAMES, "sediment_discover_context", "sediment_retrieve_context"]);
+});
+
 test("factual tools register in singleton and discovery modes with closed argument schemas", () => {
   for (const mode of [undefined, "false", "true"]) {
     const tools = registered(undefined, mode);
@@ -119,6 +132,12 @@ test("invalid or duplicate occurrence arguments never send HTTP", async () => {
     await assert.rejects(invoke(NAMES[1], { session_id: "s".repeat(65536) }), /reason=request_limit$/);
     assert.equal(sent, 0);
   } finally { globalThis.fetch = previous; }
+});
+
+test("manifest rejects an array that stringifies to a valid part type", async (t) => {
+  const body = JSON.stringify(manifestBody(), (key, value) => key === "type" ? [value] : value);
+  t.mock.method(globalThis, "fetch", async () => new Response(body, { headers: { "Content-Type": "application/json" } }));
+  await assert.rejects(invoke(NAMES[2], { session_id: source, inference_call_id: callId }), /reason=invalid_response$/);
 });
 
 test("full inventories and manifests reject truncation, foreign identity, private fields, and invalid occurrence order", async () => {
