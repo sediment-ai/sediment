@@ -375,7 +375,7 @@ def test_runtime_validator_covers_column_reads_maintenance_and_foreign_ownership
     provision(url)
     with connect().begin() as connection:
         if "MAINTAIN" in grant and connection.dialect.server_version_info < (17,):
-            # MAINTAIN is a PostgreSQL 17 privilege; _validate_privileges only
+            # MAINTAIN is a PostgreSQL 17 privilege; the runtime validator only
             # checks it starting at that version (see postgres_roles.py), and
             # the declared minimum server is 16.
             pytest.skip("MAINTAIN requires PostgreSQL 17")
@@ -395,8 +395,19 @@ def test_repeat_provision_reconciles_privileged_role_and_column_drift(role_datab
         connection.exec_driver_sql(
             "GRANT UPDATE (raw) ON inference_calls TO sediment_runtime"
         )
+        connection.exec_driver_sql(
+            "GRANT REFERENCES (raw) ON inference_calls TO PUBLIC; "
+            "GRANT INSERT (raw) ON inference_calls TO sediment_operator; "
+            "GRANT SELECT (raw) ON inference_calls TO sediment_runtime WITH GRANT OPTION"
+        )
         connection.exec_driver_sql("GRANT DELETE ON pushes TO PUBLIC")
     provision(url)
+    with connect().connect() as connection:
+        assert not connection.exec_driver_sql(
+            "SELECT EXISTS (SELECT FROM pg_attribute "
+            "WHERE attrelid='public.inference_calls'::regclass AND attname='raw' "
+            "AND cardinality(attacl)>0)"
+        ).scalar_one()
     runtime = connect(ROLES[1])
     role_module().validate_runtime_privileges(runtime)
     denied(runtime, "UPDATE inference_calls SET raw=raw")
