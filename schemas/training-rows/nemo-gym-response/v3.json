@@ -18,85 +18,35 @@
     "turns"
   ],
   "$defs": {
-    "RLVRTurnRow": {
+    "ToolCallPart": {
       "type": "object",
       "properties": {
-        "inference_call_id": {
+        "type": {
+          "const": "tool_call",
+          "type": "string",
+          "description": "The message-part discriminator."
+        },
+        "id": {
           "type": "string",
           "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "Id of the inference call this record belongs to."
+          "description": "The agent-visible tool-call id. It is separate from `model_call_id`."
         },
-        "new_messages": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RLVRInferenceMessageRow"
-          },
-          "description": "Only the structured messages this turn added to the trajectory."
-        },
-        "completion": {
+        "name": {
           "type": "string",
-          "description": "The model's response text."
+          "description": "The tool the model requested."
         },
-        "tool_calls": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ToolCallPart"
-          },
-          "description": "Structured function calls requested by the assistant."
-        },
-        "decisions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RLVRDecisionRow"
-          },
-          "description": "The developer decisions recorded against this completion."
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "The parsed argument object. Malformed wire arguments become `{}`; the original stays on `InferenceCall.raw`."
         }
       },
       "additionalProperties": false,
       "required": [
-        "inference_call_id",
-        "new_messages",
-        "completion",
-        "tool_calls",
-        "decisions"
-      ]
-    },
-    "RLVRInferenceMessageRow": {
-      "type": "object",
-      "properties": {
-        "role": {
-          "type": "string",
-          "description": "The trainer-facing message role."
-        },
-        "parts": {
-          "type": "array",
-          "items": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/TextPart"
-              },
-              {
-                "$ref": "#/$defs/ReasoningPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallResponsePart"
-              }
-            ]
-          },
-          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
-        },
-        "finish_reason": {
-          "type": "string",
-          "description": "The model service's finish reason; omitted when unreported."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "role",
-        "parts"
+        "type",
+        "id",
+        "name",
+        "arguments"
       ]
     },
     "TextPart": {
@@ -137,37 +87,6 @@
         "content"
       ]
     },
-    "ToolCallPart": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "const": "tool_call",
-          "type": "string",
-          "description": "The message-part discriminator."
-        },
-        "id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The agent-visible tool-call id. It is separate from `model_call_id`."
-        },
-        "name": {
-          "type": "string",
-          "description": "The tool the model requested."
-        },
-        "arguments": {
-          "type": "object",
-          "additionalProperties": {},
-          "description": "The parsed argument object. Malformed wire arguments become `{}`; the original stays on `InferenceCall.raw`."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "type",
-        "id",
-        "name",
-        "arguments"
-      ]
-    },
     "ToolCallResponsePart": {
       "type": "object",
       "properties": {
@@ -190,6 +109,44 @@
         "type",
         "id",
         "result"
+      ]
+    },
+    "RLVRInferenceMessageRow": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "The trainer-facing message role."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/ReasoningPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallResponsePart"
+              }
+            ]
+          },
+          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
+        },
+        "finish_reason": {
+          "type": "string",
+          "description": "The model service's finish reason; omitted when unreported."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "parts"
       ]
     },
     "RLVRDecisionRow": {
@@ -234,6 +191,49 @@
         "agent_harness",
         "interaction_mode",
         "file_path"
+      ]
+    },
+    "RLVRTurnRow": {
+      "type": "object",
+      "properties": {
+        "inference_call_id": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "Id of the inference call this record belongs to."
+        },
+        "new_messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RLVRInferenceMessageRow"
+          },
+          "description": "Only the structured messages this turn added to the trajectory."
+        },
+        "completion": {
+          "type": "string",
+          "description": "The model's response text."
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolCallPart"
+          },
+          "description": "Structured function calls requested by the assistant."
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RLVRDecisionRow"
+          },
+          "description": "The developer decisions recorded against this completion."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "inference_call_id",
+        "new_messages",
+        "completion",
+        "tool_calls",
+        "decisions"
       ]
     }
   }

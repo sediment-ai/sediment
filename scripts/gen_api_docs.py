@@ -28,7 +28,6 @@ apply, because the app is never imported — and a test pins that.
 
 from __future__ import annotations
 
-import argparse
 import importlib.util
 import json
 import sys
@@ -37,7 +36,12 @@ from typing import Any
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _doc_gen import REPO_ROOT, markdown_table, run_single_page_cli  # noqa: E402
+
 SPEC_PATH = REPO_ROOT / "openapi.yaml"
 OUT_PATH = REPO_ROOT / "docs" / "reference" / "api.md"
 
@@ -627,20 +631,7 @@ def _anchor(method: str, path: str) -> str:
 
 
 def _table(title: str, columns: list[str], rows: list[tuple[str, ...]]) -> list[str]:
-    if not rows:
-        return []
-    lines = [
-        f"{title}:",
-        "",
-        "| " + " | ".join(columns) + " |",
-        "|" + "---|" * len(columns),
-    ]
-    lines += [
-        "| " + " | ".join(cell.replace("|", "&#124;") for cell in row) + " |"
-        for row in rows
-    ]
-    lines.append("")
-    return lines
+    return markdown_table(columns, rows, title=title, escape_pipes=True)
 
 
 def _parameter_rows(op: dict[str, Any], spec: dict[str, Any]) -> list[tuple[str, ...]]:
@@ -818,39 +809,15 @@ def render() -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _display(path: Path) -> str:
-    """Repo-relative when it is inside the repo, absolute otherwise — the
-    output path is patchable, so never assume it lives under REPO_ROOT."""
-    try:
-        return str(path.relative_to(REPO_ROOT))
-    except ValueError:
-        return str(path)
-
-
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="exit 1 if the committed page differs from the generated one",
+    return run_single_page_cli(
+        description=__doc__.splitlines()[0],
+        out_path=OUT_PATH,
+        render=render,
+        command="uv run python scripts/gen_api_docs.py",
+        argv=argv,
+        root=REPO_ROOT,
     )
-    args = parser.parse_args(argv)
-    generated = render()
-    if args.check:
-        current = OUT_PATH.read_text(encoding="utf-8") if OUT_PATH.exists() else ""
-        if current != generated:
-            print(
-                f"error: {_display(OUT_PATH)} is stale — run "
-                "`uv run python scripts/gen_api_docs.py`",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"{_display(OUT_PATH)} is current")
-        return 0
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_PATH.write_text(generated, encoding="utf-8")
-    print(f"wrote {_display(OUT_PATH)}")
-    return 0
 
 
 if __name__ == "__main__":

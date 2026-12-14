@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Generate the consumer support matrix from the versioned profile registry."""
 
-import argparse
+import sys
 from pathlib import Path
 
 from sediment_export.compatibility import PROFILES
 from sediment_export.schema_contracts import CONTRACTS
 
-DESTINATION = Path(__file__).resolve().parents[1] / "docs/reference/compatibility.md"
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _doc_gen import REPO_ROOT, run_single_page_cli  # noqa: E402
+
+DESTINATION = REPO_ROOT / "docs/reference/compatibility.md"
 
 
 def render() -> str:
@@ -84,22 +90,15 @@ def render() -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--check", action="store_true", help="Fail if the generated reference differs"
+def main(argv: list[str] | None = None) -> int:
+    return run_single_page_cli(
+        description=(__doc__ or "").splitlines()[0],
+        out_path=DESTINATION,
+        render=render,
+        command="uv run python scripts/gen_compatibility_docs.py",
+        argv=argv,
+        root=REPO_ROOT,
     )
-    args = parser.parse_args()
-    content = render()
-    if args.check:
-        if not DESTINATION.exists() or DESTINATION.read_text() != content:
-            print(
-                "Consumer compatibility reference is stale; run scripts/gen_compatibility_docs.py"
-            )
-            return 1
-    else:
-        DESTINATION.write_text(content)
-    return 0
 
 
 if __name__ == "__main__":

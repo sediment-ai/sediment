@@ -67,29 +67,6 @@
     "metadata"
   ],
   "$defs": {
-    "TrainerTextMessage": {
-      "type": "object",
-      "properties": {
-        "role": {
-          "enum": [
-            "developer",
-            "system",
-            "user"
-          ],
-          "type": "string",
-          "description": "The trainer-facing message role."
-        },
-        "content": {
-          "type": "string",
-          "description": "Plain-text message content."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "role",
-        "content"
-      ]
-    },
     "TrainerAssistantContentMessage": {
       "type": "object",
       "properties": {
@@ -118,49 +95,6 @@
       "required": [
         "role",
         "content"
-      ]
-    },
-    "TrainerToolCall": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "The tool-call identity used by the matching result."
-        },
-        "type": {
-          "const": "function",
-          "type": "string",
-          "description": "The fixed `function` tool-call discriminator."
-        },
-        "function": {
-          "$ref": "#/$defs/TrainerFunctionCall",
-          "description": "The structured function payload for this tool call."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "type",
-        "function"
-      ]
-    },
-    "TrainerFunctionCall": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "The function name associated with this tool call or result."
-        },
-        "arguments": {
-          "type": "object",
-          "additionalProperties": {},
-          "description": "The exact structured arguments supplied to the function."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "arguments"
       ]
     },
     "TrainerAssistantThinkingMessage": {
@@ -223,6 +157,72 @@
         "tool_calls"
       ]
     },
+    "TrainerFunctionCall": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The function name associated with this tool call or result."
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "The exact structured arguments supplied to the function."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "arguments"
+      ]
+    },
+    "TrainerToolCall": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The tool-call identity used by the matching result."
+        },
+        "type": {
+          "const": "function",
+          "type": "string",
+          "description": "The fixed `function` tool-call discriminator."
+        },
+        "function": {
+          "$ref": "#/$defs/TrainerFunctionCall",
+          "description": "The structured function payload for this tool call."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "function"
+      ]
+    },
+    "TrainerTextMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "enum": [
+            "developer",
+            "system",
+            "user"
+          ],
+          "type": "string",
+          "description": "The trainer-facing message role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Plain-text message content."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "content"
+      ]
+    },
     "TrainerToolMessage": {
       "type": "object",
       "properties": {
@@ -250,6 +250,100 @@
         "name",
         "tool_call_id",
         "content"
+      ]
+    },
+    "Provenance": {
+      "type": "object",
+      "properties": {
+        "policy_version": {
+          "type": "string",
+          "description": "The derivation implementation policy version."
+        },
+        "quarantine_revision": {
+          "type": "integer",
+          "description": "The integer quarantine-log high-water mark used for the derivation."
+        },
+        "policy_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SHA-256 of the fully resolved derivation policy when available."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_version",
+        "quarantine_revision",
+        "policy_digest"
+      ]
+    },
+    "SourceIds": {
+      "type": "object",
+      "properties": {
+        "inference_call_id": {
+          "type": "string",
+          "description": "Id of the inference call this record belongs to."
+        },
+        "decision_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Decisions that contributed to the row."
+        },
+        "ci_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "CI outcomes that contributed to the row."
+        },
+        "session_commit_observation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "description": "Sorted unique observation IDs from members supplying the emitted patch."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "inference_call_id",
+        "decision_ids",
+        "ci_outcome_ids",
+        "session_commit_observation_ids"
+      ]
+    },
+    "RepositoryIdentity": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "const": "github",
+          "type": "string",
+          "description": "The forge provider that assigns the immutable repository ID."
+        },
+        "host": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "The lowercase configured forge host."
+        },
+        "repository_id": {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+          "description": "Immutable provider repository ID within its forge host."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "host",
+        "repository_id"
       ]
     },
     "DiffSFTMetadata": {
@@ -378,100 +472,6 @@
         "attribution_sources",
         "schema_id",
         "schema_version"
-      ]
-    },
-    "Provenance": {
-      "type": "object",
-      "properties": {
-        "policy_version": {
-          "type": "string",
-          "description": "The derivation implementation policy version."
-        },
-        "quarantine_revision": {
-          "type": "integer",
-          "description": "The integer quarantine-log high-water mark used for the derivation."
-        },
-        "policy_digest": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "SHA-256 of the fully resolved derivation policy when available."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "policy_version",
-        "quarantine_revision",
-        "policy_digest"
-      ]
-    },
-    "SourceIds": {
-      "type": "object",
-      "properties": {
-        "inference_call_id": {
-          "type": "string",
-          "description": "Id of the inference call this record belongs to."
-        },
-        "decision_ids": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Decisions that contributed to the row."
-        },
-        "ci_outcome_ids": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "CI outcomes that contributed to the row."
-        },
-        "session_commit_observation_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
-          },
-          "description": "Sorted unique observation IDs from members supplying the emitted patch."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "inference_call_id",
-        "decision_ids",
-        "ci_outcome_ids",
-        "session_commit_observation_ids"
-      ]
-    },
-    "RepositoryIdentity": {
-      "type": "object",
-      "properties": {
-        "provider": {
-          "const": "github",
-          "type": "string",
-          "description": "The forge provider that assigns the immutable repository ID."
-        },
-        "host": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "The lowercase configured forge host."
-        },
-        "repository_id": {
-          "type": "string",
-          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
-          "description": "Immutable provider repository ID within its forge host."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "provider",
-        "host",
-        "repository_id"
       ]
     }
   }

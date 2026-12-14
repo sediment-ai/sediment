@@ -18,44 +18,6 @@
     "input"
   ],
   "$defs": {
-    "RLVRInferenceMessageRow": {
-      "type": "object",
-      "properties": {
-        "role": {
-          "type": "string",
-          "description": "The trainer-facing message role."
-        },
-        "parts": {
-          "type": "array",
-          "items": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/TextPart"
-              },
-              {
-                "$ref": "#/$defs/ReasoningPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallResponsePart"
-              }
-            ]
-          },
-          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
-        },
-        "finish_reason": {
-          "type": "string",
-          "description": "The model service's finish reason; omitted when unreported."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "role",
-        "parts"
-      ]
-    },
     "TextPart": {
       "type": "object",
       "properties": {
@@ -147,6 +109,44 @@
         "type",
         "id",
         "result"
+      ]
+    },
+    "RLVRInferenceMessageRow": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "The trainer-facing message role."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/ReasoningPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallResponsePart"
+              }
+            ]
+          },
+          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
+        },
+        "finish_reason": {
+          "type": "string",
+          "description": "The model service's finish reason; omitted when unreported."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "parts"
       ]
     }
   }

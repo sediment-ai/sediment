@@ -167,52 +167,6 @@
     "raw"
   ],
   "$defs": {
-    "InferenceMessage": {
-      "type": "object",
-      "properties": {
-        "role": {
-          "type": "string",
-          "description": "The message author role, such as `system`, `user`, `assistant`, or `tool`."
-        },
-        "parts": {
-          "type": "array",
-          "items": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/TextPart"
-              },
-              {
-                "$ref": "#/$defs/ReasoningPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallResponsePart"
-              }
-            ]
-          },
-          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
-        },
-        "finish_reason": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The model service's finish reason when reported."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "role",
-        "parts",
-        "finish_reason"
-      ]
-    },
     "TextPart": {
       "type": "object",
       "properties": {
@@ -304,6 +258,52 @@
         "type",
         "id",
         "result"
+      ]
+    },
+    "InferenceMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "The message author role, such as `system`, `user`, `assistant`, or `tool`."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/ReasoningPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallPart"
+              },
+              {
+                "$ref": "#/$defs/ToolCallResponsePart"
+              }
+            ]
+          },
+          "description": "Ordered text, reasoning, tool-call, or tool-response parts."
+        },
+        "finish_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The model service's finish reason when reported."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "parts",
+        "finish_reason"
       ]
     }
   }

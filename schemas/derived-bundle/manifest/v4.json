@@ -141,6 +141,27 @@
     "fragmented"
   ],
   "$defs": {
+    "BundleSimilarityPolicy": {
+      "type": "object",
+      "properties": {
+        "min_similarity": {
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "description": "The inclusive similarity threshold, bounded to [0, 1]."
+        },
+        "lookback_window_minutes": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "description": "The positive fact-anchored lookback window in minutes."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min_similarity",
+        "lookback_window_minutes"
+      ]
+    },
     "BundleScope": {
       "type": "object",
       "properties": {
@@ -194,30 +215,6 @@
         "users"
       ]
     },
-    "BundlePolicy": {
-      "type": "object",
-      "properties": {
-        "schema_version": {
-          "const": 1,
-          "type": "integer",
-          "description": "The closed derivation-policy schema version."
-        },
-        "attribution": {
-          "$ref": "#/$defs/BundleAttributionPolicy",
-          "description": "The resolved attribution policy."
-        },
-        "split": {
-          "$ref": "#/$defs/BundleSplitPolicy",
-          "description": "The resolved deterministic split policy."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "schema_version",
-        "attribution",
-        "split"
-      ]
-    },
     "BundleAttributionPolicy": {
       "type": "object",
       "properties": {
@@ -248,40 +245,43 @@
         "jaccard"
       ]
     },
-    "BundleSimilarityPolicy": {
-      "type": "object",
-      "properties": {
-        "min_similarity": {
-          "type": "number",
-          "minimum": 0.0,
-          "maximum": 1.0,
-          "description": "The inclusive similarity threshold, bounded to [0, 1]."
-        },
-        "lookback_window_minutes": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "description": "The positive fact-anchored lookback window in minutes."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "min_similarity",
-        "lookback_window_minutes"
-      ]
-    },
     "BundleSplitPolicy": {
       "type": "object",
       "properties": {
         "eval_fraction": {
           "type": "number",
-          "minimum": 0.0,
           "maximum": 0.5,
+          "minimum": 0.0,
           "description": "The deterministic evaluation fraction, bounded to [0, 0.5]."
         }
       },
       "additionalProperties": false,
       "required": [
         "eval_fraction"
+      ]
+    },
+    "BundlePolicy": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "type": "integer",
+          "description": "The closed derivation-policy schema version."
+        },
+        "attribution": {
+          "$ref": "#/$defs/BundleAttributionPolicy",
+          "description": "The resolved attribution policy."
+        },
+        "split": {
+          "$ref": "#/$defs/BundleSplitPolicy",
+          "description": "The resolved deterministic split policy."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "attribution",
+        "split"
       ]
     },
     "BundleImplementationVersions": {
@@ -354,44 +354,6 @@
           "type": "integer",
           "minimum": 0,
           "description": "Complete declared Repository rename Fact count."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "attributed_completions",
-        "rollouts",
-        "inference_calls",
-        "inference_call_identities",
-        "repository_identities",
-        "repository_renames"
-      ]
-    },
-    "BundleFiles": {
-      "type": "object",
-      "properties": {
-        "attributed_completions": {
-          "$ref": "#/$defs/BundleAttributedCompletionsFile",
-          "description": "Integrity metadata for attributed_completions.jsonl."
-        },
-        "rollouts": {
-          "$ref": "#/$defs/BundleRolloutsFile",
-          "description": "Integrity metadata for rollouts.jsonl."
-        },
-        "inference_calls": {
-          "$ref": "#/$defs/BundleInferenceCallsFile",
-          "description": "Integrity metadata for inference_calls.jsonl."
-        },
-        "inference_call_identities": {
-          "$ref": "#/$defs/BundleInferenceCallIdentitiesFile",
-          "description": "Integrity metadata for inference_call_identities.jsonl."
-        },
-        "repository_identities": {
-          "$ref": "#/$defs/BundleRepositoryIdentitiesFile",
-          "description": "Integrity metadata for repository_identities.jsonl."
-        },
-        "repository_renames": {
-          "$ref": "#/$defs/BundleRepositoryRenamesFile",
-          "description": "Integrity metadata for repository_renames.jsonl."
         }
       },
       "additionalProperties": false,
@@ -594,6 +556,44 @@
         "rows",
         "bytes",
         "sha256"
+      ]
+    },
+    "BundleFiles": {
+      "type": "object",
+      "properties": {
+        "attributed_completions": {
+          "$ref": "#/$defs/BundleAttributedCompletionsFile",
+          "description": "Integrity metadata for attributed_completions.jsonl."
+        },
+        "rollouts": {
+          "$ref": "#/$defs/BundleRolloutsFile",
+          "description": "Integrity metadata for rollouts.jsonl."
+        },
+        "inference_calls": {
+          "$ref": "#/$defs/BundleInferenceCallsFile",
+          "description": "Integrity metadata for inference_calls.jsonl."
+        },
+        "inference_call_identities": {
+          "$ref": "#/$defs/BundleInferenceCallIdentitiesFile",
+          "description": "Integrity metadata for inference_call_identities.jsonl."
+        },
+        "repository_identities": {
+          "$ref": "#/$defs/BundleRepositoryIdentitiesFile",
+          "description": "Integrity metadata for repository_identities.jsonl."
+        },
+        "repository_renames": {
+          "$ref": "#/$defs/BundleRepositoryRenamesFile",
+          "description": "Integrity metadata for repository_renames.jsonl."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "attributed_completions",
+        "rollouts",
+        "inference_calls",
+        "inference_call_identities",
+        "repository_identities",
+        "repository_renames"
       ]
     }
   }

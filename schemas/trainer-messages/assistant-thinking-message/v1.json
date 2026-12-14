@@ -32,6 +32,25 @@
     "thinking"
   ],
   "$defs": {
+    "TrainerFunctionCall": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The function name associated with this tool call or result."
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "The exact structured arguments supplied to the function."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "arguments"
+      ]
+    },
     "TrainerToolCall": {
       "type": "object",
       "properties": {
@@ -54,25 +73,6 @@
         "id",
         "type",
         "function"
-      ]
-    },
-    "TrainerFunctionCall": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "The function name associated with this tool call or result."
-        },
-        "arguments": {
-          "type": "object",
-          "additionalProperties": {},
-          "description": "The exact structured arguments supplied to the function."
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "arguments"
       ]
     }
   }
