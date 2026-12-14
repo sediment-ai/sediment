@@ -51,6 +51,8 @@ git config --get-regexp '^sediment\.repository'
 
 Check all three values. If Git configuration omits a value, `sediment stamp` reads `SEDIMENT_REPOSITORY_PROVIDER`, `SEDIMENT_REPOSITORY_HOST`, or `SEDIMENT_REPOSITORY_ID`. Missing or invalid identity prevents submission.
 
+For a self-hosted GitHub forge, ask the operator to set `SEDIMENT_GITHUB_HOST` on the server to the same hostname and restart the server before accepting webhooks. Otherwise, webhook Facts use the default `github.com` namespace and cannot join the checkout's observations.
+
 ## Install capture
 
 Run the installer for each participating repository.

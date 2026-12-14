@@ -20,7 +20,7 @@ The storage guard replaces recognized keys and bearer credentials with `[REDACTE
 The model service's identifier for an Inference call. When present, it supports deduplication. _Avoid:_ `call_id` for this field, because that name also appears on developer decisions.
 
 ### Decision call id (`DeveloperDecision.call_id`)
-The agent's reference to a model or tool call. Resolve both namespaces within the Session. _Avoid:_ assuming this field occupies only the model-call namespace.
+The agent's reference to a model or tool call. For Attributed completions and reports, check that the identifier uniquely matches an Inference call across the supplied candidates before checking organization and Session. Rollout attachment checks uniqueness within the Session. _Avoid:_ assuming this field occupies only the model-call namespace.
 
 ### Tool-call part (`ToolCallPart`)
 An ordered response part with `type="tool_call"`, `id`, `name`, and `arguments`. _Avoid:_ "function call" (the OpenAI wire name for one source shape, not the normalized part), `input` on the canonical contract.
