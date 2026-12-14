@@ -162,14 +162,13 @@ def observe(store):
 
 
 @pytest.mark.parametrize("discovery", [False, True])
-def test_stream_preserves_eager_content_and_orders_rows(postgres_store, discovery):
+def test_stream_preserves_canonical_content_and_orders_rows(postgres_store, discovery):
     for value in (
         call("later", when=T0 + timedelta(microseconds=1)),
         call("b"),
         call("a"),
     ):
         postgres_store.store_inference_call(value)
-    eager = postgres_store.read_context_source("acme", "session")
     with postgres_store.read_snapshot() as snapshot:
         reader = getattr(
             snapshot,
@@ -184,16 +183,26 @@ def test_stream_preserves_eager_content_and_orders_rows(postgres_store, discover
             assert [s.session_id for s in meta.sessions] == ["session"]
             assert iter(items) is items
             actual = list(items)
-    expected = sorted(
-        eager.items,
-        key=lambda item: (
-            item.observed_at,
-            item.reference.inference_call_id,
-            item.reference.side,
-            item.reference.message_index,
-            item.reference.part_index,
-        ),
-    )
+    expected = [
+        evidence.EvidenceReadItem(
+            EvidenceReference(fact.inference_call_id, side, i, j),
+            fact.observed_at,
+            message.role,
+            message.finish_reason,
+            part,
+        )
+        for fact in (
+            call("a"),
+            call("b"),
+            call("later", when=T0 + timedelta(microseconds=1)),
+        )
+        for side, messages in (
+            ("input", fact.input_messages),
+            ("output", fact.output_messages),
+        )
+        for i, message in enumerate(messages)
+        for j, part in enumerate(message.parts)
+    ]
     assert actual == [("session", item) for item in expected]
     assert actual[0][1].reference == EvidenceReference("a", "input", 1, 0)
 
@@ -216,7 +225,6 @@ def test_stream_uses_one_row_server_buffer_and_closes_cursor(
         with postgres_store.read_snapshot() as snapshot:
             with stream(snapshot, discovery) as (_, items):
                 assert len(list(items)) == 12
-            assert not snapshot._cache
     payload = content_queries(recorded)
     assert len(payload) == 1
     statement, options, cursor = payload[0]
@@ -327,17 +335,14 @@ def test_stream_part_limit_counts_complete_population(
 
 
 @pytest.mark.parametrize("discovery", [False, True])
-def test_keyword_limits_do_not_reuse_eager_limits(
+def test_keyword_limits_are_independent_of_exact_fetch_limits(
     postgres_store, monkeypatch, discovery
 ):
     postgres_store.store_inference_call(call())
     monkeypatch.setattr(evidence, "EVIDENCE_SOURCE_BYTES_LIMIT", 1)
-    monkeypatch.setattr(evidence, "CONTEXT_SOURCE_PART_LIMIT", 1)
     with postgres_store.read_snapshot() as snapshot:
         with stream(snapshot, discovery) as (_, items):
             assert len(list(items)) == 4
-    with pytest.raises(evidence.EvidenceReadError):
-        postgres_store.read_context_source("acme", "session")
 
 
 @pytest.mark.parametrize("discovery", [False, True])
@@ -600,7 +605,6 @@ def test_stream_commit_witnesses_are_accounted_before_transfer(
 ):
     postgres_store.store_inference_call(call())
     observe(postgres_store)
-    eager = postgres_store.read_context_discovery_source("acme", ["session"], anchor())
     with postgres_engine.connect() as connection:
         witness_bytes = int(
             connection.execute(
@@ -624,7 +628,9 @@ def test_stream_commit_witnesses_are_accounted_before_transfer(
             "acme", ["session"], anchor()
         ) as (meta, items):
             assert len(list(items)) == 4
-    assert meta.sessions[0].commit_match == eager.sessions[0].commit_match
+    assert meta.sessions[0].commit_match == evidence.ContextCommitMatch(
+        "witness", "source-push", T0
+    )
     assert meta.commit == anchor()
     monkeypatch.setattr(evidence, constant, exact - 1)
     with queries(postgres_engine) as recorded:

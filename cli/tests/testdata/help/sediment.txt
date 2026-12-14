@@ -1,43 +1,42 @@
-sediment v0.8.0 — A self-hosted evidence store for coding agents.
+Usage: sediment [OPTIONS] COMMAND [ARGS]...
 
-USAGE:
-  sediment <command> [options]
+  A self-hosted evidence store for coding agents.
 
-  Sediment CLI: login/logout, remote facts + commit, quarantine, exports,
-  reports, mirror GC.
+Options:
+  --version   Show the installed version.
+  -h, --help  Show this message and exit.
 
-COMMANDS:
-  report                read-only reports (sediment report --help)
-  delivery              prepared capture delivery (sediment delivery --help)
-  mirror-gc             remove mirrors past push retention (dry-run; --apply
-                        deletes)
-  facts                 fact counts per table (remote; --database-url for
-                        direct)
-  evidence              read selected Session evidence with operator authority
-  demo                  plant one synthetic session so facts is non-zero
-  db                    provision database roles or inspect and upgrade the
-                        schema
-  quarantine            quarantine one fact by id
-  release               release one quarantined fact by id
-  quarantine-log        the org's quarantine history
-  quarantine-inference-calls
-                        bulk-quarantine inference calls by filter (dry-run by
-                        default)
-  install               wire a repo + this machine: git hooks, agent hooks,
-                        telemetry env (sediment install --help)
-  uninstall             remove the per-repo git hooks (--agents: user-level too)
-  doctor                check attribution + server health on this machine
-  stamp                 send pending Session markers for HEAD as commit
-                        observations
-  transcript            send one Session's Edit observations from its transcript
-  server                run a local API server with managed PostgreSQL
-  login                 store credentials for a server
-  logout                remove stored credentials
-  guide                 print the agent guide for operators and developers
-  commit                pretty-print attributions for a commit
-  derive                materialize a reviewed canonical derivation bundle
-  export                run an export projection
-
-OPTIONS:
-  -h, --help            show this help message and exit
-  --version             show program's version number and exit
+Commands:
+  commit                      pretty-print attributions for a commit
+  db                          provision database roles or inspect and upgrade
+                              the schema
+  delivery                    Deliver prepared gateway and events requests.
+  demo                        plant one synthetic session so facts is non-zero
+  derive                      materialize a reviewed canonical derivation
+                              bundle
+  doctor                      check capture configuration or verify one
+                              captured Session
+  evidence                    read selected Session evidence with operator
+                              authority
+  export                      Run an export projection.
+  facts                       fact counts per table (remote; --database-url
+                              for direct)
+  guide                       print the agent guide for operators and
+                              developers
+  install                     install hooks and telemetry for a repo
+  login                       store credentials for a server
+  logout                      remove stored credentials
+  mirror-gc                   remove mirrors past push retention (dry-run;
+                              --apply deletes)
+  quarantine                  quarantine one fact by id
+  quarantine-inference-calls  bulk-quarantine inference calls by filter (dry-
+                              run by default)
+  quarantine-log              the org's quarantine history
+  release                     release one quarantined fact by id
+  report                      Read-only reports.
+  server                      run a local API server with managed PostgreSQL
+  stamp                       send pending Session markers for HEAD as commit
+                              observations
+  transcript                  Read one hook event on stdin: a JSON object with
+                              session_id and transcript_path.
+  uninstall                   remove hooks from a repo

@@ -233,6 +233,28 @@ def test_declared_full_ci_population_retains_original_fact(tmp_path, postgres_st
     assert len(result.rows) == 1
     assert result.rows[0].ci_outcomes == [outcome]
     assert result.rows[0].ci_outcomes[0] is outcome
+    projected = postgres_store.read_ci_outcomes(ORG, include_raw=False)
+    assert projected[0].raw == {}
+    hydrated = assemble_attributed_completions_result(
+        postgres_store,
+        mirrors,
+        ORG,
+        ci_population=projected,
+        ci_population_includes_raw=False,
+    )
+    assert hydrated.rows[0].ci_outcomes == [outcome]
+    default_raw = CIOutcome.model_validate(outcome.model_dump(exclude={"raw"}))
+    explicit_raw = default_raw.model_copy(update={"raw": {}})
+    for selected in (default_raw, explicit_raw):
+        for population in (None, [outcome]):
+            with pytest.raises(ValueError, match="contradicts its population"):
+                assemble_attributed_completions_result(
+                    postgres_store,
+                    mirrors,
+                    ORG,
+                    ci_population=population,
+                    ci_outcomes=[selected],
+                )
 
 
 def test_future_selected_source_cannot_select_an_earlier_commit(
@@ -305,9 +327,9 @@ def test_selected_source_missing_from_declared_population_rejects(
         )
 
 
-@pytest.mark.parametrize("scoped_report", [False, True])
+@pytest.mark.parametrize("mode", ["assembly", "scoped_report", "selected"])
 def test_store_ci_population_hydrates_each_selected_fact_once(
-    tmp_path, postgres_store, monkeypatch, scoped_report
+    tmp_path, postgres_store, monkeypatch, mode
 ):
     from sediment_core.store import _FactReadMixin
     from sediment_export.operational_scope import OperationalReportScope
@@ -315,25 +337,26 @@ def test_store_ci_population_hydrates_each_selected_fact_once(
 
     _, mirrors, context, _, outcome, _ = _alias_scenario(tmp_path, postgres_store)
     reads = []
-    read = _FactReadMixin.read_ci_outcomes_by_ids
+    read = _FactReadMixin.read_ci_outcomes
 
-    def record_read(snapshot, org_id, ids):
-        reads.append(set(ids))
-        return read(snapshot, org_id, ids)
+    def record_read(snapshot, org_id, **kwargs):
+        if kwargs.get("include_raw", True):
+            reads.append(set(kwargs["outcome_ids"]))
+        return read(snapshot, org_id, **kwargs)
 
-    def unexpected_read(*args, **kwargs):
-        pytest.fail("The cohort already holds the complete CI projections")
-
-    monkeypatch.setattr(_FactReadMixin, "read_ci_outcomes", unexpected_read)
-    monkeypatch.setattr(_FactReadMixin, "read_ci_outcomes_by_ids", record_read)
-    if scoped_report:
+    monkeypatch.setattr(_FactReadMixin, "read_ci_outcomes", record_read)
+    if mode == "scoped_report":
         scope = OperationalReportScope.trailing_days(1, as_of=T0 + timedelta(minutes=1))
         rows = generate_operational_model_report(
             postgres_store, mirrors, ORG, scope
         ).attributed_completions
     else:
         rows = assemble_attributed_completions_result(
-            postgres_store, mirrors, ORG, repository_context=context
+            postgres_store,
+            mirrors,
+            ORG,
+            repository_context=context,
+            ci_outcomes=[outcome] if mode == "selected" else None,
         ).rows
     assert reads == [{outcome.outcome_id}]
     assert len(rows) == 2

@@ -1,27 +1,21 @@
-USAGE:
-  sediment report attribution-share [-h] [--org ORG] --target-margin TARGET_MARGIN
-                                    [--window-days WINDOW_DAYS]
-                                    [--baseline-window-days BASELINE_WINDOW_DAYS]
-                                    [--json] [--database-url DATABASE_URL]
-                                    [--mirror-path MIRROR_PATH]
+Usage: sediment report attribution-share [OPTIONS]
 
   Report notes-attribution share per repo and flag a material decline against
   a trailing baseline window.
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --org ORG             org id (default: $SEDIMENT_ORG_ID)
-  --target-margin TARGET_MARGIN
-                        target CI half-width in raw proportion points for the
-                        decline verdict's min-cases gate, e.g. 0.1 for +/-10pp
-                        (worst-case p=0.5 planner)
-  --window-days WINDOW_DAYS
-                        current window width in days (default: 7)
-  --baseline-window-days BASELINE_WINDOW_DAYS
-                        trailing baseline window width in days (default: 28)
-  --json                emit JSON instead of a text report
-  --database-url DATABASE_URL
-                        PostgreSQL URL (default: $SEDIMENT_DATABASE_URL)
-  --mirror-path MIRROR_PATH
-                        base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH
-                        or './mirrors')
+Options:
+  --target-margin FLOAT           target CI half-width in raw proportion
+                                  points for the decline verdict's min-cases
+                                  gate, e.g. 0.1 for +/-10pp (worst-case p=0.5
+                                  planner)  [required]
+  --window-days INTEGER           current window width in days (default: 7)
+  --baseline-window-days INTEGER  trailing baseline window width in days
+                                  (default: 28)
+  --json                          Emit the canonical JSON artifact.
+  --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
+                                  required]
+  --database-url TEXT             PostgreSQL URL.  [env var:
+                                  SEDIMENT_DATABASE_URL]
+  --mirror-path TEXT              Base directory for git mirrors.  [env var:
+                                  SEDIMENT_MIRROR_PATH; default: ./mirrors]
+  -h, --help                      Show this message and exit.

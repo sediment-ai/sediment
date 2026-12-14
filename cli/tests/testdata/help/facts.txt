@@ -1,9 +1,7 @@
-USAGE:
-  sediment facts [-h] [--database-url DATABASE_URL]
+Usage: sediment facts [OPTIONS]
 
   fact counts per table (remote; --database-url for direct)
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --database-url DATABASE_URL
-                        read PostgreSQL directly instead of the API
+Options:
+  --database-url TEXT  read PostgreSQL directly instead of the API
+  -h, --help           Show this message and exit.

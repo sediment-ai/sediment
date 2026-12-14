@@ -5,27 +5,28 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sediment_cli.reports import model_report
+from sediment_cli.reports import _common, model_report
 from sediment_core import (
+    AgentHarness,
     CIOutcome,
     CIProvider,
     CIResult,
-    AgentHarness,
     DeveloperDecision,
-    InteractionMode,
     FactStore,
     ForgeProvider,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
+    InteractionMode,
     Push,
+    SessionCommitObservation,
     TextPart,
     ToolCallPart,
-    SessionCommitObservation,
 )
 from sediment_derive import MirrorManager, Provenance
 from sediment_export import derive_model_report_attribution_share
@@ -55,8 +56,8 @@ def test_bounded_model_report_sends_generation_error_to_stderr(
     def store(*args, **kwargs):
         yield object()
 
-    monkeypatch.setattr(model_report, "one_shot_fact_store", store)
-    monkeypatch.setattr(model_report, "MirrorManager", lambda path: object())
+    monkeypatch.setattr(_common, "one_shot_fact_store", store)
+    monkeypatch.setattr(_common, "MirrorManager", lambda path: object())
 
     def fail(*args, **kwargs):
         raise ValueError("bounded evidence overflow")
@@ -97,16 +98,15 @@ def test_model_report_table_prints_fate_counts_and_global_skips_once(capsys) -> 
         fate_provenance=Provenance(policy_version="1", quarantine_revision=4),
     )
 
-    model_report._print_table(result.rows)
-    model_report._print_fate_diagnostics(result)
-
+    _common.render(model_report.base_model_report_payload(result))
     output = capsys.readouterr().out
-    assert "fates: deleted=2" in output
-    assert "human-explicit accept fates: deleted=1" in output
-    assert "fates with external changes: deleted=1" in output
-    assert output.count("Fate diagnostic") == 1
-    assert "derivation_skipped: invalid_score=3" in output
-    assert "provenance: policy_version=1 quarantine_revision=4" in output
+    assert "deleted: 2" in output
+    assert output.count("deleted: 1") == 2
+    assert "explicit_accept_fates:" in output
+    assert "fates_with_external_changes:" in output
+    assert output.count("fate_skipped:") == 1
+    assert "invalid_score: 3" in output
+    assert "quarantine_revision: 4" in output
 
 
 def _report(database_url: str, mirror_path: str, *extra: str) -> int:
@@ -492,23 +492,23 @@ def test_table_output_prints_a_header_and_the_model_row(
     assert _report(database_url, mirror_path) == 0
 
     out = capsys.readouterr().out
-    assert "attribution share" in out
-    assert (
-        "100.0% of agent-plausible commits in this window carry a session stamp" in out
-    )
-    assert out.index("attribution share") < out.index("model")
-    assert "model" in out and "attribution_rate" in out
-    assert "survival" not in out
-    assert "100.0% [" in out
-    assert "claude-sonnet-5" in out
-    assert "abandonment" in out
-    assert "abandoned_sessions:        0" in out
-    assert "grade_eligible_sessions:   0" in out
-    assert "implicit_only_sessions:    0" in out
-    assert "negative_completions:      0" in out
-    assert "explicit_accepts_unjoined: 0" in out
-    assert "derivation_skipped:       reached_a_commit=1" in out
-    assert "provenance:                policy_version=6 quarantine_revision=0" in out
+    for field in (
+        "attribution_share:",
+        "git_notes_share: 1.0",
+        "model: claude-sonnet-5",
+        "attribution_rate: 1.0",
+        "attribution_rate_ci:",
+        "abandonment:",
+        "abandoned_sessions: 0",
+        "grade_eligible_sessions: 0",
+        "implicit_only_sessions: 0",
+        "negative_completions: 0",
+        "explicit_accepts_unjoined: 0",
+        "reached_a_commit: 1",
+        "policy_version: 6",
+        "quarantine_revision: 0",
+    ):
+        assert field in out
 
 
 def test_empty_org_prints_no_data_and_exits_zero(
@@ -517,7 +517,7 @@ def test_empty_org_prints_no_data_and_exits_zero(
     assert (
         _report(_empty_database(postgres_store_factory), str(tmp_path / "mirrors")) == 0
     )
-    assert "no data" in capsys.readouterr().out
+    assert "rows: []" in capsys.readouterr().out
 
 
 def test_invalid_org_id_is_a_clean_error_not_a_traceback(
@@ -575,19 +575,19 @@ def test_compare_prints_significance_section_alongside_the_table(
     assert _report(database_url, mirror_path, *COMPARE) == 0
 
     out = capsys.readouterr().out
-    # The existing descriptive table is untouched.
-    assert "attribution" in out
-    assert "claude-sonnet-5" in out
-    assert "claude-opus-4-8" in out
-    # The new significance section is appended.
-    assert "compare: claude-sonnet-5 vs claude-opus-4-8" in out
-    assert "ci_pass_rate" in out
-    assert "attribution_rate" in out
-    assert " h " in out
-    assert "p_value" in out
-    assert "multiple comparisons: raw alpha=0.05" in out
-    assert "Bonferroni-adjusted threshold=0.0250" in out
-    assert "repeated-testing caveat" in out
+    for field in (
+        "rows:",
+        "comparison:",
+        "model_a: claude-sonnet-5",
+        "model_b: claude-opus-4-8",
+        "ci_pass_rate:",
+        "attribution_rate:",
+        "cohens_h:",
+        "p_value:",
+        "alpha: 0.05",
+        "bonferroni_alpha: 0.025",
+    ):
+        assert field in out
 
 
 def test_compare_with_json_includes_comparison_object_without_breaking_rows(
@@ -664,12 +664,11 @@ def test_compare_prints_raw_only_when_p_value_fails_bonferroni(
         grain=CIGrain.COMMIT,
     )
 
-    model_report._print_comparison(compare_models(report_a, report_b))
-
+    _common.render(asdict(compare_models(report_a, report_b)))
     out = capsys.readouterr().out
-    assert "0.0373" in out
-    assert "raw_only" in out
-    assert "sig=raw_only clears only raw alpha" in out
+    assert "p_value: 0.037" in out
+    assert "significant_at_alpha: True" in out
+    assert "significant_after_bonferroni: False" in out
 
 
 def test_compare_against_a_model_with_no_data_is_insufficient_not_a_crash(
@@ -687,8 +686,8 @@ def test_compare_against_a_model_with_no_data_is_insufficient_not_a_crash(
     )
 
     out = capsys.readouterr().out
-    assert "compare: claude-sonnet-5 vs no-such-model" in out
-    assert "insufficient data" in out
+    assert "model_b: no-such-model" in out
+    assert "insufficient_data: True" in out
 
 
 def test_compare_without_the_flag_leaves_plain_output_unchanged(
@@ -701,7 +700,7 @@ def test_compare_without_the_flag_leaves_plain_output_unchanged(
     assert _report(database_url, mirror_path) == 0
 
     out = capsys.readouterr().out
-    assert "compare:" not in out
+    assert "comparison:" not in out
 
 
 @pytest.mark.parametrize(

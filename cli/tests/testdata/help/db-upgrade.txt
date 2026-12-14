@@ -1,10 +1,8 @@
-USAGE:
-  sediment db upgrade [-h] [--database-url DATABASE_URL]
+Usage: sediment db upgrade [OPTIONS]
 
   upgrade the schema under an advisory lock; as the migrator, also grant and
   validate the roles
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --database-url DATABASE_URL
-                        PostgreSQL URL (default: SEDIMENT_DATABASE_URL)
+Options:
+  --database-url TEXT  PostgreSQL URL (default: SEDIMENT_DATABASE_URL)
+  -h, --help           Show this message and exit.

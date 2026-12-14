@@ -1,9 +1,9 @@
-USAGE:
-  sediment delivery enqueue [-h] [--directory DIRECTORY] [--fallback-direct]
+Usage: sediment delivery enqueue [OPTIONS]
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --directory DIRECTORY
-                        private buffer (default: SEDIMENT_DELIVERY_DIR)
-  --fallback-direct     allow one best-effort send when buffering is disabled or
-                        storage fails
+  durably enqueue a bounded JSON request from stdin
+
+Options:
+  --directory TEXT   private buffer (default: SEDIMENT_DELIVERY_DIR)
+  --fallback-direct  allow one best-effort send when buffering is disabled or
+                     storage fails
+  -h, --help         Show this message and exit.

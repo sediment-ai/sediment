@@ -68,6 +68,7 @@ Unset endpoint = not opted in: the hook exits 0 without reading anything.
 
 from __future__ import annotations
 
+import argparse
 import difflib
 import hashlib
 import json
@@ -77,7 +78,8 @@ import shutil
 import stat
 import sys
 import time
-from collections import Counter
+from bisect import bisect_right
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -341,26 +343,28 @@ def _claude_edit_parts(
     return []
 
 
-def _claude_calls(entries, session_id: str | None = None) -> tuple[list[dict], dict]:
-    """Every Edit/Write/MultiEdit/NotebookEdit call, plus how each one ended.
+def _record_result(results, key, nanos, status):
+    # Undated results sorted last in the original transcript. Contradictory
+    # results at the same time prove neither application nor a human refusal.
+    stamp = nanos if nanos is not None else 2**63 - 1
+    previous = results.get(key)
+    if previous is None or stamp > previous[0]:
+        results[key] = (stamp, status)
+    elif stamp == previous[0] and status != previous[1]:
+        results[key] = (stamp, "error")
 
-    Returns ``(calls, outcome_by_id)`` where the outcome is ``"ok"``,
-    ``"reject"`` (the developer refused), or ``"error"`` (the tool failed).
-    Outcomes key on the tool-use id. MultiEdit expands to one call dict per
-    well-formed ``edits[]`` entry under the parent tool-use id with
-    ``edit_part_index`` set; NotebookEdit emits one call for the addressed
-    cell. A call with no result at all — an interrupted session — appears in
-    ``calls`` and is absent from the mapping, which is neither an application
-    nor a refusal.
 
-    Lines from other sessions are skipped: a resumed session's transcript
-    embeds the prior session's history, each line stamped with its own
-    ``sessionId``. Those calls were already observed at their own session's
-    end — re-emitting them here would duplicate them under the wrong session
-    and drag that session's bounds backwards (ADR 0002).
+def _parse_claude_transcript(entries, session_id: str | None):
+    """Read each entry once. Retain edit parts, outcomes and retry metadata only.
+
+    Resumed sessions embed older history. Missing session stamps are allowed
+    for observations, but every component of a retry needs an explicit stamp.
     """
-    calls: list[dict] = []
-    outcome: dict[str, str] = {}
+    calls = []
+    outcome = {}
+    results = {}
+    attempts = []
+    corrections = defaultdict(list)
     for entry in entries:
         line_sid = entry.get("sessionId")
         if (
@@ -369,13 +373,18 @@ def _claude_calls(entries, session_id: str | None = None) -> tuple[list[dict], d
             and line_sid != session_id
         ):
             continue
+        sid = line_sid if isinstance(line_sid, str) and line_sid.strip() else None
+        nanos = _nanos(entry.get("timestamp"))
+        if sid and nanos and _has_user_text(entry):
+            corrections[sid].append(nanos)
         message = entry.get("message")
         if not isinstance(message, dict):
             continue
         content = message.get("content")
         if not isinstance(content, list):
             continue
-        for block in content:
+        message_ids = None
+        for position, block in enumerate(content):
             if not isinstance(block, dict):
                 continue
             if entry.get("type") == "assistant" and block.get("type") == "tool_use":
@@ -384,7 +393,6 @@ def _claude_calls(entries, session_id: str | None = None) -> tuple[list[dict], d
                     continue
                 tool_input = block.get("input")
                 tool_use_id = block.get("id")
-                nanos = _nanos(entry.get("timestamp"))
                 if not (
                     isinstance(tool_input, dict)
                     and isinstance(tool_use_id, str)
@@ -392,69 +400,47 @@ def _claude_calls(entries, session_id: str | None = None) -> tuple[list[dict], d
                     and nanos
                 ):
                     continue
-                calls.extend(_claude_edit_parts(name, tool_input, tool_use_id, nanos))
+                parts = _claude_edit_parts(name, tool_input, tool_use_id, nanos)
+                calls.extend(parts)
+                if sid and name in _EDIT_TOOLS and parts:
+                    # Simultaneous messages need a stable tie-break, but calls
+                    # in a single message follow the author's block order.
+                    if message_ids is None:
+                        message_ids = tuple(
+                            item["id"]
+                            for item in content
+                            if isinstance(item, dict)
+                            and isinstance(item.get("id"), str)
+                        )
+                    attempts.append((sid, parts[0], (message_ids, position)))
             elif entry.get("type") == "user" and block.get("type") == "tool_result":
                 tool_use_id = block.get("tool_use_id")
                 if not isinstance(tool_use_id, str):
                     continue
                 if not block.get("is_error"):
-                    outcome[tool_use_id] = "ok"
+                    status = "ok"
                 elif _is_user_reject(entry, block):
-                    outcome[tool_use_id] = "reject"
+                    status = "reject"
                 else:
-                    outcome[tool_use_id] = "error"
-    return calls, outcome
-
-
-def extract_edits(entries, session_id: str | None = None) -> list[dict]:
-    """Applied edit tool calls from transcript entries.
-
-    An edit counts only when its ``tool_result`` arrived without ``is_error``
-    — a rejected or failed call never touched the file, and pairing its text
-    against the session-end state would fabricate a zero edit-retention signal
-    on top of the reject decision the OTLP wire already carries. NotebookEdit
-    ``delete`` is omitted here: containment cannot score a removal, but the
-    same call remains available to ``extract_rejected_edits`` when the
-    developer refused it.
-    """
-    calls, outcome = _claude_calls(entries, session_id)
-    return [
-        c
-        for c in calls
-        if outcome.get(c["tool_use_id"]) == "ok" and c.get("edit_mode") != "delete"
-    ]
-
-
-def extract_rejected_edits(entries, session_id: str | None = None) -> list[dict]:
-    """Edit calls the developer refused, with the text they refused.
-
-    The rejected side of a DPO pair needs the model's proposed text, and for
-    a non-gateway harness it exists nowhere else: the decision fact carries
-    ``file_path=""`` and no content, and the gateway stores an empty
-    completion for tool-call turns. The transcript still holds the call, so
-    the proposal is recoverable (ADR 0007 — model output only, no
-    prompts, no conversation, no file state).
-
-    Only refusals. A call the tool failed on emits nothing: the model's text
-    was never judged by anyone, so it is not a preference signal. MultiEdit
-    refusals collapse to one record under the parent tool-use id (so
-    ``RejectedEdit.call_id`` still joins the rejecting ``DeveloperDecision``),
-    with ``proposed`` the newline-joined part texts in ``edits[]`` order.
-    """
-    calls, outcome = _claude_calls(entries, session_id)
-    by_call: dict[str, list[dict]] = {}
-    order: list[str] = []
+                    status = "error"
+                _record_result(outcome, tool_use_id, nanos, status)
+                if sid:
+                    _record_result(results, (sid, tool_use_id), nanos, status)
+    edits = []
+    refused = {}
     for call in calls:
-        tool_use_id = call["tool_use_id"]
-        if outcome.get(tool_use_id) != "reject":
-            continue
-        if tool_use_id not in by_call:
-            by_call[tool_use_id] = []
-            order.append(tool_use_id)
-        by_call[tool_use_id].append(call)
+        key = call["tool_use_id"]
+        _, status = outcome.get(key, (None, None))
+        if status == "ok" and call.get("edit_mode") != "delete":
+            edits.append(call)
+        elif status == "reject":
+            refused.setdefault(key, []).append(call)
+    return edits, _refusals(refused), _retry_links(attempts, results, corrections)
+
+
+def _refusals(refused):
     rejected = []
-    for tool_use_id in order:
-        parts = by_call[tool_use_id]
+    for parts in refused.values():
         first = parts[0]
         if first["tool_name"] == _MULTI_EDIT_TOOL:
             ordered = sorted(
@@ -497,152 +483,59 @@ def _has_user_text(entry: dict) -> bool:
     )
 
 
-def _retry_entry_order(entry: dict) -> tuple[int, int, str]:
-    """Return deterministic transcript order for retry extraction."""
-    timestamp = _nanos(entry.get("timestamp")) or 2**63 - 1
-    type_order = 0 if entry.get("type") == "assistant" else 1
-    return timestamp, type_order, json.dumps(entry, sort_keys=True, default=str)
+def _retry_links(attempts, results, corrections):
+    """Find the first accepted call strictly after a developer correction.
 
-
-def _index_retry_positions(
-    ordered: list[dict], calls_by_id: dict[str, dict]
-) -> tuple[
-    dict[str, int],
-    dict[str, str | None],
-    dict[str, int],
-    dict[str, str | None],
-    dict[int, str | None],
-]:
-    call_positions: dict[str, int] = {}
-    call_sessions: dict[str, str | None] = {}
-    outcome_positions: dict[str, int] = {}
-    outcome_sessions: dict[str, str | None] = {}
-    user_text_positions: dict[int, str | None] = {}
-    for index, entry in enumerate(ordered):
-        effective_session = entry.get("sessionId")
-        if _has_user_text(entry):
-            user_text_positions[index] = effective_session
-        message = entry.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
+    Only timestamp and identifier indexes need ordering. A successful result
+    can confirm a retry even when the result itself lacks a timestamp.
+    """
+    retries = defaultdict(list)
+    rejected = []
+    for sid, call, order in attempts:
+        key = call["tool_use_id"]
+        time, status = results.get((sid, key), (None, None))
+        group = (sid, call["tool_name"], call["file_path"])
+        if status == "reject" and time is not None:
+            rejected.append((call["time_unix_nano"], order, key, time, group))
+        elif status == "ok":
+            retries[group].append((call["time_unix_nano"], order, key))
+    for times in corrections.values():
+        times.sort()
+    for calls in retries.values():
+        calls.sort()
+    links = []
+    for _, _, key, refusal, group in sorted(rejected):
+        sid, tool, path = group
+        times = corrections[sid]
+        correction = bisect_right(times, refusal)
+        if correction == len(times):
             continue
-        entry_type = entry.get("type")
-        for block in content:
-            if not isinstance(block, dict):
-                continue
-            block_type = block.get("type")
-            if entry_type == "assistant" and block_type == "tool_use":
-                call_id = block.get("id")
-                if call_id in calls_by_id:
-                    call_positions[call_id] = index
-                    call_sessions[call_id] = effective_session
-            elif entry_type == "user" and block_type == "tool_result":
-                call_id = block.get("tool_use_id")
-                if call_id in calls_by_id:
-                    outcome_positions[call_id] = index
-                    outcome_sessions[call_id] = effective_session
-    return (
-        call_positions,
-        call_sessions,
-        outcome_positions,
-        outcome_sessions,
-        user_text_positions,
-    )
-
-
-def _match_retry_linkages(
-    rejected: list[dict],
-    accepted: list[dict],
-    call_positions: dict[str, int],
-    call_sessions: dict[str, str | None],
-    outcome_positions: dict[str, int],
-    user_text_positions: dict[int, str | None],
-) -> list[dict]:
-    linkages = []
-    for first in rejected:
-        rejected_id = first["tool_use_id"]
-        rejection_position = outcome_positions[rejected_id]
-        retry_session = call_sessions[rejected_id]
-        for retry in accepted:
-            accepted_id = retry["tool_use_id"]
-            retry_position = call_positions[accepted_id]
-            if (
-                retry_position <= rejection_position
-                or retry["tool_name"] != first["tool_name"]
-                or retry["file_path"] != first["file_path"]
-                or call_sessions[accepted_id] != retry_session
-            ):
-                continue
-            if not any(
-                rejection_position < user_position < retry_position
-                and user_session == retry_session
-                for user_position, user_session in user_text_positions.items()
-            ):
-                continue
-            linkages.append(
+        calls = retries[group]
+        index = bisect_right(calls, times[correction], key=lambda item: item[0])
+        if index < len(calls):
+            time, _, accepted = calls[index]
+            links.append(
                 {
-                    "rejected_call_id": rejected_id,
-                    "accepted_call_id": accepted_id,
-                    "tool_name": retry["tool_name"],
-                    "file_path": retry["file_path"],
-                    "time_unix_nano": retry["time_unix_nano"],
+                    "rejected_call_id": key,
+                    "accepted_call_id": accepted,
+                    "tool_name": tool,
+                    "file_path": path,
+                    "time_unix_nano": time,
                 }
             )
-            break
-    return linkages
+    return links
+
+
+def extract_edits(entries, session_id: str | None = None) -> list[dict]:
+    return _parse_claude_transcript(entries, session_id)[0]
+
+
+def extract_rejected_edits(entries, session_id: str | None = None) -> list[dict]:
+    return _parse_claude_transcript(entries, session_id)[1]
 
 
 def extract_retry_linkages(entries, session_id: str | None = None) -> list[dict]:
-    """Link a human-rejected edit call to its accepted correction retry.
-
-    The rule requires the same session, Edit/Write tool, and file; a real
-    refusal for A; at least one developer text entry after A's rejection and
-    before B; and a successful result for B. Tool failures, agent-only
-    rewrites, and pure regenerate sequences emit nothing.
-    """
-    if session_id is not None and (
-        not isinstance(session_id, str) or not session_id.strip()
-    ):
-        return []
-    ordered = [
-        entry
-        for entry in sorted(entries, key=_retry_entry_order)
-        if isinstance(entry.get("sessionId"), str)
-        and bool(entry["sessionId"].strip())
-        and (session_id is None or entry["sessionId"] == session_id)
-    ]
-    calls, outcomes = _claude_calls(ordered, session_id)
-    calls = [call for call in calls if call["tool_name"] in _EDIT_TOOLS]
-    calls_by_id = {call["tool_use_id"]: call for call in calls}
-    (
-        call_positions,
-        call_sessions,
-        outcome_positions,
-        outcome_sessions,
-        user_text_positions,
-    ) = _index_retry_positions(ordered, calls_by_id)
-
-    def _eligible(expected: str) -> list[dict]:
-        return sorted(
-            (
-                call
-                for call in calls
-                if outcomes.get(call["tool_use_id"]) == expected
-                and call["tool_use_id"] in outcome_positions
-                and call_sessions.get(call["tool_use_id"])
-                == outcome_sessions.get(call["tool_use_id"])
-            ),
-            key=lambda call: call_positions[call["tool_use_id"]],
-        )
-
-    return _match_retry_linkages(
-        _eligible("reject"),
-        _eligible("ok"),
-        call_positions,
-        call_sessions,
-        outcome_positions,
-        user_text_positions,
-    )
+    return _parse_claude_transcript(entries, session_id)[2]
 
 
 # pi session files are JSONL too, but entry-shaped: a {"type": "session"}
@@ -774,6 +667,10 @@ def _pi_owned_entries(entries: list[dict], source_path: Path | None) -> list[dic
     return owned
 
 
+def _absolute_directory(value: object) -> bool:
+    return isinstance(value, str) and "\0" not in value and Path(value).is_absolute()
+
+
 def _pi_edit_path(file_path: str, cwd: object) -> str | None:
     # These native expansion forms need their own source-path contract. The
     # ordinary filesystem-path contract never consults the extractor's HOME.
@@ -786,12 +683,19 @@ def _pi_edit_path(file_path: str, cwd: object) -> str | None:
         return None
     if Path(file_path).is_absolute():
         return os.path.normpath(file_path)
-    if not isinstance(cwd, str) or "\0" in cwd or not Path(cwd).is_absolute():
+    if not _absolute_directory(cwd):
         _trail(
             "pi_transcript_declined reason=execution_directory_invalid skipped_edits=1"
         )
         return None
     return os.path.normpath(os.path.join(cwd, file_path))
+
+
+def _joined_additions(spans: list) -> str | None:
+    """Keep authored replacement spans in file order, including empty lines."""
+    if not all(isinstance(span, str) for span in spans):
+        return None
+    return "\n".join(spans)
 
 
 def _pi_applied_text(name: str, arguments: dict) -> str | None:
@@ -808,9 +712,9 @@ def _pi_applied_text(name: str, arguments: dict) -> str | None:
     if not isinstance(edits, list) or not edits:
         return None
     texts = [e.get("newText") for e in edits if isinstance(e, dict)]
-    if len(texts) != len(edits) or not all(isinstance(t, str) for t in texts):
+    if len(texts) != len(edits):
         return None
-    return "\n".join(texts)
+    return _joined_additions(texts)
 
 
 def extract_edits_pi(
@@ -933,7 +837,7 @@ def _codex_added_text(unified_diff: str) -> str | None:
         else:
             return None
     return (
-        "\n".join(additions)
+        _joined_additions(additions)
         if saw_hunk and not (remaining_old or remaining_new)
         else None
     )
@@ -1003,7 +907,7 @@ def _codex_shell_file_text(
     if not in_hunk or not identity_path or not read_path:
         _trail("malformed_patch: missing patch body or path")
         return None
-    return identity_path, read_path, "\n".join(additions)
+    return identity_path, read_path, _joined_additions(additions)
 
 
 def _codex_shell_patch(command: str) -> list[tuple[str, str, str]] | None:
@@ -1091,7 +995,7 @@ def _codex_edit_path(
             raise ValueError("directory must be a nonempty path")
         base = Path(directory)
         if not base.is_absolute():
-            if not explicit or not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            if not explicit or not _absolute_directory(cwd):
                 raise ValueError("directory cannot be resolved")
             base = Path(cwd) / base
         base = base.resolve(strict=True)
@@ -1708,6 +1612,10 @@ def build_pairs(
         if agent == "pi"
         else _PARSERS[agent](entries, session_id)
     )
+    return _pair_edits(edits, session_id)
+
+
+def _pair_edits(edits, session_id):
     observed_file_states = _observed_file_states(edits)
     file_edit_ids = {
         edit["tool_use_id"] for edit in edits if edit["tool_name"] in _FILE_EDIT_TOOLS
@@ -1873,33 +1781,28 @@ def _prepare_requests(url: str, payload: dict):
     """
     prefix = b'{"schema_version": 1, "events": ['
     suffix = b"]}"
-    envelope_bytes = len(prefix) + len(suffix)
+    capacity = delivery.MAX_ENTRY_BYTES - len(prefix) - len(suffix)
     prepared = []
-    chunk = []
-    chunk_bytes = envelope_bytes
-    oversized = 0
+    chunk = bytearray()
+    count = oversized = 0
 
     def finish():
-        prepared.append(
-            (
-                delivery.prepare_request(
-                    "events", url, prefix + b", ".join(chunk) + suffix
-                ),
-                len(chunk),
-            )
-        )
+        body = prefix + chunk + suffix
+        prepared.append((delivery.prepare_request("events", url, body), count))
+        chunk.clear()
 
     for event in payload["events"]:
         encoded = json.dumps(event, allow_nan=False).encode("utf-8")
-        if envelope_bytes + len(encoded) > delivery.MAX_ENTRY_BYTES:
+        if len(encoded) > capacity:
             oversized += 1
             continue
-        if chunk and chunk_bytes + 2 + len(encoded) > delivery.MAX_ENTRY_BYTES:
+        if chunk and len(chunk) + 2 + len(encoded) > capacity:
             finish()
-            chunk = []
-            chunk_bytes = envelope_bytes
-        chunk_bytes += len(encoded) + (2 if chunk else 0)
-        chunk.append(encoded)
+            count = 0
+        if chunk:
+            chunk.extend(b", ")
+        chunk.extend(encoded)
+        count += 1
     if chunk:
         finish()
     return prepared, oversized
@@ -1931,7 +1834,6 @@ def _publish(url: str, payload: dict) -> bool:
         else "best_effort",
     }
     for index, (request, records) in enumerate(prepared):
-        interrupted = False
         try:
             result = delivery.deliver(request)
             status = result.status
@@ -1947,7 +1849,10 @@ def _publish(url: str, payload: dict) -> bool:
             # Exception text can contain payloads or credentials. These reasons
             # describe the boundary only; the attempted request isn't a suffix.
             status = "io_error" if isinstance(exc, OSError) else "publication_error"
-            interrupted = True
+            summary["unsubmitted_requests"] = len(prepared) - index - 1
+            summary["unsubmitted_records"] = sum(
+                count for _, count in prepared[index + 1 :]
+            )
         if status in {"queued", "acknowledged"}:
             summary[f"{status}_requests"] += 1
             summary[f"{status}_records"] += records
@@ -1955,10 +1860,7 @@ def _publish(url: str, payload: dict) -> bool:
             for unit, count in (("requests", 1), ("records", records)):
                 failures = summary[f"unsuccessful_{unit}"]
                 failures[status] = failures.get(status, 0) + count
-        if interrupted:
-            suffix = prepared[index + 1 :]
-            summary["unsubmitted_requests"] = len(suffix)
-            summary["unsubmitted_records"] = sum(count for _, count in suffix)
+        if summary["unsubmitted_requests"]:
             break
     complete = not (oversized or summary["unsuccessful_requests"])
     summary["outcome"] = "complete" if complete else "partial"
@@ -1972,13 +1874,9 @@ def _publish(url: str, payload: dict) -> bool:
 
 
 def build_parser():
-    """The command's shape, for ``sediment transcript --help`` and the CLI
-    reference only."""
-    # ponytail: help-only argparse twin; main hand-parses so hooks exit 0
-    # (argparse exits 2). Share one arg table if the grammar grows.
-    import argparse
-
     parser = argparse.ArgumentParser(
+        exit_on_error=False,
+        allow_abbrev=False,
         prog="sediment transcript",
         usage="%(prog)s [-h] [snapshot] --agent {" + ",".join(_PARSERS) + "}",
         description="Read one hook event on stdin: a JSON object with "
@@ -1993,6 +1891,7 @@ def build_parser():
     parser.add_argument(
         "snapshot",
         nargs="?",
+        choices=("snapshot",),
         help="run as the PreToolUse hook instead: record line hashes around "
         "one edit call in a local cache; must come before --agent",
     )
@@ -2006,30 +1905,26 @@ def build_parser():
 
 
 def main(argv: list[str] | None = None) -> int:
-    """The hook entry point — SessionEnd, or ``snapshot`` for PreToolUse.
+    try:
+        args = build_parser().parse_args(argv)
+    except argparse.ArgumentError as exc:
+        _trail(f"{exc}; skipping")
+        return 0
+    except SystemExit:
+        return 0
+    return run(args)
 
-    Every path exits 0.
-    """
+
+def run(args) -> int:
     try:
         url = _endpoint()
         if url is None:
             return 0
-        args = sys.argv[1:] if argv is None else argv
-        if "--agent" not in args:
-            _trail("missing --agent; skipping")
-            return 0
-        index = args.index("--agent")
-        if index + 1 >= len(args):
-            _trail("missing --agent value; skipping")
-            return 0
-        agent = args[index + 1]
-        if agent not in _PARSERS:
-            _trail(f"unknown --agent {agent!r} (known: {sorted(_PARSERS)}); skipping")
-            return 0
+        agent = args.agent
         hook = json.loads(sys.stdin.read() or "{}")
         if not isinstance(hook, dict):
             return 0
-        if args and args[0] == "snapshot":  # positional: the PreToolUse hook
+        if args.snapshot:  # positional: the PreToolUse hook
             cmd_snapshot(hook)
             return 0
         session_id = hook.get("session_id")
@@ -2041,20 +1936,17 @@ def main(argv: list[str] | None = None) -> int:
             and transcript_path
         ):
             return 0
-        entries = list(_iter_jsonl(Path(transcript_path)))
-        pairs = build_pairs(
-            entries, session_id, agent=agent, source_path=Path(transcript_path)
-        )
-        rejected = (
-            extract_rejected_edits(entries, session_id)
-            if agent == "claude-code"
-            else []
-        )
-        linkages = (
-            extract_retry_linkages(entries, session_id)
-            if agent == "claude-code"
-            else []
-        )
+
+        path = Path(transcript_path)
+        entries = _iter_jsonl(path)
+        if agent == "claude-code":
+            edits, rejected, linkages = _parse_claude_transcript(entries, session_id)
+            pairs = _pair_edits(edits, session_id)
+        else:
+            rejected, linkages = [], []
+            pairs = build_pairs(
+                list(entries), session_id, agent=agent, source_path=path
+            )
         if pairs or rejected or linkages:
             complete = _publish(
                 url,

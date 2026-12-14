@@ -19,9 +19,6 @@ from sediment_core import (
 )
 from sediment_core.store import (
     INFERENCE_REPORT_ROW_LIMIT,
-    CIOutcomeProjection,
-    DeveloperDecisionProjection,
-    EditObservationProjection,
     InferenceCallIdentity,
     InferenceCallSummary,
     ReportInferenceCall,
@@ -104,10 +101,10 @@ class OperationalCohort:
     summaries: list[InferenceCallSummary]
     calls: list[ReportInferenceCall]
     session_ids: set[str]
-    decisions: list[DeveloperDecision] | list[DeveloperDecisionProjection]
+    decisions: list[DeveloperDecision]
     decision_identities: list[InferenceCallIdentity] | None
-    observations: list[EditObservation] | list[EditObservationProjection]
-    ci_population: list[CIOutcomeProjection]
+    observations: list[EditObservation]
+    ci_population: list[CIOutcome]
     pushes: list[Push]
     share_pushes: list[Push]
     all_commit_observations: list[SessionCommitObservation]
@@ -159,8 +156,8 @@ def load_operational_cohort(
     bounds = (
         scope.observed_between if scope else (datetime.min.replace(tzinfo=UTC), upper)
     )
-    ci_population = snapshot.read_ci_outcome_projections(
-        org_id, captured_through=as_of, limit=supporting_fact_limit
+    ci_population = snapshot.read_ci_outcomes(
+        org_id, include_raw=False, captured_through=as_of, limit=supporting_fact_limit
     )
     summaries = snapshot.read_inference_call_summaries(
         org_id,
@@ -170,28 +167,23 @@ def load_operational_cohort(
     call_ids = {item.inference_call_id for item in summaries}
     calls = snapshot.read_report_inference_calls(org_id, inference_call_ids=call_ids)
     session_ids = {item.session_id for item in summaries}
-    if scope is None:
-        # All visible calls already witness every alias through the boundary.
-        decision_identities = None
-        decisions = snapshot.read_decision_projections(
-            org_id,
-            captured_through=as_of,
-            session_ids=session_ids,
-            limit=supporting_fact_limit,
-        )
-        observations = snapshot.read_edit_observation_projections(
-            org_id,
-            captured_through=as_of,
-            session_ids=session_ids,
-            limit=supporting_fact_limit,
-        )
-    else:
-        decisions = snapshot.read_decisions(
-            org_id,
-            captured_through=as_of,
-            session_ids=session_ids,
-            limit=supporting_fact_limit,
-        )
+    decisions = snapshot.read_decisions(
+        org_id,
+        include_raw=scope is not None,
+        captured_through=as_of,
+        session_ids=session_ids,
+        limit=supporting_fact_limit,
+    )
+    observations = snapshot.read_edit_observations(
+        org_id,
+        include_raw=scope is not None,
+        captured_through=as_of,
+        session_ids=session_ids,
+        limit=supporting_fact_limit,
+    )
+    # History already includes all visible calls that can witness an alias.
+    decision_identities = None
+    if scope is not None:
         decision_identities = (
             snapshot.read_inference_call_identity_witnesses(
                 org_id,
@@ -204,12 +196,6 @@ def load_operational_cohort(
             )
             if any(decision.call_id is not None for decision in decisions)
             else []
-        )
-        observations = snapshot.read_edit_observations(
-            org_id,
-            captured_through=as_of,
-            session_ids=session_ids,
-            limit=supporting_fact_limit,
         )
     push_lower = (
         bounds[0] - timedelta(minutes=attribution_policy.post_push_grace_period_minutes)

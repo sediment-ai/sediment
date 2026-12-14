@@ -1,14 +1,18 @@
-USAGE:
-  sediment report <name> [options]
+Usage: sediment report [OPTIONS] COMMAND [ARGS]...
 
-  read-only reports; each takes --help, an empty result exits 0
+  Read-only reports. An empty result exits 0.
 
-REPORTS:
-  model                  per-model attribution/CI/acceptance; --compare significance
-  dataset-diagnostics    export-side dataset health checks
-  recovery-yield         recovery-pair yield by skip reason
-  abandonment            sessions whose accepted edits never reached a commit
-  attribution-share      notes-attribution share and decline alert
-  merge-retention        attributed change retention through pull request merge
-  compute                Session completion time by final Compute allocation
-  lifecycle              accepted-work progression, retention, attrition, and rework evidence
+Options:
+  -h, --help  Show this message and exit.
+
+Commands:
+  abandonment          sessions whose accepted edits never reached a commit
+  attribution-share    notes-attribution share and decline alert
+  compute              Session completion time by final Compute allocation
+  dataset-diagnostics  export-side dataset health checks
+  lifecycle            accepted-work progression, retention, attrition, and
+                       rework evidence
+  merge-retention      attributed change retention through pull request merge
+  model                per-model attribution/CI/acceptance; --compare
+                       significance
+  recovery-yield       recovery-pair yield by skip reason

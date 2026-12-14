@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
+from sediment_cli.reports._common import render
 
 from sediment_cli.reports import dataset_diagnostics as report_module
 from sediment_export.dataset_diagnostics import (
@@ -41,13 +43,14 @@ def test_json_contains_only_export_summaries(
 
 
 def test_recipe_defaults_are_conservative_and_outcome_recipes_are_explicit() -> None:
-    parser = report_module.build_parser()
+    parser = report_module.command
 
-    defaults = parser.parse_args(["--org", "acme-corp"])
-    assert defaults.dpo_recipe == "dpo_human"
-    assert defaults.sft_recipe == "sft_curated"
+    defaults = parser.make_context("dataset-diagnostics", ["--org", "acme-corp"])
+    assert defaults.params["dpo_recipe"] == "dpo_human"
+    assert defaults.params["sft_recipe"] == "sft_curated"
 
-    selected = parser.parse_args(
+    selected = parser.make_context(
+        "dataset-diagnostics",
         [
             "--org",
             "acme-corp",
@@ -55,10 +58,10 @@ def test_recipe_defaults_are_conservative_and_outcome_recipes_are_explicit() -> 
             "dpo_outcome",
             "--sft-recipe",
             "sft_verified",
-        ]
+        ],
     )
-    assert selected.dpo_recipe == "dpo_outcome"
-    assert selected.sft_recipe == "sft_verified"
+    assert selected.params["dpo_recipe"] == "dpo_outcome"
+    assert selected.params["sft_recipe"] == "sft_verified"
 
 
 def test_tables_identify_every_recipe_and_evidence_source(capsys) -> None:
@@ -120,17 +123,18 @@ def test_tables_identify_every_recipe_and_evidence_source(capsys) -> None:
         cross_split_duplicates=duplicates,
     )
 
-    report_module._print_distributions(report)
-    report_module._print_duplicates(report)
+    render(asdict(report))
 
     output = capsys.readouterr().out
     for expected in (
-        "sft_curated v1",
+        "sft_curated",
+        "recipe_version: 1",
         "explicit_accept",
         "edit_retention",
-        "dpo_human v1",
-        "explicit_accept/explicit_reject",
-        "dpo_outcome v1",
-        "resolved_ci_pass/resolved_ci_fail",
+        "dpo_human",
+        "explicit_reject",
+        "dpo_outcome",
+        "resolved_ci_pass",
+        "resolved_ci_fail",
     ):
         assert expected in output

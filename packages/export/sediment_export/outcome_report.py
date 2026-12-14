@@ -26,7 +26,6 @@ from sediment_core import (
     Push,
 )
 from sediment_core.store import (
-    CIOutcomeProjection,
     InferenceCallIdentity,
     InferenceCallSummary,
 )
@@ -237,7 +236,7 @@ class _ReportCIPopulation:
 
 
 def _prepare_report_ci(
-    population: Iterable[CIOutcome | CIOutcomeProjection] | None,
+    population: Iterable[CIOutcome] | None,
     rows: Iterable[AttributedCompletion],
     context: RepositoryContext | None,
     boundary: datetime,
@@ -305,7 +304,7 @@ def model_report_inputs(
     now: datetime,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> tuple[list[InferenceCall], list[AttributedCompletion]]:
     """Select report inputs and qualify CI by captured Session observations."""
     result = model_report_inputs_result(
@@ -326,9 +325,7 @@ def model_report_inputs_result(
     now: datetime,
     *,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection]
-    | _ReportCIPopulation
-    | None = None,
+    ci_population: Iterable[CIOutcome] | _ReportCIPopulation | None = None,
 ) -> ModelReportInputsResult:
     """Use complete repository context and the declared CI population.
 
@@ -538,7 +535,7 @@ def build_model_report(
     policy_digest: str | None = None,
     fate_result: FateResult | None = None,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> list[ModelOutcomeReport]:
     """Return per-model rows for the same population as the full report."""
     return build_model_report_result(
@@ -753,7 +750,7 @@ def build_model_report_result(
     policy_digest: str | None = None,
     fate_result: FateResult | None = None,
     repository_context: RepositoryContext | None = None,
-    ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None = None,
+    ci_population: Iterable[CIOutcome] | None = None,
 ) -> ModelOutcomeReportResult:
     """Qualify one population for row metrics and repository loss counts."""
     if scope is not None and since_days is not None:
@@ -1090,7 +1087,7 @@ class OperationalModelReport:
     completions: list[InferenceCallSummary]
     attributed_completions: list[AttributedCompletion]
     repository_context: RepositoryContext | None = None
-    ci_population: tuple[CIOutcomeProjection, ...] = ()
+    ci_population: tuple[CIOutcome, ...] = ()
 
 
 def generate_operational_model_report(
@@ -1202,6 +1199,7 @@ def generate_operational_model_report(
                 edit_observations=cohort.observations,
                 # Assembly resolves the entire cohort and hydrates only emitted CI Facts.
                 ci_population=cohort.ci_population,
+                ci_population_includes_raw=False,
                 abandonment=abandonment,
                 session_commit_observations=cohort.commit_observations,
                 as_of=now,
@@ -1257,4 +1255,38 @@ def generate_operational_model_report(
         assembly.rows,
         repository_context,
         tuple(cohort.ci_population),
+    )
+
+
+def row_for_model(
+    rows: list[ModelOutcomeReport], model: str, since_days: int | None
+) -> ModelOutcomeReport:
+    for r in rows:
+        if r.model == model:
+            return r
+    provenance = (
+        rows[0].provenance
+        if rows
+        else Provenance(
+            policy_version=OutcomeReportPolicy().policy_version,
+            quarantine_revision=0,
+        )
+    )
+    grain = rows[0].grain if rows else CIGrain.COMMIT
+    return ModelOutcomeReport(
+        model=model,
+        since_days=since_days,
+        completions=0,
+        attributed_inference_calls=0,
+        attribution_rate=0.0,
+        attribution_rate_ci=(0.0, 0.0),
+        ci_linked=0,
+        ci_passed=0,
+        ci_pass_rate=0.0,
+        ci_pass_rate_ci=(0.0, 0.0),
+        explicit_accepts=0,
+        explicit_rejects=0,
+        mean_similarity=0.0,
+        provenance=provenance,
+        grain=grain,
     )

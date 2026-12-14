@@ -50,7 +50,6 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_core.store import (
-    CIOutcomeProjection,
     InferenceCallIdentity,
     ReportInferenceCall,
     _FactSnapshot,
@@ -436,7 +435,7 @@ class _LifecycleCohort:
     merges: list[PullRequestMerge]
     revisions: list[PullRequestRevision] | None
     ci_outcomes: list[CIOutcome]
-    ci_population: list[CIOutcomeProjection]
+    ci_population: list[CIOutcome]
     observations_by_commit: list[SessionCommitObservation]
     decision_identities: list[ReportInferenceCall] | list[InferenceCallIdentity]
     attribution_candidates: list[tuple[ReportInferenceCall, frozenset[str]]] | None
@@ -454,8 +453,11 @@ def _load_lifecycle_cohort(
     repository_context: RepositoryContext,
 ) -> _LifecycleCohort:
     if scope is None:
-        ci_population = snapshot.read_ci_outcome_projections(
-            org_id, captured_through=boundary, limit=_SUPPORTING_FACT_LIMIT
+        ci_population = snapshot.read_ci_outcomes(
+            org_id,
+            include_raw=False,
+            captured_through=boundary,
+            limit=_SUPPORTING_FACT_LIMIT,
         )
         calls = snapshot.read_report_inference_calls(org_id, observed_through=boundary)
         return _LifecycleCohort(

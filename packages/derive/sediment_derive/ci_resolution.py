@@ -22,7 +22,6 @@ from sediment_core import (
     RepoSlug,
     WorkflowName,
 )
-from sediment_core.store import CIOutcomeProjection
 
 from .attachment import index_ci_outcomes_by_commit_key_result
 from .provenance import Provenance
@@ -133,13 +132,13 @@ class CIResolutionResult:
     resolutions: list[CIResolution] = field(default_factory=list)
     skipped: Counter[str] = field(default_factory=Counter)
     conflicting_commit_keys: frozenset[CommitKey] = field(default_factory=frozenset)
-    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome | CIOutcomeProjection, ...]] = (
-        field(default_factory=dict)
+    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]] = field(
+        default_factory=dict
     )
 
 
 def derive_ci_resolution_result(
-    outcomes: Iterable[CIOutcome | CIOutcomeProjection],
+    outcomes: Iterable[CIOutcome],
     policy: CIResolutionPolicy | None = None,
     *,
     quarantine_revision: int = 0,
@@ -279,7 +278,7 @@ def derive_ci_resolution_result(
 
 
 def _run_identity(
-    outcomes: list[CIOutcome | CIOutcomeProjection],
+    outcomes: list[CIOutcome],
 ) -> (
     tuple[
         BranchName,
@@ -317,7 +316,7 @@ def _run_identity(
     )
 
 
-def _run_key(outcome: CIOutcome | CIOutcomeProjection) -> tuple[str, ...]:
+def _run_key(outcome: CIOutcome) -> tuple[str, ...]:
     # CI provider and repository provider are distinct captured namespaces. ID
     # stays outside this key: one run cannot claim two repository lifetimes.
     return (
@@ -330,7 +329,7 @@ def _run_key(outcome: CIOutcome | CIOutcomeProjection) -> tuple[str, ...]:
 
 
 def _resolve_workflow(
-    outcomes: list[CIOutcome | CIOutcomeProjection],
+    outcomes: list[CIOutcome],
     policy: CIResolutionPolicy,
     *,
     workflow_id: NonEmptyId | None,

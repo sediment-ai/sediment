@@ -7,58 +7,16 @@ sediment report recovery-yield --org acme-corp --json
 
 from __future__ import annotations
 
-import argparse
-import json
 import sys
 from dataclasses import asdict
 
-from sediment_core import normalize_org_id
-from sediment_derive import MirrorManager
 from sediment_export.recovery import (
-    DiffSizeStats,
     RecoveryYieldReport,
     generate_recovery_yield_report,
 )
 
-from ._common import (
-    add_json_argument,
-    add_org_argument,
-    add_storage_arguments,
-    one_shot_fact_store,
-)
-
-
-def _print_table(row: RecoveryYieldReport) -> None:
-    print(f"failed_ci_runs: {row.total_failed_ci_runs}")
-    print(f"recovery_pairs: {row.recovery_pairs}")
-    print(f"recovery_yield: {row.recovery_yield_rate:.1%}")
-    print("skipped:")
-    if not row.skipped:
-        print("  none")
-    else:
-        for reason, count in sorted(row.skipped.items()):
-            print(f"  {reason}: {count}")
-    distribution = row.diff_size_distribution
-    print("diff_size_distribution:")
-    print(f"  max_recovery_diff_lines: {distribution.max_recovery_diff_lines}")
-    print("  kept:")
-    _print_diff_size_stats(distribution.kept)
-    print("  dropped:")
-    _print_diff_size_stats(distribution.dropped)
-
-
-def _print_diff_size_stats(stats: DiffSizeStats) -> None:
-    print(f"    count: {stats.count}")
-    print(f"    min: {stats.min}")
-    print(f"    median: {stats.median}")
-    print(f"    p90: {stats.p90}")
-    print(f"    max: {stats.max}")
-    print("    histogram:")
-    if not stats.histogram:
-        print("      none")
-        return
-    for bucket, count in stats.histogram.items():
-        print(f"      {bucket}: {count}")
+from .._commands import operator_command
+from ._common import Report, entrypoint, run_report
 
 
 def _row_dict(row: RecoveryYieldReport) -> dict[str, object]:
@@ -71,42 +29,16 @@ def _row_dict(row: RecoveryYieldReport) -> dict[str, object]:
     }
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Return the argv contract consumed by the generated CLI reference."""
-    parser = argparse.ArgumentParser(
-        prog="recovery_yield_report", description=__doc__.splitlines()[0]
-    )
-    add_org_argument(parser)
-    add_json_argument(parser, help_text="emit a JSON row instead of a table")
-    add_storage_arguments(parser)
-    return parser
+@operator_command(
+    "recovery-yield",
+    help="Recovery-pair yield report: failed CI runs, emitted pairs, skips.",
+)
+@run_report()
+def command(store, mirrors, org_id, args):
+    return Report(_row_dict(generate_recovery_yield_report(store, mirrors, org_id)))
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-
-    try:
-        org_id = normalize_org_id(args.org)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-
-    with one_shot_fact_store(
-        args.database_url, operation="generate recovery-yield report"
-    ) as store:
-        row = generate_recovery_yield_report(
-            store,
-            MirrorManager(args.mirror_path),
-            org_id,
-        )
-
-    if args.json:
-        print(json.dumps(_row_dict(row), indent=2))
-    else:
-        print(f"org: {org_id}")
-        _print_table(row)
-    return 0
-
+main = entrypoint(command)
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

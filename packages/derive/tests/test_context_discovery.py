@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Candidate selection keeps exact previews, evidence counts, and stable bytes."""
 
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import UTC, datetime
 import itertools
 import json
@@ -24,18 +24,18 @@ def item(content, identifier="call"):
 
 def session(identifier, *items, commit=False):
     match = core.ContextCommitMatch("observation", "push", T0) if commit else None
-    return core.ContextDiscoverySession(identifier, items, match)
+    return core.ContextScanSession(identifier, match), items
 
 
 def source(*sessions):
-    return core.ContextDiscoverySource(
+    return core.ContextScanMetadata(
         authorized_sessions=len(sessions) + 1,
         quarantine_revision=3,
-        visible_inference_calls=sum(len(s.items) for s in sessions),
+        visible_inference_calls=sum(len(parts) for _, parts in sessions),
         quarantined_inference_calls=1,
-        sessions=sessions,
+        sessions=tuple(header for header, _ in sessions),
         commit=core.ContextCommitAnchor("github", "github.com", "42", "a" * 40),
-    )
+    ), ((header.session_id, part) for header, parts in sessions for part in parts)
 
 
 def wire(result, budget=16384):
@@ -61,15 +61,13 @@ def assert_counts(result):
 
 
 def test_discovery_ranks_observed_edges_and_best_occurrence_deterministically():
-    discover = getattr(retrieval, "discover_context", None)
-    assert callable(discover), "pure candidate discovery must be implemented"
     sessions = (
         session("text", item("parser failure", "z"), item("parser failure", "a")),
         session("commit-only", commit=True),
         session("anchored", item("parser"), commit=True),
         session("unmatched", item("distractor")),
     )
-    result = discover(source(*sessions), "parser failure")
+    result = retrieval.discover_context_stream(*source(*sessions), "parser failure")
     assert [s.session_id for s in result.items] == ["anchored", "commit-only", "text"]
     assert result.items[1].score == 0 and result.items[1].preview is None
     assert result.items[2].preview.reference.inference_call_id == "a"
@@ -79,9 +77,11 @@ def test_discovery_ranks_observed_edges_and_best_occurrence_deterministically():
     assert_counts(result)
     for permutation in itertools.permutations(sessions):
         shuffled = tuple(
-            replace(s, items=tuple(reversed(s.items))) for s in permutation
+            (header, tuple(reversed(parts))) for header, parts in permutation
         )
-        assert wire(discover(source(*shuffled), "parser failure")) == wire(result)
+        assert wire(
+            retrieval.discover_context_stream(*source(*shuffled), "parser failure")
+        ) == wire(result)
 
 
 def test_discovery_exclusions_and_exact_scalar_preview():
@@ -90,8 +90,8 @@ def test_discovery_exclusions_and_exact_scalar_preview():
         name="parser",
         arguments={"n": 2**100, "f": -0.0, "s": "\x00\ud800😀"},
     )
-    result = retrieval.discover_context(
-        source(
+    result = retrieval.discover_context_stream(
+        *source(
             session(
                 "s",
                 item(core.ReasoningPart(content="parser")),
@@ -120,15 +120,19 @@ def test_discovery_exclusions_and_exact_scalar_preview():
 def test_whole_candidate_packing_continues_and_reports_limits():
     oversized = session("a", item("parser " * 2000))
     small = tuple(session(f"b{i}", item("parser")) for i in range(10))
-    result = retrieval.discover_context(source(oversized, *small), "parser", 65536)
+    result = retrieval.discover_context_stream(
+        *source(oversized, *small), "parser", 65536
+    )
     assert len(result.items) == 8 and result.skipped.candidate_limit == 3
-    limited = retrieval.discover_context(source(oversized, small[0]), "parser", 4096)
+    limited = retrieval.discover_context_stream(
+        *source(oversized, small[0]), "parser", 4096
+    )
     assert [s.session_id for s in limited.items] == ["b0"]
     assert limited.skipped.response_budget == 1
     assert len(wire(limited, 4096)) <= 4096
-    exhausted = retrieval.discover_context(source(oversized), "parser", 4096)
+    exhausted = retrieval.discover_context_stream(*source(oversized), "parser", 4096)
     assert exhausted.status == "budget_exhausted" and not exhausted.items
-    no_match = retrieval.discover_context(source(session("empty")), "parser")
+    no_match = retrieval.discover_context_stream(*source(session("empty")), "parser")
     assert no_match.status == "no_match" and no_match.skipped.unmatched_session == 1
     for result in (result, limited, exhausted, no_match):
         assert_counts(result)
@@ -137,7 +141,7 @@ def test_whole_candidate_packing_continues_and_reports_limits():
 @pytest.mark.parametrize("budget", [True, 0, 4095, 65537, 4096.0])
 def test_discovery_rejects_invalid_budget(budget):
     with pytest.raises(ValueError, match="invalid context response budget"):
-        retrieval.discover_context(source(), "parser", budget)
+        retrieval.discover_context_stream(*source(), "parser", budget)
 
 
 def test_discovery_policy_and_closed_wire_contract():
@@ -146,7 +150,9 @@ def test_discovery_policy_and_closed_wire_contract():
     for version in (0, 2, True, 1.0):
         with pytest.raises(ValueError, match="unsupported context discovery policy"):
             retrieval.ContextDiscoveryPolicy(version)
-    result = retrieval.discover_context(source(session("s", item("parser"))), "parser")
+    result = retrieval.discover_context_stream(
+        *source(session("s", item("parser"))), "parser"
+    )
     payload = json.loads(wire(result))
     assert set(payload) == {
         "schema_version",
@@ -180,7 +186,7 @@ def test_discovery_policy_and_closed_wire_contract():
 def test_reserved_envelope_is_validated_independently(monkeypatch):
     monkeypatch.setattr(retrieval, "CONTEXT_ENVELOPE_BYTES", 64)
     with pytest.raises(core.EvidenceReadError) as caught:
-        retrieval.discover_context(source(), "parser", 65536)
+        retrieval.discover_context_stream(*source(), "parser", 65536)
     assert caught.value.detail == {"reason": "evidence_response_limit", "limit": 64}
 
 
@@ -215,12 +221,12 @@ def test_real_postgres_ingest_and_scope_order_preserve_discovery_bytes(
         for fact in population:
             store.store_inference_call(fact)
         with store.read_snapshot() as snapshot:
-            results.append(
-                wire(
-                    retrieval.discover_context(
-                        snapshot.read_context_discovery_source("acme", grant),
-                        "parser constraint failure",
+            with snapshot.stream_context_discovery_source("acme", grant) as scan:
+                results.append(
+                    wire(
+                        retrieval.discover_context_stream(
+                            *scan, "parser constraint failure"
+                        )
                     )
                 )
-            )
     assert results[0] == results[1]

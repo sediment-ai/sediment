@@ -266,7 +266,7 @@ def generate_dataset_diagnostics(
 ) -> DatasetDiagnostics:
     """Read facts, project DPO/SFT rows, and report dataset diagnostics."""
     with store.read_snapshot() as snapshot:
-        inference_calls = snapshot.read_rollout_inference_calls(org_id)
+        inference_calls = snapshot.read_inference_calls(org_id, include_raw=False)
         inference_calls_by_id = {
             inference_fact_id(call): call for call in inference_calls
         }

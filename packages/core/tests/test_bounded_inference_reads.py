@@ -123,7 +123,7 @@ def test_session_reader_keeps_complete_bounded_group_without_cache(postgres_stor
         assert callable(method), "complete Sessions need a bounded content read"
         rows = method("acme", "session", observed_through=T0)
         assert [row.inference_call_id for row in rows] == ["earlier", "inside"]
-        assert all(not hasattr(row, "raw") for row in rows)
+        assert all(row.raw == {} for row in rows)
         reference = weakref.ref(rows[0])
         del rows
         gc.collect()
@@ -131,9 +131,7 @@ def test_session_reader_keeps_complete_bounded_group_without_cache(postgres_stor
         assert method("acme", "absent", observed_through=T0) == []
 
 
-@pytest.mark.parametrize(
-    "reader", ["full", "session", "report", "identity", "attribution"]
-)
+@pytest.mark.parametrize("reader", ["full", "session", "report", "attribution"])
 def test_payload_budget_refuses_before_content_transfer(
     postgres_store, postgres_engine, monkeypatch, reader
 ):
@@ -156,10 +154,6 @@ def test_payload_budget_refuses_before_content_transfer(
                     snapshot.read_session_inference_calls("acme", "session")
                 elif reader == "report":
                     snapshot.read_report_inference_calls("acme")
-                elif reader == "identity":
-                    snapshot.read_inference_call_identities(
-                        "acme", observed_through=T0, limit=10
-                    )
                 else:
                     snapshot.read_attribution_candidates(
                         "acme", observed_between=(T0, T0), limit=10

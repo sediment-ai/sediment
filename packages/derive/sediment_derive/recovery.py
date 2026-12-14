@@ -311,7 +311,7 @@ def _derive_recovery_result(
 
     outcomes = [
         item
-        for item in store.read_ci_outcome_projections(org_id)
+        for item in store.read_ci_outcomes(org_id, include_raw=False)
         if item.org_id == org_id and item.captured_at.astimezone(UTC) <= context.as_of
     ]
     if not outcomes:

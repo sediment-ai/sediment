@@ -1,25 +1,19 @@
-USAGE:
-  sediment report dataset-diagnostics [-h] [--org ORG] [--json]
-                                      [--dpo-recipe {dpo_human,dpo_outcome}]
-                                      [--sft-recipe {sft_curated,sft_verified}]
-                                      [--max-examples MAX_EXAMPLES]
-                                      [--database-url DATABASE_URL]
-                                      [--mirror-path MIRROR_PATH]
+Usage: sediment report dataset-diagnostics [OPTIONS]
 
   DPO/SFT dataset diagnostics.
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --org ORG             org id (default: $SEDIMENT_ORG_ID)
-  --json                emit JSON report instead of tables
-  --dpo-recipe {dpo_human,dpo_outcome}
-                        DPO evidence recipe (default: dpo_human)
-  --sft-recipe {sft_curated,sft_verified}
-                        SFT evidence recipe (default: sft_curated)
-  --max-examples MAX_EXAMPLES
-                        maximum examples per diagnostics section (default: 5)
-  --database-url DATABASE_URL
-                        PostgreSQL URL (default: $SEDIMENT_DATABASE_URL)
-  --mirror-path MIRROR_PATH
-                        base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH
-                        or './mirrors')
+Options:
+  --dpo-recipe [dpo_human|dpo_outcome]
+                                  DPO evidence recipe (default: dpo_human)
+  --sft-recipe [sft_curated|sft_verified]
+                                  SFT evidence recipe (default: sft_curated)
+  --max-examples INTEGER          maximum examples per diagnostics section
+                                  (default: 5)
+  --json                          Emit the canonical JSON artifact.
+  --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
+                                  required]
+  --database-url TEXT             PostgreSQL URL.  [env var:
+                                  SEDIMENT_DATABASE_URL]
+  --mirror-path TEXT              Base directory for git mirrors.  [env var:
+                                  SEDIMENT_MIRROR_PATH; default: ./mirrors]
+  -h, --help                      Show this message and exit.

@@ -316,10 +316,9 @@ def test_qualified_bindings_and_ci_index_order_sources_by_utc_instant():
 
 
 def test_ci_resolution_preserves_scope_and_non_verdict_projection_evidence():
-    from sediment_core.store import CIOutcomeProjection
 
     non_verdict = outcome("timeout", result=CIResult.TIMED_OUT)
-    projection = CIOutcomeProjection(**non_verdict.model_dump(exclude={"raw"}))
+    projection = CIOutcome(**non_verdict.model_dump(exclude={"raw"}))
     future = outcome(
         "future", run_attempt=2, captured_at=BOUNDARY + timedelta(microseconds=1)
     )

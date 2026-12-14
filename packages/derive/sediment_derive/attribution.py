@@ -41,7 +41,7 @@ from sediment_core import (
     RepoSlug,
     normalize_commit_sha,
 )
-from sediment_core.store import AttributionPush
+from sediment_core.store import PushSummary
 
 from .diff import is_code_file, parse_diff_sections
 from .inference_call import (
@@ -279,14 +279,14 @@ def derive_commit_attributions(
 
 
 def _find_commit_owner(
-    pushes: Iterable[AttributionPush],
+    pushes: Iterable[PushSummary],
     mirror: RepoMirror,
     commit_sha: CommitSha,
     max_commits: int,
     context: RepositoryContext,
     key: RepositoryKey,
     skipped: Counter[str],
-) -> tuple[AttributionPush, RepositoryResolution] | None:
+) -> tuple[PushSummary, RepositoryResolution] | None:
     # ponytail: mixed/divergent batches retain per-Push checks. Subdivide batches
     # only if measurements show branch diversity dominates owner discovery.
     for batch in batched(pushes, 256):
@@ -335,7 +335,7 @@ def _find_commit_owner(
 def _attribute_owned_commit(
     store,
     mirror: RepoMirror,
-    push: AttributionPush,
+    push: PushSummary,
     commit_sha: CommitSha,
     resolved: RepositoryResolution,
     policy: AttributionPolicy,
@@ -645,7 +645,7 @@ def _derive_attribution_result(
 
 def _attribute_commit(
     mirror: RepoMirror,
-    push: Push | AttributionPush,
+    push: Push | PushSummary,
     commit_sha: str,
     org_candidates: list[_Candidate],
     git_notes_candidates: list[_Candidate],
@@ -754,7 +754,7 @@ def _scope_candidates(
 
 def _window(
     candidates: list[_Candidate],
-    push: Push | AttributionPush,
+    push: Push | PushSummary,
     minutes: int,
     policy: AttributionPolicy,
 ) -> list[_Candidate]:

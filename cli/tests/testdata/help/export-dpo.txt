@@ -1,16 +1,13 @@
-USAGE:
-  sediment export dpo [-h] --out OUT [--recipe {dpo_human,dpo_outcome}]
-                      [--from FROM_BUNDLE]
-                      [--profile {hf-trl-dpo-v2,fireworks-dpo-v2}]
+Usage: sediment export dpo [OPTIONS]
 
   dpo.jsonl — chosen/rejected pairs
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --out OUT             output directory
-  --recipe {dpo_human,dpo_outcome}
-                        evidence recipe (default: dpo_human; dpo_outcome
-                        requires opt-in)
-  --from FROM_BUNDLE    validated derived bundle directory
-  --profile {hf-trl-dpo-v2,fireworks-dpo-v2}
-                        exact optional consumer compatibility profile
+Options:
+  --out TEXT                      output directory  [required]
+  --recipe [dpo_human|dpo_outcome]
+                                  evidence recipe  [default: dpo_human]
+  --from TEXT                     validated derived bundle directory
+  --profile [hf-trl-dpo-v2|fireworks-dpo-v2]
+                                  exact optional consumer compatibility
+                                  profile
+  -h, --help                      Show this message and exit.

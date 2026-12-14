@@ -14,15 +14,12 @@ from pydantic import ConfigDict, Field
 from sediment_core import (
     ContextCommitAnchor,
     ContextCommitMatch,
-    ContextDiscoverySource,
-    EvidenceContextSource,
     EvidenceReadItem,
     NonEmptyId,
 )
 from sediment_core.evidence import (
     CONTEXT_SCAN_PART_LIMIT,
     ContextScanMetadata,
-    ContextScanSession,
     EvidenceIndex,
     EvidenceReadError,
     EvidenceSchemaVersion,
@@ -109,7 +106,7 @@ class ContextRetrievalPolicy:
 
 @dataclass(frozen=True)
 class ContextRetrievalCoverage:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     visible_inference_calls: EvidenceIndex
     quarantined_inference_calls: EvidenceIndex
@@ -119,7 +116,7 @@ class ContextRetrievalCoverage:
 
 @dataclass(frozen=True)
 class ContextRetrievalSkipped:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     reasoning_part: EvidenceIndex
     non_finite_number: EvidenceIndex
@@ -131,7 +128,7 @@ class ContextRetrievalSkipped:
 
 @dataclass(frozen=True)
 class ContextRetrievalItem:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     score: Annotated[int, Field(strict=True, ge=1)]
     evidence: EvidenceReadItem
@@ -139,7 +136,7 @@ class ContextRetrievalItem:
 
 @dataclass(frozen=True, kw_only=True)
 class ContextRetrievalResult:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     schema_version: EvidenceSchemaVersion
     policy_version: EvidenceSchemaVersion
@@ -167,7 +164,7 @@ class ContextDiscoveryPolicy:
 
 @dataclass(frozen=True)
 class ContextDiscoveryCoverage:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     authorized_sessions: EvidenceIndex
     found_sessions: EvidenceIndex
@@ -180,7 +177,7 @@ class ContextDiscoveryCoverage:
 
 @dataclass(frozen=True)
 class ContextDiscoverySkipped:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     reasoning_part: EvidenceIndex
     non_finite_number: EvidenceIndex
@@ -192,7 +189,7 @@ class ContextDiscoverySkipped:
 
 @dataclass(frozen=True)
 class ContextDiscoveryItem:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     session_id: NonEmptyId
     score: EvidenceIndex
@@ -203,7 +200,7 @@ class ContextDiscoveryItem:
 
 @dataclass(frozen=True, kw_only=True)
 class ContextDiscoveryResult:
-    __pydantic_config__ = ConfigDict(extra="forbid")
+    __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     schema_version: EvidenceSchemaVersion
     policy_version: EvidenceSchemaVersion
@@ -362,8 +359,6 @@ def retrieve_context_stream(
     query: str,
     max_bytes: int = CONTEXT_DEFAULT_RESPONSE_BYTES,
     policy: ContextRetrievalPolicy = ContextRetrievalPolicy(),
-    *,
-    _bounded_state: bool = True,
 ) -> ContextRetrievalResult:
     """Reduce a complete Session stream with exact keys and bounded state."""
     query_tokens = context_query_tokens(query)
@@ -382,27 +377,21 @@ def retrieve_context_stream(
         if candidate is None:
             continue
         key = _content_key(item)
-        size = (
-            _state_encoding_size(candidate, ContextRetrievalItem)
-            if _bounded_state
-            else 0
-        )
+        size = _state_encoding_size(candidate, ContextRetrievalItem)
         previous = groups.get(key)
         if previous is None:
-            if _bounded_state:
-                state_bytes += len(key) + size + CONTEXT_STATE_ENTRY_BYTES
-                if len(groups) == CONTEXT_SCAN_PART_LIMIT:
-                    raise EvidenceReadError(
-                        "retrieval_state_limit", limit_bytes=CONTEXT_STATE_BYTES_LIMIT
-                    )
-                _check_state_bytes(state_bytes)
+            state_bytes += len(key) + size + CONTEXT_STATE_ENTRY_BYTES
+            if len(groups) == CONTEXT_SCAN_PART_LIMIT:
+                raise EvidenceReadError(
+                    "retrieval_state_limit", limit_bytes=CONTEXT_STATE_BYTES_LIMIT
+                )
+            _check_state_bytes(state_bytes)
             groups[key] = candidate, size
         else:
             skipped["repeated_content"] += 1
             best, reserved = previous
-            if _bounded_state:
-                state_bytes += max(0, size - reserved)
-                _check_state_bytes(state_bytes)
+            state_bytes += max(0, size - reserved)
+            _check_state_bytes(state_bytes)
             if _rank_key(candidate) < _rank_key(best):
                 best = candidate
             groups[key] = best, max(size, reserved)
@@ -443,8 +432,6 @@ def discover_context_stream(
     query: str,
     max_bytes: int = CONTEXT_DEFAULT_RESPONSE_BYTES,
     policy: ContextDiscoveryPolicy = ContextDiscoveryPolicy(),
-    *,
-    _bounded_state: bool = True,
 ) -> ContextDiscoveryResult:
     """Keep exact match counts and one best preview per found Session."""
     query_tokens = context_query_tokens(query)
@@ -454,8 +441,7 @@ def discover_context_stream(
         session.session_id: (0, None, 0) for session in metadata.sessions
     }
     state_bytes = len(sessions) * CONTEXT_STATE_ENTRY_BYTES
-    if _bounded_state:
-        _check_state_bytes(state_bytes)
+    _check_state_bytes(state_bytes)
     scanned_parts = matched_parts = 0
     for identifier, item in items:
         if identifier not in sessions:
@@ -466,10 +452,9 @@ def discover_context_stream(
             continue
         count, best, reserved = sessions[identifier]
         matched_parts += 1
-        size = _state_encoding_size(item, EvidenceReadItem) if _bounded_state else 0
-        if _bounded_state:
-            state_bytes += max(0, size - reserved)
-            _check_state_bytes(state_bytes)
+        size = _state_encoding_size(item, EvidenceReadItem)
+        state_bytes += max(0, size - reserved)
+        _check_state_bytes(state_bytes)
         if best is None or _rank_key(candidate) < _rank_key(best):
             best = candidate
         sessions[identifier] = count + 1, best, max(size, reserved)
@@ -524,60 +509,3 @@ def discover_context_stream(
     )
     encode_evidence_json(result, ContextDiscoveryResult, max_bytes=max_bytes)
     return result
-
-
-def retrieve_context(
-    source: EvidenceContextSource,
-    query: str,
-    max_bytes: int = CONTEXT_DEFAULT_RESPONSE_BYTES,
-    policy: ContextRetrievalPolicy = ContextRetrievalPolicy(),
-) -> ContextRetrievalResult:
-    """Select complete original parts; never persist or synthesize evidence."""
-    metadata = ContextScanMetadata(
-        authorized_sessions=1,
-        quarantine_revision=source.quarantine_revision,
-        visible_inference_calls=source.visible_inference_calls,
-        quarantined_inference_calls=source.quarantined_inference_calls,
-        sessions=(ContextScanSession(source.session_id, None),),
-        commit=None,
-    )
-    return retrieve_context_stream(
-        metadata,
-        ((source.session_id, item) for item in source.items),
-        query,
-        max_bytes=max_bytes,
-        policy=policy,
-        _bounded_state=False,
-    )
-
-
-def discover_context(
-    source: ContextDiscoverySource,
-    query: str,
-    max_bytes: int = CONTEXT_DEFAULT_RESPONSE_BYTES,
-    policy: ContextDiscoveryPolicy = ContextDiscoveryPolicy(),
-) -> ContextDiscoveryResult:
-    """Rank authorized Sessions without inventing previews or repository scope."""
-    metadata = ContextScanMetadata(
-        authorized_sessions=source.authorized_sessions,
-        quarantine_revision=source.quarantine_revision,
-        visible_inference_calls=source.visible_inference_calls,
-        quarantined_inference_calls=source.quarantined_inference_calls,
-        sessions=tuple(
-            ContextScanSession(session.session_id, session.commit_match)
-            for session in source.sessions
-        ),
-        commit=source.commit,
-    )
-    return discover_context_stream(
-        metadata,
-        (
-            (session.session_id, item)
-            for session in source.sessions
-            for item in session.items
-        ),
-        query,
-        max_bytes=max_bytes,
-        policy=policy,
-        _bounded_state=False,
-    )

@@ -1,8 +1,7 @@
-USAGE:
-  sediment logout [-h] [--server SERVER]
+Usage: sediment logout [OPTIONS]
 
   remove stored credentials
 
-OPTIONS:
-  -h, --help       show this help message and exit
-  --server SERVER  server URL to log out of (default: current)
+Options:
+  --server TEXT  server URL to log out of (default: current)
+  -h, --help     Show this message and exit.

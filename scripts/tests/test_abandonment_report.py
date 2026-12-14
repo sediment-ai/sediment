@@ -75,7 +75,7 @@ def test_table_reports_skips_when_nothing_could_be_attributed(
     )
     assert main(_argv(tmp_path, database_url)) == 0
     out = capsys.readouterr().out
-    assert "abandoned_sessions: 0" in out
+    assert "abandoned_sessions: []" in out
     assert "session_commit_unobserved: 3" in out
     # A reason that did not fire must not be listed at all.
     assert "no_accepted_decision" not in out
@@ -151,5 +151,5 @@ def test_empty_store_reports_nothing(
     database_url = _database(postgres_store_factory, [])
     assert main(_argv(tmp_path, database_url)) == 0
     out = capsys.readouterr().out
-    assert "abandoned_sessions: 0" in out
-    assert "none" in out
+    assert "abandoned_sessions: []" in out
+    assert "skipped: {}" in out

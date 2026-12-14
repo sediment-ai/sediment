@@ -416,7 +416,9 @@ def generate_recovery_yield_report(
         repository_context = repository_context or read_repository_context(
             snapshot, org_id, as_of=now
         )
-        ci_outcomes = snapshot.read_ci_outcome_projections(org_id, captured_through=now)
+        ci_outcomes = snapshot.read_ci_outcomes(
+            org_id, include_raw=False, captured_through=now
+        )
         recovery = derive_recovery_result(
             snapshot,
             mirrors,

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import importlib.resources
 import json
 import os
@@ -21,8 +20,10 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+import click
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool, StrictInt
 
+from ._commands import operator_command
 from . import __version__ as _CLI_VERSION
 from . import attribution, client, delivery, ui, version_skew_advice
 from .attribution import (
@@ -614,7 +615,7 @@ def cmd_doctor(
     """One-shot client-side health check. Exits 1 when any check FAILs.
 
     Exit codes: 0 every check passed (``info`` findings do not count), 1 at
-    least one FAIL, 2 bad arguments (argparse). Suitable for an
+    least one FAIL, 2 bad arguments. Suitable for an
     MDM-scheduled script: one line per finding on stdout, verdict in the
     exit code.
     """
@@ -2048,184 +2049,201 @@ def cmd_install_fleet(out: str | None, apply: bool, prefix: str | None) -> int:
     return 0 if gitconfig_ok and status not in ("skipped", "failed") else 1
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="sediment", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    attribution.add_hooks(sub)
-    p_doctor = sub.add_parser(
-        "doctor",
-        help="check capture configuration or verify one captured Session",
-    )
-    p_doctor.add_argument(
-        "repos",
-        nargs="*",
-        metavar="REPO",
-        help="also run the per-repo checks on each REPO (default: agent and "
-        "machine-level checks only)",
-    )
-    p_doctor.add_argument(
-        "--agent",
-        choices=("cursor", "codex", "pi"),
-        help="verify this harness's installation and captured Session evidence",
-    )
-    p_doctor.add_argument(
-        "--session-id", help="verify this exact Session with --agent and one REPO"
-    )
-    p_doctor.add_argument(
-        "--transcripts",
-        action="store_true",
-        help="also require this harness's Edit observation and transcript opt-in",
-    )
-    p_doctor.add_argument(
-        "--inference-calls",
-        action="store_true",
-        help="also require an Inference call in the selected Session",
-    )
-
-    p_install = sub.add_parser("install", help="install hooks for a repo")
-    p_install.add_argument("repo", nargs="?", default=None)
-    p_install.add_argument(
-        "--no-agents",
-        action="store_true",
-        help="skip user-level hooks for Claude Code, Codex, Cursor, and pi",
-    )
-    p_install.add_argument(
-        "--transcripts",
-        action="store_true",
-        help="opt in to the SessionEnd transcript extractor: ships "
-        "applied edit text and observed file text to the ingest endpoint, "
-        "plus the PreToolUse snapshot hook whose line hashes let it report "
-        "how many lines something other than the agent changed; also enable "
-        "pi Edit observations in the generated environment",
-    )
-    p_install.add_argument(
-        "--no-env",
-        action="store_true",
-        help="skip writing the agent telemetry env files and let Cursor hooks "
-        "inherit capture settings from their process; by default "
-        "install generates them from the `sediment login` config",
-    )
-    p_install.add_argument(
-        "--user-id",
-        default=None,
-        help="stamp OTEL_RESOURCE_ATTRIBUTES=user.id=<value> into the env "
-        "files (per-developer attribution)",
-    )
-    p_install.add_argument(
-        "--codex-profile",
-        metavar="NAME",
-        help="write a Codex telemetry profile with resolved login credentials (0600); preserve its model and unrelated settings",
-    )
-    p_install.add_argument(
-        "--fleet",
-        action="store_true",
-        help="emit the machine-wide MDM bundle instead of a per-repo install",
-    )
-    fleet_target = p_install.add_mutually_exclusive_group()
-    fleet_target.add_argument(
-        "--out",
-        metavar="DIR",
-        default=None,
-        help="fleet: emit the bundle to DIR (default: ./sediment-fleet)",
-    )
-    fleet_target.add_argument(
-        "--apply",
-        action="store_true",
-        help="fleet: provision this machine directly — bundle into --prefix, "
-        "system gitconfig, Claude Code managed settings (needs privileges)",
-    )
-    p_install.add_argument(
-        "--prefix",
-        default=None,
-        help="fleet: absolute POSIX path where MDM installs the bundle; hooks "
-        "reference the stamper there (default: /opt/sediment)",
-    )
-
-    p_uninstall = sub.add_parser("uninstall", help="remove hooks from a repo")
-    p_uninstall.add_argument(
-        "repo",
-        nargs="?",
-        default=".",
-        help="repository to remove the git hooks from (default: current directory)",
-    )
-    p_uninstall.add_argument(
-        "--agents",
-        action="store_true",
-        help="also remove user-level agent hooks, generated env, and managed Codex telemetry",
-    )
-
-    return parser
+@operator_command(
+    "cursor-hook", help="translate one native Cursor hook event", hidden=True
+)
+@click.option(
+    "--env-file",
+    help="read capture settings from the generated environment file as literal data",
+)
+def cursor_hook(env_file):
+    return attribution.cmd_cursor_hook(env_file)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    if args.command == "doctor":
-        verification = (
-            args.agent is not None
-            or args.session_id is not None
-            or args.transcripts
-            or args.inference_calls
-        )
-        if verification and (
-            args.agent is None
-            or not args.session_id
-            or not args.session_id.strip()
-            or any(ord(char) < 32 for char in args.session_id)
-            or len(args.repos) != 1
-        ):
+@operator_command("mark", help="record a session marker (agent hook)", hidden=True)
+@click.option("--tool", required=True, type=click.Choice(attribution._MARK_TOOLS))
+def mark(tool):
+    return attribution.cmd_mark(tool)
+
+
+@operator_command(
+    "stamp",
+    help="Send this repository's pending Session markers for HEAD as session_commit_observation events to POST /v1/events through the delivery buffer, then clear the markers that it submitted. The post-commit hook runs this command after each commit. Run it yourself only to recover pending markers while HEAD is still the commit that the markers belong to. The command always exits 0, prints each failure on stderr, and logs it to ~/.sediment/attribution.log.",
+)
+def stamp():
+    return attribution.cmd_stamp()
+
+
+@operator_command(
+    "doctor",
+    help="Check capture configuration or verify one captured Session. Pass repositories to include their Git hooks in the checks.",
+)
+@click.argument("repos", nargs=-1, metavar="[REPO]...")
+@click.option(
+    "--agent",
+    type=click.Choice(("cursor", "codex", "pi")),
+    help="verify this harness's installation and captured Session evidence",
+)
+@click.option(
+    "--session-id", help="verify this exact Session with --agent and one REPO"
+)
+@click.option(
+    "--transcripts",
+    is_flag=True,
+    help="also require this harness's Edit observation and transcript opt-in",
+)
+@click.option(
+    "--inference-calls",
+    is_flag=True,
+    help="also require an Inference call in the selected Session",
+)
+def doctor(repos, agent, session_id, transcripts, inference_calls):
+    verification = (
+        agent is not None or session_id is not None or transcripts or inference_calls
+    )
+    if verification and (
+        agent is None
+        or not session_id
+        or not session_id.strip()
+        or any(ord(char) < 32 for char in session_id)
+        or len(repos) != 1
+    ):
+        _error("verification requires one REPO, --agent, and a nonempty --session-id")
+        return 2
+    return cmd_doctor(
+        list(repos),
+        agent,
+        session_id,
+        transcripts,
+        inference_calls,
+    )
+
+
+@operator_command("install", help="install hooks for a repo")
+@click.argument("repo", required=False)
+@click.option(
+    "--no-agents",
+    is_flag=True,
+    help="skip user-level hooks for Claude Code, Codex, Cursor, and pi",
+)
+@click.option(
+    "--transcripts",
+    is_flag=True,
+    help="opt in to the SessionEnd transcript extractor: ships applied edit text and observed file text to the ingest endpoint, plus the PreToolUse snapshot hook whose line hashes let it report how many lines something other than the agent changed; also enable pi Edit observations in the generated environment",
+)
+@click.option(
+    "--no-env",
+    is_flag=True,
+    help="skip writing the agent telemetry env files and let Cursor hooks inherit capture settings from their process; by default install generates them from the `sediment login` config",
+)
+@click.option(
+    "--user-id",
+    help="stamp OTEL_RESOURCE_ATTRIBUTES=user.id=<value> into the env files (per-developer attribution)",
+)
+@click.option(
+    "--codex-profile",
+    metavar="NAME",
+    help="write a Codex telemetry profile with resolved login credentials (0600); preserve its model and unrelated settings",
+)
+@click.option(
+    "--fleet",
+    is_flag=True,
+    help="emit the machine-wide MDM bundle instead of a per-repo install",
+)
+@click.option(
+    "--out",
+    metavar="DIR",
+    help="fleet: emit the bundle to DIR (default: ./sediment-fleet)",
+)
+@click.option(
+    "--apply",
+    is_flag=True,
+    help="fleet: provision this machine directly — bundle into --prefix, system gitconfig, Claude Code managed settings (needs privileges)",
+)
+@click.option(
+    "--prefix",
+    help="fleet: absolute POSIX path where MDM installs the bundle; hooks reference the stamper there (default: /opt/sediment)",
+)
+def install(
+    repo,
+    no_agents,
+    transcripts,
+    no_env,
+    user_id,
+    codex_profile,
+    fleet,
+    out,
+    apply,
+    prefix,
+):
+    if apply and out is not None:
+        raise click.UsageError("--apply and --out are mutually exclusive")
+    # Reject flag mixes that would otherwise be silently ignored — an
+    # admin who typos the mode must not get a different install with
+    # exit 0.
+    per_user_flags = (
+        repo is not None
+        or no_agents
+        or transcripts
+        or no_env
+        or user_id is not None
+        or codex_profile is not None
+    )
+    if fleet:
+        if per_user_flags:
             _error(
-                "verification requires one REPO, --agent, and a nonempty --session-id"
+                "REPO, --no-agents, --transcripts, --codex-profile, and the env "
+                "flags (--no-env/--user-id) do not apply "
+                "to --fleet"
             )
             return 2
-        return cmd_doctor(
-            args.repos,
-            args.agent,
-            args.session_id,
-            args.transcripts,
-            args.inference_calls,
+        return cmd_install_fleet(out, apply, prefix)
+    if out is not None or apply or prefix is not None:
+        _error("--out/--apply/--prefix require --fleet")
+        return 2
+    if codex_profile is not None and not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", codex_profile
+    ):
+        _error(
+            "profile name must use 1–64 letters, digits, underscores, or hyphens and start with a letter or digit"
         )
-    if args.command == "install":
-        # Reject flag mixes that would otherwise be silently ignored — an
-        # admin who typos the mode must not get a different install with
-        # exit 0.
-        per_user_flags = (
-            args.repo is not None
-            or args.no_agents
-            or args.transcripts
-            or args.no_env
-            or args.user_id is not None
-            or args.codex_profile is not None
-        )
-        if args.fleet:
-            if per_user_flags:
-                _error(
-                    "REPO, --no-agents, --transcripts, --codex-profile, and the env "
-                    "flags (--no-env/--user-id) do not apply "
-                    "to --fleet"
-                )
-                return 2
-            return cmd_install_fleet(args.out, args.apply, args.prefix)
-        if args.out is not None or args.apply or args.prefix is not None:
-            _error("--out/--apply/--prefix require --fleet")
-            return 2
-        if args.codex_profile is not None and not re.fullmatch(
-            r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.codex_profile
-        ):
-            _error(
-                "profile name must use 1–64 letters, digits, underscores, or hyphens and start with a letter or digit"
-            )
-            return 2
-        return cmd_install(
-            args.repo or ".",
-            agents=not args.no_agents,
-            transcripts=args.transcripts,
-            env=not args.no_env,
-            user_id=args.user_id,
-            codex_profile=args.codex_profile,
-        )
-    if args.command == "uninstall":
-        return cmd_uninstall(args.repo, agents=args.agents)
-    return attribution.run_hook(args)
+        return 2
+    return cmd_install(
+        repo or ".",
+        agents=not no_agents,
+        transcripts=transcripts,
+        env=not no_env,
+        user_id=user_id,
+        codex_profile=codex_profile,
+    )
+
+
+@operator_command("uninstall", help="remove hooks from a repo")
+@click.argument("repo", required=False, default=".")
+@click.option(
+    "--agents",
+    is_flag=True,
+    help="also remove user-level agent hooks, generated env, and managed Codex telemetry",
+)
+def uninstall(repo, agents):
+    return cmd_uninstall(repo, agents)
+
+
+@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+def capture():
+    """Manage capture hooks."""
+
+
+for command in (install, uninstall, doctor, stamp, mark, cursor_hook):
+    capture.add_command(command)
+
+
+def main(argv=None):
+    try:
+        return capture.main(args=argv, prog_name="sediment", standalone_mode=False)
+    except click.UsageError as exc:
+        exc.show()
+        raise SystemExit(2) from exc
 
 
 if __name__ == "__main__":

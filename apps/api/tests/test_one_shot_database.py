@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import event
-
 import pytest
-
-from sediment_api import database
+import sediment_core
 from sediment_core import store as store_module
 from sediment_core.postgres_engine import create_postgres_engine
+from sqlalchemy import event
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -36,15 +34,15 @@ def test_one_shot_fact_store_disposes_engine_after_success_and_failure(
 
     if fail:
         with pytest.raises(ValueError, match="operator failure"):
-            with database.one_shot_fact_store(
+            with sediment_core.one_shot_fact_store(
                 postgres_database_url, operation="test operation"
             ):
                 raise ValueError("operator failure")
     else:
-        with database.one_shot_fact_store(
+        with sediment_core.one_shot_fact_store(
             postgres_database_url, operation="test operation"
         ) as store:
-            store.health_check()
+            store.available_fact_tables()
 
     assert engine.pool.checkedout() == 0
     assert disposed_engines == 1
