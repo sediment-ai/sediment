@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 dependencies = [
     # Security floor for HTTPX/Starlette, including installations from wheels.
     "anyio>=4.16.0",
-    "fastapi>=0.142.2",
+    "fastapi>=0.167.0",
     "httpx>=0.29.0",
     "uvicorn>=0.54.0,<0.56",
     "pydantic-settings>=2.16.2",
