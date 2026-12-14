@@ -7,10 +7,10 @@ import argparse
 import json
 import sys
 
-from sediment_export.accepted_work_lifecycle import lifecycle_report_payload
 from sediment_core import normalize_org_id
 from sediment_derive import MirrorManager
 from sediment_export import generate_accepted_work_lifecycle_report
+from sediment_export.accepted_work_lifecycle import lifecycle_report_payload
 
 from ._common import (
     add_json_argument,
@@ -54,7 +54,12 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print(f"error: couldn't generate lifecycle report: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(lifecycle_report_payload(report), sort_keys=True))
+    try:
+        payload = lifecycle_report_payload(report)
+    except (TypeError, ValueError):
+        print("error: invalid lifecycle report", file=sys.stderr)
+        return 1
+    print(json.dumps(payload, sort_keys=True))
     return 0
 
 
