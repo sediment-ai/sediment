@@ -2404,7 +2404,7 @@ def scenario_rlvr_round_trip(world: SimWorld) -> None:
     round-trip — check out the exported ``base_commit`` from the mirror, run
     ``verification_command``, assert red; apply the exported ``reference_patch``, assert
     green. Plain subprocess pytest only (the ``docs/exports/rlvr-export.md``
-    posture: no Verifiers / NeMo Gym / OpenEnv imports anywhere).
+    posture: no Verifiers / NeMo Gym imports anywhere).
 
     The story: a human lands a buggy rounding module with its failing test
     (CI red, unstamped); the agent session ships the fix (stamped, CI
@@ -2452,7 +2452,6 @@ def scenario_rlvr_round_trip(world: SimWorld) -> None:
     ]
     assert summary["task_rows"] == len(rows)
     assert len(rows) == _PINNED_TASK_ROWS, len(rows)
-    assert summary["environment_manifest"]  # taskset sidecar written
 
     [task] = [r for r in rows if r["instance_id"].startswith(f"{ORG}-{session}-")]
     assert task["repo"] == REPO_FULL

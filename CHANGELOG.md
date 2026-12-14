@@ -20,6 +20,10 @@
 
 ### Breaking
 
+- RLVR exports now publish all JSONL files together in a new or empty
+  directory. The experimental environment manifest and its runtime settings
+  have been removed. Consumer JSONL formats are unchanged (#470).
+
 - Count CI once per repository commit per model in outcome policy v5 (#464).
   Remove `--ci-grain`, `signal_funnel`, and `stratification`. Use
   `sediment report lifecycle` for accepted work progression.

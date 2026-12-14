@@ -10,8 +10,6 @@ universal RLVR interchange schema exists.
 from __future__ import annotations
 
 import logging
-import os
-import tempfile
 from sediment_derive.repository_identity import (
     RepositoryContext,
     RepositoryIdentity,
@@ -21,17 +19,14 @@ from sediment_derive.repository_identity import (
 )
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass, field, fields, is_dataclass
-from enum import Enum
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .derived_bundle import DerivedBundle
 
-from pydantic import BaseModel
 from sediment_core import (
     CIOutcome,
     CIResult,
@@ -65,19 +60,13 @@ from sediment_derive.ci_resolution import (
 )
 from sediment_derive.mirror import MirrorError
 
-from .environment_manifest import (
-    NemoGymRuntimeSettings,
-    OpenEnvRuntimeSettings,
-    build_manifest,
-    write_manifest,
-)
 from .trainer import (
     TRAINING_REPRESENTATION_SKIP_REASONS,
     TrainingRepresentationSkipReason,
     TrainerMappingError,
     validate_training_representation,
 )
-from .jsonl import ExportRow, write_jsonl
+from .jsonl import ExportRow, _json_value, write_jsonl
 from .staged_rows import ExportRowStore
 from .schema_identity import (
     NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID,
@@ -106,18 +95,6 @@ RLVRRecipeVersion = Literal[1]
 RLVRRewardSource = Literal["resolved_ci_pass", "resolved_ci_fail"]
 RLVR_RECIPE_ID: RLVREcipeId = "rlvr_ci"
 RLVR_RECIPE_VERSION: RLVRRecipeVersion = 1
-
-_TARGET_MARKER_FILENAME = ".sediment-rlvr-target"
-_EXPORT_LOCK_DIRECTORY = ".sediment-rlvr-export.lock"
-_RLVR_ARTIFACT_FILENAMES = (
-    "tasks.jsonl",
-    "tasks.train.jsonl",
-    "tasks.eval.jsonl",
-    "rollouts.jsonl",
-    "rollouts.train.jsonl",
-    "rollouts.eval.jsonl",
-    "environment.yaml",
-)
 
 PatchSkipReason = Literal[
     "mirror_absent",
@@ -456,29 +433,6 @@ def _reward_source(resolution: CIResolution | None) -> RLVRRewardSource | None:
     return "resolved_ci_fail"
 
 
-def _json_value(value: object) -> object:
-    """Serialize one declared RLVR contract without changing its semantics."""
-    if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
-    if is_dataclass(value) and not isinstance(value, type):
-        body: dict[str, object] = {}
-        for declared_field in fields(value):
-            field_value = getattr(value, declared_field.name)
-            if declared_field.metadata.get("omit_none") and field_value is None:
-                continue
-            body[declared_field.name] = _json_value(field_value)
-        return body
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, list):
-        return [_json_value(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_json_value(item) for item in value)
-    if isinstance(value, dict):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    return value
-
-
 def _body(value: object) -> dict:
     """Serialize a closed target row while omitting declared absent fields."""
     body = _json_value(value)
@@ -562,75 +516,6 @@ def _resolve_reference_patch(
 
 def _ordered_rollouts(rollouts: Iterable[Rollout]) -> list[Rollout]:
     return sorted(rollouts, key=lambda rollout: (rollout.org_id, rollout.session_id))
-
-
-def _validate_or_create_target_marker(out: Path, target: RLVRTarget) -> None:
-    marker = out / _TARGET_MARKER_FILENAME
-    if marker.exists():
-        try:
-            claimed = marker.read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            raise ValueError(f"cannot read RLVR target claim {marker}: {exc}") from exc
-        if claimed != target:
-            raise ValueError(
-                f"output directory already belongs to RLVR target {claimed or 'unknown'}; "
-                f"use a different directory for {target}"
-            )
-        existing = [name for name in _RLVR_ARTIFACT_FILENAMES if (out / name).exists()]
-        if existing:
-            raise ValueError(
-                f"output directory already contains {target} artifacts; "
-                "use a new directory for each export"
-            )
-        return
-
-    stale = [name for name in _RLVR_ARTIFACT_FILENAMES if (out / name).exists()]
-    if stale:
-        raise ValueError(
-            "output directory contains RLVR artifacts without a target claim; "
-            "use a new directory"
-        )
-
-    fd, tmp_name = tempfile.mkstemp(
-        dir=out, prefix=_TARGET_MARKER_FILENAME, suffix=".tmp"
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(f"{target}\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        try:
-            os.link(tmp_name, marker)
-        except FileExistsError:
-            _validate_or_create_target_marker(out, target)
-    finally:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-
-
-@contextmanager
-def _claim_output_target(out: Path, target: RLVRTarget) -> Iterator[None]:
-    """Hold one fail-closed output-generation claim for the complete export."""
-    lock = out / _EXPORT_LOCK_DIRECTORY
-    try:
-        lock.mkdir()
-    except FileExistsError as exc:
-        raise ValueError(
-            f"RLVR export already in progress for output directory {out}"
-        ) from exc
-    try:
-        _validate_or_create_target_marker(out, target)
-        yield
-    finally:
-        try:
-            lock.rmdir()
-        except OSError as exc:
-            logger.warning(
-                "rlvr_export_lock_cleanup_failed",
-                extra={"path": str(lock), "error": str(exc)},
-            )
 
 
 def _emit_projected_row(
@@ -1011,13 +896,12 @@ class _RLVRTargetSpec:
     needs_mirrors: bool
     emits_tasks: bool
     emits_rollouts: bool
-    emits_manifest: bool
 
 
 _RLVR_TARGET_SPECS: dict[RLVRTarget, _RLVRTargetSpec] = {
-    "sediment": _RLVRTargetSpec(True, True, True, True),
-    "swe-bench": _RLVRTargetSpec(True, True, False, False),
-    "nemo-gym": _RLVRTargetSpec(False, False, True, False),
+    "sediment": _RLVRTargetSpec(True, True, True),
+    "swe-bench": _RLVRTargetSpec(True, True, False),
+    "nemo-gym": _RLVRTargetSpec(False, False, True),
 }
 
 
@@ -1057,35 +941,6 @@ def _stage_rlvr_rollout(
         trajectory_skipped.update(rollout_proj.skipped)
 
 
-def _prepare_rlvr_manifest(
-    tasks,
-    prepared: Path,
-    *,
-    split_enabled: bool,
-    remaining: int,
-) -> Path | None:
-    manifest = build_manifest(
-        tasks,
-        OpenEnvRuntimeSettings(),
-        split_enabled=split_enabled,
-        nemo_gym_settings=NemoGymRuntimeSettings(),
-    )
-    if manifest is not None:
-        import yaml
-        from sediment_core import OperationalReportLimitExceeded
-
-        manifest_bytes = len(
-            yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False).encode(
-                "utf-8"
-            )
-        )
-        if manifest_bytes > remaining:
-            raise OperationalReportLimitExceeded(
-                "RLVR manifest exceeds remaining encoded byte budget"
-            )
-    return write_manifest(manifest, prepared)
-
-
 def export_rlvr_from_rollouts(
     rollouts: Sequence[Rollout],
     mirrors: MirrorManager | None,
@@ -1109,11 +964,12 @@ def export_rlvr_from_rollouts(
             "only 'nemo-gym' projects without a mirror"
         )
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    with (
-        _claim_output_target(out, target),
-        ExportRowStore(temporary_parent=out) as stage,
-    ):
+    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
+        raise ValueError(
+            f"RLVR destination must be absent or an empty directory: {out}"
+        )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with ExportRowStore(temporary_parent=out.parent) as stage:
         commands = VerifierCommandsSettings().resolve()
         tasks = stage.records("tasks")
         trajectories = stage.records("rollouts")
@@ -1162,22 +1018,11 @@ def export_rlvr_from_rollouts(
             prepared_files.update(batch)
             remaining -= sum(Path(path).stat().st_size for path in batch)
 
-        prepared_manifest = (
-            _prepare_rlvr_manifest(
-                tasks, prepared, split_enabled=split_enabled, remaining=remaining
-            )
-            if spec.emits_manifest
-            else None
-        )
-        written: dict[str, int] = {}
-        for source, count in prepared_files.items():
-            destination = out / Path(source).name
-            os.replace(source, destination)
-            written[str(destination)] = count
-        manifest_path = None
-        if prepared_manifest is not None:
-            manifest_path = out / prepared_manifest.name
-            os.replace(prepared_manifest, manifest_path)
+        if prepared_files:
+            prepared.rename(out)
+        written = {
+            str(out / Path(path).name): count for path, count in prepared_files.items()
+        }
         return {
             "target": target,
             "rollouts": len(rollouts),
@@ -1186,7 +1031,6 @@ def export_rlvr_from_rollouts(
             "rollout_rows": len(trajectories),
             "rollout_skipped": dict(trajectory_skipped),
             "written": written,
-            "environment_manifest": str(manifest_path) if manifest_path else None,
         }
 
 

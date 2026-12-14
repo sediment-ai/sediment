@@ -59,7 +59,7 @@ implementation. Record the replacement decision and update the [glossary](../../
   `bounded_training` and `staged_rows` must preserve decline units across chunks.
 - `compatibility.py::PROFILES` limits support to tested versions.
   `consumer_rlvr.py::ConsumerSettings` requires operator evidence for runtime
-  details. Keep `environment_manifest` and `verifier_commands` out of Facts.
+  details. Keep `verifier_commands` out of Facts.
 - Inspect `dataset_diagnostics` before publication.
 - Keep `operational_scope` consistent across comparisons. In `outcome_report`,
   report denominators with `stats.py::wilson_score_interval`.

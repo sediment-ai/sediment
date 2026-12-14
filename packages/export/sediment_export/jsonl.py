@@ -39,9 +39,11 @@ import logging
 import os
 import tempfile
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
+from enum import Enum
 from pathlib import Path
 
+from pydantic import BaseModel
 from sediment_core import OperationalReportLimitExceeded
 from sediment_derive import Split
 
@@ -68,6 +70,31 @@ class WriteResult:
 
     written: dict[str, int] = field(default_factory=dict)  # path -> rows written
     skipped_empty: list[str] = field(default_factory=list)  # paths left untouched
+
+
+def _json_value(value: object) -> object:
+    """Serialize one declared export contract without changing its semantics."""
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if is_dataclass(value) and not isinstance(value, type):
+        body: dict[str, object] = {}
+        for declared_field in fields(value):
+            field_value = getattr(value, declared_field.name)
+            if declared_field.metadata.get("omit_none") and field_value is None:
+                continue
+            body[declared_field.name] = _json_value(field_value)
+        return body
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, list):
+        return [_json_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_json_value(item) for item in value)
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
 def _split_path(base: Path, side: Split) -> Path:
@@ -129,7 +156,7 @@ def write_jsonl(
                 ]
             handle, _, _ = prepared[path]
             for chunk in json.JSONEncoder(
-                ensure_ascii=True, allow_nan=False
+                ensure_ascii=True, allow_nan=False, default=_json_value
             ).iterencode(row.body):
                 write_chunk(handle, chunk)
             write_chunk(handle, "\n")

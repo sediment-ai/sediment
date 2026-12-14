@@ -1440,10 +1440,6 @@ def test_every_rlvr_target_is_byte_deterministic_under_shuffled_input(
     shuffled = list(reversed(ordered))
     monkeypatch.delenv("SEDIMENT_VERIFIER_COMMANDS_FILE", raising=False)
     monkeypatch.delenv("SEDIMENT_REWARD_COMMANDS_FILE", raising=False)
-    monkeypatch.delenv("SEDIMENT_OPENENV_IMAGE", raising=False)
-    monkeypatch.delenv("SEDIMENT_OPENENV_PACKAGE", raising=False)
-    monkeypatch.delenv("SEDIMENT_NEMO_GYM_RESOURCES_SERVER", raising=False)
-    monkeypatch.delenv("SEDIMENT_NEMO_GYM_CONFIG", raising=False)
 
     for target in ("sediment", "swe-bench", "nemo-gym"):
         first = tmp_path / f"{target}-first"
@@ -1476,24 +1472,20 @@ def test_export_refuses_to_mix_targets_in_one_output_directory(
     rollouts, mirrors, *_ = _scenario(postgres_store_factory, source)
     out = tmp_path / "out"
     monkeypatch.delenv("SEDIMENT_VERIFIER_COMMANDS_FILE", raising=False)
-    monkeypatch.delenv("SEDIMENT_OPENENV_IMAGE", raising=False)
-    monkeypatch.delenv("SEDIMENT_OPENENV_PACKAGE", raising=False)
-    monkeypatch.delenv("SEDIMENT_NEMO_GYM_RESOURCES_SERVER", raising=False)
-    monkeypatch.delenv("SEDIMENT_NEMO_GYM_CONFIG", raising=False)
 
     export_api.export_rlvr_from_rollouts(
         rollouts, mirrors, out, target="sediment", split_enabled=False
     )
     before = {path.name: path.read_bytes() for path in sorted(out.iterdir())}
 
-    with pytest.raises(ValueError, match="already belongs to RLVR target sediment"):
+    with pytest.raises(ValueError, match="empty directory"):
         export_api.export_rlvr_from_rollouts(
             rollouts, mirrors, out, target="nemo-gym", split_enabled=False
         )
 
     assert {path.name: path.read_bytes() for path in sorted(out.iterdir())} == before
 
-    with pytest.raises(ValueError, match="already contains sediment artifacts"):
+    with pytest.raises(ValueError, match="empty directory"):
         export_api.export_rlvr_from_rollouts(
             rollouts, mirrors, out, target="sediment", split_enabled=False
         )
@@ -1501,27 +1493,37 @@ def test_export_refuses_to_mix_targets_in_one_output_directory(
     assert {path.name: path.read_bytes() for path in sorted(out.iterdir())} == before
 
 
-def test_output_claim_rejects_a_concurrent_generation(
-    tmp_path: Path, postgres_store_factory
-) -> None:
+def test_concurrent_publication_preserves_the_first_result(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    original = rlvr_module.write_jsonl
+
+    def race(*args, **kwargs):
+        result = original(*args, **kwargs)
+        out.mkdir()
+        (out / "winner").write_text("first")
+        return result
+
+    monkeypatch.setattr(rlvr_module, "write_jsonl", race)
+    with pytest.raises(OSError):
+        export_api.export_rlvr_from_rollouts(
+            [_rollout_with_first_user("hello")],
+            None,
+            out,
+            target="nemo-gym",
+            split_enabled=False,
+        )
+    assert list(tmp_path.iterdir()) == [out]
+    assert list(out.iterdir()) == [out / "winner"]
+    assert (out / "winner").read_text() == "first"
+
+
+def test_export_refuses_nonempty_directory(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
-
-    with rlvr_module._claim_output_target(out, "sediment"):
-        with pytest.raises(ValueError, match="export already in progress"):
-            with rlvr_module._claim_output_target(out, "sediment"):
-                pass
-
-
-def test_export_refuses_unclaimed_rlvr_artifacts(
-    tmp_path: Path, postgres_store_factory
-) -> None:
-    out = tmp_path / "out"
-    out.mkdir()
-    stale = out / "tasks.jsonl"
+    stale = out / "unrelated.txt"
     stale.write_text('{"old": true}\n', encoding="utf-8")
 
-    with pytest.raises(ValueError, match="artifacts without a target claim"):
+    with pytest.raises(ValueError, match="empty directory"):
         export_api.export_rlvr_from_rollouts(
             [],
             MirrorManager(str(tmp_path / "mirrors")),
@@ -1541,10 +1543,6 @@ def test_nemo_gym_export_is_mirror_free_and_matches_mirrored_baseline(
     rollouts, mirrors, *_ = _scenario(postgres_store_factory, tmp_path)
     monkeypatch.delenv("SEDIMENT_VERIFIER_COMMANDS_FILE", raising=False)
     monkeypatch.delenv("SEDIMENT_REWARD_COMMANDS_FILE", raising=False)
-    monkeypatch.delenv("SEDIMENT_OPENENV_IMAGE", raising=False)
-    monkeypatch.delenv("SEDIMENT_OPENENV_PACKAGE", raising=False)
-    monkeypatch.delenv("SEDIMENT_NEMO_GYM_RESOURCES_SERVER", raising=False)
-    monkeypatch.delenv("SEDIMENT_NEMO_GYM_CONFIG", raising=False)
 
     with_mirrors = tmp_path / "with-mirrors"
     without_mirrors = tmp_path / "no-mirrors"
@@ -1812,8 +1810,7 @@ def test_rlvr_prepares_all_artifacts_before_publishing_any(
         )
     assert not (output / "tasks.jsonl").exists()
     assert not (output / "rollouts.jsonl").exists()
-    assert not (output / "environment.yaml").exists()
-    assert {path.name for path in output.iterdir()} <= {".sediment-rlvr-target"}
+    assert not output.exists()
 
 
 def test_rlvr_public_export_bounds_lazy_rollout_payloads(tmp_path):
@@ -1895,10 +1892,6 @@ def test_rlvr_staged_groups_match_whole_projection_bytes_and_counts(
     for key in (
         "VERIFIER_COMMANDS_FILE",
         "REWARD_COMMANDS_FILE",
-        "OPENENV_IMAGE",
-        "OPENENV_PACKAGE",
-        "NEMO_GYM_RESOURCES_SERVER",
-        "NEMO_GYM_CONFIG",
     ):
         monkeypatch.delenv(f"SEDIMENT_{key}", raising=False)
     expected_tasks = rlvr_module.Projection()
@@ -1923,17 +1916,8 @@ def test_rlvr_staged_groups_match_whole_projection_bytes_and_counts(
         write_jsonl(
             expected_trajectories.rows, reference / "rollouts.jsonl", split_enabled=True
         )
-    if target == "sediment":
-        manifest = rlvr_module.build_manifest(
-            expected_tasks.rows,
-            rlvr_module.OpenEnvRuntimeSettings(),
-            split_enabled=True,
-            nemo_gym_settings=rlvr_module.NemoGymRuntimeSettings(),
-        )
-        rlvr_module.write_manifest(manifest, reference)
-        if workflow != "same":
-            assert "runtime_reference" not in manifest["environments"][0]
     actual = tmp_path / "actual"
+    actual.mkdir()
     result = export_api.export_rlvr_from_rollouts(
         records, mirrors, actual, target=target, split_enabled=True
     )
@@ -1943,9 +1927,7 @@ def test_rlvr_staged_groups_match_whole_projection_bytes_and_counts(
     assert result["task_skipped"] == dict(expected_tasks.skipped)
     assert result["rollout_skipped"] == dict(expected_trajectories.skipped)
     assert {path.name: path.read_bytes() for path in reference.iterdir()} == {
-        path.name: path.read_bytes()
-        for path in actual.iterdir()
-        if not path.name.startswith(".")
+        path.name: path.read_bytes() for path in actual.iterdir()
     }
 
 
@@ -1966,7 +1948,7 @@ def test_rlvr_record_capacity_failure_precedes_publication(tmp_path, monkeypatch
             target="nemo-gym",
             split_enabled=False,
         )
-    assert {path.name for path in output.iterdir()} <= {".sediment-rlvr-target"}
+    assert not output.exists()
 
 
 def test_rlvr_prepared_files_share_the_private_staging_budget(tmp_path, monkeypatch):
@@ -1999,4 +1981,19 @@ def test_rlvr_prepared_files_share_the_private_staging_budget(tmp_path, monkeypa
         export_api.export_rlvr_from_rollouts(
             [rollout], None, output, target="nemo-gym", split_enabled=False
         )
-    assert {path.name for path in output.iterdir()} <= {".sediment-rlvr-target"}
+    assert not output.exists()
+
+
+def test_rlvr_preserves_siblings_with_stage_like_names(tmp_path):
+    for name in ("other", ".sediment-training-abcdefgh"):
+        sibling = tmp_path / name
+        sibling.mkdir(mode=0o700)
+        (sibling / "keep").write_text("unrelated")
+        (tmp_path / f"{name}.sediment-stage-lock").touch(mode=0o600)
+    export_api.export_rlvr_from_rollouts(
+        [], None, tmp_path / "out", target="nemo-gym", split_enabled=False
+    )
+    assert not (tmp_path / "out").exists()
+    for name in ("other", ".sediment-training-abcdefgh"):
+        assert (tmp_path / name / "keep").read_text() == "unrelated"
+        assert (tmp_path / f"{name}.sediment-stage-lock").is_file()

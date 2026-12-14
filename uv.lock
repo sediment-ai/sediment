@@ -728,6 +728,7 @@ dev = [
     { name = "jsonschema" },
     { name = "pytest" },
     { name = "pytest-xdist" },
+    { name = "pyyaml" },
     { name = "ruff" },
 ]
 
@@ -747,6 +748,7 @@ dev = [
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "ruff", specifier = ">=0.17.6" },
 ]
 
@@ -854,7 +856,6 @@ source = { editable = "packages/export" }
 dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pyyaml" },
     { name = "sediment-core" },
     { name = "sediment-derive" },
 ]
@@ -863,7 +864,6 @@ dependencies = [
 requires-dist = [
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "sediment-core", editable = "packages/core" },
     { name = "sediment-derive", editable = "packages/derive" },
 ]

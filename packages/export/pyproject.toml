@@ -10,7 +10,6 @@ dependencies = [
     "sediment-derive==0.8.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.15.0",
-    "pyyaml>=6.0.3",
 ]
 
 [project.urls]

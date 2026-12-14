@@ -14,17 +14,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import get_type_hints
 
 from pydantic import TypeAdapter, ValidationError
+from sediment_core import OperationalReportLimitExceeded
 
 from ._record_storage import StagedRecords
-from .derived_bundle import (
-    BundleCapacityError,
-    BundleLimits,
-    canonical_json_bytes,
-)
-from .dpo import DPOPair
+from .derived_bundle import BundleCapacityError, BundleLimits
+from .dpo import DPOMetadata, DPOPair
 from .jsonl import ExportRow, write_jsonl
 from .schema_identity import (
     DPO_PAIR_SCHEMA_ID,
@@ -32,7 +28,7 @@ from .schema_identity import (
     NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID,
     SWE_BENCH_TASK_ROW_SCHEMA_ID,
 )
-from .sft import SFTSample
+from .sft import SFTMetadata, SFTSample
 from .trainer import validate_training_representation
 
 
@@ -162,100 +158,63 @@ class CompatibleRows:
 _PROFILE_LIMITS = BundleLimits()
 
 
-class _ProfileBudget:
-    """Count encoded values before retaining a complete consumer population."""
-
-    def __init__(self):
-        self.remaining = _PROFILE_LIMITS.max_materialized_bytes
-
-    def reserve(self, size):
-        self.remaining -= size
-        if self.remaining < 0:
-            raise BundleCapacityError(
-                "consumer profile materialization exceeds byte budget "
-                f"({_PROFILE_LIMITS.max_materialized_bytes} bytes)"
-            )
-
-    def add(self, value):
-        self.reserve(len(canonical_json_bytes(value)))
-
-    def population(self, values):
-        if isinstance(values, StagedRecords):
-            self.reserve(values.encoded_bytes)
-        else:
-            for value in values:
-                self.add(value)
+def _remaining_bytes(used: int) -> int:
+    remaining = _PROFILE_LIMITS.max_materialized_bytes - used
+    if remaining < 0:
+        raise BundleCapacityError(
+            "consumer profile materialization exceeds byte budget"
+        )
+    return remaining
 
 
-def _profile_rows(rows):
-    # Refuse a staged population before decoding its first record. A caller's
-    # iterable has no stored byte count, so count each value before retaining it.
+def _source_rows(rows: Iterable[ExportRow]):
     if isinstance(rows, StagedRecords):
-        _ProfileBudget().population(rows)
-    budget = _ProfileBudget()
+        _remaining_bytes(rows.encoded_bytes)
+    used = 0
     for row in rows:
-        budget.add(row)
-        yield row
+        data = _json(row.body).encode()
+        used += len(data)
+        _remaining_bytes(used)
+        yield row, hashlib.sha256(data).hexdigest()
+
+
+def _check_source_size(*populations, encode) -> None:
+    used = sum(
+        rows.encoded_bytes for rows in populations if isinstance(rows, StagedRecords)
+    )
+    _remaining_bytes(used)
+    for rows in populations:
+        if not isinstance(rows, StagedRecords):
+            for row in rows:
+                used += len(encode(row))
+                _remaining_bytes(used)
 
 
 def aligned_rows(
     pairs: Iterable[tuple[ExportRow, dict]], *, skipped=None
 ) -> CompatibleRows:
-    budget = _ProfileBudget()
-
-    def checked_pairs():
-        for row, evidence in pairs:
-            budget.add((row, {"row_sha256": row_digest(row.body), **evidence}))
-            yield row, evidence
-
-    ordered = sorted(
-        checked_pairs(),
-        key=lambda pair: (pair[0].split, row_digest(pair[0].body), _json(pair[1])),
-    )
+    # Reuse the digest and ordering keys to bound in-memory sorting.
+    ordered = []
+    used = 0
+    for row, evidence in pairs:
+        data = _json(row.body).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        key = _json(evidence).encode()
+        used += len(data) + len(key) + len(digest)
+        _remaining_bytes(used)
+        ordered.append(
+            (
+                (row.split, digest, key),
+                row,
+                ExportRow(row.split, {"row_sha256": digest, **evidence}),
+            )
+        )
+    ordered.sort(key=lambda item: item[0])
     return CompatibleRows(
-        rows=[row for row, _ in ordered],
-        evidence=[
-            ExportRow(row.split, {"row_sha256": row_digest(row.body), **evidence})
-            for row, evidence in ordered
-        ],
+        rows=[row for _, row, _ in ordered],
+        evidence=[record for _, _, record in ordered],
         skipped=dict(sorted((skipped or {}).items())),
     )
-
-
-_CANONICAL_FIELD_ADAPTERS: dict[type, dict[str, TypeAdapter]] = {
-    contract: {
-        name: TypeAdapter(annotation)
-        for name, annotation in get_type_hints(contract).items()
-        if name != "tools"
-    }
-    for contract in (SFTSample, DPOPair)
-}
-
-
-def _validate_canonical(row: ExportRow, profile: CompatibilityProfile) -> None:
-    contract = SFTSample if profile.objective == "sft" else DPOPair
-    adapters = _CANONICAL_FIELD_ADAPTERS[contract]
-    try:
-        if set(row.body) != {item.name for item in fields(contract)}:
-            raise ValueError("unknown or missing fields")
-        restored = {}
-        for name, value in row.body.items():
-            # Pydantic cannot generate a schema for list[Never]. The canonical
-            # contract means exactly an empty list, not unknown tool schemas.
-            if name == "tools":
-                if value != []:
-                    raise ValueError("canonical tools must be empty")
-                restored[name] = []
-                continue
-            adapter = adapters[name]
-            source = adapter.validate_json(_json(value), strict=True)
-            restored[name] = adapter.dump_python(source, mode="json")
-    except (ValidationError, ValueError, TypeError) as exc:
-        raise CompatibilityError(f"{profile.id}: invalid canonical row") from exc
-    if _json(restored) != _json(row.body) or row.body["metadata"]["split"] != row.split:
-        raise CompatibilityError(
-            f"{profile.id}: canonical row has unknown or altered fields"
-        )
 
 
 def _messages(
@@ -281,16 +240,55 @@ def _messages(
     return result
 
 
+# Pydantic cannot build a validator for list[Never]. Check the empty list
+# explicitly and validate the rest of each row directly in Python.
+@dataclass(frozen=True)
+class _SFTInput(SFTSample):
+    tools: list[object]
+
+
+@dataclass(frozen=True)
+class _DPOInput(DPOPair):
+    tools: list[object]
+
+
+_INPUTS = {
+    "sft": (TypeAdapter(_SFTInput), {f.name for f in fields(SFTMetadata)}),
+    "dpo": (TypeAdapter(_DPOInput), {f.name for f in fields(DPOMetadata)}),
+}
+
+
 def adapt_training_rows(rows: Iterable[ExportRow], name: str) -> CompatibleRows:
     """Map admitted SFT/DPO rows without changing labels or training boundaries."""
     profile = get_profile(name)
     if profile.objective not in {"sft", "dpo"}:
         raise CompatibilityError(f"{name} requires the RLVR adapter")
 
+    adapter, metadata_fields = _INPUTS[profile.objective]
+
     def pairs():
-        for row in _profile_rows(rows):
-            _validate_canonical(row, profile)
+        for row, digest in _source_rows(rows):
             source = row.body
+            if (
+                row.split not in ("train", "eval")
+                or not isinstance(source, dict)
+                or source.get("tools") != []
+                or not isinstance(source.get("metadata"), dict)
+                or source["metadata"].keys() != metadata_fields
+                or source["metadata"].get("schema_id") != profile.canonical_schema
+                or source["metadata"].get("split") != row.split
+            ):
+                raise CompatibilityError(f"{name}: incompatible canonical row")
+            try:
+                checked = adapter.validate_python(source, extra="forbid")
+                for key, value in source["metadata"].items():
+                    expected = getattr(checked.metadata, key)
+                    if isinstance(expected, (int, float)) and type(value) is not type(
+                        expected
+                    ):
+                        raise CompatibilityError(f"{name}: invalid canonical {key}")
+            except ValidationError as exc:
+                raise CompatibilityError(f"{name}: invalid canonical row") from exc
             fireworks = profile.consumer == "fireworks"
             prompt = _messages(
                 source["prompt"],
@@ -339,7 +337,7 @@ def adapt_training_rows(rows: Iterable[ExportRow], name: str) -> CompatibleRows:
                 ExportRow(row.split, body),
                 {
                     "canonical_schema": profile.canonical_schema,
-                    "source_row_sha256": row_digest(source),
+                    "source_row_sha256": digest,
                     "prompt_sha256": row_digest({"prompt": source["prompt"]}),
                     "metadata": copy.deepcopy(source["metadata"]),
                     "tool_definitions": "absent",
@@ -355,10 +353,28 @@ def hf_dataset(rows: Iterable[dict], name: str):
     Use this loader for the emitted JSONL instead of inferring nested structs
     from the first batch. Json preserves arbitrary tool keys and scalar types.
     """
+    profile = _hf_profile(name)
+    if isinstance(rows, StagedRecords):
+        _remaining_bytes(rows.encoded_bytes)
+    values = []
+    used = 0
+    for row in rows:
+        used += len(_json(row).encode())
+        _remaining_bytes(used)
+        values.append(row)
+    return _load_hf(values, profile)
+
+
+def _hf_profile(name):
     profile = get_profile(name)
     if profile.consumer != "hf-trl":
         raise CompatibilityError(f"{name} is not a Hugging Face profile")
     require_dependencies(profile)
+    return profile
+
+
+def _load_hf(values, profile):
+    name = profile.id
     from datasets import Dataset, Features, Json, List
     from trl import is_conversational
 
@@ -367,7 +383,6 @@ def hf_dataset(rows: Iterable[dict], name: str):
         if profile.objective == "sft"
         else ("prompt", "chosen", "rejected", "tools")
     )
-    values = list(_profile_rows(rows))
     for row in values:
         if set(row) != set(columns) or not is_conversational(row):
             raise CompatibilityError(f"{name}: invalid conversational fields")
@@ -397,30 +412,35 @@ def hf_dataset(rows: Iterable[dict], name: str):
 
 def load_hf_dataset(path: str | Path, name: str):
     """Read an emitted profile JSONL through its pinned Hugging Face loader."""
-    budget = _ProfileBudget()
+    profile = _hf_profile(name)
+    values = []
+    used = 0
+    remaining = _PROFILE_LIMITS.max_materialized_bytes
     with Path(path).open("rb") as handle:
-
-        def values():
-            while line := handle.readline(budget.remaining + 1):
-                budget.reserve(len(line))
-                if line.strip():
-                    yield json.loads(line)
-
-        return hf_dataset(values(), name)
+        while line := handle.readline(remaining + 1):
+            used += len(line)
+            remaining = _remaining_bytes(used)
+            if line.strip():
+                values.append(json.loads(line))
+    return _load_hf(values, profile)
 
 
 def _validate_adapted(rows: CompatibleRows, profile: CompatibilityProfile) -> None:
     require_dependencies(profile)
     if len(rows.rows) != len(rows.evidence) or any(
-        row.split != evidence.split
+        row.split not in ("train", "eval")
+        or row.split != evidence.split
         or evidence.body.get("row_sha256") != row_digest(row.body)
         for row, evidence in zip(rows.rows, rows.evidence, strict=True)
     ):
         raise CompatibilityError("consumer rows and evidence are not aligned")
     for row in rows.rows:
         validate_training_representation(row.body)
+
+
+def _validate_loader(rows, profile):
     if profile.consumer == "hf-trl":
-        hf_dataset((row.body for row in rows.rows), profile.id)
+        _load_hf([row.body for row in rows.rows], profile)
     elif profile.objective == "rlvr":
         from .consumer_rlvr import validate_rlvr_consumer_rows
 
@@ -437,9 +457,6 @@ def publish_compatible_rows(
     fragmented: Mapping[str, int] | None = None,
 ) -> dict:
     """Validate all rows, then publish a complete private directory exactly once."""
-    budget = _ProfileBudget()
-    budget.population(rows.rows)
-    budget.population(rows.evidence)
     _validate_adapted(rows, profile)
     source_counts = {
         name: dict(sorted(counts.items()))
@@ -477,6 +494,7 @@ def publish_compatible_rows(
     if destination.exists():
         raise CompatibilityError(f"consumer destination already exists: {destination}")
     if not rows.rows:
+        _validate_loader(rows, profile)
         return {
             "profile": profile.id,
             "rows": 0,
@@ -505,6 +523,7 @@ def publish_compatible_rows(
             split_enabled=split_enabled,
             max_bytes=remaining,
         )
+        _validate_loader(rows, profile)
         files = {}
         for path in sorted(staging.iterdir()):
             with path.open("rb") as handle:
@@ -540,6 +559,10 @@ def publish_compatible_rows(
             "written": written,
             "diagnostics": diagnostics,
         }
+    except OperationalReportLimitExceeded as exc:
+        raise BundleCapacityError(
+            "consumer profile output exceeds byte budget"
+        ) from exc
     finally:
         if staging.exists():
             shutil.rmtree(staging)
