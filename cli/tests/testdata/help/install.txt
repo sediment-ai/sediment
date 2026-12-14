@@ -1,28 +1,22 @@
-USAGE:
-  sediment install [-h] [--no-agents] [--transcripts] [--no-env]
-                   [--user-id USER_ID] [--codex-profile NAME] [--fleet]
-                   [--out DIR | --apply] [--prefix PREFIX]
-                   [repo]
+Usage: sediment install [OPTIONS] [REPO]
 
-ARGUMENTS:
-  repo
+  install hooks for a repo
 
-OPTIONS:
-  -h, --help            show this help message and exit
+Options:
   --no-agents           skip user-level hooks for Claude Code, Codex, Cursor,
                         and pi
   --transcripts         opt in to the SessionEnd transcript extractor: ships
                         applied edit text and observed file text to the ingest
                         endpoint, plus the PreToolUse snapshot hook whose line
-                        hashes let it report how many lines something other than
-                        the agent changed; also enable pi Edit observations in
-                        the generated environment
+                        hashes let it report how many lines something other
+                        than the agent changed; also enable pi Edit
+                        observations in the generated environment
   --no-env              skip writing the agent telemetry env files and let
                         Cursor hooks inherit capture settings from their
                         process; by default install generates them from the
                         `sediment login` config
-  --user-id USER_ID     stamp OTEL_RESOURCE_ATTRIBUTES=user.id=<value> into the
-                        env files (per-developer attribution)
+  --user-id TEXT        stamp OTEL_RESOURCE_ATTRIBUTES=user.id=<value> into
+                        the env files (per-developer attribution)
   --codex-profile NAME  write a Codex telemetry profile with resolved login
                         credentials (0600); preserve its model and unrelated
                         settings
@@ -31,8 +25,9 @@ OPTIONS:
   --out DIR             fleet: emit the bundle to DIR (default: ./sediment-
                         fleet)
   --apply               fleet: provision this machine directly — bundle into
-                        --prefix, system gitconfig, Claude Code managed settings
-                        (needs privileges)
-  --prefix PREFIX       fleet: absolute POSIX path where MDM installs the
+                        --prefix, system gitconfig, Claude Code managed
+                        settings (needs privileges)
+  --prefix TEXT         fleet: absolute POSIX path where MDM installs the
                         bundle; hooks reference the stamper there (default:
                         /opt/sediment)
+  -h, --help            Show this message and exit.

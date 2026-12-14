@@ -363,7 +363,7 @@ def test_gc_orphan_identity_remains_visible_without_guessed_name(
 def test_gc_json_and_text_distinguish_repositories_with_same_label(
     tmp_path, remote, postgres_store, capsys
 ):
-    from sediment_api.mirror_gc import _print_table, _result_dict
+    from sediment_cli.mirror_gc import _print_table, _result_dict
     from sediment_derive.gc import MirrorGCPolicy
 
     manager = MirrorManager(str(tmp_path / "mirrors"))

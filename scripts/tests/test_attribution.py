@@ -1832,7 +1832,7 @@ def test_fleet_flags_require_and_exclude(tmp_path: Path) -> None:
             text=True,
             timeout=15,
         )
-        # argparse rejects mutually exclusive arguments before CLI dispatch.
+        # Mutually exclusive flags are a usage error.
         assert result.returncode == (
             2 if "--out" in args and "--apply" in args else 1
         ), args

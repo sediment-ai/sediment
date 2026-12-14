@@ -1,9 +1,8 @@
-USAGE:
-  sediment quarantine-log [-h] [--tail TAIL] [--all]
+Usage: sediment quarantine-log [OPTIONS]
 
   the org's quarantine history
 
-OPTIONS:
-  -h, --help   show this help message and exit
-  --tail TAIL  rows shown (default 20)
-  --all        show the full history
+Options:
+  --tail INTEGER  rows shown (default 20)
+  --all           show the full history
+  -h, --help      Show this message and exit.

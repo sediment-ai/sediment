@@ -1,11 +1,10 @@
-USAGE:
-  sediment server [-h] [--host HOST] [--port PORT] [--root ROOT]
+Usage: sediment server [OPTIONS]
 
   run a local API server with managed PostgreSQL
 
-OPTIONS:
-  -h, --help   show this help message and exit
-  --host HOST
-  --port PORT
-  --root ROOT  server data, PostgreSQL binaries, credentials, and logs (default:
-               ~/.sediment/server)
+Options:
+  --host TEXT
+  --port INTEGER
+  --root TEXT     server data, PostgreSQL binaries, credentials, and logs
+                  (default: ~/.sediment/server)
+  -h, --help      Show this message and exit.

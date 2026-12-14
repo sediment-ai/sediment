@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Generate command help and the CLI reference from Click. Reports now show
+  structured fields and tables in text mode. The JSON format is unchanged.
+  Claude Code hooks extract observations, refusals, and retries in one pass (#467).
+
 ### Security
 
 - Replace custom release scans and retained reviews with Trivy, pip-audit

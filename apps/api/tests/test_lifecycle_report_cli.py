@@ -8,20 +8,23 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
-
-from sediment_cli.reports import lifecycle_report
+from sediment_cli.reports import _common, lifecycle_report
 
 
 def test_lifecycle_report_requires_json() -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        lifecycle_report.build_parser().parse_args(["--org", "acme"])
-    assert exc_info.value.code == 2
+    import click
+
+    with pytest.raises(click.MissingParameter) as exc_info:
+        lifecycle_report.command.make_context("lifecycle", ["--org", "acme"])
+    assert exc_info.value.exit_code == 2
 
 
 def test_lifecycle_report_accepts_json() -> None:
-    args = lifecycle_report.build_parser().parse_args(["--org", "acme", "--json"])
-    assert args.org == "acme"
-    assert args.json is True
+    args = lifecycle_report.command.make_context(
+        "lifecycle", ["--org", "acme", "--json"]
+    )
+    assert args.params["org"] == "acme"
+    assert args.params["as_json"] is True
 
 
 @dataclass(frozen=True)
@@ -34,8 +37,8 @@ def test_lifecycle_report_prints_one_json_object(monkeypatch, capsys) -> None:
     def store(*args, **kwargs):
         yield SimpleNamespace()
 
-    monkeypatch.setattr(lifecycle_report, "one_shot_fact_store", store)
-    monkeypatch.setattr(lifecycle_report, "MirrorManager", lambda path: object())
+    monkeypatch.setattr(_common, "one_shot_fact_store", store)
+    monkeypatch.setattr(_common, "MirrorManager", lambda path: object())
     report = _Report("acme")
     monkeypatch.setattr(
         lifecycle_report,
@@ -54,8 +57,8 @@ def test_lifecycle_report_sends_generation_error_to_stderr(monkeypatch, capsys) 
     def store(*args, **kwargs):
         yield SimpleNamespace()
 
-    monkeypatch.setattr(lifecycle_report, "one_shot_fact_store", store)
-    monkeypatch.setattr(lifecycle_report, "MirrorManager", lambda path: object())
+    monkeypatch.setattr(_common, "one_shot_fact_store", store)
+    monkeypatch.setattr(_common, "MirrorManager", lambda path: object())
 
     def fail(*args, **kwargs):
         raise ValueError("broken evidence")

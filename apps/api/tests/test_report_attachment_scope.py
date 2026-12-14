@@ -415,12 +415,12 @@ def test_model_cli_ambiguity_ignores_unrelated_identity_count(
     import json
     from contextlib import nullcontext
 
-    from sediment_cli.reports import model_report
+    from sediment_cli.reports import _common, model_report
     from sediment_export import outcome_report
 
     _, outside, decisions = _population(postgres_store, datetime.now(UTC))
     monkeypatch.setattr(
-        model_report,
+        _common,
         "one_shot_fact_store",
         lambda *a, **kw: nullcontext(postgres_store),
     )

@@ -26,7 +26,6 @@ facts are quarantined and released, never deleted.
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import importlib
 import os
@@ -35,9 +34,11 @@ from contextlib import ExitStack
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
+import click
 from pydantic import TypeAdapter
 from sediment_core import (
     FactStore,
@@ -68,6 +69,7 @@ from sediment_export import (
 from sediment_export.recovery import to_export_rows as recovery_to_export_rows
 
 from . import __version__, ui
+from ._commands import OperatorCommand, OperatorGroup, is_option_token
 from .client import (
     ClientError,
     current_url,
@@ -81,20 +83,12 @@ from .client import (
     validate_server_url,
     write_config,
 )
+from .evidence import command as evidence_command
 
-# The one-line answer to "what is this?", coder-style, shown beside the
-# version on the root --help title. Keep in step with the root pyproject
-# description and the README tagline.
 _TAGLINE = "A self-hosted evidence store for coding agents."
 
 _TABLES = [t.value for t in FactTable]
 
-# Read-only reports: name -> (module, one-line help). Dispatched
-# before argparse and before Settings exists — a report never needs API auth
-# config (SEDIMENT_ORG_ID + secrets) to read a store, so argv is forwarded
-# verbatim to the module's own parser (`--org` falls back to
-# $SEDIMENT_ORG_ID, `--database-url` to $SEDIMENT_DATABASE_URL). Modules import lazily:
-# `sediment --help` stays fast and settings-free.
 _REPORTS = {
     "model": (
         "sediment_cli.reports.model_report",
@@ -131,28 +125,116 @@ _REPORTS = {
 }
 
 
+class LazyGroup(OperatorGroup):
+    """List lazy commands without importing their implementations for help."""
+
+    group_class = OperatorGroup
+
+    def __init__(self, *args, lazy, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.lazy = lazy
+
+    def list_commands(self, ctx):
+        return sorted([*self.commands, *self.lazy])
+
+    def get_command(self, ctx, cmd_name):
+        if cmd_name in self.lazy:
+            module, attr, _ = self.lazy[cmd_name]
+            return getattr(importlib.import_module(module), attr)
+        return super().get_command(ctx, cmd_name)
+
+    def get_help(self, ctx):
+        return ui.style_help(super().get_help(ctx))
+
+    def format_commands(self, ctx, formatter):
+        rows = []
+        for name in self.list_commands(ctx):
+            if name in self.lazy:
+                help_text = self.lazy[name][2]
+            else:
+                help_text = self.commands[name].get_short_help_str(80)
+            if help_text:
+                rows.append((name, help_text))
+        with formatter.section("Commands"):
+            formatter.write_dl(rows)
+
+
+def _version(ctx, param, value):
+    if value and not ctx.resilient_parsing:
+        print(ui.version_banner(__version__) or f"  sediment {__version__}\n", end="")
+        raise SystemExit(0)
+
+
+@click.group(
+    name="sediment",
+    cls=LazyGroup,
+    context_settings={"help_option_names": ["-h", "--help"]},
+    help=_TAGLINE,
+    lazy={
+        "mirror-gc": (
+            "sediment_cli.mirror_gc",
+            "command",
+            "remove mirrors past push retention (dry-run; --apply deletes)",
+        ),
+        **{
+            name: ("sediment_cli.capture", name.replace("-", "_"), description)
+            for name, description in {
+                "install": "install hooks and telemetry for a repo",
+                "uninstall": "remove hooks from a repo",
+                "doctor": "check capture configuration or verify one captured Session",
+                "stamp": "send pending Session markers for HEAD as commit observations",
+                "mark": None,
+                "cursor-hook": None,
+            }.items()
+        },
+    },
+)
+@click.option(
+    "--version",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=_version,
+    help="Show the installed version.",
+)
+def cli():
+    pass
+
+
 def _fail(msg: str) -> int:
     print(ui.error_line(msg), file=sys.stderr)
     return 1
 
 
-def _database_url(args: argparse.Namespace) -> str:
-    database_url = args.database_url or os.environ.get("SEDIMENT_DATABASE_URL")
+@cli.group(help="provision database roles or inspect and upgrade the schema")
+def db():
+    pass
+
+
+def _database_url(database_url: str | None) -> str:
+    database_url = database_url or os.environ.get("SEDIMENT_DATABASE_URL")
     if not database_url:
         raise ValueError("set SEDIMENT_DATABASE_URL or pass --database-url")
     return database_url
 
 
-def cmd_db_upgrade(args: argparse.Namespace) -> int:
+@db.command(
+    "upgrade",
+    help="upgrade the schema under an advisory lock; as the migrator, also grant and validate the roles",
+)
+@click.option(
+    "--database-url",
+    help="PostgreSQL URL (default: SEDIMENT_DATABASE_URL)",
+)
+def cmd_db_upgrade(database_url: str | None) -> int:
     """Upgrade the schema; as the migrator, also grant and validate the roles."""
     from sediment_core.postgres_migrations import HEAD_REVISION
     from sediment_core.postgres_roles import RoleNames, migrate_database
 
     roles = RoleNames.from_environment(os.environ)
-    database_url = args.database_url
     if not database_url and os.environ.get("SEDIMENT_MIGRATOR_DATABASE_URL"):
         database_url = _role_url("SEDIMENT_MIGRATOR_DATABASE_URL", roles.migrator)
-    if migrate_database(database_url or _database_url(args), roles):
+    if migrate_database(_database_url(database_url), roles):
         print(
             f"database schema upgraded to {HEAD_REVISION}; "
             "grants applied and roles validated"
@@ -190,7 +272,21 @@ def _role_url(variable: str, role: str) -> str:
     return value
 
 
-def cmd_db_provision(args: argparse.Namespace) -> int:
+@db.command(
+    "provision",
+    help="Read SEDIMENT_BOOTSTRAP_DATABASE_URL, SEDIMENT_MIGRATOR_PASSWORD, SEDIMENT_RUNTIME_PASSWORD, and SEDIMENT_OPERATOR_PASSWORD from the environment. SEDIMENT_MIGRATOR_ROLE, SEDIMENT_RUNTIME_ROLE, and SEDIMENT_OPERATOR_ROLE name the roles. Stop services before provisioning.",
+    short_help="provision roles and migrate using isolated bootstrap credentials",
+)
+@click.option(
+    "--print-sql",
+    is_flag=True,
+    help="print the SQL that an administrator runs to provision the roles instead, without connecting",
+)
+@click.option(
+    "--database",
+    help="database for --print-sql (default: the database in SEDIMENT_MIGRATOR_DATABASE_URL or SEDIMENT_DATABASE_URL)",
+)
+def cmd_db_provision(database: str | None, print_sql: bool) -> int:
     """Provision deployment roles, or print the administrator's SQL."""
     from sediment_core.postgres_roles import (
         RoleNames,
@@ -200,8 +296,7 @@ def cmd_db_provision(args: argparse.Namespace) -> int:
     from sqlalchemy.engine import make_url
 
     roles = RoleNames.from_environment(os.environ)
-    if args.print_sql:
-        database = args.database
+    if print_sql:
         for variable in ("SEDIMENT_MIGRATOR_DATABASE_URL", "SEDIMENT_DATABASE_URL"):
             if not database and os.environ.get(variable):
                 try:
@@ -231,11 +326,17 @@ def cmd_db_provision(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_db_status(args: argparse.Namespace) -> int:
+@db.command("status", help="inspect the schema revision without changing it")
+@click.option(
+    "--database-url",
+    help="PostgreSQL URL (default: SEDIMENT_DATABASE_URL)",
+    envvar="SEDIMENT_DATABASE_URL",
+)
+def cmd_db_status(database_url: str | None) -> int:
     """Inspect the PostgreSQL physical schema without changing it."""
     from sediment_core.postgres_migrations import RevisionState, inspect_revision
 
-    inspection = inspect_revision(_database_url(args))
+    inspection = inspect_revision(_database_url(database_url))
     if inspection.state is RevisionState.AT_HEAD:
         print(f"database schema: at_head ({inspection.head_revision})")
     else:
@@ -246,11 +347,21 @@ def cmd_db_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_db_check(args: argparse.Namespace) -> int:
+@db.command(
+    "check", help="report every failed role and grant check without changing anything"
+)
+@click.option(
+    "--database-url",
+    help="PostgreSQL URL (default: SEDIMENT_DATABASE_URL)",
+    envvar="SEDIMENT_DATABASE_URL",
+)
+def cmd_db_check(database_url: str | None) -> int:
     """Report every failed database role and grant check without changing it."""
     from sediment_core.postgres_roles import RoleNames, check_database
 
-    result = check_database(_database_url(args), RoleNames.from_environment(os.environ))
+    result = check_database(
+        _database_url(database_url), RoleNames.from_environment(os.environ)
+    )
     heading = f'database check as "{result.identity}"'
     schema = (
         f"schema {result.revision.value}"
@@ -266,44 +377,6 @@ def cmd_db_check(args: argparse.Namespace) -> int:
         print(f"  {failure}")
     count = len(result.failures)
     return _fail(f"{count} database check{'s' if count != 1 else ''} failed")
-
-
-def _public_status(status: int) -> int:
-    """Map a dispatched command's semantic failure onto the CLI contract."""
-    return 0 if status == 0 else 1
-
-
-def _run_report(argv: list[str]) -> int:
-    is_help = bool(argv) and argv[0] in ("-h", "--help")
-    if not argv or is_help:
-        # Usage on stdout only when asked for (--help); the bare-invocation
-        # error goes to stderr like argparse's own, keeping stdout pipeable.
-        stream = sys.stdout if is_help else sys.stderr
-        lines = [
-            "USAGE:",
-            "  sediment report <name> [options]",
-            "",
-            "  read-only reports; each takes --help, an empty result exits 0",
-            "",
-            "REPORTS:",
-        ]
-        lines += [
-            f"  {name:<22} {help_text}" for name, (_, help_text) in _REPORTS.items()
-        ]
-        print(ui.style_help("\n".join(lines), stream=stream), file=stream)
-        return 0 if is_help else 2
-    name, *rest = argv
-    if name not in _REPORTS:
-        return _fail(f"unknown report {name!r} (choices: {', '.join(_REPORTS)})")
-    module = importlib.import_module(_REPORTS[name][0])
-    if rest in (["-h"], ["--help"]):
-        return _print_dispatched_help(
-            module.build_parser(), prog=f"sediment report {name}"
-        )
-    try:
-        return _public_status(module.main(rest))
-    except (DatabaseOperationError, OSError, ValueError) as exc:
-        return _fail(str(exc))
 
 
 def _styled_revision(quarantine_revision: object) -> str:
@@ -351,15 +424,20 @@ def _facts_local(store: FactStore, org: str) -> None:
     _print_facts(store.count_sessions(org), tables, store.quarantine_revision(org))
 
 
-def cmd_facts(args: argparse.Namespace) -> int:
+@cli.command("facts", help="fact counts per table (remote; --database-url for direct)")
+@click.option(
+    "--database-url",
+    help="read PostgreSQL directly instead of the API",
+    envvar="SEDIMENT_DATABASE_URL",
+)
+def cmd_facts(database_url: str | None) -> int:
     """Fact counts per table, total and derivation-facing ("visible" = not
     quarantined). Remote by default (GET /v1/facts); ``--database-url`` or a
     present ``SEDIMENT_DATABASE_URL`` opens the store directly, so
     ``docker compose exec api sediment facts`` is unchanged."""
-    if args.database_url or os.environ.get("SEDIMENT_DATABASE_URL"):
+    if database_url:
         from sediment_core import one_shot_fact_store
 
-        database_url = args.database_url or os.environ["SEDIMENT_DATABASE_URL"]
         org = os.environ.get("SEDIMENT_ORG_ID")
         if not org:
             raise ValueError("set SEDIMENT_ORG_ID for direct fact counts")
@@ -446,7 +524,13 @@ def _is_loopback(url: str) -> bool:
     return host is not None and is_loopback_host(host)
 
 
-def cmd_demo(args: argparse.Namespace) -> int:
+@cli.command("demo", help="plant one synthetic session so facts is non-zero")
+@click.option(
+    "--force",
+    is_flag=True,
+    help="allow a non-loopback server (writes synthetic facts to it)",
+)
+def cmd_demo(force: bool) -> int:
     """Plant one synthetic session through the real ingest doors, then print
     the fact counts.  This exists so the quickstart ends on a captured fact
     instead of a table of zeros: it proves the ingest path works end to end,
@@ -457,7 +541,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
     prevent — the facts are real once stored, and removing them is a
     quarantine call, not an undo."""
     url = current_url()
-    if not _is_loopback(url) and not args.force:
+    if not _is_loopback(url) and not force:
         print(
             ui.error_line(
                 f"{url} is not a local server. `demo` writes synthetic facts, "
@@ -528,16 +612,24 @@ def _load_server_env(env_file: Path) -> dict[str, str]:
     return pairs
 
 
-def cmd_server(args: argparse.Namespace) -> int:
+@cli.command("server", help="run a local API server with managed PostgreSQL")
+@click.option("--host", default="127.0.0.1")
+@click.option("--port", default=8000, type=int)
+@click.option(
+    "--root",
+    default=str(Path.home() / ".sediment" / "server"),
+    help="server data, PostgreSQL binaries, credentials, and logs (default: ~/.sediment/server)",
+)
+def cmd_server(host: str, port: int, root: str) -> int:
     """Run the API and its optional managed PostgreSQL until interrupted."""
     try:
         with ExitStack() as stack:
-            return _run_server(args, stack)
+            return _run_server(host, port, Path(root), stack)
     except KeyboardInterrupt:
         return 0
 
 
-def _run_server(args: argparse.Namespace, stack: ExitStack) -> int:
+def _run_server(host: str, port: int, root: Path, stack: ExitStack) -> int:
     """Migrate, then serve with runtime database authority only.
 
     Without a database URL, Sediment owns a private PostgreSQL cluster and
@@ -582,7 +674,7 @@ def _run_server(args: argparse.Namespace, stack: ExitStack) -> int:
                 "name the same host, port, and database"
             )
 
-    root = Path(args.root).expanduser().absolute()
+    root = root.expanduser().absolute()
     stack.enter_context(server_root(root))
     (root / "mirror").mkdir(exist_ok=True, mode=0o700)
     env_file = root / "server.env"
@@ -682,7 +774,7 @@ def _run_server(args: argparse.Namespace, stack: ExitStack) -> int:
         if effective.get(key):
             os.environ[key] = effective[key]
 
-    url = f"http://{args.host}:{args.port}"
+    url = f"http://{host}:{port}"
     ui.banner("sediment", f"v{__version__}")
     if additions:
         print(f"Generated server credentials in {env_file}")
@@ -695,7 +787,7 @@ def _run_server(args: argparse.Namespace, stack: ExitStack) -> int:
     del effective, stored, additions
     import uvicorn
 
-    uvicorn.run("sediment_api.main:app", host=args.host, port=args.port)
+    uvicorn.run("sediment_api.main:app", host=host, port=port)
     return 0
 
 
@@ -778,7 +870,23 @@ def _store_login(
     return 0
 
 
-def cmd_login(args: argparse.Namespace) -> int:
+@cli.command(
+    "login",
+    help="store verified operator credentials, or separate ingest credentials with --capture. Remote URLs must use HTTPS; HTTP is accepted only for localhost or a literal loopback IP address. A loopback URL enrolls both credentials sediment server generated in ~/.sediment/server/server.env; any other server prompts, or takes --with-token on stdin.",
+    short_help="store credentials for a server",
+)
+@click.argument("url")
+@click.option(
+    "--capture",
+    is_flag=True,
+    help="enroll an ingest credential for capture without replacing operator login",
+)
+@click.option(
+    "--with-token",
+    is_flag=True,
+    help="read the token from stdin instead of prompting (unattended)",
+)
+def cmd_login(url: str, capture: bool, with_token: bool) -> int:
     """Store credentials for a server after live-validating the token via
     GET /v1/me. A 401 re-prompts; a connection failure stops. Refuses an
     environment override for the selected authority because it would silently
@@ -789,15 +897,14 @@ def cmd_login(args: argparse.Namespace) -> int:
     local under a custom ``--root`` — takes ``--with-token``: one line on
     stdin, no prompt and no re-prompt.  getpass is not that path, since it
     reads /dev/tty when one exists, so piping into the prompt hangs."""
-    capture = bool(getattr(args, "capture", False))
     override = "SEDIMENT_INGEST_TOKEN" if capture else "SEDIMENT_SESSION_TOKEN"
     if os.environ.get(override):
         return _fail(
             f"{override} is set; unset it first — it would "
             "silently override the stored token"
         )
-    url = validate_server_url(args.url)
-    generated = None if args.with_token else _eval_server_token(url, capture=capture)
+    url = validate_server_url(url)
+    generated = None if with_token else _eval_server_token(url, capture=capture)
     if generated:
         try:
             me = probe_me(url, generated)
@@ -821,7 +928,7 @@ def cmd_login(args: argparse.Namespace) -> int:
                 url, generated, me, capture=capture, capture_identity=capture_identity
             )
     while True:
-        if args.with_token:
+        if with_token:
             token = sys.stdin.readline().strip()
             if not token:
                 return _fail("no token on stdin")
@@ -836,20 +943,22 @@ def cmd_login(args: argparse.Namespace) -> int:
             me = probe_me(url, token)
         except ClientError as exc:
             msg = str(exc)
-            if msg == "that's not a valid token" and not args.with_token:
+            if msg == "that's not a valid token" and not with_token:
                 print(ui.error_line(msg), file=sys.stderr)
                 continue
             return _fail(msg)
         return _store_login(url, token, me, capture=capture)
 
 
-def cmd_logout(args: argparse.Namespace) -> int:
+@cli.command("logout", help="remove stored credentials")
+@click.option("--server", help="server URL to log out of (default: current)")
+def cmd_logout(server: str | None) -> int:
     """Remove one server's stored credentials (``--server``, default the
     current entry), then say what was removed."""
     cfg = read_config()
     servers = dict(cfg.get("servers") or {})
-    if args.server:
-        url = norm_url(args.server)
+    if server:
+        url = norm_url(server)
         if url not in servers:
             return _fail(f"no stored credentials for {url}")
     else:
@@ -879,7 +988,8 @@ def _guide_ref() -> str:
     return "main" if (checkout / "agent-guide.md").is_file() else f"v{__version__}"
 
 
-def cmd_guide(args: argparse.Namespace) -> int:
+@cli.command("guide", help="print the agent guide for operators and developers")
+def cmd_guide() -> int:
     """Print the bundled guide with release-pinned links, without reading settings."""
     import re
     from importlib import resources
@@ -898,19 +1008,30 @@ def cmd_guide(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_commit(args: argparse.Namespace) -> int:
+@cli.command(
+    "commit",
+    help="Pretty-print attributions for a commit. Supply the full 40- or 64-character SHA.",
+    short_help="pretty-print attributions for a commit",
+)
+@click.argument("sha")
+@click.option(
+    "--repo", help="observed repository name; ambiguous names require identity"
+)
+@click.option(
+    "--repository-provider",
+    type=click.Choice([p.value for p in ForgeProvider]),
+    help="forge provider (requires host and ID)",
+)
+@click.option("--repository-host", help="forge hostname (requires provider and ID)")
+@click.option(
+    "--repository-id", help="provider repository ID (requires provider and host)"
+)
+@click.option(
+    "--as-of", help="inclusive evidence boundary as an aware RFC 3339 timestamp"
+)
+def cmd_commit(sha: str, **selectors) -> int:
     """GET /query/commit/{sha} and pretty-print the per-repo attributions,
     decisions, and CI outcomes."""
-    selectors = {
-        name: getattr(args, name, None)
-        for name in (
-            "repo",
-            "repository_provider",
-            "repository_host",
-            "repository_id",
-            "as_of",
-        )
-    }
     identity = [
         selectors[name]
         for name in ("repository_provider", "repository_host", "repository_id")
@@ -924,10 +1045,10 @@ def cmd_commit(args: argparse.Namespace) -> int:
     query = urlencode(
         {name: value for name, value in selectors.items() if value is not None}
     )
-    path = f"/query/commit/{args.sha}"
+    path = f"/query/commit/{sha}"
     maybe_warn_version_skew()
     data = get_json(f"{path}?{query}" if query else path)
-    sha = data.get("commit_sha", args.sha)
+    sha = data.get("commit_sha", sha)
     for reason, count in sorted(data.get("repository_skipped", {}).items()):
         print(f"{reason}: {count}")
     for outcome in data.get("unresolved_ci_outcomes", []):
@@ -974,9 +1095,7 @@ def cmd_commit(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_quarantine_or_release(
-    store: FactStore, org: str, args: argparse.Namespace
-) -> int:
+def cmd_quarantine_or_release(store: FactStore, org: str, args: SimpleNamespace) -> int:
     if args.command == "quarantine":
         store.quarantine_fact(org, args.table, args.fact_id, reason=args.reason)
         print(
@@ -989,7 +1108,7 @@ def cmd_quarantine_or_release(
     return 0
 
 
-def cmd_quarantine_log(store: FactStore, org: str, args: argparse.Namespace) -> int:
+def cmd_quarantine_log(store: FactStore, org: str, args: SimpleNamespace) -> int:
     if args.all:
         shown = store.read_quarantine_log(org)
         total = len(shown)
@@ -1016,7 +1135,7 @@ def cmd_quarantine_log(store: FactStore, org: str, args: argparse.Namespace) -> 
 
 
 def _resolve_quarantine_inference_filters(
-    args: argparse.Namespace,
+    args: SimpleNamespace,
 ) -> tuple[str | None, tuple[datetime, datetime] | None]:
     provider = None
     if args.provider is not None:
@@ -1040,7 +1159,7 @@ def _resolve_quarantine_inference_filters(
 
 
 def cmd_quarantine_inference_calls(
-    store: FactStore, org: str, args: argparse.Namespace
+    store: FactStore, org: str, args: SimpleNamespace
 ) -> int:
     provider, between = args._quarantine_inference_filters
     n = store.quarantine_inference_calls_where(
@@ -1104,7 +1223,7 @@ def _parse_scope_time(value: str | None, name: str) -> datetime | None:
 _NON_EMPTY_ID_ADAPTER: TypeAdapter[NonEmptyId] = TypeAdapter(NonEmptyId)
 
 
-def _prepare_store_command(args: argparse.Namespace) -> None:
+def _prepare_store_command(args: SimpleNamespace) -> None:
     """Validate store-command semantics before settings or connectivity."""
     if args.command in {"quarantine", "release", "quarantine-inference-calls"}:
         # Use the fact model's canonical audit-reason validator at the CLI
@@ -1136,12 +1255,12 @@ def _prepare_store_command(args: argparse.Namespace) -> None:
         scope = DerivationScope(
             since=_parse_scope_time(args.since, "--since"),
             until=_parse_scope_time(args.until, "--until"),
-            users=tuple(args.users) if args.users is not None else None,
+            users=args.users or None,
         )
         args._derivation = (policy, scope)
 
 
-def cmd_derive(store: FactStore, org: str, args: argparse.Namespace) -> int:
+def cmd_derive(store: FactStore, org: str, args: SimpleNamespace) -> int:
     mirrors = _mirrors(getattr(args, "_mirror_path", None))
     if mirrors is None:
         return 1
@@ -1244,8 +1363,8 @@ def _attributed_completion_pipeline(
     return 0
 
 
-def cmd_export_rlvr(
-    store: FactStore | None, org: str | None, args: argparse.Namespace
+def _export_rlvr(
+    store: FactStore | None, org: str | None, args: SimpleNamespace
 ) -> int:
     profile_name = getattr(args, "profile", None)
     if profile_name is not None:
@@ -1322,83 +1441,7 @@ def cmd_export_rlvr(
     return 0
 
 
-def _cmd_export_attributed(
-    store: FactStore | None,
-    org: str | None,
-    args: argparse.Namespace,
-    *,
-    objective: str,
-    label: str,
-    policy: DPOPolicy | SFTPolicy,
-) -> int:
-    profile_name = getattr(args, "profile", None)
-    if profile_name is not None:
-        from sediment_export.compatibility import get_profile, require_dependencies
-
-        require_dependencies(get_profile(profile_name, objective=objective))
-    mirrors = (
-        None if args.from_bundle else _mirrors(getattr(args, "_mirror_path", None))
-    )
-    if not args.from_bundle and mirrors is None:
-        return 1
-    return _attributed_completion_pipeline(
-        store,
-        mirrors,
-        org,
-        args.out,
-        objective,
-        label=label,
-        extra={"policy": policy},
-        from_bundle=args.from_bundle,
-        profile=profile_name,
-    )
-
-
-def cmd_export_dpo(
-    store: FactStore | None, org: str | None, args: argparse.Namespace
-) -> int:
-    return _cmd_export_attributed(
-        store,
-        org,
-        args,
-        objective="dpo",
-        label="pairs",
-        policy=DPOPolicy(recipe_id=args.recipe),
-    )
-
-
-def cmd_export_sft(
-    store: FactStore | None, org: str | None, args: argparse.Namespace
-) -> int:
-    return _cmd_export_attributed(
-        store,
-        org,
-        args,
-        objective="sft",
-        label="samples",
-        policy=SFTPolicy(recipe_id=args.recipe),
-    )
-
-
-def cmd_export_diff_sft(
-    store: FactStore | None, org: str | None, args: argparse.Namespace
-) -> int:
-    mirrors = _mirrors(getattr(args, "_mirror_path", None))
-    if mirrors is None:
-        return 1
-    return _attributed_completion_pipeline(
-        store,
-        mirrors,
-        org,
-        args.out,
-        "diff_sft",
-        label="samples",
-        extra={"mirrors": mirrors, "policy": SFTPolicy(recipe_id=args.recipe)},
-        from_bundle=args.from_bundle,
-    )
-
-
-def cmd_export_recovery(store: FactStore, org: str, args: argparse.Namespace) -> int:
+def _export_recovery(store: FactStore, org: str, args: SimpleNamespace) -> int:
     mirrors = _mirrors(getattr(args, "_mirror_path", None))
     if mirrors is None:
         return 1
@@ -1421,724 +1464,415 @@ def cmd_export_recovery(store: FactStore, org: str, args: argparse.Namespace) ->
     return 0
 
 
-class _CoderFormatter(argparse.HelpFormatter):
-    """Coder-style help, pinned to an 80-column wrap so golden --help files
-    stay deterministic across terminals and CI: a ``USAGE:``
-    block, UPPERCASE section headings, subcommand rows without the
-    ``{a,b,c}`` metavar header, descriptions indented under usage. The
-    layout is identical piped or interactive — color is a separate
-    TTY-gated pass (``ui.style_help``) in ``_ArgumentParser.format_help``."""
+def _store(handler, args):
+    if getattr(args, "from_bundle", None):
+        args._mirror_path = os.environ.get("SEDIMENT_MIRROR_PATH")
+        return handler(None, None, args)
+    _prepare_store_command(args)
+    from sediment_api.config import settings
+    from sediment_core import one_shot_fact_store
 
-    _SECTIONS = {"positional arguments": "arguments"}
-
-    def __init__(self, *args, **kwargs):
-        kwargs.setdefault("width", 80)
-        super().__init__(*args, **kwargs)
-
-    def _format_usage(self, usage, actions, groups, prefix):
-        bare = super()._format_usage(usage, actions, groups, "").strip("\n")
-        indented = "\n".join(f"  {line}" for line in bare.splitlines())
-        return f"USAGE:\n{indented}\n\n"
-
-    def start_section(self, heading):
-        if heading:
-            heading = self._SECTIONS.get(heading, heading).upper()
-        super().start_section(heading)
-
-    def _format_text(self, text):
-        # Descriptions sit indented under the USAGE block, coder-style.
-        if "%(prog)" in text:
-            text = text % {"prog": self._prog}
-        return self._fill_text(text, self._width - 2, "  ") + "\n\n"
-
-    def _format_action(self, action):
-        if isinstance(action, argparse._SubParsersAction):
-            # Subcommand rows render directly at section indent — no
-            # "{report,mirror-gc,...}" header row above them.
-            return "".join(self._format_action(sub) for sub in action._get_subactions())
-        return super()._format_action(action)
+    args._mirror_path = settings.mirror_path
+    with one_shot_fact_store(
+        settings.database_url.get_secret_value(), operation=f"run {args.command}"
+    ) as store:
+        return handler(store, settings.org_id, args)
 
 
-def _propagate_descriptions(parser: argparse.ArgumentParser) -> None:
-    """Coder-style per-command help: a subcommand without an explicit
-    description reuses its one-line listing help under its USAGE block."""
-    for action in parser._actions:
-        if not isinstance(action, argparse._SubParsersAction):
-            continue
-        help_by_name = {p.dest: p.help for p in action._choices_actions}
-        for name, child in action.choices.items():
-            if child.description is None:
-                child.description = help_by_name.get(name)
-            _propagate_descriptions(child)
+@cli.group(
+    cls=LazyGroup,
+    lazy={
+        name: (module, "command", description)
+        for name, (module, description) in _REPORTS.items()
+    },
+)
+def report():
+    """Read-only reports. An empty result exits 0."""
 
 
-def _subparsers_action(
-    parser: argparse.ArgumentParser,
-) -> argparse._SubParsersAction | None:
-    """The subparsers action on *parser*, or None for a leaf command."""
-    for action in parser._actions:
-        if isinstance(action, argparse._SubParsersAction):
-            return action
-    return None
+@cli.group()
+def delivery():
+    """Deliver prepared gateway and events requests."""
 
 
-def _subcommand_display_name(action: argparse._SubParsersAction) -> str:
-    """The name argparse prints for a missing/invalid subcommand — the
-    subparsers ``metavar`` (``<command>``/``<format>``), falling back to
-    ``dest`` the way ``argparse._get_action_name`` does."""
-    if action.metavar not in (None, argparse.SUPPRESS):
-        return action.metavar
-    return action.dest
+@delivery.command("enqueue", help="durably enqueue a bounded JSON request from stdin")
+@click.option("--directory", help="private buffer (default: SEDIMENT_DELIVERY_DIR)")
+@click.option(
+    "--fallback-direct",
+    is_flag=True,
+    help="allow one best-effort send when buffering is disabled or storage fails",
+)
+def enqueue(**kwargs):
+    from .delivery import run
+
+    return run(SimpleNamespace(command="enqueue", **kwargs))
 
 
-class _ArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser whose subparsers inherit the coder-style formatter
-    (``add_subparsers`` defaults ``parser_class`` to ``type(self)``) and
-    whose help gets the TTY-gated color pass — plain text everywhere else,
-    so the goldens capture exactly what a pipe sees."""
+@delivery.command("status", help="inspect private buffer and worker state")
+@click.option("--directory", help="private buffer (default: SEDIMENT_DELIVERY_DIR)")
+def delivery_status(**kwargs):
+    from .delivery import run
 
-    def __init__(self, *args, **kwargs):
-        kwargs.setdefault("formatter_class", _CoderFormatter)
-        super().__init__(*args, **kwargs)
-
-    def error(self, message):
-        # A missing or unknown subcommand is the one case where the full
-        # listing IS the answer to "what do I type next?" — print it to
-        # stderr before the one-line diagnostic (stdout stays empty, exit 2).
-        # A bad flag on a leaf command keeps argparse's terse usage line.
-        # This distinguishes the two by matching argparse's own message
-        # text, which is not a stable contract; test_cli_help.py pins the
-        # split on both sides.
-        if (
-            self.prog == "sediment export rlvr"
-            and message.startswith("the following arguments are required:")
-            and "--target" in message
-        ):
-            self.print_usage(sys.stderr)
-            self.exit(
-                2,
-                f"{self.prog}: error: {message}; --target choices: sediment, "
-                "swe-bench, or nemo-gym; see docs/exports/rlvr-export.md\n",
-            )
-
-        sub = _subparsers_action(self)
-        if sub is not None:
-            name = _subcommand_display_name(sub)
-            if message == f"the following arguments are required: {name}":
-                self._print_message(self.format_help(sys.stderr), sys.stderr)
-                self.exit(2, f"{self.prog}: error: {message}\n")
-            elif message.startswith(f"argument {name}: invalid choice: "):
-                # Drop the ``(choose from 'a', 'b', …)`` tail — the listing
-                # now sits directly above — and name the thing by what this
-                # level calls it: a command up top, a format under `export`.
-                value = message.removeprefix(
-                    f"argument {name}: invalid choice: "
-                ).rsplit(" (choose from ", 1)[0]
-                self._print_message(self.format_help(sys.stderr), sys.stderr)
-                noun = name.strip("<>")
-                self.exit(2, f"{self.prog}: error: invalid {noun} {value}\n")
-        self.print_usage(sys.stderr)
-        self.exit(2, f"{self.prog}: error: {message}\n")
-
-    def format_help(self, stream=None):
-        # Coder's section order: COMMANDS/FORMATS listings above OPTIONS.
-        # Stable sort, idempotent — only the default options group moves.
-        # *stream* is where the text is headed: the color pass is TTY-gated
-        # on it, so help written to a redirected stderr stays plain. argparse
-        # calls this with no argument, which gates on stdout as before.
-        self._action_groups.sort(key=lambda g: g.title == "options")
-        text = super().format_help()
-        if self.prog == "sediment":
-            title = ui.style(
-                f"{self.prog} v{__version__}", "bleached", "bold", stream=stream
-            )
-            tagline = ui.style(_TAGLINE, "dim", stream=stream)
-            text = f"{title} — {tagline}\n\n{text}"
-        return ui.style_help(text, stream=stream)
+    return run(SimpleNamespace(command="status", **kwargs))
 
 
-def _print_dispatched_help(parser: argparse.ArgumentParser, *, prog: str) -> int:
-    """Render a forwarded command through the public CLI help contract.
+@delivery.command("replay", help="replay a bounded batch of due payloads")
+@click.option("--directory", help="private buffer (default: SEDIMENT_DELIVERY_DIR)")
+@click.option("--watch", is_flag=True, help="supervise replay until stopped")
+@click.option(
+    "--retry-blocked",
+    is_flag=True,
+    help="retry blocked payloads once; stop the existing worker first",
+)
+def replay(**kwargs):
+    from .delivery import run
 
-    Report, mirror-GC, attribution, and transcript modules keep standalone
-    parsers because their execution seams have different dependency
-    constraints. The installed command still owns their public path and
-    presentation.
-    """
-    parser.prog = prog
-    parser.formatter_class = _CoderFormatter
-    parser._action_groups.sort(key=lambda group: group.title == "options")
-    print(ui.style_help(parser.format_help(), stream=sys.stdout), end="")
-    return 0
-
-
-def _dpo_profile_name(name: str) -> str:
-    """Keep retired profile migration guidance at the argument boundary."""
-    from sediment_export.compatibility import CompatibilityError, get_profile
-
-    try:
-        return get_profile(name, objective="dpo").id
-    except CompatibilityError as exc:
-        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return run(SimpleNamespace(command="replay", **kwargs))
 
 
-class _VersionAction(argparse._VersionAction):
-    def __call__(self, parser, namespace, values, option_string=None):
-        banner = ui.version_banner(__version__)
-        if banner is None:
-            super().__call__(parser, namespace, values, option_string)
-            return
-        # argparse's help formatter folds whitespace, which distorts the mark.
-        parser._print_message(banner, sys.stdout)
-        parser.exit()
+@cli.command(
+    "transcript",
+    help="Read one hook event on stdin: a JSON object with session_id and transcript_path. Extract the Session's Edit observations from that agent transcript, and send them to SEDIMENT_OTLP_ENDPOINT. For Claude Code, also send Rejected edits and Retry linkages. Use snapshot for the PreToolUse hook to cache line hashes around an edit. Agent session-end hooks run this command. Run it yourself to recover a Session that ended without its extractor. The command always exits 0 and reports problems on stderr. If SEDIMENT_OTLP_ENDPOINT is unset, it does nothing.",
+)
+@click.argument("snapshot", required=False, type=click.Choice(["snapshot"]))
+@click.option(
+    "--agent",
+    required=True,
+    type=click.Choice(("claude-code", "codex", "pi")),
+    help="agent harness that wrote the transcript",
+)
+def transcript(**kwargs):
+    from .transcript import run
+
+    return run(SimpleNamespace(**kwargs))
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """The argparse tree, extracted so the golden --help test can walk it."""
-    parser = _ArgumentParser(
-        prog="sediment",
-        usage="sediment <command> [options]",
-        description=__doc__.splitlines()[1],
-    )
-    parser.add_argument(
-        "--version", action=_VersionAction, version=f"%(prog)s {__version__}"
-    )
-    # prog passed explicitly: argparse otherwise derives it by formatting the
-    # parent usage through the formatter, which would drag the USAGE: heading
-    # into every subcommand's prog.
-    sub = parser.add_subparsers(
-        dest="command",
-        required=True,
-        title="commands",
-        metavar="<command>",
-        prog=parser.prog,
-    )
-
-    # Stubs for --help only — the dispatch in main() runs first.
-    sub.add_parser("report", help="read-only reports (sediment report --help)")
-    sub.add_parser(
-        "delivery", help="prepared capture delivery (sediment delivery --help)"
-    )
-    sub.add_parser(
-        "mirror-gc",
-        help="remove mirrors past push retention (dry-run; --apply deletes)",
-    )
-
-    p_facts = sub.add_parser(
-        "facts", help="fact counts per table (remote; --database-url for direct)"
-    )
-    p_facts.add_argument(
-        "--database-url", help="read PostgreSQL directly instead of the API"
-    )
-    p_facts.set_defaults(func=cmd_facts)
-
-    from .evidence import command as evidence_command
-
-    p_evidence = sub.add_parser(
-        "evidence", help="read selected Session evidence with operator authority"
-    )
-    evidence_sub = p_evidence.add_subparsers(
-        dest="evidence_operation",
-        required=True,
-        title="operations",
-        metavar="<operation>",
-        prog=p_evidence.prog,
-    )
-    for operation, help_text in (
-        ("inventory", "print a complete bounded Session inventory as JSON"),
-        ("inspect", "print one Inference call's part manifest as JSON"),
-        ("fetch", "write exact selected parts to a private local packet"),
-    ):
-        command = evidence_sub.add_parser(operation, help=help_text)
-        command.add_argument("session_id", metavar="SESSION", help="source Session ID")
-        if operation == "inspect":
-            command.add_argument(
-                "inference_call_id",
-                metavar="INFERENCE_CALL",
-                help="Inference call Fact ID",
-            )
-        elif operation == "fetch":
-            command.add_argument(
-                "--references",
-                required=True,
-                metavar="PATH",
-                help="version 1 selection JSON (64 KiB; 1–32 distinct references)",
-            )
-            command.add_argument(
-                "--output",
-                required=True,
-                metavar="PATH",
-                help="packet destination (0600; must not exist)",
-            )
-        command.set_defaults(func=evidence_command)
-
-    p_demo = sub.add_parser(
-        "demo", help="plant one synthetic session so facts is non-zero"
-    )
-    p_demo.add_argument(
-        "--force",
-        action="store_true",
-        help="allow a non-loopback server (writes synthetic facts to it)",
-    )
-    p_demo.set_defaults(func=cmd_demo)
-
-    p_db = sub.add_parser(
-        "db", help="provision database roles or inspect and upgrade the schema"
-    )
-    db_sub = p_db.add_subparsers(
-        dest="db_operation",
-        required=True,
-        title="operations",
-        metavar="<operation>",
-        prog=p_db.prog,
-    )
-    for operation, help_text, func in (
-        ("status", "inspect the schema revision without changing it", cmd_db_status),
-        (
-            "upgrade",
-            "upgrade the schema under an advisory lock; as the migrator, "
-            "also grant and validate the roles",
-            cmd_db_upgrade,
-        ),
-        (
-            "check",
-            "report every failed role and grant check without changing anything",
-            cmd_db_check,
-        ),
-    ):
-        command = db_sub.add_parser(operation, help=help_text)
-        command.add_argument(
-            "--database-url",
-            help="PostgreSQL URL (default: SEDIMENT_DATABASE_URL)",
-        )
-        command.set_defaults(func=func)
-
-    provision = db_sub.add_parser(
-        "provision",
-        help="provision roles and migrate using isolated bootstrap credentials",
-        description=(
-            "Read SEDIMENT_BOOTSTRAP_DATABASE_URL, SEDIMENT_MIGRATOR_PASSWORD, "
-            "SEDIMENT_RUNTIME_PASSWORD, and SEDIMENT_OPERATOR_PASSWORD from "
-            "the environment. SEDIMENT_MIGRATOR_ROLE, SEDIMENT_RUNTIME_ROLE, and "
-            "SEDIMENT_OPERATOR_ROLE name the roles. Stop services before "
-            "provisioning."
-        ),
-    )
-    provision.add_argument(
-        "--print-sql",
-        action="store_true",
-        help=(
-            "print the SQL that an administrator runs to provision the roles "
-            "instead, without connecting"
-        ),
-    )
-    provision.add_argument(
-        "--database",
-        help=(
-            "database for --print-sql (default: the database in "
-            "SEDIMENT_MIGRATOR_DATABASE_URL or SEDIMENT_DATABASE_URL)"
-        ),
-    )
-    provision.set_defaults(func=cmd_db_provision)
-
-    for verb, help_text in (
-        ("quarantine", "quarantine one fact by id"),
-        ("release", "release one quarantined fact by id"),
-    ):
-        p = sub.add_parser(verb, help=help_text)
-        p.add_argument("table", choices=_TABLES)
-        p.add_argument("fact_id")
-        p.add_argument("--reason", required=True)
-        p.set_defaults(func=cmd_quarantine_or_release)
-
-    p_log = sub.add_parser("quarantine-log", help="the org's quarantine history")
-    p_log.add_argument("--tail", type=int, default=20, help="rows shown (default 20)")
-    p_log.add_argument("--all", action="store_true", help="show the full history")
-    p_log.set_defaults(func=cmd_quarantine_log)
-
-    p_qc = sub.add_parser(
-        "quarantine-inference-calls",
-        help="bulk-quarantine inference calls by filter (dry-run by default)",
-    )
-    p_qc.add_argument("--session-id")
-    p_qc.add_argument(
-        "--provider",
-        metavar="{" + ",".join(provider.value for provider in GatewayProvider) + "}",
-        help="gateway provider filter",
-    )
-    p_qc.add_argument(
-        "--between",
-        nargs=2,
-        metavar=("FROM", "TO"),
-        help="ISO-8601 capture-time bounds, timezone-aware, inclusive",
-    )
-    p_qc.add_argument(
-        "--all", action="store_true", help="allow a filterless (org-wide) run"
-    )
-    p_qc.add_argument(
-        "--apply", action="store_true", help="write; without it, dry-run only"
-    )
-    p_qc.add_argument("--reason", required=True)
-    p_qc.set_defaults(func=cmd_quarantine_inference_calls)
-
-    # Stubs for --help only — the attribution and transcript dispatch in
-    # main() runs first (the report/mirror-gc pattern).
-    sub.add_parser(
-        "install",
-        help="wire a repo + this machine: git hooks, agent hooks, telemetry "
-        "env (sediment install --help)",
-    )
-    sub.add_parser(
-        "uninstall", help="remove the per-repo git hooks (--agents: user-level too)"
-    )
-    sub.add_parser("doctor", help="check attribution + server health on this machine")
-    # The docs tell people to run these by hand; hooks also run `stamp`
-    # and `transcript`.
-    sub.add_parser(
-        "stamp", help="send pending Session markers for HEAD as commit observations"
-    )
-    sub.add_parser(
-        "transcript", help="send one Session's Edit observations from its transcript"
-    )
-
-    p_server = sub.add_parser(
-        "server", help="run a local API server with managed PostgreSQL"
-    )
-    p_server.add_argument("--host", default="127.0.0.1")
-    p_server.add_argument("--port", type=int, default=8000)
-    p_server.add_argument(
-        "--root",
-        default=str(Path.home() / ".sediment" / "server"),
-        help="server data, PostgreSQL binaries, credentials, and logs "
-        "(default: ~/.sediment/server)",
-    )
-    p_server.set_defaults(func=cmd_server)
-
-    p_login = sub.add_parser(
-        "login",
-        help="store credentials for a server",
-        # Explicit description (it beats _propagate_descriptions): the token
-        # resolution order is the thing a reader most needs, and stating it
-        # here feeds both --help and the generated CLI reference.
-        description="store verified operator credentials, or separate ingest "
-        "credentials with --capture. Remote URLs must use "
-        "HTTPS; HTTP is accepted only for localhost or a literal loopback "
-        "IP address. A loopback URL enrolls both credentials sediment server "
-        "generated in ~/.sediment/server/server.env; any other server "
-        "prompts, or takes --with-token on stdin.",
-    )
-    p_login.add_argument(
-        "url",
-        help="HTTPS server base URL or loopback HTTP URL, e.g. http://127.0.0.1:8000",
-    )
-    p_login.add_argument(
-        "--capture",
-        action="store_true",
-        help="enroll an ingest credential for capture without replacing operator login",
-    )
-    p_login.add_argument(
-        "--with-token",
-        action="store_true",
-        help="read the token from stdin instead of prompting (unattended)",
-    )
-    p_login.set_defaults(func=cmd_login)
-
-    p_logout = sub.add_parser("logout", help="remove stored credentials")
-    p_logout.add_argument(
-        "--server", help="server URL to log out of (default: current)"
-    )
-    p_logout.set_defaults(func=cmd_logout)
-
-    p_guide = sub.add_parser(
-        "guide",
-        help="print the agent guide for operators and developers",
-    )
-    p_guide.set_defaults(func=cmd_guide)
-
-    p_commit = sub.add_parser("commit", help="pretty-print attributions for a commit")
-    p_commit.add_argument("sha", help="full 40- or 64-char commit SHA")
-    p_commit.add_argument(
-        "--repo", help="observed repository name; ambiguous names require identity"
-    )
-    p_commit.add_argument(
-        "--repository-provider",
-        choices=[provider.value for provider in ForgeProvider],
-        help="forge provider (requires host and ID)",
-    )
-    p_commit.add_argument(
-        "--repository-host", help="forge hostname (requires provider and ID)"
-    )
-    p_commit.add_argument(
-        "--repository-id", help="provider repository ID (requires provider and host)"
-    )
-    p_commit.add_argument(
-        "--as-of", help="inclusive evidence boundary as an aware RFC 3339 timestamp"
-    )
-    p_commit.set_defaults(func=cmd_commit)
-
-    p_derive = sub.add_parser(
-        "derive", help="materialize a reviewed canonical derivation bundle"
-    )
-    p_derive.add_argument("--out", required=True, help="new bundle directory")
-    p_derive.add_argument("--policy", help="strict derivation policy TOML file")
-    p_derive.add_argument("--since", help="inclusive RFC 3339 completion time")
-    p_derive.add_argument("--until", help="exclusive RFC 3339 completion time")
-    p_derive.add_argument(
-        "--users",
-        nargs="+",
-        metavar="USER",
-        help="space-separated user IDs (default: every user in the organization)",
-    )
-    p_derive.add_argument(
-        "--sample",
-        type=int,
-        default=0,
-        metavar="N",
-        help="print the first N canonical rows after writing",
-    )
-    p_derive.set_defaults(func=cmd_derive)
-
-    p_e = sub.add_parser("export", help="run an export projection")
-    e_sub = p_e.add_subparsers(
-        dest="format",
-        required=True,
-        title="formats",
-        metavar="<format>",
-        prog=p_e.prog,
-    )
-
-    p_rlvr = e_sub.add_parser("rlvr", help="export one explicit RLVR target")
-    p_rlvr.add_argument("--out", required=True, help="output directory")
-    p_rlvr.add_argument(
-        "--target",
-        required=True,
-        choices=("sediment", "swe-bench", "nemo-gym"),
-        help="explicit consumer contract",
-    )
-    p_rlvr.add_argument(
-        "--from", dest="from_bundle", help="validated derived bundle directory"
-    )
-    from sediment_export.compatibility import PROFILES
-
-    p_rlvr.add_argument(
-        "--profile",
-        choices=tuple(p.id for p in PROFILES if p.objective == "rlvr"),
-        help="exact optional consumer compatibility profile",
-    )
-    p_rlvr.add_argument(
-        "--consumer-config",
-        help="JSON task and response configuration for the selected profile",
-    )
-    p_rlvr.set_defaults(func=cmd_export_rlvr)
-
-    p_dpo = e_sub.add_parser("dpo", help="dpo.jsonl — chosen/rejected pairs")
-    p_dpo.add_argument("--out", required=True, help="output directory")
-    p_dpo.add_argument(
-        "--recipe",
-        choices=("dpo_human", "dpo_outcome"),
-        default="dpo_human",
-        help="evidence recipe (default: dpo_human; dpo_outcome requires opt-in)",
-    )
-    p_dpo.add_argument(
-        "--from", dest="from_bundle", help="validated derived bundle directory"
-    )
-    p_dpo.add_argument(
-        "--profile",
-        choices=tuple(p.id for p in PROFILES if p.objective == "dpo"),
-        type=_dpo_profile_name,
-        help="exact optional consumer compatibility profile",
-    )
-    p_dpo.set_defaults(func=cmd_export_dpo)
-
-    p_sft = e_sub.add_parser("sft", help="sft.jsonl — supervised training targets")
-    p_sft.add_argument("--out", required=True, help="output directory")
-    p_sft.add_argument(
-        "--recipe",
-        choices=("sft_curated", "sft_verified"),
-        default="sft_curated",
-        help="evidence recipe (default: sft_curated; sft_verified requires opt-in)",
-    )
-    p_sft.add_argument(
-        "--from", dest="from_bundle", help="validated derived bundle directory"
-    )
-    p_sft.add_argument(
-        "--profile",
-        choices=tuple(p.id for p in PROFILES if p.objective == "sft"),
-        help="exact optional consumer compatibility profile",
-    )
-    p_sft.set_defaults(func=cmd_export_sft)
-
-    p_diff = e_sub.add_parser(
-        "diff-sft", help="diff_sft.jsonl — per-commit, per-file training rows"
-    )
-    p_diff.add_argument("--out", required=True, help="output directory")
-    p_diff.add_argument(
-        "--recipe",
-        choices=("sft_curated", "sft_verified"),
-        default="sft_curated",
-        help="SFT evidence recipe (default: sft_curated; sft_verified requires opt-in)",
-    )
-    p_diff.add_argument(
-        "--from", dest="from_bundle", help="validated derived bundle directory"
-    )
-    p_diff.set_defaults(func=cmd_export_diff_sft)
-
-    p_rec = e_sub.add_parser(
-        "recovery",
-        help="recovery.jsonl — red-to-green CI-transition recovery pairs",
-    )
-    p_rec.add_argument("--out", required=True, help="output directory")
-    p_rec.add_argument(
-        "--recipe",
-        choices=("recovery_ci",),
-        default="recovery_ci",
-        help="evidence recipe (default: recovery_ci)",
-    )
-    p_rec.set_defaults(func=cmd_export_recovery)
-
-    _propagate_descriptions(parser)
-    return parser
+@cli.group(help="read selected Session evidence with operator authority")
+def evidence():
+    pass
 
 
-# Remote verbs speak HTTP through the client seam; they never open the fact
-# store and never construct Settings.
-_REMOTE_VERBS = {"login", "logout", "commit", "facts", "demo", "evidence"}
+@evidence.command(
+    "inventory", help="print a complete bounded Session inventory as JSON"
+)
+@click.argument("session_id", metavar="SESSION")
+def inventory(**kwargs):
+    return evidence_command("inventory", **kwargs)
 
-# Dispatched pre-argparse to the capture and hook parsers. The verbs
-# that people run by hand (install, uninstall, doctor, stamp) get help stubs;
-# the hook-only verbs (cursor-hook, mark) are execution-only and stay out of --help.
-_ATTRIBUTION_VERBS = {
-    "cursor-hook",
-    "install",
-    "uninstall",
-    "doctor",
-    "mark",
-    "stamp",
+
+@evidence.command("inspect", help="print one Inference call's part manifest as JSON")
+@click.argument("session_id", metavar="SESSION")
+@click.argument("inference_call_id", metavar="INFERENCE_CALL")
+def inspect(**kwargs):
+    return evidence_command("inspect", **kwargs)
+
+
+@evidence.command("fetch", help="write exact selected parts to a private local packet")
+@click.argument("session_id", metavar="SESSION")
+@click.option(
+    "--references",
+    metavar="PATH",
+    required=True,
+    help="version 1 selection JSON (64 KiB; 1–32 distinct references)",
+)
+@click.option(
+    "--output",
+    metavar="PATH",
+    required=True,
+    help="packet destination (0600; must not exist)",
+)
+def fetch(**kwargs):
+    return evidence_command("fetch", **kwargs)
+
+
+@cli.command(
+    "quarantine",
+    help="quarantine one fact by id",
+    epilog="Tables: " + ", ".join(_TABLES),
+)
+@click.argument("table", metavar="TABLE", type=click.Choice(_TABLES))
+@click.argument("fact_id")
+@click.option("--reason", required=True)
+def quarantine(**kwargs):
+    return _store(
+        cmd_quarantine_or_release, SimpleNamespace(command="quarantine", **kwargs)
+    )
+
+
+@cli.command(
+    "release",
+    help="release one quarantined fact by id",
+    epilog="Tables: " + ", ".join(_TABLES),
+)
+@click.argument("table", metavar="TABLE", type=click.Choice(_TABLES))
+@click.argument("fact_id")
+@click.option("--reason", required=True)
+def release(**kwargs):
+    return _store(
+        cmd_quarantine_or_release, SimpleNamespace(command="release", **kwargs)
+    )
+
+
+@cli.command("quarantine-log", help="the org's quarantine history")
+@click.option("--tail", default=20, type=int, help="rows shown (default 20)")
+@click.option("--all", is_flag=True, help="show the full history")
+def quarantine_log(**kwargs):
+    return _store(
+        cmd_quarantine_log, SimpleNamespace(command="quarantine-log", **kwargs)
+    )
+
+
+@cli.command(
+    "quarantine-inference-calls",
+    help="bulk-quarantine inference calls by filter (dry-run by default)",
+)
+@click.option("--session-id")
+@click.option(
+    "--provider",
+    metavar="{" + ",".join(provider.value for provider in GatewayProvider) + "}",
+    help="gateway provider filter",
+)
+@click.option(
+    "--between",
+    nargs=2,
+    metavar="FROM TO",
+    help="ISO-8601 capture-time bounds, timezone-aware, inclusive",
+)
+@click.option("--all", is_flag=True, help="allow a filterless (org-wide) run")
+@click.option("--apply", is_flag=True, help="write; without it, dry-run only")
+@click.option("--reason", required=True)
+def quarantine_inference_calls(**kwargs):
+    return _store(
+        cmd_quarantine_inference_calls,
+        SimpleNamespace(command="quarantine-inference-calls", **kwargs),
+    )
+
+
+class DeriveCommand(OperatorCommand):
+    def parse_args(self, ctx, args):
+        # Expand each space-separated group for Click. Preserve argparse's
+        # last-group-wins behaviour without hiding errors in earlier groups.
+        expanded = []
+        collecting = False
+        size = 0
+        for index, arg in enumerate(args):
+            if arg == "--":
+                expanded.extend(args[index:])
+                break
+            if is_option_token(arg):
+                collecting = arg == "--users"
+                if collecting:
+                    size = 0
+                elif arg.startswith("--users="):
+                    size = 1
+            elif collecting:
+                if size:
+                    expanded.append("--users")
+                size += 1
+            expanded.append(arg)
+        rest = super().parse_args(ctx, expanded)
+        if size:
+            ctx.params["users"] = ctx.params["users"][-size:]
+        return rest
+
+
+@cli.command(
+    "derive",
+    cls=DeriveCommand,
+    help="materialize a reviewed canonical derivation bundle",
+)
+@click.option("--out", required=True, help="new bundle directory")
+@click.option("--policy", help="strict derivation policy TOML file")
+@click.option("--since", help="inclusive RFC 3339 completion time")
+@click.option("--until", help="exclusive RFC 3339 completion time")
+@click.option(
+    "--users",
+    metavar="USER",
+    help="space-separated user IDs (default: every user in the organization)",
+    multiple=True,
+)
+@click.option(
+    "--sample",
+    metavar="N",
+    default=0,
+    type=int,
+    help="print the first N canonical rows after writing",
+)
+def derive(**kwargs):
+    return _store(cmd_derive, SimpleNamespace(command="derive", **kwargs))
+
+
+@cli.group()
+def export():
+    """Run an export projection."""
+
+
+def _export_attributed(store, org, args):
+    objective = args.format.replace("-", "_")
+    profile = getattr(args, "profile", None)
+    if profile:
+        from sediment_export.compatibility import get_profile, require_dependencies
+
+        require_dependencies(get_profile(profile, objective=objective))
+    needs_mirror = not args.from_bundle or objective == "diff_sft"
+    mirrors = _mirrors(args._mirror_path) if needs_mirror else None
+    if needs_mirror and mirrors is None:
+        return 1
+    policy = DPOPolicy if objective == "dpo" else SFTPolicy
+    extra = {"policy": policy(recipe_id=args.recipe)}
+    if objective == "diff_sft":
+        extra["mirrors"] = mirrors
+    return _attributed_completion_pipeline(
+        store,
+        mirrors,
+        org,
+        args.out,
+        objective,
+        label="pairs" if objective == "dpo" else "samples",
+        extra=extra,
+        from_bundle=args.from_bundle,
+        profile=profile,
+    )
+
+
+_SFT_RECIPES = ("sft_curated", "sft_verified")
+_FORMATS = {
+    "rlvr": (_export_rlvr, (), "export one explicit RLVR target"),
+    "dpo": (
+        _export_attributed,
+        ("dpo_human", "dpo_outcome"),
+        "dpo.jsonl — chosen/rejected pairs",
+    ),
+    "sft": (
+        _export_attributed,
+        _SFT_RECIPES,
+        "sft.jsonl — supervised training targets",
+    ),
+    "diff-sft": (
+        _export_attributed,
+        _SFT_RECIPES,
+        "diff_sft.jsonl — per-commit, per-file training rows",
+    ),
+    "recovery": (
+        _export_recovery,
+        ("recovery_ci",),
+        "recovery.jsonl — red-to-green CI-transition recovery pairs",
+    ),
 }
 
 
+class ProfileChoice(click.Choice):
+    """Keep migration guidance for retired profiles at the option boundary."""
+
+    def __init__(self, objective):
+        from sediment_export.compatibility import PROFILES
+
+        self.objective = objective
+        super().__init__([p.id for p in PROFILES if p.objective == objective])
+
+    def convert(self, value, param, ctx):
+        from sediment_export.compatibility import CompatibilityError, get_profile
+
+        try:
+            return get_profile(value, objective=self.objective).id
+        except CompatibilityError as exc:
+            self.fail(str(exc), param, ctx)
+
+
+def _export_command(name, handler, recipes, description):
+    def invoke(**kwargs):
+        return _store(handler, SimpleNamespace(command="export", format=name, **kwargs))
+
+    options = [click.Option(["--out"], required=True, help="output directory")]
+    if recipes:
+        options.append(
+            click.Option(
+                ["--recipe"],
+                type=click.Choice(recipes),
+                default=recipes[0],
+                show_default=True,
+                help="evidence recipe",
+            )
+        )
+    if name != "recovery":
+        options.append(
+            click.Option(
+                ["--from", "from_bundle"], help="validated derived bundle directory"
+            )
+        )
+    if name == "rlvr":
+        options.extend(
+            [
+                click.Option(
+                    ["--target"],
+                    type=click.Choice(["sediment", "swe-bench", "nemo-gym"]),
+                    required=True,
+                    help="explicit consumer contract",
+                ),
+                click.Option(
+                    ["--consumer-config"],
+                    help="JSON task and response configuration for the selected profile",
+                ),
+            ]
+        )
+    if name in {"dpo", "sft", "rlvr"}:
+        options.append(
+            click.Option(
+                ["--profile"],
+                type=ProfileChoice(name),
+                help="exact optional consumer compatibility profile",
+            )
+        )
+    return OperatorCommand(name, params=options, callback=invoke, help=description)
+
+
+for name, spec in _FORMATS.items():
+    export.add_command(_export_command(name, *spec))
+
+
 def main(argv: list[str] | None = None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["delivery"]:
-        module = importlib.import_module("sediment_cli.delivery")
-        if argv[1:] in (["-h"], ["--help"]):
-            return _print_dispatched_help(
-                module.build_parser(), prog="sediment delivery"
-            )
-        if len(argv) == 3 and argv[2] in {"-h", "--help"}:
-            parser = module.build_parser(prog="sediment delivery")
-            commands = next(
-                action.choices
-                for action in parser._actions
-                if isinstance(action, argparse._SubParsersAction)
-            )
-            if argv[1] in commands:
-                return _print_dispatched_help(
-                    commands[argv[1]], prog=f"sediment delivery {argv[1]}"
-                )
-        return _public_status(module.main(argv[1:], prog="sediment delivery"))
-    # Dispatched before argparse: report/mirror-gc forward argv verbatim to
-    # the module's own parser and never construct Settings (see _REPORTS).
-    if argv[:1] == ["report"]:
-        return _run_report(argv[1:])
-    if argv[:1] == ["mirror-gc"]:
-        module = importlib.import_module("sediment_api.mirror_gc")
-        if argv[1:] in (["-h"], ["--help"]):
-            return _print_dispatched_help(
-                module.build_parser(), prog="sediment mirror-gc"
-            )
-        try:
-            return _public_status(module.main(argv[1:]))
-        except (DatabaseOperationError, OSError, ValueError) as exc:
-            return _fail(str(exc))
-    if argv[:1] == ["transcript"]:
-        module = importlib.import_module("sediment_cli.transcript")
-        # The hook entry point hand-parses argv and always exits 0, so help
-        # returns here, before it reads capture configuration or stdin. No
-        # hook passes a help flag.
-        if {"-h", "--help"} & set(argv[1:]):
-            return _print_dispatched_help(
-                module.build_parser(), prog="sediment transcript"
-            )
-        return _public_status(module.main(argv[1:]))
-    if argv[:1] and argv[0] in _ATTRIBUTION_VERBS:
-        if argv[0] in {"cursor-hook", "mark", "stamp"} and argv[1:] not in (
-            ["-h"],
-            ["--help"],
-        ):
-            from . import attribution
-
-            return _public_status(attribution.main(argv))
-        module = importlib.import_module("sediment_cli.capture")
-        if argv[0] in {
-            "install",
-            "uninstall",
-            "doctor",
-            "stamp",
-        } and argv[1:] in (["-h"], ["--help"]):
-            action = _subparsers_action(module.build_parser())
-            return _print_dispatched_help(
-                action.choices[argv[0]], prog=f"sediment {argv[0]}"
-            )
-        return _public_status(module.main(argv))
-
-    args = build_parser().parse_args(argv)
-
-    if args.command == "export" and getattr(args, "from_bundle", None):
-        try:
-            args._mirror_path = os.environ.get("SEDIMENT_MIRROR_PATH")
-            return args.func(None, None, args)
-        except (OSError, ValueError) as exc:
-            return _fail(str(exc))
-
-    if args.command == "guide":
-        # Static print; must never reach _prepare_store_command or Settings.
-        return args.func(args)
-
-    if args.command == "server":
-        from sediment_core.postgres_migrations import MigrationError
-
-        # Pre-Settings dispatch: migrate before the API imports its settings.
-        try:
-            return args.func(args)
-        except (DatabaseOperationError, MigrationError, OSError, ValueError) as exc:
-            return _fail(str(exc))
-
-    if args.command == "db":
-        from sediment_core.postgres_migrations import MigrationError
-
-        try:
-            return args.func(args)
-        except (DatabaseOperationError, MigrationError, ValueError) as exc:
-            return _fail(str(exc))
-
-    if args.command in _REMOTE_VERBS:
-        try:
-            return args.func(args)
-        except (ClientError, DatabaseOperationError, ValueError) as exc:
-            return _fail(str(exc))
-
     try:
-        _prepare_store_command(args)
+        return int(
+            bool(cli.main(args=argv, prog_name="sediment", standalone_mode=False))
+        )
+    except click.UsageError as exc:
+        ctx = exc.ctx
+        if ctx and ctx.command is transcript:
+            exc.show()
+            return 0
+        if ctx and isinstance(ctx.command, click.Group):
+            help_text = click.Group.get_help(ctx.command, ctx)
+            click.echo(ui.style_help(help_text, stream=sys.stderr), err=True)
+            if isinstance(exc, click.exceptions.NoArgsIsHelpError):
+                if ctx.command is report:
+                    return 2
+                raise SystemExit(2) from exc
+            if ctx.command is report:
+                return _fail(exc.format_message())
+        elif ctx:
+            click.echo(ctx.get_usage(), err=True)
+        click.echo(ui.error_line(exc.format_message()), err=True)
+        if (
+            ctx
+            and ctx.command_path == "sediment export rlvr"
+            and isinstance(exc, click.MissingParameter)
+            and "target" not in ctx.params
+        ):
+            click.echo(
+                "Choose --target (sediment, swe-bench, nemo-gym). See docs/exports/rlvr-export.md",
+                err=True,
+            )
+        raise SystemExit(2) from exc
+    except (ClientError, DatabaseOperationError, OSError, ValueError) as exc:
+        return _fail(str(exc))
+    except RuntimeError as exc:
+        # Loading migration errors imports Alembic even for help and hooks.
+        from sediment_core.postgres_migrations import MigrationError
 
-        # Deferred so --help needs no SEDIMENT_ORG_ID. Keep construction
-        # inside this boundary because Pydantic settings validation is an
-        # expected operator-input failure.
-        from sediment_api.config import settings
-        from sediment_core import one_shot_fact_store
-
-        args._mirror_path = settings.mirror_path
-        with one_shot_fact_store(
-            settings.database_url.get_secret_value(), operation=f"run {args.command}"
-        ) as store:
-            return args.func(store, settings.org_id, args)
-    except (DatabaseOperationError, OSError, ValueError) as exc:
-        # One net for every validation error below (empty reason via the
-        # QuarantineRecord validator, naive --between bounds, pydantic
-        # settings): clean `error:` line, not a
-        # traceback.
+        if not isinstance(exc, MigrationError):
+            raise
         return _fail(str(exc))
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     sys.exit(main())

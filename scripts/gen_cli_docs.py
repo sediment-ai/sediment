@@ -1,40 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Generate `docs/reference/cli.md` — every `sediment` command and flag.
-
-Coder's reference model: the page is produced from the CLI itself, so a new
-flag cannot ship undocumented. Nothing here is hand-authored, and CI runs
-`--check` to fail on a stale page.
-
-Three parser sources, because the CLI dispatches three ways:
-
-- ``sediment_cli.cli.build_parser`` — the argparse tree (`facts`, `login`,
-  `export …`, quarantine verbs, `server`).
-- ``sediment_cli.capture.build_parser`` — `install`/`uninstall`/`doctor`/
-  `stamp`, whose arguments live only there; `cli.py` carries help stubs.
-- the report modules, ``sediment_api.mirror_gc``, ``sediment_cli.delivery``,
-  and ``sediment_cli.transcript``, dispatched pre-argparse with argv
-  forwarded verbatim. Each module's own ``build_parser`` describes it; the
-  transcript hook hand-parses argv, so its parser serves help and this page
-  only.
-
-Report defaults that read the environment (``--org`` from
-``$SEDIMENT_ORG_ID``, storage from ``$SEDIMENT_DATABASE_URL`` /
-``$SEDIMENT_MIRROR_PATH``) are resolved at parser construction, so the page
-is generated with those unset — it documents the contract a reader gets on
-a bare shell, not one machine's environment.
-
-The hook-only verbs (`cursor-hook`, `mark`) are omitted: hooks invoke them,
-humans do not, and they are already hidden from `--help`.
-"""
+"""Generate the CLI reference from the installed Click command tree."""
 
 from __future__ import annotations
 
-import argparse
-import importlib
 import json
-import os
 import sys
 from pathlib import Path
+
+import click
+from sediment_cli.cli import cli
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -43,23 +17,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _doc_gen import REPO_ROOT, markdown_table, run_single_page_cli  # noqa: E402
 
 OUT_PATH = REPO_ROOT / "docs" / "reference" / "cli.md"
-
-_PLUMBING = {"cursor-hook", "mark"}
-
-# Help stubs in cli.py whose real parser lives elsewhere: install/uninstall/
-# doctor/stamp come from the capture tree; transcript,
-# mirror-gc, delivery, and each report from their own module's build_parser.
-# Rendering the stub would document a verb as flagless.
-_STUBS = {
-    "install",
-    "uninstall",
-    "doctor",
-    "stamp",
-    "transcript",
-    "report",
-    "mirror-gc",
-    "delivery",
-}
 
 _HEADER = """# CLI reference
 
@@ -81,163 +38,98 @@ environment default, the option is required only when that variable is unset.
 """
 
 
-def _subparsers(parser: argparse.ArgumentParser):
-    for action in parser._actions:
-        if isinstance(action, argparse._SubParsersAction):
-            return action
-    return None
-
-
-def _usage(parser: argparse.ArgumentParser, path: tuple[str, ...]) -> str:
-    """A usage line with the real command path, not argparse's prog.
-
-    A parser's own ``usage`` wins, as it does in ``--help``: `transcript`
-    declares one because its positional precedes its option.
-    """
-    formatter = argparse.HelpFormatter(prog=" ".join(("sediment", *path)))
-    optionals = [a for a in parser._actions if a.option_strings]
-    positionals = [a for a in parser._actions if not a.option_strings]
-    usage = formatter._format_usage(
-        parser.usage, optionals + positionals, parser._mutually_exclusive_groups, ""
-    )
-    return " ".join(usage.split())
-
-
-def _rows(actions: list[argparse.Action], prog: str) -> list[tuple[str, str, str]]:
-    out = []
-    for action in actions:
-        if action.help == argparse.SUPPRESS or isinstance(
-            action, argparse._SubParsersAction
-        ):
-            continue
-        name = ", ".join(f"`{s}`" for s in action.option_strings) or f"`{action.dest}`"
-        help_text = (
-            (
-                argparse.HelpFormatter(prog=prog)._expand_help(action)
-                if action.help
-                else ""
-            )
-            .replace("\n", " ")
-            .strip()
-        )
-        if action.choices and not isinstance(action.choices, dict):
-            choices = ", ".join(f"`{c}`" for c in action.choices)
-            help_text = f"{help_text} (choices: {choices})".strip()
-        if action.required and action.option_strings:
-            help_text = f"{help_text} **(required)**".strip()
-        default = action.default
-        if default is None or default == argparse.SUPPRESS:
-            default_text = "—"
-        else:
-            value = default if isinstance(default, str) else json.dumps(default)
-            home = str(Path.home())
-            if value.startswith(home + "/"):
-                value = "~" + value[len(home) :]
-            default_text = f"`{value}`"
-        out.append((name, default_text, help_text or "—"))
-    return out
-
-
 def _table(title: str, rows: list[tuple[str, str, str]]) -> list[str]:
     return markdown_table(
         ["Name", "Default", "Description"], rows, title=title, escape_pipes=True
     )
 
 
-def _render(parser: argparse.ArgumentParser, path: tuple[str, ...]) -> list[str]:
-    """One section for ``path``, then its subcommands depth-first."""
-    lines: list[str] = []
-    if path:
-        lines += [f"{'#' * (1 + len(path))} sediment {' '.join(path)}", ""]
-        description = (parser.description or "").strip()
-        if description:
-            lines += [" ".join(description.split()), ""]
-        lines += ["```text", _usage(parser, path), "```", ""]
-        positionals = [a for a in parser._actions if not a.option_strings]
-        optionals = [
-            a for a in parser._actions if a.option_strings and a.dest != "help"
-        ]
-        prog = " ".join(("sediment", *path))
-        lines += _table("Arguments", _rows(positionals, prog))
-        lines += _table("Options", _rows(optionals, prog))
-    action = _subparsers(parser)
-    if action is not None:
-        for name, child in action.choices.items():
-            if name in _PLUMBING or (not path and name in _STUBS):
-                continue
-            lines += _render(child, (*path, name))
+def _row(param):
+    name = (
+        ", ".join(
+            f"`{flag}`"
+            for flag in sorted(param.opts, key=lambda item: (len(item), item))
+        )
+        if isinstance(param, click.Option)
+        else f"`{param.name}`"
+    )
+    help_text = getattr(param, "help", None) or ""
+    if isinstance(param.type, click.Choice):
+        choices = ", ".join(f"`{value}`" for value in param.type.choices)
+        help_text += f" (choices: {choices})"
+    if param.envvar:
+        help_text += f" (environment: `{param.envvar}`)"
+    if param.required:
+        help_text += " **(required)**"
+    default = param.to_info_dict()["default"]
+    value = "—"
+    if default is not None:
+        text = default if isinstance(default, str) else json.dumps(default)
+        home = str(Path.home())
+        if text.startswith(home + "/"):
+            text = "~" + text[len(home) :]
+        value = f"`{text}`"
+    return name, value, help_text.strip() or "—"
+
+
+def _render(cmd, ctx):
+    lines = []
+    if ctx.parent:
+        lines.extend(
+            [
+                "#" * len(ctx.command_path.split()) + " " + ctx.command_path,
+                "",
+                cmd.help or "",
+                "",
+                "```text",
+                " ".join(cmd.get_usage(ctx).removeprefix("Usage: ").split()),
+                "```",
+                "",
+            ]
+        )
+        lines += _table(
+            "Arguments", [_row(p) for p in cmd.params if isinstance(p, click.Argument)]
+        )
+        lines += _table(
+            "Options",
+            [
+                _row(p)
+                for p in cmd.params
+                if isinstance(p, click.Option) and not p.hidden
+            ],
+        )
+    if isinstance(cmd, click.Group):
+        if cmd is cli.commands["report"]:
+            lines += markdown_table(
+                ["Report", "Description"],
+                [
+                    (f"[`{name}`](#sediment-report-{name})", description)
+                    for name, (_, _, description) in cmd.lazy.items()
+                ],
+                title="Reports",
+                escape_pipes=True,
+            )
+        for name in cmd.list_commands(ctx):
+            child = cmd.get_command(ctx, name)
+            if not child.hidden:
+                lines += _render(
+                    child, click.Context(child, info_name=name, parent=ctx)
+                )
     return lines
 
 
-def render() -> str:
-    cli = importlib.import_module("sediment_cli.cli")
-    capture = importlib.import_module("sediment_cli.capture")
-
-    lines: list[str] = []
-    lines += _render(cli.build_parser(), ())
-
-    # install/uninstall/doctor/stamp: cli.py holds help stubs,
-    # the real arguments are in the capture parser. Rendered here so the
-    # page is complete.
-    capture_tree = capture.build_parser()
-    action = _subparsers(capture_tree)
-    for name, child in action.choices.items():
-        if name in _PLUMBING:
-            continue
-        lines += _render(child, (name,))
-
-    # transcript, mirror-gc, delivery, and the reports dispatch pre-argparse;
-    # each module owns its parser, so they render from those rather than
-    # cli.py's help stubs.
-    lines += _render(_module_parser("sediment_cli.transcript"), ("transcript",))
-    lines += _render(_module_parser("sediment_api.mirror_gc"), ("mirror-gc",))
-    lines += _render(_module_parser("sediment_cli.delivery"), ("delivery",))
-    lines += [
-        "## sediment report",
-        "",
-        "Read-only reports, forwarded to their own module. An empty "
-        "result exits 0, never an error.",
-        "",
-        "| Report | Description |",
-        "|---|---|",
-    ]
-    lines += [
-        f"| [`{name}`](#sediment-report-{name}) | {help_text} |"
-        for name, (_, help_text) in cli._REPORTS.items()
-    ]
-    lines.append("")
-    for name, (module_path, _) in cli._REPORTS.items():
-        lines += _render(_module_parser(module_path), ("report", name))
-    index = _table("Global options", _rows(cli.build_parser()._actions, "sediment"))
+def render():
+    ctx = click.Context(
+        cli, info_name="sediment", terminal_width=120, **cli.context_settings
+    )
+    lines = _render(cli, ctx)
+    index = _table("Global options", [_row(param) for param in cli.get_params(ctx)])
     index += ["## Command index", ""]
     for line in lines:
         if line.startswith("#"):
             command = line.lstrip("# ")
             index.append(f"- [`{command}`](#{command.replace(' ', '-')})")
     return "\n".join([_HEADER, *index, "", *lines]).rstrip() + "\n"
-
-
-def _module_parser(module_path: str) -> argparse.ArgumentParser:
-    """A report / mirror-gc module's own parser.
-
-    Environment-derived defaults are stripped for the duration: `--org`
-    defaults to `$SEDIMENT_ORG_ID` and is `required` without it, so a
-    generator run on a configured machine would document the opposite
-    contract from one on a bare shell.
-    """
-    saved = {
-        key: os.environ.pop(key)
-        for key in (
-            "SEDIMENT_ORG_ID",
-            "SEDIMENT_DATABASE_URL",
-            "SEDIMENT_MIRROR_PATH",
-        )
-        if key in os.environ
-    }
-    try:
-        return importlib.import_module(module_path).build_parser()
-    finally:
-        os.environ.update(saved)
 
 
 def main(argv: list[str] | None = None) -> int:

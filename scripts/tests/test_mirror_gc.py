@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for sediment_api/mirror_gc.py.
+"""Tests for sediment_cli/mirror_gc.py.
 
 Git fixture helpers are kept inline — same convention as
 test_model_report.py — rather than sharing derive's ``tests/gitfixtures.py``.
@@ -12,7 +12,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sediment_api import mirror_gc
+from sediment_cli import mirror_gc
 from sediment_core import ForgeProvider, Push
 from sediment_derive import MirrorManager
 

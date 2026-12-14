@@ -1,8 +1,7 @@
-USAGE:
-  sediment demo [-h] [--force]
+Usage: sediment demo [OPTIONS]
 
   plant one synthetic session so facts is non-zero
 
-OPTIONS:
-  -h, --help  show this help message and exit
+Options:
   --force     allow a non-loopback server (writes synthetic facts to it)
+  -h, --help  Show this message and exit.

@@ -1,15 +1,11 @@
-USAGE:
-  sediment report lifecycle [-h] [--org ORG] --json [--database-url DATABASE_URL]
-                            [--mirror-path MIRROR_PATH]
+Usage: sediment report lifecycle [OPTIONS]
 
   Report accepted-work progression and operational evidence.
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --org ORG             org id (default: $SEDIMENT_ORG_ID)
-  --json                emit the canonical JSON artifact (required)
-  --database-url DATABASE_URL
-                        PostgreSQL URL (default: $SEDIMENT_DATABASE_URL)
-  --mirror-path MIRROR_PATH
-                        base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH
-                        or './mirrors')
+Options:
+  --json               Emit the canonical JSON artifact.  [required]
+  --org TEXT           Organization ID.  [env var: SEDIMENT_ORG_ID; required]
+  --database-url TEXT  PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
+  --mirror-path TEXT   Base directory for git mirrors.  [env var:
+                       SEDIMENT_MIRROR_PATH; default: ./mirrors]
+  -h, --help           Show this message and exit.

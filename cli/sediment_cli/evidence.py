@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 import os
@@ -156,27 +155,34 @@ def _publish(destination: Path, content: bytes) -> None:
         temporary.unlink()
 
 
-def command(args: argparse.Namespace) -> int:
+def command(
+    operation: str,
+    session_id: str,
+    *,
+    inference_call_id: str | None = None,
+    references: str | None = None,
+    output: str | None = None,
+) -> int:
     """Run a remote evidence operation without opening the FactStore."""
     try:
-        session_id = _NON_EMPTY_ID_ADAPTER.validate_python(args.session_id)
+        session_id = _NON_EMPTY_ID_ADAPTER.validate_python(session_id)
         params = {"session_id": session_id}
-        if args.evidence_operation == "inventory":
+        if operation == "inventory":
             content = read_evidence("/query/evidence", params=params)
             result = _response(content, EvidenceInventory)
             _inventory(result)
-        elif args.evidence_operation == "inspect":
+        elif operation == "inspect":
             params["inference_call_id"] = _NON_EMPTY_ID_ADAPTER.validate_python(
-                args.inference_call_id
+                inference_call_id
             )
             content = read_evidence("/query/evidence/manifest", params=params)
             result = _response(content, EvidenceManifest)
             _manifest(result, params["inference_call_id"])
         else:
-            destination = Path(args.output)
+            destination = Path(output)
             if os.path.lexists(destination):
                 raise ClientError("evidence output already exists")
-            references = _selection(Path(args.references))
+            references = _selection(Path(references))
             body = json.dumps(
                 {
                     "schema_version": 1,
@@ -193,7 +199,7 @@ def command(args: argparse.Namespace) -> int:
                 raise ValueError("incomplete selection")
         if result.session_id != session_id:
             raise ValueError("Session mismatch")
-        if args.evidence_operation == "fetch":
+        if operation == "fetch":
             _publish(destination, content)
             print(f"{destination}: {len(result.items)} items")
         else:

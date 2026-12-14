@@ -66,20 +66,24 @@ def test_compute_report_table_names_arms_comparisons_and_skips(
     assert cli.main(["--org", "acme", "--database-url", postgres_database_url]) == 0
 
     output = capsys.readouterr().out
-    assert "org: acme  window: all history" in output
-    assert "Sessions with a Compute allocation: 7" in output
-    assert "timed Sessions: 6" in output
-    assert "no_inference_calls=1" in output
-    assert "randomized Sessions reassigned to another source: 0" in output
-    assert "randomized cpu=2000m memory=unknown: n=3" in output
-    assert "between_calls_ms median=70.0s" in output
-    assert (
-        "randomized cpu=2000m memory=unknown -> randomized cpu=8000m "
-        "memory=unknown (randomized)"
-    ) in output
-    assert "    elapsed_ms: -40.0s [95% CI" in output
-    assert "small-n" in output
-    assert "policy_version=1 quarantine_revision=0" in output
+    for field in (
+        "org: acme",
+        "window: all history",
+        "sessions_with_allocation: 7",
+        "timed_sessions: 6",
+        "no_inference_calls: 1",
+        "randomized_reassigned_sessions: 0",
+        "sessions: 3",
+        "between_calls_ms:",
+        "median: 70000",
+        "comparisons:",
+        "randomized: True",
+        "elapsed_ms:",
+        "-40000",
+        "policy_version: 1",
+        "quarantine_revision: 0",
+    ):
+        assert field in output
 
 
 def test_compute_report_json_and_rows_out(
@@ -155,9 +159,9 @@ def test_compute_report_since_days_windows_and_rejects_non_positive(
         == 0
     )
     output = capsys.readouterr().out
-    assert "org: acme  window: last 7 day(s)" in output
-    assert "Sessions with a Compute allocation: 0" in output
-    assert "arms: no data" in output
+    assert "window: last 7 day(s)" in output
+    assert "sessions_with_allocation: 0" in output
+    assert "arms: []" in output
 
     class InsideDatetime(datetime):
         @classmethod

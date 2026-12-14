@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """End-to-end regression tests for the attribution-share CLI baseline window.
 
-``_baseline_rows`` must bound the trailing baseline to the
+``attribution_share_baseline`` must bound the trailing baseline to the
 ``baseline_window_days`` immediately preceding each repo's current
 ``window_start`` so a cadence gap before the current window cannot re-anchor
 the baseline at a stale pre-current push -- the CLI module docstring's
@@ -13,7 +13,7 @@ already follows).
 
 These tests build real git fixtures and a real PostgreSQL ``FactStore``
 (AGENTS.md: no git mocks) and exercise the full CLI code path:
-``derive_attribution_share`` -> ``_baseline_rows`` ->
+``derive_attribution_share`` -> ``attribution_share_baseline`` ->
 ``check_attribution_share_alerts``.
 """
 
@@ -33,7 +33,6 @@ sys.path.insert(0, str(Path(__file__).parents[3] / "packages" / "derive" / "test
 
 from gitfixtures import commit_all, make_remote, make_work_repo
 from sediment_cli.reports.attribution_share_report import (
-    _baseline_rows,
     main,
 )
 from sediment_core import (
@@ -50,6 +49,10 @@ from sediment_derive.attribution_share import (
     AttributionShareAlertKind,
     AttributionSharePolicy,
     check_attribution_share_alerts,
+)
+from sediment_derive.attribution_share import (
+    attribution_share_baseline,
+    read_repository_context,
 )
 
 ORG = "acme-corp"
@@ -244,7 +247,7 @@ def test_sparse_push_gap_yields_no_baseline_and_no_decline(
     assert current_row.git_notes_share == 0.1
 
     # The contiguous baseline window [window_start - 28d, window_start)
-    # genuinely contains no pushes -- it is the pause -- so _baseline_rows
+    # genuinely contains no pushes -- it is the pause -- so attribution_share_baseline
     # returns nothing, not a stale re-anchored row.
     baseline_start = current_row.window_start - timedelta(days=BASELINE_WINDOW_DAYS)
     in_contiguous_window = [
@@ -255,7 +258,16 @@ def test_sparse_push_gap_yields_no_baseline_and_no_decline(
     ]
     assert in_contiguous_window == []
 
-    baseline = _baseline_rows(postgres_store, mirrors, ORG, policy, current)
+    baseline = attribution_share_baseline(
+        postgres_store,
+        mirrors,
+        ORG,
+        policy,
+        current,
+        repository_context=read_repository_context(
+            postgres_store, ORG, as_of=datetime.now(UTC)
+        ),
+    )
     assert baseline == []
 
     alerts = check_attribution_share_alerts(current, baseline, policy)
@@ -266,7 +278,7 @@ def test_baseline_bounds_are_contiguous_and_decline_still_fires(
     tmp_path, postgres_store
 ) -> None:
     """No regression: when pushes are dense enough that the contiguous baseline
-    window does contain the high-share period, ``_baseline_rows`` returns a
+    window does contain the high-share period, ``attribution_share_baseline`` returns a
     baseline row whose reported bounds are exactly
     ``[current.window_start - baseline_window_days, current.window_start)`` and
     ``SUSTAINED_DECLINE`` still fires for a real material drop.
@@ -307,7 +319,16 @@ def test_baseline_bounds_are_contiguous_and_decline_still_fires(
         days=BASELINE_WINDOW_DAYS
     )
 
-    baseline = _baseline_rows(postgres_store, mirrors, ORG, policy, current)
+    baseline = attribution_share_baseline(
+        postgres_store,
+        mirrors,
+        ORG,
+        policy,
+        current,
+        repository_context=read_repository_context(
+            postgres_store, ORG, as_of=datetime.now(UTC)
+        ),
+    )
     assert len(baseline) == 1
     baseline_row = baseline[0]
     assert baseline_row.repo == REPO
@@ -384,7 +405,16 @@ def test_baseline_selection_excludes_pushes_outside_contiguous_range(
     assert expected_baseline_start <= active_at < current_row.window_start
     assert stale_at < expected_baseline_start
 
-    baseline = _baseline_rows(postgres_store, mirrors, ORG, policy, current)
+    baseline = attribution_share_baseline(
+        postgres_store,
+        mirrors,
+        ORG,
+        policy,
+        current,
+        repository_context=read_repository_context(
+            postgres_store, ORG, as_of=datetime.now(UTC)
+        ),
+    )
     assert len(baseline) == 1
     baseline_row = baseline[0]
     assert baseline_row.window_end == current_row.window_start

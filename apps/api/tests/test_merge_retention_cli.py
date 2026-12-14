@@ -3,8 +3,10 @@
 
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import asdict
 from types import SimpleNamespace
 
+from sediment_cli.reports import _common
 from sediment_cli.reports import merge_retention_report as cli
 from sediment_derive import Provenance, RepositoryIdentity
 from sediment_derive.attribution import AttributionSource
@@ -30,14 +32,14 @@ def test_merge_retention_table_reports_empty_data_and_provenance(capsys) -> None
         attribution_provenance=provenance,
     )
 
-    cli._print_table(report)
+    _common.render(asdict(report))
 
     output = capsys.readouterr().out
-    assert "attributed file candidates: 0" in output
-    assert "scores: no data" in output
-    assert "membership: none" in output
-    assert "decision attachment skips: ambiguous_decision_call_id=1" in output
-    assert "policy_version=1 quarantine_revision=2" in output
+    assert "attributed_file_candidates: 0" in output
+    assert "scored_rows: 0" in output
+    assert "membership: {}" in output
+    assert "ambiguous_decision_call_id: 1" in output
+    assert "policy_version: 1" in output
 
 
 def _row() -> MergeRetention:
@@ -84,11 +86,11 @@ def _patch_generation(monkeypatch, result: MergeRetentionReportResult) -> None:
     def store(*args, **kwargs):
         yield SimpleNamespace()
 
-    monkeypatch.setattr(cli, "one_shot_fact_store", store)
+    monkeypatch.setattr(_common, "one_shot_fact_store", store)
     monkeypatch.setattr(
         cli, "generate_merge_retention_report_result", lambda *args, **kwargs: result
     )
-    monkeypatch.setattr(cli, "MirrorManager", lambda path: SimpleNamespace())
+    monkeypatch.setattr(_common, "MirrorManager", lambda path: SimpleNamespace())
 
 
 def test_rows_out_preserves_json_stdout_and_reports_destination(
@@ -140,7 +142,7 @@ def test_empty_rows_out_leaves_existing_destination_untouched(
     )
 
     output = capsys.readouterr()
-    assert "scores: no data" in output.out
+    assert "scored_rows: 0" in output.out
     assert "wrote 0 merge-retention rows" in output.err
     assert destination.read_text() == "earlier artifact\n"
 

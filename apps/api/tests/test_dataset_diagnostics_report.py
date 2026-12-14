@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 
 from sediment_cli.reports import dataset_diagnostics as report_module
+from sediment_cli.reports._common import render
 from sediment_derive import Provenance
 from sediment_export.attributed_completions import AbandonmentSummary
 from sediment_export.dataset_diagnostics import (
@@ -31,16 +33,15 @@ def test_table_prints_every_abandonment_summary_field(capsys) -> None:
     )
     report = build_dataset_diagnostics([], [], abandonment=summary)
 
-    report_module._print_table(report)
+    render(asdict(report))
 
     output = capsys.readouterr().out
-    assert "abandoned sessions: 4" in output
-    assert "grade-eligible sessions: 2" in output
-    assert "implicit-only sessions: 2" in output
-    assert "negative completions: 3" in output
-    assert "explicit accepts unjoined: 1" in output
-    assert "derivation skipped: within_grace_horizon=5" in output
-    assert "provenance: policy_version=2 quarantine_revision=0" in output
+    for key, value in asdict(summary).items():
+        assert f"{key}:" in output
+        if isinstance(value, int):
+            assert f"{key}: {value}" in output
+    assert "within_grace_horizon: 5" in output
+    assert "policy_version: 2" in output
 
 
 def test_table_prints_fate_diagnostic_once(capsys) -> None:
@@ -60,15 +61,16 @@ def test_table_prints_fate_diagnostic_once(capsys) -> None:
         ),
     )
 
-    report_module._print_table(report)
+    render(asdict(report))
 
     output = capsys.readouterr().out
-    assert output.count("Fate diagnostic") == 1
-    assert "fates: deleted=2" in output
-    assert "human-explicit accept fates: deleted=1" in output
-    assert "fates with external changes: deleted=1" in output
-    assert "derivation skipped: invalid_score=3" in output
-    assert "provenance: policy_version=1 quarantine_revision=4" in output
+    assert output.count("fate:") == 1
+    assert "deleted: 2" in output
+    assert output.count("deleted: 1") == 2
+    assert "explicit_accept_fates:" in output
+    assert "fates_with_external_changes:" in output
+    assert "invalid_score: 3" in output
+    assert "quarantine_revision: 4" in output
 
 
 def test_json_includes_empty_abandonment_summary(
@@ -117,13 +119,14 @@ def test_json_includes_empty_abandonment_summary(
 
 
 def test_recipe_defaults_are_conservative_and_outcome_recipes_are_explicit() -> None:
-    parser = report_module.build_parser()
+    parser = report_module.command
 
-    defaults = parser.parse_args(["--org", "acme-corp"])
-    assert defaults.dpo_recipe == "dpo_human"
-    assert defaults.sft_recipe == "sft_curated"
+    defaults = parser.make_context("dataset-diagnostics", ["--org", "acme-corp"])
+    assert defaults.params["dpo_recipe"] == "dpo_human"
+    assert defaults.params["sft_recipe"] == "sft_curated"
 
-    selected = parser.parse_args(
+    selected = parser.make_context(
+        "dataset-diagnostics",
         [
             "--org",
             "acme-corp",
@@ -131,10 +134,10 @@ def test_recipe_defaults_are_conservative_and_outcome_recipes_are_explicit() -> 
             "dpo_outcome",
             "--sft-recipe",
             "sft_verified",
-        ]
+        ],
     )
-    assert selected.dpo_recipe == "dpo_outcome"
-    assert selected.sft_recipe == "sft_verified"
+    assert selected.params["dpo_recipe"] == "dpo_outcome"
+    assert selected.params["sft_recipe"] == "sft_verified"
 
 
 def test_tables_identify_every_recipe_and_evidence_source(capsys) -> None:
@@ -211,18 +214,18 @@ def test_tables_identify_every_recipe_and_evidence_source(capsys) -> None:
         dpo_bucket_sparsity=[],
     )
 
-    report_module._print_distributions(report)
-    report_module._print_duplicates(report)
-    report_module._print_floor_exclusions(report)
+    render(asdict(report))
 
     output = capsys.readouterr().out
     for expected in (
-        "sft_curated v1",
+        "sft_curated",
+        "recipe_version: 1",
         "explicit_accept",
         "edit_retention",
-        "dpo_human v1",
-        "explicit_accept/explicit_reject",
-        "dpo_outcome v1",
-        "resolved_ci_pass/resolved_ci_fail",
+        "dpo_human",
+        "explicit_reject",
+        "dpo_outcome",
+        "resolved_ci_pass",
+        "resolved_ci_fail",
     ):
         assert expected in output

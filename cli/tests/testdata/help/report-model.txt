@@ -1,35 +1,32 @@
-USAGE:
-  sediment report model [-h] [--org ORG] [--since-days SINCE_DAYS] [--json]
-                        [--ci-grain {commit,attributed_completion}]
-                        [--compare MODEL_A MODEL_B] [--database-url DATABASE_URL]
-                        [--mirror-path MIRROR_PATH]
+Usage: sediment report model [OPTIONS]
 
   Per-model outcome report — attribution, CI, and acceptance by model.
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --org ORG             org id (default: $SEDIMENT_ORG_ID)
-  --since-days SINCE_DAYS
-                        window inference calls (and their attributed
-                        completions) to the last N days by capture time;
-                        default: history through the report time, at most 50,000
-                        calls
-  --json                emit JSON rows instead of a table
-  --ci-grain {commit,attributed_completion}
-                        unit of analysis for ci_linked/ci_passed: 'commit'
-                        (default, correct) dedups a commit's file-grained
-                        attributed completions to one trial before counting;
-                        'attributed_completion' is the legacy per-attributed-
-                        completion count, kept only as an escape hatch for
-                        explicit comparison — it inflates sample size and is not
-                        recommended for inference
-  --compare MODEL_A MODEL_B
-                        two-proportion z-test of MODEL_A vs MODEL_B on CI pass
-                        rate and attribution rate, over the same --org/--since-
-                        days window; a model with no data in this window
-                        compares as insufficient data, not an error
-  --database-url DATABASE_URL
-                        PostgreSQL URL (default: $SEDIMENT_DATABASE_URL)
-  --mirror-path MIRROR_PATH
-                        base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH
-                        or './mirrors')
+Options:
+  --since-days INTEGER            window inference calls (and their attributed
+                                  completions) to the last N days by capture
+                                  time; default: history through the report
+                                  time, at most 50,000 calls
+  --ci-grain [commit|attributed_completion]
+                                  unit of analysis for ci_linked/ci_passed:
+                                  'commit' (default, correct) dedups a
+                                  commit's file-grained attributed completions
+                                  to one trial before counting;
+                                  'attributed_completion' is the legacy per-
+                                  attributed-completion count, kept only as an
+                                  escape hatch for explicit comparison — it
+                                  inflates sample size and is not recommended
+                                  for inference
+  --compare MODEL_A MODEL_B       two-proportion z-test of MODEL_A vs MODEL_B
+                                  on CI pass rate and attribution rate, over
+                                  the same --org/--since-days window; a model
+                                  with no data in this window compares as
+                                  insufficient data, not an error
+  --json                          Emit the canonical JSON artifact.
+  --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
+                                  required]
+  --database-url TEXT             PostgreSQL URL.  [env var:
+                                  SEDIMENT_DATABASE_URL]
+  --mirror-path TEXT              Base directory for git mirrors.  [env var:
+                                  SEDIMENT_MIRROR_PATH; default: ./mirrors]
+  -h, --help                      Show this message and exit.

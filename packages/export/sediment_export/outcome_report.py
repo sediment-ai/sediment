@@ -2323,3 +2323,37 @@ def generate_operational_model_report(
         repository_context,
         tuple(cohort.ci_population),
     )
+
+
+def row_for_model(
+    rows: list[ModelOutcomeReport], model: str, since_days: int | None
+) -> ModelOutcomeReport:
+    for r in rows:
+        if r.model == model:
+            return r
+    provenance = (
+        rows[0].provenance
+        if rows
+        else Provenance(
+            policy_version=OutcomeReportPolicy().policy_version,
+            quarantine_revision=0,
+        )
+    )
+    grain = rows[0].grain if rows else CIGrain.COMMIT
+    return ModelOutcomeReport(
+        model=model,
+        since_days=since_days,
+        completions=0,
+        attributed_inference_calls=0,
+        attribution_rate=0.0,
+        attribution_rate_ci=(0.0, 0.0),
+        ci_linked=0,
+        ci_passed=0,
+        ci_pass_rate=0.0,
+        ci_pass_rate_ci=(0.0, 0.0),
+        explicit_accepts=0,
+        explicit_rejects=0,
+        mean_similarity=0.0,
+        provenance=provenance,
+        grain=grain,
+    )

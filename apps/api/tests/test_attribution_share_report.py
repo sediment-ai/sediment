@@ -3,9 +3,10 @@
 
 from datetime import UTC, datetime
 
-from sediment_cli.reports.attribution_share_report import _print_row
+from sediment_cli.reports._common import render
 from sediment_derive import Provenance, RepositoryIdentity
 from sediment_derive.attribution_share import RepoAttributionShare
+from sediment_export.outcome_report import attribution_share_row_payload
 
 
 def test_text_report_renders_canonical_git_notes_fields(capsys) -> None:
@@ -24,18 +25,14 @@ def test_text_report_renders_canonical_git_notes_fields(capsys) -> None:
         provenance=Provenance(policy_version="1", quarantine_revision=0),
     )
 
-    _print_row(row)
+    render(attribution_share_row_payload(row))
+    output = capsys.readouterr().out
+    assert "git_notes_share: 0.75" in output
+    assert "agent_plausible_commits: 4" in output
+    assert "git_notes_attributed: 3" in output
 
-    assert capsys.readouterr().out == (
-        "  acme/service [github/github.com/101]: git_notes_share=0.7500 "
-        "ci=(0.3000, 0.9500) agent_plausible_commits=4 git_notes=3 jaccard=1 unattributed=0\n"
-    )
 
-
-def test_both_text_report_paths_distinguish_same_label_lifetimes(capsys):
-    from sediment_cli.reports.model_report import _print_attribution_share
-    from sediment_derive import RepositoryIdentity
-
+def test_text_distinguishes_same_label_lifetimes(capsys):
     rows = [
         RepoAttributionShare(
             org_id="acme",
@@ -53,16 +50,9 @@ def test_both_text_report_paths_distinguish_same_label_lifetimes(capsys):
         )
         for identifier in ("101", "202")
     ]
-    _print_attribution_share(rows, [])
+    render([attribution_share_row_payload(row) for row in rows])
     rendered = capsys.readouterr().out
+    assert rendered.count("acme/service") == 2
     assert all(
-        f"acme/service [github/github.com/{identifier}]" in rendered
-        for identifier in ("101", "202")
-    )
-    for row in rows:
-        _print_row(row)
-    rendered = capsys.readouterr().out
-    assert all(
-        f"acme/service [github/github.com/{identifier}]" in rendered
-        for identifier in ("101", "202")
+        f"repository_id: {identifier}" in rendered for identifier in ("101", "202")
     )

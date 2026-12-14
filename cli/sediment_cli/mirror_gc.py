@@ -14,22 +14,18 @@ undone by anything short of a fresh clone.
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from dataclasses import asdict
 from datetime import UTC, datetime
 
-from sediment_core import normalize_org_id
+import click
+from sediment_core import normalize_org_id, one_shot_fact_store
 from sediment_derive import MirrorManager
 from sediment_derive.gc import MirrorGCPolicy, MirrorGCResult, gc_mirrors
 
-from .database import (
-    add_database_url_argument,
-    add_mirror_path_argument,
-    add_org_argument,
-    one_shot_fact_store,
-)
+from ._commands import operator_command
+from .reports._common import entrypoint, storage_options
 
 
 def _result_dict(
@@ -67,74 +63,62 @@ def _print_table(results: list[MirrorGCResult], *, dry_run: bool) -> None:
         print(f"{repository}\t{result.action.value}{detail}\tlast_push={last_push}")
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """The argv contract, extracted so the generated CLI reference can
-    walk it."""
-    parser = argparse.ArgumentParser(
-        prog="mirror_gc",
-        description="Reclaim bare mirrors for repos with no recent Push activity.",
-    )
-    add_org_argument(parser)
-    parser.add_argument(
-        "--retention-days",
-        type=int,
-        default=MirrorGCPolicy().retention_days,
-        help=f"days of no Push before a mirror is eligible for removal "
-        f"(default: {MirrorGCPolicy().retention_days})",
-    )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="actually delete eligible mirrors (default: dry-run, print only)",
-    )
-    parser.add_argument(
-        "--json", action="store_true", help="emit JSON instead of a text report"
-    )
-    add_database_url_argument(parser)
-    add_mirror_path_argument(parser)
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-
+@operator_command(
+    "mirror-gc", help="Reclaim bare mirrors for repos with no recent Push activity."
+)
+@click.option(
+    "--retention-days",
+    default=MirrorGCPolicy().retention_days,
+    show_default=True,
+    type=int,
+    help="days of no Push before a mirror is eligible for removal",
+)
+@click.option(
+    "--apply",
+    is_flag=True,
+    help="actually delete eligible mirrors (default: dry-run, print only)",
+)
+@storage_options()
+def command(org, database_url, mirror_path, retention_days, apply, as_json) -> int:
     # Reject at the trust boundary, before FactStore or MirrorManager touch
     # anything: a zero/negative retention flips the cutoff into the future
     # and (with --apply) removes every mirror that has push history.
-    if args.retention_days < 1:
+    if retention_days < 1:
         print(
-            f"error: --retention-days must be >= 1, got {args.retention_days}",
+            f"error: --retention-days must be >= 1, got {retention_days}",
             file=sys.stderr,
         )
         return 2
 
     try:
-        org_id = normalize_org_id(args.org)
+        org_id = normalize_org_id(org)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    policy = MirrorGCPolicy(retention_days=args.retention_days)
-    dry_run = not args.apply
+    policy = MirrorGCPolicy(retention_days=retention_days)
+    dry_run = not apply
     with one_shot_fact_store(
-        args.database_url, operation="garbage-collect mirrors"
+        database_url, operation="garbage-collect mirrors"
     ) as store:
         results = gc_mirrors(
             store,
-            MirrorManager(args.mirror_path),
+            MirrorManager(mirror_path),
             org_id,
             policy,
             now=datetime.now(UTC),
             dry_run=dry_run,
         )
 
-    if args.json:
+    if as_json:
         rows = [_result_dict(r, dry_run=dry_run, policy=policy) for r in results]
         print(json.dumps(rows, indent=2))
     else:
         _print_table(results, dry_run=dry_run)
     return 0
 
+
+main = entrypoint(command)
 
 if __name__ == "__main__":
     raise SystemExit(main())

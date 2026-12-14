@@ -135,8 +135,16 @@ def style_help(text: str, stream: TextIO | None = None) -> str:
     out: list[str] = []
     listing = False
     for line in text.splitlines():
-        if line and not line.startswith(" ") and line == line.upper():
-            listing = line.endswith(":") and line in _HELP_LISTINGS
+        if (
+            line
+            and not line.startswith(" ")
+            and (
+                line.upper() in _HELP_LISTINGS
+                or line.startswith("Usage:")
+                or line == line.upper()
+            )
+        ):
+            listing = line.upper() in _HELP_LISTINGS
             out.append(style(line, "bleached", "bold", stream=stream))
         elif listing and line.startswith("  ") and len(line) > 2 and line[2] != " ":
             cell, gap, rest = line[2:].partition("  ")

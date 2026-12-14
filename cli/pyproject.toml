@@ -3,7 +3,7 @@
 # `sediment`, import package `sediment_cli` (unique in site-packages — a
 # top-level `cli` module would collide with other distributions).
 # Depends on sediment-api deliberately: the operator verbs are DB-local by
-# design (ADR 0001) and `server`/reports/mirror-gc forward into it.
+# design (ADR 0001) and `server` starts the API.
 name = "sediment-cli"
 version = "0.8.0"
 description = "A self-hosted evidence store for coding agents: the sediment CLI and local server"
@@ -20,6 +20,7 @@ dependencies = [
     "sediment-export==0.8.0",
     "sediment-api==0.8.0",
     "httpx>=0.29.0",
+    "click>=8.4.2",
 ]
 
 [project.urls]

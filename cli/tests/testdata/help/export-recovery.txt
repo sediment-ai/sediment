@@ -1,10 +1,8 @@
-USAGE:
-  sediment export recovery [-h] --out OUT [--recipe {recovery_ci}]
+Usage: sediment export recovery [OPTIONS]
 
   recovery.jsonl — red-to-green CI-transition recovery pairs
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --out OUT             output directory
-  --recipe {recovery_ci}
-                        evidence recipe (default: recovery_ci)
+Options:
+  --out TEXT              output directory  [required]
+  --recipe [recovery_ci]  evidence recipe  [default: recovery_ci]
+  -h, --help              Show this message and exit.

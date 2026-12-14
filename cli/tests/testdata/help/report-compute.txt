@@ -1,17 +1,14 @@
-USAGE:
-  sediment report compute [-h] [--org ORG] [--since-days SINCE_DAYS] [--json]
-                          [--rows-out FILE] [--database-url DATABASE_URL]
+Usage: sediment report compute [OPTIONS]
 
   Compare Session completion time across final Compute allocations.
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --org ORG             org id (default: $SEDIMENT_ORG_ID)
-  --since-days SINCE_DAYS
-                        window Compute allocations (and their Session timings)
-                        to the last N days by capture time; default: all history
-  --json                emit JSON instead of a text report
+Options:
+  --since-days INTEGER  window Compute allocations (and their Session timings)
+                        to the last N days by capture time; default: all
+                        history
   --rows-out FILE       write one Session compute timing per line to FILE as
                         JSONL
-  --database-url DATABASE_URL
-                        PostgreSQL URL (default: $SEDIMENT_DATABASE_URL)
+  --json                Emit the canonical JSON artifact.
+  --org TEXT            Organization ID.  [env var: SEDIMENT_ORG_ID; required]
+  --database-url TEXT   PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
+  -h, --help            Show this message and exit.

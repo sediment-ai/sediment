@@ -3,6 +3,8 @@ Run the `sediment report` commands from the operator shell. [Set up an operator 
 
 Reports count only the evidence that capture recorded. Missing evidence is never a negative outcome. Before you compare two groups, check that they have the same agents and capture coverage. See [Know what each agent captures](run-pilot.md#know-what-each-agent-captures).
 
+Text reports use the same field names as JSON. Short lists of records appear as tables. Use `--json` for scripts. The lifecycle report requires it. For compute and merge retention, `--rows-out FILE` writes individual rows as JSONL and leaves the summary on stdout.
+
 ## Compare model outcomes
 Run `sediment report model --org acme`.
 For each model, the report counts captured and attributed Inference calls, explicit Developer decisions, CI outcomes, final Fate, and training eligibility. A CI outcome counts only when a Session-to-commit observation links the call to the commit.
@@ -12,7 +14,7 @@ sediment report model \
   --since-days 30 \
   --compare model-a model-b
 ```
-Check sample sizes and repository groups for CI pass rate and Attribution rate. The latter measures observed links. Keep `repository_skipped` and `ci_skipped` separate. Without `--since-days`, the report reads all history. The limit is 50,000 Inference calls.
+Read `significant_after_bonferroni` alongside `significant_at_alpha`. The adjustment covers the two metrics in this comparison. Repeated tests across windows can still produce false positives. Check sample sizes and repository groups for CI pass rate and Attribution rate. The latter measures observed links. Keep `repository_skipped` and `ci_skipped` separate. Without `--since-days`, the report reads all history. The limit is 50,000 Inference calls.
 
 ## Find where accepted work stops
 Run `sediment report lifecycle --org acme --json > lifecycle.json`.
@@ -57,9 +59,9 @@ The report groups Sessions by their final Compute allocation, the *arm*. For eac
 
 Each comparison reports arm B minus arm A as a median difference with a 95% bootstrap interval. Arms sort by CPU, then memory, and an unknown limit sorts first. A negative difference means that arm B finished sooner. Read these qualifications before you act on one:
 
-- The report compares arms only within one allocation source. A `randomized` comparison supports a causal reading only while every randomized Session ends under a `randomized` allocation. `randomized Sessions reassigned to another source` counts the Sessions that left the randomized arms. A nonzero count weakens the causal reading, because a Session on a hard task is the one most likely to ask again.
+- The report compares arms only within one allocation source. A `randomized` comparison supports a causal reading only while every randomized Session ends under a `randomized` allocation. `randomized_reassigned_sessions` counts the Sessions that left the randomized arms. A nonzero count weakens the causal reading, because a Session on a hard task is the one most likely to ask again.
 - Every other comparison is observational: an agent that asks for more compute is often on a harder task.
-- `small-n` marks a comparison in which either arm has fewer than 30 Sessions. An interval that crosses zero doesn't show a difference.
+- `small_n` marks a comparison in which either arm has fewer than 30 Sessions. An interval that crosses zero doesn't show a difference.
 - A Session counts under its final allocation, even after a resize.
 - `between_calls_ms` includes time that a person spends waiting. The report doesn't separate interactive Sessions from autonomous ones.
 - Sessions without gateway `duration_ms` evidence are skipped and counted.

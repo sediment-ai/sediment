@@ -8,10 +8,12 @@ appears in it, and ``--check`` actually fails on a stale page.
 
 from __future__ import annotations
 
-import argparse
 import importlib.util
 import sys
 from pathlib import Path
+
+import click
+from sediment_cli.cli import cli
 
 REPO_ROOT = Path(__file__).parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "gen_cli_docs.py"
@@ -28,15 +30,6 @@ def _load_module():
 mod = _load_module()
 
 
-def _flags(parser: argparse.ArgumentParser) -> set[str]:
-    return {
-        option
-        for action in parser._actions
-        for option in action.option_strings
-        if option.startswith("--") and option != "--help"
-    }
-
-
 def _command_section(page: str, path: tuple[str, ...]) -> str:
     heading = f"## sediment {' '.join(path)}\n"
     start = page.index(heading)
@@ -46,40 +39,25 @@ def _command_section(page: str, path: tuple[str, ...]) -> str:
 
 def test_every_command_and_flag_is_on_the_page() -> None:
     page = mod.render()
-    from sediment_cli import capture
-    from sediment_cli import cli
 
-    def walk(parser, path=()):
+    def walk(cmd, path=()):
         if path:
-            assert f"sediment {' '.join(path)}" in page, path
             section = _command_section(page, path)
-            for flag in _flags(parser):
-                assert flag in section, f"{path}: {flag} undocumented"
-        action = mod._subparsers(parser)
-        if action is None:
-            return
-        for name, child in action.choices.items():
-            if name in mod._PLUMBING or (not path and name in mod._STUBS):
-                continue
-            walk(child, (*path, name))
+            for param in cmd.params:
+                if isinstance(param, click.Option):
+                    for flag in param.opts:
+                        assert f"`{flag}`" in section, (path, flag)
+        if isinstance(cmd, click.Group):
+            ctx = click.Context(cmd)
+            for name in cmd.list_commands(ctx):
+                child = cmd.get_command(ctx, name)
+                if not child.hidden:
+                    walk(child, (*path, name))
 
-    walk(cli.build_parser())
-    # These carry their arguments only in the capture tree.
-    capture_sub = mod._subparsers(capture.build_parser())
-    for name in ("install", "uninstall", "doctor", "stamp"):
-        walk(capture_sub.choices[name], (name,))
-    # transcript, mirror-gc, delivery, and each report own their parser too.
-    walk(mod._module_parser("sediment_cli.transcript"), ("transcript",))
-    walk(mod._module_parser("sediment_api.mirror_gc"), ("mirror-gc",))
-    walk(mod._module_parser("sediment_cli.delivery"), ("delivery",))
-    for name, (module_path, _) in cli._REPORTS.items():
-        walk(mod._module_parser(module_path), ("report", name))
+    walk(cli)
 
 
-def test_stubbed_verbs_render_their_real_flags() -> None:
-    # The trap this guards: cli.py's `report`/`mirror-gc`/`install` entries
-    # are flagless help stubs, so rendering those would produce a section
-    # that looks complete and documents nothing.
+def test_lazy_commands_render_their_real_flags():
     page = mod.render()
     for flag in ("--retention-days", "--compare", "--target-margin", "--fleet"):
         assert flag in page, flag
@@ -117,25 +95,11 @@ def test_plumbing_verbs_stay_off_the_page() -> None:
         assert f"sediment {verb}" not in page
 
 
-def test_hand_run_capture_commands_describe_themselves() -> None:
-    # The docs tell people to run these three, so each says what it does and
-    # no argument ships without help text.
-    from sediment_cli import capture
-    from sediment_cli import transcript
-
-    capture_sub = mod._subparsers(capture.build_parser()).choices
-    for parser in (
-        capture_sub["stamp"],
-        transcript.build_parser(),
-    ):
-        assert parser.description, parser.prog
-        assert all(action.help for action in parser._actions), parser.prog
-    # `snapshot` is read only as the first argument; argparse's own usage
-    # would print it after --agent.
-    assert (
-        "sediment transcript [-h] [snapshot] --agent {claude-code,codex,pi}"
-        in _command_section(mod.render(), ("transcript",))
-    )
+def test_capture_commands_describe_themselves():
+    page = mod.render()
+    assert "session_commit_observation" in _command_section(page, ("stamp",))
+    section = _command_section(page, ("transcript",))
+    assert "snapshot" in section and "claude-code" in section
 
 
 def test_check_fails_on_a_stale_page(tmp_path, monkeypatch, capsys) -> None:
@@ -159,7 +123,7 @@ def test_lookup_index_includes_nested_commands_and_global_options() -> None:
     for command in ("evidence fetch", "export dpo", "report model"):
         assert f"[`sediment {command}`](#sediment-{command.replace(' ', '-')})" in index
     assert "`--version`" in index
-    assert "`--help`" in index
+    assert "`-h`, `--help`" in index
 
 
 def test_defaults_follow_parser_values_without_machine_paths() -> None:
@@ -171,17 +135,10 @@ def test_defaults_follow_parser_values_without_machine_paths() -> None:
     assert str(Path.home()) not in page
 
 
-def test_usage_preserves_exclusive_groups_and_expands_help() -> None:
-    parser = argparse.ArgumentParser(prog="example")
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--left", action="store_true")
-    group.add_argument("--right", action="store_true")
-    parser.add_argument(
-        "--count", type=int, default=7, help="count (default: %(default)s)"
+def test_options_escape_pipes_and_describe_choices():
+    param = click.Option(
+        ["--format"], type=click.Choice(["left", "right"]), help="a | b"
     )
-    parser.add_argument("--format", help="a | b")
-    section = "\n".join(mod._render(parser, ("example",)))
-    assert "(--left | --right)" in section
-    assert "count (default: 7)" in section
-    assert "%(default)s" not in section
+    section = "\n".join(mod._table("Options", [mod._row(param)]))
+    assert "choices: `left`, `right`" in section
     assert "a &#124; b" in section

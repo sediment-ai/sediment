@@ -1,23 +1,15 @@
-USAGE:
-  sediment commit [-h] [--repo REPO] [--repository-provider {github}]
-                  [--repository-host REPOSITORY_HOST]
-                  [--repository-id REPOSITORY_ID] [--as-of AS_OF]
-                  sha
+Usage: sediment commit [OPTIONS] SHA
 
-  pretty-print attributions for a commit
+  Pretty-print attributions for a commit. Supply the full 40- or 64-character
+  SHA.
 
-ARGUMENTS:
-  sha                   full 40- or 64-char commit SHA
-
-OPTIONS:
-  -h, --help            show this help message and exit
-  --repo REPO           observed repository name; ambiguous names require
-                        identity
-  --repository-provider {github}
-                        forge provider (requires host and ID)
-  --repository-host REPOSITORY_HOST
-                        forge hostname (requires provider and ID)
-  --repository-id REPOSITORY_ID
-                        provider repository ID (requires provider and host)
-  --as-of AS_OF         inclusive evidence boundary as an aware RFC 3339
-                        timestamp
+Options:
+  --repo TEXT                     observed repository name; ambiguous names
+                                  require identity
+  --repository-provider [github]  forge provider (requires host and ID)
+  --repository-host TEXT          forge hostname (requires provider and ID)
+  --repository-id TEXT            provider repository ID (requires provider
+                                  and host)
+  --as-of TEXT                    inclusive evidence boundary as an aware RFC
+                                  3339 timestamp
+  -h, --help                      Show this message and exit.
