@@ -551,6 +551,80 @@ def test_model_trailing_window_matches_pure_builder_at_both_bounds(
     assert [row.model for row in explicit.result.rows] == ["model-1"]
 
 
+def test_history_counts_decisions_without_visible_calls_only_through_as_of(
+    postgres_store, tmp_path
+):
+    from sediment_core import AgentHarness, DeveloperDecision, InteractionMode
+    from sediment_export.outcome_report import (
+        generate_model_report_result,
+        generate_operational_model_report,
+    )
+
+    end = datetime(2026, 9, 1, tzinfo=UTC)
+    for session, captured in (
+        ("unmatched", end),
+        ("committed", end),
+        ("later", end + timedelta(seconds=1)),
+    ):
+        postgres_store.store_decision(
+            DeveloperDecision(
+                org_id="acme",
+                session_id=session,
+                call_id=session,
+                agent_harness=AgentHarness.CLAUDE_CODE,
+                file_path="a.py",
+                accepted=True,
+                explicit=True,
+                interaction_mode=InteractionMode.AGENT,
+                occurred_at=end,
+                captured_at=captured,
+            )
+        )
+
+    push = Push(
+        org_id="acme",
+        provider=ForgeProvider.GITHUB,
+        repo="acme/repo",
+        clone_url="https://github.com/acme/repo.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+        captured_at=end,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
+    )
+    postgres_store.store_push(push)
+    postgres_store.store_session_commit_observation(
+        SessionCommitObservation(
+            org_id="acme",
+            session_id="committed",
+            repo=push.repo,
+            commit_sha=push.after_sha,
+            source_push_id=push.push_id,
+            captured_at=end,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
+        )
+    )
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    history = generate_model_report_result(postgres_store, mirrors, "acme", now=end)
+    assert history.abandonment.derivation_skipped == {
+        "session_commit_unobserved": 1,
+        "reached_a_commit": 1,
+    }
+    assert history.rows == []
+
+    trailing = generate_model_report_result(
+        postgres_store, mirrors, "acme", since_days=1, now=end
+    )
+    scope = OperationalReportScope(end - timedelta(days=1), end, end)
+    explicit = generate_operational_model_report(postgres_store, mirrors, "acme", scope)
+    assert trailing.abandonment.derivation_skipped == {}
+    assert explicit.result.abandonment.derivation_skipped == {}
+
+
 def test_history_uses_projected_evidence_and_only_scores_calls_near_pushes(
     postgres_store, postgres_engine, tmp_path, monkeypatch
 ):

@@ -171,7 +171,7 @@ def load_operational_cohort(
         org_id,
         include_raw=scope is not None,
         captured_through=as_of,
-        session_ids=session_ids,
+        session_ids=session_ids if scope is not None else None,
         limit=supporting_fact_limit,
     )
     observations = snapshot.read_edit_observations(

@@ -1184,7 +1184,11 @@ def generate_operational_model_report(
                 completions=cohort.calls,
                 as_of=now,
                 session_commits=cohort.session_commits,
-                session_commit_observations=cohort.commit_observations,
+                session_commit_observations=(
+                    cohort.all_commit_observations
+                    if scope is None
+                    else cohort.commit_observations
+                ),
                 repository_context=repository_context,
             )
             assembly = assemble_attributed_completions_result(
