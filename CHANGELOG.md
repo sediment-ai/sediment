@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Restore all-history model report counts for decisions in Sessions without
+  visible Inference calls, including Sessions with observed commits (#485).
+
 ### Changed
 
 - Generate command help and the CLI reference from Click. Reports now show

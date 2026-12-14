@@ -1024,6 +1024,32 @@ class _FactReadMixin:
         with self._conn() as connection:
             return _quarantine_revision(connection, org_id)
 
+    def iter_session_acceptance(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime,
+        exclude_session_ids: set[str],
+    ) -> Iterator[tuple[str, bool]]:
+        """Stream one acceptance flag per remaining Session with visible decisions."""
+        _require_aware(captured_through, "captured_through must be timezone-aware")
+        session = developer_decisions.c.session_id
+        statement = (
+            select(session, func.bool_or(developer_decisions.c.accepted))
+            .where(
+                *_fact_conditions(org_id, FactTable.DEVELOPER_DECISIONS, False),
+                developer_decisions.c.captured_at <= captured_through,
+            )
+            .group_by(session)
+        )
+        if exclude_session_ids:
+            statement = statement.where(session.not_in(sorted(exclude_session_ids)))
+        with (
+            self._conn() as connection,
+            connection.execute(statement.execution_options(yield_per=256)) as rows,
+        ):
+            yield from rows
+
     def read_decisions(
         self,
         org_id: str,
