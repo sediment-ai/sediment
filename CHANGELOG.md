@@ -8,6 +8,10 @@
 
 ### Breaking
 
+- `sediment db provision` now refuses to transfer existing Sediment tables without
+  `public.alembic_version`. Startup and `sediment db check` inspect relation
+  privileges in one catalog query per role (#471).
+
 - Remove the legacy dual-mode `RepositoryIdentity` compatibility layer across
   `packages/core`, `packages/capture`, `packages/derive`, `packages/export`,
   `apps/api`, and `cli` (#428):
