@@ -20,7 +20,7 @@ from sediment_core import (
     TextPart,
 )
 from sediment_derive import MirrorManager, read_repository_context
-from sediment_export import OperationalReportScope
+from sediment_export.operational_scope import OperationalReportScope
 from sediment_api.services.operational_reports import generate_operational_model_report
 
 ORG = "identity-model-service"
@@ -130,7 +130,7 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
     )
     assert report.attributed_completions[0].ci_outcomes == [ci]
     assert report.result.attribution_share[0].git_notes_attributed == 1
-    from sediment_export import generate_model_report_result
+    from sediment_export.outcome_report import generate_model_report_result
 
     direct = generate_model_report_result(postgres_store, mirrors, ORG, now=BOUNDARY)
     assert direct.rows[0].ci_linked == direct.rows[0].ci_passed == 1

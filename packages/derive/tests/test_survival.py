@@ -15,15 +15,13 @@ from sediment_core import (
     EditObservation,
     InteractionMode,
 )
-from sediment_derive import (
+from sediment_derive import Provenance, derive_fate_result, derive_fates
+from sediment_derive.survival import (
     EditFate,
     Fate,
     FatePolicy,
     FateResult,
-    Provenance,
     attach_edit_retention,
-    derive_fate_result,
-    derive_fates,
     external_lines_after,
 )
 

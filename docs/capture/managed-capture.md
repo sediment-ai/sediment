@@ -13,6 +13,8 @@ Start with a deployment from [Deploy Sediment on EC2](../operate/deploy-ec2.md) 
 
 ## Configure push and CI capture
 
+If the forge isn't `github.com`, set `SEDIMENT_GITHUB_HOST` to that DNS hostname, with no scheme or port. Restart the server before you create webhooks. Unset, the variable defaults to `github.com`. GitHub webhook routes stamp Facts with that setting. They don't read the host from the payload URL. Use the same hostname as each checkout's `sediment.repositoryHost` in [Identify the repository](local-capture.md#identify-the-repository). If the hostnames differ, webhook Facts can't join that checkout's Session-to-commit observations.
+
 On each captured GitHub repository, create four webhooks. Set each content type to `application/json` and each secret to `SEDIMENT_GITHUB_WEBHOOK_SECRET` from the server's `~/.sediment/server/server.env`:
 
 | Payload URL | Event |

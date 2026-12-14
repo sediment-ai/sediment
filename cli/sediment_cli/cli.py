@@ -50,11 +50,8 @@ from sediment_core import (
     normalize_org_id,
 )
 from sediment_core.postgres_engine import DatabaseOperationError
-from sediment_derive import (
-    MirrorManager,
-    derive_recovery_result,
-    inference_fact_id,
-)
+from sediment_derive import MirrorManager, derive_recovery_result
+from sediment_derive.inference_call import inference_fact_id
 from sediment_export import (
     DerivationPolicy,
     DerivationScope,
@@ -66,10 +63,10 @@ from sediment_export import (
     load_derivation_policy,
     open_derived_bundle,
     project_recovery,
-    recovery_to_export_rows,
     write_derived_bundle,
     write_jsonl,
 )
+from sediment_export.recovery import to_export_rows as recovery_to_export_rows
 
 from . import __version__, ui
 from ._commands import OperatorCommand, OperatorGroup, is_option_token

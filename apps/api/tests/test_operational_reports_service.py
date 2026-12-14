@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sediment_derive import Provenance
-from sediment_export import OperationalReportScope
+from sediment_export.operational_scope import OperationalReportScope
 
 from sediment_api.services import operational_reports
 

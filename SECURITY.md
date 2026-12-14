@@ -29,28 +29,20 @@ and record deployed versions.
 
 ## Release checks
 
-Release publication requires checks of the exact resolved client installation,
-production pi dependencies, and final API and PostgreSQL images on each offered
-architecture. The optional Compose gateway runs an upstream LiteLLM image that
-these checks don't cover; its operator applies LiteLLM's updates. The checks
-cover known vulnerabilities, registry withdrawal, archived upstream projects,
-runtime support, local static rules, and existing secret scanning. Scanner
-failures and missing evidence fail the checks.
+The release workflow audits third-party dependencies resolved from the six
+release wheels with pip-audit and checks the pi production lockfile with npm
+audit. Findings and scanner errors block publication. Ruff and local Semgrep
+rules check Python source. Dependabot proposes daily dependency updates.
 
-Known vulnerabilities with available fixes block release. An unfixed high or
-critical finding requires an exact, evidenced disposition with a named owner
-and an expiry within 30 days. A mitigation doesn't mean the affected code is
-fixed. Unsupported software has no exception. Complete scan reports remain in
-the release evidence.
+Trivy checks the final API and PostgreSQL images on amd64 and arm64. A high
+or critical vulnerability with a fix blocks publication unless a reviewed
+[OpenVEX statement](security/vex.json) applies. Lower severities and unfixed
+vulnerabilities can remain. Operators maintain the optional LiteLLM gateway
+and assess risks in their own deployment.
 
-Release assets include CycloneDX software bills of materials (SBOMs), resolved
-inventories, support metadata, and checksums. A maintainer-run job rescans
-retained SBOMs for supported releases without executing historical code. Its
-daily schedule is paused until rescans judge each release by its own retained
-reviews ([#249](https://github.com/sediment-ai/sediment/issues/249)). Dependency update
-proposals run daily. GitHub dependency alerts and security update proposals
-supplement the repository's open-source checks; paid scanning features aren't
-a prerequisite.
+Each release includes four CycloneDX image SBOMs, support metadata and
+signed checksums. Daily scans cover current main. Operators can rescan a
+verified release SBOM with current advisory data.
 
 See [Secure a deployment](docs/operate/security.md) for
 reproduction, evidence review, and deployment responsibilities.

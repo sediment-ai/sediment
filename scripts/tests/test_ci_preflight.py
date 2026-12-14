@@ -117,7 +117,7 @@ def test_readme_and_skills_markdown_match_pr_359_shape(repository):
         "uv.lock",
         "Dockerfile",
         "pyproject.toml",
-        "security/dispositions.json",
+        "security/vex.json",
         ".github/workflows/ci.yml",
         "docs/explanation/extra.py",
         "docs/explanation/name\nwith-newline.py",
@@ -339,7 +339,7 @@ def test_security_drafts_wait_for_ready_and_release_remains_full():
     for expected in (
         "ruff check .",
         "ruff format --check .",
-        "ci_preflight.py reviews",
+        "ruff check --select S",
     ):
         assert any(expected in command for command in commands)
     assert "workflow_call" in events
@@ -350,15 +350,6 @@ def test_security_drafts_wait_for_ready_and_release_remains_full():
     )
     assert "ci_preflight.py scans" in scope["run"]
     assert "github.event.merge_group.base_sha" in scope["env"]["CI_BASE_SHA"]
-    reviews = next(
-        step
-        for step in source["steps"]
-        if "ci_preflight.py reviews" in step.get("run", "")
-    )
-    assert "github.event_name != 'workflow_dispatch'" in reviews["if"]
-    assert "inputs.wheels-artifact == ''" in reviews["if"]
-    # Explicit bash enables pipefail on Actions; tee must not mask rejection.
-    assert reviews["shell"] == "bash"
 
 
 @pytest.mark.parametrize(
@@ -568,8 +559,8 @@ def test_shim_gate_rejects_failed_or_missing_selected_work(
         ("packages/core/pyproject.toml", True),
         ("shims/pi/package-lock.json", True),
         ("shims/pi/package.json", False),
-        ("security/dispositions.json", True),
-        ("scripts/security_scan.py", True),
+        ("security/vex.json", True),
+        ("scripts/security_static.py", True),
         ("scripts/ci_preflight.py", False),
         ("scripts/tests/test_ci_preflight.py", False),
         ("scripts/tests/test_container_images.py", False),
@@ -590,46 +581,6 @@ def test_artifact_scans_follow_scan_inputs(repository, event, name, required):
     git("add", ".")
     git("commit", "-qm", "change")
     assert preflight().requires_artifact_scans(root, event, base) is required
-
-
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_reviews_skip_when_artifact_scans_are_not_selected(
-    repository, event, monkeypatch
-):
-    root, git, base = repository
-    path = root / "shims/pi/package.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"engines":{"node":">=22.20 <23 || >=24.5 <25"}}\n')
-    git("add", ".")
-    git("commit", "-qm", "engines")
-    module = preflight()
-    monkeypatch.setenv("CI_EVENT", event)
-    monkeypatch.setenv("CI_BASE_SHA", base)
-    monkeypatch.setattr(module, "ROOT", root)
-    assert module.requires_artifact_scans(root, event, base) is False
-    monkeypatch.setattr("sys.argv", ["ci_preflight.py", "reviews"])
-    assert module.main() == 0
-
-
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_reviews_still_run_when_artifact_scans_are_selected(
-    repository, event, monkeypatch
-):
-    root, git, base = repository
-    path = root / "shims/pi/package-lock.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{}\n")
-    git("add", ".")
-    git("commit", "-qm", "lock")
-    module = preflight()
-    monkeypatch.setenv("CI_EVENT", event)
-    monkeypatch.setenv("CI_BASE_SHA", base)
-    monkeypatch.setattr(module, "ROOT", root)
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    assert module.requires_artifact_scans(root, event, base) is True
-    # Without a dispositions file the review check fails rather than skipping.
-    monkeypatch.setattr("sys.argv", ["ci_preflight.py", "reviews"])
-    assert module.main() == 1
 
 
 @pytest.mark.parametrize("operation", ["delete", "rename"])

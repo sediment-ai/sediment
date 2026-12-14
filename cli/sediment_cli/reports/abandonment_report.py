@@ -11,10 +11,7 @@ import sys
 from dataclasses import asdict
 
 import click
-from sediment_derive import (
-    AbandonmentPolicy,
-    derive_abandonment,
-)
+from sediment_derive import AbandonmentPolicy, derive_abandonment
 
 from .._commands import operator_command
 from ._common import Report, entrypoint, run_report

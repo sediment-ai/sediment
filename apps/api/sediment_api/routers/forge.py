@@ -28,17 +28,11 @@ from sediment_capture import (
 )
 from sediment_core import (
     FactStore,
-    REPOSITORY_IDENTITY_LIMIT,
     OperationalReportLimitExceeded,
     Push,
 )
-from sediment_derive import (
-    MirrorError,
-    MirrorManager,
-    MirrorPolicy,
-    MirrorPolicyError,
-    build_repository_context,
-)
+from sediment_derive import MirrorManager, MirrorPolicy, read_repository_context
+from sediment_derive.mirror import MirrorError, MirrorPolicyError
 from sediment_derive.repository_identity import REPOSITORY_IDENTITY_SKIP_REASONS
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -69,20 +63,7 @@ def _refresh_mirror(
     try:
         boundary = datetime.now(UTC)
         with store.read_snapshot() as snapshot:
-            context = build_repository_context(
-                snapshot.read_repository_identities(
-                    push.org_id,
-                    captured_through=boundary,
-                    limit=REPOSITORY_IDENTITY_LIMIT,
-                ),
-                snapshot.read_repository_renames(
-                    push.org_id,
-                    captured_through=boundary,
-                    limit=REPOSITORY_IDENTITY_LIMIT,
-                ),
-                push.org_id,
-                as_of=boundary,
-            )
+            context = read_repository_context(snapshot, push.org_id, as_of=boundary)
     except SQLAlchemyError as exc:
         _reraise_statement_timeout(exc)
         logger.error(

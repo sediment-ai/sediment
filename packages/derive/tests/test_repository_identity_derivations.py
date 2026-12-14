@@ -24,14 +24,14 @@ from sediment_core import (
     TextPart,
 )
 from sediment_derive import (
-    AttributionSource,
     MirrorManager,
     build_repository_context,
     derive_attribution_result,
     derive_rollout_result,
-    repository_identity_evidence_of,
     repository_identity_of,
 )
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.repository_identity import repository_identity_evidence_of
 
 ORG = "acme-corp"
 A = "acme-corp/alpha"
@@ -303,11 +303,10 @@ def test_identified_copied_notes_and_shared_sha_do_not_bind_fork(
 def test_attribution_share_groups_one_lifetime_and_alerts_never_borrow_fork_baseline(
     tmp_path, postgres_store
 ):
-    from sediment_derive import (
+    from sediment_derive import RepositoryIdentity, derive_attribution_share
+    from sediment_derive.attribution_share import (
         AttributionSharePolicy,
-        RepositoryIdentity,
         check_attribution_share_alerts,
-        derive_attribution_share,
     )
 
     mirrors, first, later, observation, ci, call, declared = _setup(

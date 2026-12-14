@@ -8,14 +8,13 @@ from types import SimpleNamespace
 
 from sediment_cli.reports import _common
 from sediment_cli.reports import merge_retention_report as cli
-from sediment_derive import (
-    AttributionSource,
-    MergeRetention,
-    MergeRetentionResult,
-    Provenance,
-    RepositoryIdentity,
+from sediment_derive import Provenance, RepositoryIdentity
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.merge_retention import MergeRetention, MergeRetentionResult
+from sediment_export.merge_retention_report import (
+    MergeRetentionReportResult,
+    build_merge_retention_report,
 )
-from sediment_export import MergeRetentionReportResult, build_merge_retention_report
 
 
 def test_merge_retention_table_reports_empty_data_and_provenance(capsys) -> None:

@@ -64,8 +64,8 @@ from .mirror import MirrorManager
 from .repository_identity import (
     RepositoryIdentity,
     RepositoryKey,
-    build_repository_context,
     repository_identity_of,
+    resolve_repository_rows,
 )
 
 if TYPE_CHECKING:
@@ -141,7 +141,7 @@ def gc_mirrors(
 
     last_push_by_repo: dict[RepositoryKey, datetime] = {}
     with store.read_snapshot() as snapshot:
-        context = build_repository_context(
+        context = resolve_repository_rows(
             snapshot.read_repository_identities(org_id, captured_through=now),
             snapshot.read_repository_renames(org_id, captured_through=now),
             org_id,

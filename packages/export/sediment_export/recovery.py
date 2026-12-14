@@ -56,35 +56,26 @@ Neither source gap excludes an otherwise eligible row.
 
 from __future__ import annotations
 
-from sediment_derive.repository_identity import RepositoryIdentity
-
 import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-from sediment_derive import (
-    EVAL,
-    TRAIN,
-    InferenceCall,
-    Provenance,
-    RecoverySample,
-    Split,
-    split_of,
-)
-
+from sediment_core import InferenceCall
+from sediment_derive import Provenance, RecoverySample, Split, split_of
 from sediment_derive.recovery import RecoveryAttributionEvidence
+from sediment_derive.repository_identity import RepositoryIdentity
+from sediment_derive.split import EVAL, TRAIN
 
-
-from .trainer import (
-    TRAINING_REPRESENTATION_SKIP_REASONS,
-    TrainingRepresentationSkipReason,
-    TrainerMappingError,
-    validate_training_representation,
-)
 from .jsonl import ExportRow
 from .schema_identity import RECOVERY_ROW_SCHEMA_ID, RECOVERY_ROW_SCHEMA_VERSION
+from .trainer import (
+    TRAINING_REPRESENTATION_SKIP_REASONS,
+    TrainerMappingError,
+    TrainingRepresentationSkipReason,
+    validate_training_representation,
+)
 
 logger = logging.getLogger("sediment.export.recovery")
 

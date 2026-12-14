@@ -26,20 +26,19 @@ from sediment_core import (
 )
 from sediment_derive import (
     Attribution,
-    AttributionSource,
-    MergeRetention,
-    MergeRetentionResult,
     MirrorManager,
     Provenance,
     RepositoryIdentity,
     derive_merge_retention_result,
 )
-from sediment_export import (
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.merge_retention import MergeRetention, MergeRetentionResult
+from sediment_export import write_jsonl
+from sediment_export.merge_retention_report import (
     build_merge_retention_report,
     generate_merge_retention_report,
     generate_merge_retention_report_result,
     merge_retention_to_export_rows,
-    write_jsonl,
 )
 
 ORG = "acme-corp"

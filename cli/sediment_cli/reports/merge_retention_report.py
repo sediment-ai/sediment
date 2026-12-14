@@ -12,7 +12,7 @@ import sys
 from dataclasses import asdict
 
 import click
-from sediment_export import (
+from sediment_export.merge_retention_report import (
     generate_merge_retention_report_result,
     merge_retention_to_export_rows,
 )

@@ -15,16 +15,16 @@ from datetime import UTC, datetime
 
 import click
 from sediment_core import INFERENCE_REPORT_ROW_LIMIT
-from sediment_export import (
+from sediment_export.operational_scope import OperationalReportScope
+from sediment_export.outcome_report import (
     CIGrain,
-    OperationalReportScope,
     OutcomeReportPolicy,
     base_model_report_payload,
-    compare_models,
     generate_model_report_result,
     generate_operational_model_report,
+    row_for_model,
 )
-from sediment_export.outcome_report import row_for_model
+from sediment_export.significance import compare_models
 
 from .._commands import operator_command
 from ._common import Report, entrypoint, run_report

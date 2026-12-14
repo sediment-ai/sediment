@@ -58,37 +58,40 @@ from typing import Any
 from sediment_capture import sign_payload
 from sediment_core import CIResult, FactStore, FactTable, Push
 from sediment_derive import (
-    EVAL,
-    AttributionSource,
     Attribution,
     AttributionPolicy,
     MirrorManager,
     RepositoryContext,
     RepositoryIdentity,
-    attach_edit_retention,
     derive_attributions,
     derive_recovery_result,
-    four_gram_containment,
-    inference_fact_id,
-    inference_input_messages,
-    is_eval,
-    join_decisions_by_call_id,
-    render_scoring_text,
     read_repository_context,
     split_of,
 )
+from sediment_derive.attachment import join_decisions_by_call_id
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.inference_call import (
+    inference_fact_id,
+    inference_input_messages,
+    render_scoring_text,
+)
+from sediment_derive.split import EVAL, is_eval
+from sediment_derive.survival import attach_edit_retention
+from sediment_derive.survival_scoring import four_gram_containment
 from sediment_export import (
     AttributedCompletionPolicy,
     AttributedCompletion,
     DPOPolicy,
     assemble_attributed_completions_result,
-    build_dataset_diagnostics,
-    build_dpo_bucket_sparsity,
     export_rlvr,
     project_dpo,
     project_sft,
-    resolve_confidence_breakdown,
 )
+from sediment_export.dataset_diagnostics import (
+    build_dataset_diagnostics,
+    build_dpo_bucket_sparsity,
+)
+from sediment_export.label_confidence import resolve_confidence_breakdown
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / "packages/capture/tests/fixtures"

@@ -16,7 +16,7 @@ accepted decision joins uniquely to an inference call.
   the same keying ``rollout.py`` uses).
 
 Before the decision join, decisions pass through the transcript-survival
-fill (``sediment_derive.attach_edit_retention`` scored by ``four_gram_containment``):
+fill (``sediment_derive.survival.attach_edit_retention`` scored by ``four_gram_containment``):
 an EditObservation sharing the decision's
 ``(org, agent_harness, session, call_id)`` fills a missing
 ``edit_retention_score``; a vendor-supplied score stands. This
@@ -46,45 +46,49 @@ version form each artifact's provenance.
 
 from __future__ import annotations
 
-import logging
 import json
+import logging
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields, replace
+from datetime import UTC, datetime
 from itertools import islice
+from typing import Annotated
 
+from pydantic import Field, ValidatorFunctionWrapHandler, WrapValidator
 from sediment_core import (
-    FactTable,
-    NonEmptyId,
-    SessionCommitObservation,
-    OperationalReportLimitExceeded,
     REPOSITORY_IDENTITY_LIMIT,
+    CIOutcome,
+    DeveloperDecision,
+    EditObservation,
+    FactStore,
+    FactTable,
+    InferenceCall,
+    NonEmptyId,
+    OperationalReportLimitExceeded,
+    SessionCommitObservation,
 )
-from sediment_core import CIOutcome, DeveloperDecision, EditObservation, FactStore
 from sediment_core.store import CIOutcomeProjection, InferenceCallIdentity
 from sediment_derive import (
     AbandonmentPolicy,
-    AbandonmentResult,
-    AttributionSource,
     Attribution,
     AttributionPolicy,
     MirrorManager,
-    InferenceCall,
     Provenance,
     SessionAbandonment,
     Split,
-    attach_edit_retention,
     derive_abandonment,
     derive_attribution_result,
-    drop_subsumed_codex_decisions,
-    four_gram_containment,
-    inference_fact_id,
-    inference_observed_at,
-    join_decisions_by_call_id_result,
     split_of,
 )
-
+from sediment_derive.abandonment import AbandonmentResult
+from sediment_derive.attachment import (
+    drop_subsumed_codex_decisions,
+    join_decisions_by_call_id_result,
+)
+from sediment_derive.attribution import AttributionSource
 from sediment_derive.ci_resolution import derive_ci_resolution_result
+from sediment_derive.inference_call import inference_fact_id, inference_observed_at
 from sediment_derive.repository_context import (
     resolve_derivation_context,
     validate_context_boundary,
@@ -96,7 +100,8 @@ from sediment_derive.repository_identity import (
     repository_identity_of,
 )
 from sediment_derive.session_commit import bind_session_commit_keys_result
-from datetime import UTC, datetime
+from sediment_derive.survival import attach_edit_retention
+from sediment_derive.survival_scoring import four_gram_containment
 
 logger = logging.getLogger("sediment.export.attributed_completions")
 
@@ -105,6 +110,12 @@ SKIP_EXPLICIT_ACCEPT_UNJOINED = "explicit_accept_unjoined"
 
 
 ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "5"
+
+
+def preserve_integer(value: object, handler: ValidatorFunctionWrapHandler) -> float:
+    """Validate the number while retaining integer spelling in bundle v4."""
+    validated = handler(value)
+    return value if type(value) is int else validated
 
 
 @dataclass(frozen=True)
@@ -120,7 +131,9 @@ class AttributedCompletion:
     repo: str | None
     commit_sha: str | None
     file_path: str | None
-    similarity_score: float | None
+    similarity_score: (
+        Annotated[float, Field(strict=True), WrapValidator(preserve_integer)] | None
+    )
     attribution_source: AttributionSource | None  # GIT_NOTES | JACCARD | absent
     decisions: list[DeveloperDecision]  # joined by call_id, unique-or-drop
     ci_outcomes: list[CIOutcome]  # joined by (repo, commit_sha), never sha alone
@@ -177,7 +190,7 @@ class AttributedCompletion:
 
 
 @dataclass(frozen=True)
-class AttributedCompletionAssemblyResult:
+class AttributedCompletionResult:
     """Attributed completions plus abandonment derivation and projection skips."""
 
     rows: list[AttributedCompletion] = field(default_factory=list)
@@ -201,7 +214,7 @@ class AbandonmentSummary:
 
 
 def build_abandonment_summary(
-    result: AttributedCompletionAssemblyResult,
+    result: AttributedCompletionResult,
 ) -> AbandonmentSummary:
     """Build the shared deterministic abandonment audit summary."""
     grade_eligible_sessions = sum(
@@ -255,17 +268,6 @@ class AttributedCompletionPolicy:
             )
 
 
-@dataclass
-class AttributedCompletionResult:
-    """Canonical rows plus attribution, attachment, and abandonment diagnostics."""
-
-    attributed_completions: list[AttributedCompletion] = field(default_factory=list)
-    skipped: Counter[str] = field(default_factory=Counter)
-    abandonment: AbandonmentResult = field(default_factory=AbandonmentResult)
-    abandonment_skipped: Counter[str] = field(default_factory=Counter)
-    repository_context: RepositoryContext | None = None
-
-
 def assemble_attributed_completions(
     store: FactStore,
     mirrors: MirrorManager,
@@ -292,7 +294,7 @@ def assemble_attributed_completions(
     run over the same facts ingested in a different order — reproduces an
     identical attributed completions list.
     """
-    return assemble_attributed_completion_result(
+    return assemble_attributed_completions_result(
         store,
         mirrors,
         org_id,
@@ -300,7 +302,7 @@ def assemble_attributed_completions(
         policy_digest=policy_digest,
         repository_context=repository_context,
         as_of=as_of,
-    ).attributed_completions
+    ).rows
 
 
 def _evidence_sort_key(row: AttributedCompletion) -> tuple:
@@ -335,7 +337,7 @@ def assemble_attributed_completions_result(
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
-) -> AttributedCompletionAssemblyResult:
+) -> AttributedCompletionResult:
     """Assemble attribution and explicit-abandonment evidence populations.
 
     Supplied ``decision_identities`` is authoritative, even when empty. It retains
@@ -347,7 +349,7 @@ def assemble_attributed_completions_result(
     """
 
     with store.read_snapshot() as snapshot:
-        result = _assemble_attributed_completion_result(
+        return _assemble_attributed_completions_result(
             snapshot,
             mirrors,
             org_id,
@@ -365,39 +367,6 @@ def assemble_attributed_completions_result(
             as_of=as_of,
             repository_context=repository_context,
         )
-    return AttributedCompletionAssemblyResult(
-        rows=result.attributed_completions,
-        abandonment=result.abandonment,
-        abandonment_skipped=result.abandonment_skipped,
-        skipped=result.skipped,
-        repository_context=result.repository_context,
-    )
-
-
-def assemble_attributed_completion_result(
-    store: FactStore,
-    mirrors: MirrorManager,
-    org_id: str,
-    policy: AttributedCompletionPolicy | None = None,
-    *,
-    policy_digest: str | None = None,
-    session_commit_observations: list[SessionCommitObservation] | None = None,
-    as_of: datetime | None = None,
-    repository_context: RepositoryContext | None = None,
-) -> AttributedCompletionResult:
-    """Assemble attributed completions from one consistent fact snapshot."""
-
-    with store.read_snapshot() as snapshot:
-        return _assemble_attributed_completion_result(
-            snapshot,
-            mirrors,
-            org_id,
-            policy,
-            policy_digest=policy_digest,
-            session_commit_observations=session_commit_observations,
-            as_of=as_of,
-            repository_context=repository_context,
-        )
 
 
 def _load_and_verify_ci_population(
@@ -406,10 +375,7 @@ def _load_and_verify_ci_population(
     ci_population: Iterable[CIOutcome | CIOutcomeProjection] | None,
     ci_outcomes: list[CIOutcome] | None,
     as_of: datetime | None,
-) -> tuple[
-    tuple[CIOutcome | CIOutcomeProjection, ...],
-    tuple[CIOutcome | CIOutcomeProjection, ...] | list[CIOutcome],
-]:
+) -> tuple[CIOutcome | CIOutcomeProjection, ...]:
     """Load bounded CI population and verify selected CI outcomes match it."""
     loaded = (
         tuple(
@@ -424,35 +390,36 @@ def _load_and_verify_ci_population(
     )
     if len(loaded) > REPOSITORY_IDENTITY_LIMIT:
         raise OperationalReportLimitExceeded("CI population exceeds limit")
-    population_by_id: dict[tuple[str, str], CIOutcome | CIOutcomeProjection] = {}
-    for item in loaded:
-        key = (item.org_id, item.outcome_id)
-        if key in population_by_id:
-            raise ValueError("CI population repeats a source Outcome")
-        population_by_id[key] = item
-    selected = loaded if ci_outcomes is None else ci_outcomes
-    full_ids = {
-        item.outcome_id
-        for item in selected
-        if isinstance(item, CIOutcome)
-        and isinstance(
-            population_by_id.get((item.org_id, item.outcome_id)),
-            CIOutcomeProjection,
-        )
-    }
-    selected_full_sources = {
-        item.outcome_id: item
-        for item in store.read_ci_outcomes_by_ids(org_id, full_ids)
-    }
-    for item in selected:
+    if ci_population is None and ci_outcomes is None:
+        return loaded
+    population_by_id = {(row.org_id, row.outcome_id): row for row in loaded}
+    if len(population_by_id) != len(loaded):
+        raise ValueError("CI population repeats a source Outcome")
+    if not ci_outcomes:
+        return loaded
+    full_ids = set()
+    for item in ci_outcomes:
         source = population_by_id.get((item.org_id, item.outcome_id))
         if source is None or not _same_ci_source(item, source):
             raise ValueError("selected CI evidence contradicts its population")
-        if isinstance(item, CIOutcome) and isinstance(source, CIOutcomeProjection):
-            exact = selected_full_sources.get(item.outcome_id)
-            if exact is None or not _same_ci_source(item, exact):
+        if isinstance(source, CIOutcomeProjection):
+            full_ids.add(item.outcome_id)
+    if full_ids:
+        exact = {
+            row.outcome_id: row
+            for row in store.read_ci_outcomes_by_ids(org_id, full_ids)
+        }
+        for item in ci_outcomes:
+            if item.outcome_id in full_ids and (
+                item.outcome_id not in exact
+                or not _same_ci_source(item, exact[item.outcome_id])
+            ):
                 raise ValueError("selected CI evidence contradicts its population")
-    return loaded, selected
+        loaded = tuple(
+            exact.get(row.outcome_id, row) if row.org_id == org_id else row
+            for row in loaded
+        )
+    return loaded
 
 
 def _derive_default_attributions(
@@ -556,7 +523,7 @@ def _emit_attributed_rows(
             outcomes_by_commit.get(commit, ()),
             key=lambda o: o.outcome_id,
         )
-        result.attributed_completions.append(
+        result.rows.append(
             AttributedCompletion(
                 org_id=org_id,
                 session_id=attribution.session_id,
@@ -620,7 +587,7 @@ def _emit_abandoned_rows(
             joined_explicit_accept_ids.update(
                 decision.decision_id for decision in explicit_accepts
             )
-            result.attributed_completions.append(
+            result.rows.append(
                 AttributedCompletion(
                     org_id=org_id,
                     session_id=session_id,
@@ -653,29 +620,31 @@ def _hydrate_completion_facts(
     store: FactStore,
     org_id: str,
     rows: list[AttributedCompletion],
-    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome | CIOutcomeProjection, ...]],
+    *,
+    supplied_population: bool,
 ) -> list[AttributedCompletion]:
-    """Replace projected decisions and CI outcomes with exact stored Facts."""
+    """Hydrate only projections referenced by emitted rows in the same snapshot."""
     decision_ids = {decision.decision_id for row in rows for decision in row.decisions}
-    outcome_ids = {outcome.outcome_id for row in rows for outcome in row.ci_outcomes}
     exact_decisions = {
         decision.decision_id: decision
         for decision in store.read_decisions_by_ids(org_id, decision_ids)
     }
-    exact_outcomes = {
-        outcome.outcome_id: outcome
-        for outcome in store.read_ci_outcomes_by_ids(org_id, outcome_ids)
+    projections = {
+        item.outcome_id: item
+        for row in rows
+        for item in row.ci_outcomes
+        if isinstance(item, CIOutcomeProjection)
     }
-    for items in outcomes_by_commit.values():
-        for item in items:
-            if item.outcome_id not in outcome_ids:
-                continue
-            if isinstance(item, CIOutcome):
-                exact_outcomes[item.outcome_id] = item
-            else:
-                exact = exact_outcomes.get(item.outcome_id)
-                if exact is None or not _same_ci_source(item, exact):
-                    raise ValueError("CI population lacks its exact captured Fact")
+    exact_outcomes = {}
+    if projections:
+        for fact in store.read_ci_outcomes_by_ids(org_id, set(projections)):
+            if supplied_population and not _same_ci_source(
+                projections[fact.outcome_id], fact
+            ):
+                raise ValueError("CI population lacks its exact captured Fact")
+            exact_outcomes[fact.outcome_id] = fact
+        if projections.keys() != exact_outcomes.keys():
+            raise ValueError("CI population lacks its exact captured Fact")
     return [
         replace(
             row,
@@ -686,14 +655,17 @@ def _hydrate_completion_facts(
                 for decision in row.decisions
             ],
             ci_outcomes=[
-                exact_outcomes[outcome.outcome_id] for outcome in row.ci_outcomes
+                outcome
+                if isinstance(outcome, CIOutcome)
+                else exact_outcomes[outcome.outcome_id]
+                for outcome in row.ci_outcomes
             ],
         )
         for row in rows
     ]
 
 
-def _assemble_attributed_completion_result(
+def _assemble_attributed_completions_result(
     store: FactStore,
     mirrors: MirrorManager,
     org_id: str,
@@ -714,7 +686,7 @@ def _assemble_attributed_completion_result(
 ) -> AttributedCompletionResult:
     """Assemble rows and structured skips inside the caller's snapshot."""
 
-    result = AttributedCompletionResult()
+    skipped: Counter[str] = Counter()
     policy = policy or AttributedCompletionPolicy()
     provenance = Provenance(
         policy_version=policy.policy_version,
@@ -722,7 +694,7 @@ def _assemble_attributed_completion_result(
         policy_digest=policy_digest,
     )
     as_of = validate_context_boundary(org_id, as_of, repository_context)
-    loaded_ci, selected_ci = _load_and_verify_ci_population(
+    loaded_ci = _load_and_verify_ci_population(
         store, org_id, ci_population, ci_outcomes, as_of
     )
     observation_facts = (
@@ -765,7 +737,6 @@ def _assemble_attributed_completion_result(
         ),
     )
     boundary = context.as_of
-    result.repository_context = context
     completions = [
         item
         for item in completions
@@ -791,7 +762,7 @@ def _assemble_attributed_completion_result(
     observation_result = bind_session_commit_keys_result(
         observation_facts, org_id, as_of=boundary, repository_context=context
     )
-    result.skipped.update(observation_result.skipped)
+    skipped.update(observation_result.skipped)
     observation_bindings = observation_result.bindings
     if attributions is None:
         attributions, attr_skipped = _derive_default_attributions(
@@ -804,29 +775,31 @@ def _assemble_attributed_completion_result(
             boundary,
             policy_digest,
         )
-        result.skipped.update(attr_skipped)
+        skipped.update(attr_skipped)
 
     attachment_result = join_decisions_by_call_id_result(
         completions if decision_identities is None else decision_identities, decisions
     )
-    result.skipped.update(attachment_result.skipped)
+    skipped.update(attachment_result.skipped)
     decisions_by_completion = attachment_result.decisions_by_completion
     outcome_result = derive_ci_resolution_result(
         loaded_ci,
         repository_context=context,
         quarantine_revision=provenance.quarantine_revision,
     )
-    result.skipped.update(outcome_result.skipped)
-    selected_keys = {
-        CommitKey(resolved.key, item.commit_sha)
-        for item in selected_ci
-        if (resolved := context.resolve_fact(item)).key is not None
-    }
-    outcomes_by_commit = {
-        key: items
-        for key, items in outcome_result.outcomes_by_commit.items()
-        if key in selected_keys
-    }
+    skipped.update(outcome_result.skipped)
+    outcomes_by_commit = outcome_result.outcomes_by_commit
+    if ci_outcomes is not None:
+        selected_keys = {
+            CommitKey(resolved.key, item.commit_sha)
+            for item in ci_outcomes
+            if (resolved := context.resolve_fact(item)).key is not None
+        }
+        outcomes_by_commit = {
+            key: items
+            for key, items in outcome_result.outcomes_by_commit.items()
+            if key in selected_keys
+        }
     if abandonment is None:
         abandonment = derive_abandonment(
             store,
@@ -840,6 +813,9 @@ def _assemble_attributed_completion_result(
             repository_context=context,
         )
 
+    result = AttributedCompletionResult(
+        skipped=skipped, abandonment=abandonment, repository_context=context
+    )
     _emit_attributed_rows(
         attributions,
         org_id=org_id,
@@ -861,24 +837,22 @@ def _assemble_attributed_completion_result(
         eval_fraction=policy.eval_fraction,
         result=result,
     )
-    result.attributed_completions.sort(key=_evidence_sort_key)
-    result.attributed_completions = _hydrate_completion_facts(
-        store, org_id, result.attributed_completions, outcomes_by_commit
+    result.rows.sort(key=_evidence_sort_key)
+    rows = _hydrate_completion_facts(
+        store, org_id, result.rows, supplied_population=ci_population is not None
     )
-    result.abandonment = abandonment
-    result.abandonment_skipped.update(abandonment_skipped)
 
     logger.info(
         "attributed_completions_assembled",
         extra={
             "org_id": org_id,
             "attributions": len(attributions),
-            "attributed_completions": len(result.attributed_completions),
+            "attributed_completions": len(rows),
             "abandoned_sessions": len(abandonment.sessions),
             "abandonment_skipped": dict(sorted(abandonment_skipped.items())),
         },
     )
-    return result
+    return replace(result, rows=rows, abandonment_skipped=abandonment_skipped)
 
 
 def _same_ci_source(
@@ -897,10 +871,8 @@ def _same_ci_source(
     if isinstance(left, CIOutcome) and isinstance(right, CIOutcome):
         # JSON spelling makes non-finite raw values reflexive without treating
         # strings, booleans, or changed provider payloads as the same evidence.
-        return json.dumps(
-            left.model_dump(mode="json")["raw"], sort_keys=True, ensure_ascii=False
-        ) == json.dumps(
-            right.model_dump(mode="json")["raw"], sort_keys=True, ensure_ascii=False
+        return json.dumps(left.raw, sort_keys=True, ensure_ascii=False) == json.dumps(
+            right.raw, sort_keys=True, ensure_ascii=False
         )
     return True
 

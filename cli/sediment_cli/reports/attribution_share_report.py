@@ -11,17 +11,14 @@ import sys
 from datetime import UTC, datetime
 
 import click
-from sediment_derive import (
+from sediment_derive import derive_attribution_share, read_repository_context
+from sediment_derive.attribution_share import (
     AttributionSharePolicy,
+    attribution_share_baseline,
     check_attribution_share_alerts,
-    derive_attribution_share,
-    read_repository_context,
 )
-from sediment_derive.attribution_share import attribution_share_baseline
-from sediment_derive.stats import (
-    required_labelled_examples_for_proportion_margin,
-)
-from sediment_export import (
+from sediment_derive.stats import required_labelled_examples_for_proportion_margin
+from sediment_export.outcome_report import (
     attribution_share_alert_payload,
     attribution_share_row_payload,
 )

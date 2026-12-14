@@ -7,48 +7,37 @@ from collections import Counter
 from datetime import UTC, datetime
 
 import pytest
-
+from export_factories import inference_call, message, tool_call
 from sediment_core import (
+    AgentHarness,
     CIOutcome,
     CIProvider,
     CIResult,
-    AgentHarness,
     DeveloperDecision,
-    InteractionMode,
     InferenceCall,
     InferenceMessage,
+    InteractionMode,
 )
-from sediment_derive import (
-    AttributionSource,
-    EditFate,
-    Fate,
-    FateResult,
-    Provenance,
-    RepositoryIdentity,
-    SessionAbandonment,
-)
-
-from sediment_export import (
+from sediment_derive import Provenance, RepositoryIdentity, SessionAbandonment
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.survival import EditFate, Fate, FateResult
+from sediment_export import DPOPolicy, SFTPolicy, project_dpo
+from sediment_export.attributed_completions import (
     AbandonmentSummary,
-    DPOMetadata,
-    DPOPair,
-    DPOPolicy,
-    DPOProvenance,
-    SFTMetadata,
-    SFTPolicy,
-    SFTSample,
+    AttributedCompletion,
+)
+from sediment_export.dataset_diagnostics import (
     FateDiagnostic,
     build_dataset_diagnostics,
     build_dpo_bucket_sparsity,
-    project_dpo,
 )
-from sediment_export.attributed_completions import AttributedCompletion
+from sediment_export.dpo import DPOMetadata, DPOPair, DPOProvenance
+from sediment_export.sft import SFTMetadata, SFTSample
 from sediment_export.trainer import (
     TRAINING_REPRESENTATION_SKIP_REASONS,
     TrainerMappingError,
     map_inference_call,
 )
-from export_factories import inference_call, message, tool_call
 
 ORG = "acme-corp"
 PROMPT = [{"role": "user", "content": "write fib"}]
@@ -1124,8 +1113,9 @@ def test_dataset_fate_diagnostic_is_independent_of_input_order() -> None:
 
 def test_dpo_diagnostics_use_recipe_owner_and_preserve_historical_strata():
     from dataclasses import replace
-    from sediment_export.dpo import DPO_RECIPE_VERSION
+
     from sediment_export.dataset_diagnostics import DPONearDuplicateBucketReport
+    from sediment_export.dpo import DPO_RECIPE_VERSION
 
     assert DPO_RECIPE_VERSION == 2
     assert DPONearDuplicateBucketReport().recipe_version == DPO_RECIPE_VERSION

@@ -9,8 +9,8 @@ from dataclasses import asdict
 from sediment_cli.reports import dataset_diagnostics as report_module
 from sediment_cli.reports._common import render
 from sediment_derive import Provenance
-from sediment_export import (
-    AbandonmentSummary,
+from sediment_export.attributed_completions import AbandonmentSummary
+from sediment_export.dataset_diagnostics import (
     ConfidenceDistributionRow,
     ConfidenceFloorExclusionRow,
     CrossSplitDuplicateReport,

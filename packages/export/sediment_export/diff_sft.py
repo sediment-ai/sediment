@@ -15,38 +15,37 @@ and counts the whole sample. Sediment evidence stays under ``metadata``.
 from __future__ import annotations
 
 import logging
-from sediment_derive.repository_identity import (
-    RepositoryContext,
-    RepositoryIdentity,
-    RepositoryKey,
-    CommitKey,
-    commit_sort_key,
-)
-
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Literal, Never
 
-from sediment_core import NonEmptyId
-
-from sediment_derive import (
-    AttributionSource,
+from sediment_core import InferenceCall, NonEmptyId
+from sediment_derive import MirrorManager, Provenance, Split
+from sediment_derive.attribution import AttributionSource
+from sediment_derive.diff import (
     DIFF_SKIP_REASONS,
-    DiffSkipReason,
     DiffParseResult,
+    DiffSkipReason,
     parse_diff_sections,
-    MirrorError,
-    MirrorManager,
-    InferenceCall,
-    Provenance,
-    Split,
-    inference_model,
+)
+from sediment_derive.inference_call import inference_model
+from sediment_derive.mirror import MirrorError
+from sediment_derive.repository_identity import (
+    CommitKey,
+    RepositoryContext,
+    RepositoryIdentity,
+    RepositoryKey,
+    commit_sort_key,
 )
 
+from .attributed_completions import (
+    AttributedCompletion,
+    session_commit_observation_ids,
+)
 from .jsonl import ExportRow
-from .schema_identity import DIFF_SFT_SAMPLE_SCHEMA_ID, DIFF_SFT_SAMPLE_SCHEMA_VERSION
 from .label_confidence import resolve_ci_resolution_result, resolve_confidence
+from .schema_identity import DIFF_SFT_SAMPLE_SCHEMA_ID, DIFF_SFT_SAMPLE_SCHEMA_VERSION
 from .sft import (
     SFT_RECIPE_VERSION,
     SFT_SKIP_REASONS,
@@ -57,10 +56,6 @@ from .sft import (
     SFTSkipReason,
     _eligibility_source,
     _explicit_reject,
-)
-from .attributed_completions import (
-    AttributedCompletion,
-    session_commit_observation_ids,
 )
 from .trainer import (
     TrainerAssistantMessage,

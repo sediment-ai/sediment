@@ -13,12 +13,12 @@ import sys
 from datetime import UTC, datetime
 
 import click
-from sediment_export import (
-    OperationalReportScope,
+from sediment_export.compute_report import (
     compute_report_to_json,
     compute_timings_to_export_rows,
     generate_compute_report_result,
 )
+from sediment_export.operational_scope import OperationalReportScope
 
 from .._commands import operator_command
 from ._common import Report, entrypoint, run_report

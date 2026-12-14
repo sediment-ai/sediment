@@ -595,7 +595,7 @@ def test_codex_multi_file_reingestion_is_idempotent_and_joins_retention(
 ) -> None:
     from sediment_capture import validate_native_events
     from sediment_core import DeveloperDecision, InteractionMode
-    from sediment_derive import attach_edit_retention
+    from sediment_derive.survival import attach_edit_retention
     from sediment_derive.survival_scoring import four_gram_containment
 
     first = tmp_path / "calc.py"

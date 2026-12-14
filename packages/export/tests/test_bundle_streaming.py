@@ -397,3 +397,17 @@ def test_training_revalidates_session_limit_before_publication(tmp_path, monkeyp
         ):
             pytest.fail("training accepted a bundle above the Session budget")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_canonical_encoding_does_not_copy_protocol_containers():
+    raw = {
+        "nested": [{"key": i, "ref": "example", "flag": False} for i in range(25_000)]
+    }
+    call = _bundle().inference_calls[0].model_copy(update={"raw": raw})
+    tracemalloc.start()
+    try:
+        encoded = implementation.canonical_json_bytes(call)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 4 * len(encoded)

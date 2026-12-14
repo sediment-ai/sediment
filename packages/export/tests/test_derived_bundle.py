@@ -6,12 +6,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-
-import pytest
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+from export_factories import inference_call, message
 from sediment_capture import LiteLLMAdapter
 from sediment_core import (
     CIOutcome,
@@ -25,8 +25,8 @@ from sediment_core import (
     ToolCallPart,
 )
 from sediment_core.store import FactStore
-from sediment_derive import MirrorManager, render_scoring_text
-from export_factories import inference_call, message
+from sediment_derive import MirrorManager
+from sediment_derive.inference_call import render_scoring_text
 from sediment_export import (
     DerivationScope,
     build_derived_bundle,
@@ -590,7 +590,7 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
     )
     store.store_session_commit_observation(observation)
     observed = []
-    for name in ("assemble_attributed_completion_result", "derive_rollout_result"):
+    for name in ("assemble_attributed_completions_result", "derive_rollout_result"):
         original = getattr(derived_bundle_module, name)
 
         def inspect_boundary(*args, _original=original, **kwargs):
@@ -855,6 +855,7 @@ def test_context_builder_bounds_full_fact_lifetime_and_preserves_output(
 ) -> None:
     import tracemalloc
     from dataclasses import replace
+
     from sediment_core.store import _FactSnapshot
 
     calls = [

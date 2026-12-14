@@ -44,12 +44,11 @@ from sediment_core import (
     SessionCommitObservation,
     TextPart,
 )
-from sediment_derive import (
+from sediment_derive import MirrorManager, derive_attribution_share
+from sediment_derive.attribution_share import (
     AttributionShareAlertKind,
     AttributionSharePolicy,
-    MirrorManager,
     check_attribution_share_alerts,
-    derive_attribution_share,
 )
 from sediment_derive.attribution_share import (
     attribution_share_baseline,

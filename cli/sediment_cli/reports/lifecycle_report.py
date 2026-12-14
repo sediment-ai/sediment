@@ -6,7 +6,9 @@ from __future__ import annotations
 import sys
 from dataclasses import asdict
 
-from sediment_export import generate_accepted_work_lifecycle_report
+from sediment_export.accepted_work_lifecycle import (
+    generate_accepted_work_lifecycle_report,
+)
 
 from .._commands import operator_command
 from ._common import Report, entrypoint, run_report

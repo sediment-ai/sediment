@@ -11,10 +11,9 @@ import sys
 from dataclasses import asdict
 
 import click
-from sediment_export import (
+from sediment_export import DPOPolicy, SFTPolicy
+from sediment_export.dataset_diagnostics import (
     DEFAULT_DPO_NEAR_DUPLICATE_THRESHOLD,
-    DPOPolicy,
-    SFTPolicy,
     generate_dataset_diagnostics,
 )
 
