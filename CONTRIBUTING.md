@@ -696,7 +696,7 @@ security gate to pass.
 Use this procedure to audit a permitted, human-labeled corpus before publishing
 training-export claims. A small Pandas case study can establish what happens on
 its selected tasks. It doesn't establish Attribution precision across developer
-workflows. The bundled precision fixtures remain synthetic examples.
+workflows. Synthetic simulation fixtures remain illustrative examples.
 
 ### Freeze the population and evidence
 
@@ -759,24 +759,6 @@ Split review / row verdict (correct, incorrect, unresolved) / reviewer:
 Publication reviewer / approved material hashes / sanitization or exclusion:
 ```
 
-After authorship labeling, prepare a JSON Lines (JSONL) ground-truth manifest for
-`sediment report precision`. Retain the review records alongside it:
-
-| Field | Value |
-| --- | --- |
-| `scenario`, `inference_call_id`, `notes` | Nonempty strings identifying the case, captured call, and adjudication record. |
-| `expected_attribution` | `git_notes` or `jaccard` for an expected linkage; null for a call with no expected linkage. Classify the source from the captured note and candidate-scope evidence separately from the authorship judgment. |
-| `expected_commit`, `expected_file` | Exact commit and file for a positive linkage; null for a negative call. |
-| `expected_repository` | For a positive linkage, `{"org_id":"…","identity":{"provider":"github","host":"github.com","repository_id":"…"}}`; for a legacy repository, `{"org_id":"…","repo":"owner/repo"}`. Copy the actual qualified identity; don't substitute a display name. Use null for a negative call. |
-| `expected_reward_min` | Null. The Attribution report parses this field but doesn't evaluate Reward; audit it in each training row. |
-
-List every expected linkage for each included call. Any prediction on an unlisted
-file for that call counts as a false positive. A negative row prohibits every
-linkage for that call, not one file. If any relevant linkage or source remains
-unresolved, exclude the entire call from the manifest and count it separately.
-Don't convert missing evidence into a negative label. Validate the manifest with
-`sediment_derive.precision_report.load_ground_truth_manifest` before scoring.
-
 Retain the [reported pi false positive](https://github.com/sediment-ai/sediment/issues/49#issuecomment-5759921350)
 as a separate historical challenge: a real Session writes one file, humans add
 test scaffolding, and verified diff-SFT includes both patches. Preserve its
@@ -785,62 +767,15 @@ owners' permitted original evidence. A synthetic reconstruction or a later
 release's result doesn't replace that historical record. Include legitimate
 multi-file edits and missing Edit observations when evaluating a future fix.
 
-### Score admitted Attributions and audit every row
+### Audit every emitted row
 
-In the isolated environment, configure `SEDIMENT_DATABASE_URL`,
-`SEDIMENT_MIRROR_PATH`, and `SEDIMENT_ORG_ID` for the restored inputs. Create a
-private audit directory and place the reviewed manifest there:
-
-```bash
-export PILOT_AUDIT="$HOME/sediment-pilot-audit"
-install -d -m 700 "$PILOT_AUDIT"
-umask 077
-```
-
-The precision command derives from Facts with default policy; it doesn't read a
-bundle or accept its cohort or policy settings. If your export uses another
-scope or policy, this command doesn't certify that export's Attribution
-population. Keep the manual row audit bound to the actual saved export.
-
-For the default-policy population, score every already-admitted Attribution:
-
-```bash
-uv run python - <<'PY'
-import os
-from pathlib import Path
-from sediment_derive.precision_report import load_ground_truth_manifest
-
-manifest = Path(os.environ["PILOT_AUDIT"]) / "ground-truth.jsonl"
-print(f"Manifest rows: {len(load_ground_truth_manifest(manifest))}")
-PY
-uv run sediment report precision --org "$SEDIMENT_ORG_ID" \
-  --manifest "$PILOT_AUDIT/ground-truth.jsonl" \
-  --threshold 0 --sweep-thresholds 0 --json > "$PILOT_AUDIT/precision.json"
-```
-
-Require successful exit status before using the output. The reporting cutoff of
-0 preserves the Derivation's admitted edges; it doesn't change matching policy.
-The default report cutoff of 0.7 hides admitted Git-note matches below 0.7,
-including the historical approximately 0.357 false positive. A report sweep
-filters admitted edges; it doesn't rerun the matcher or recover candidates
-excluded by its thresholds, windows, or file rules.
-
-For each `by_source` entry in the JSON, retain `default` and all skip counts.
-Calculate the precision denominator as `true_positives + false_positives` and
-the recall denominator as `true_positives + false_negatives`. Retain all four
-confusion counts, `precision_ci`, and `recall_ci`. These are 95% Wilson intervals.
-If a denominator is zero, report that metric as unavailable; the harness's zero
-value and `(0.0, 0.0)` interval are sentinels, not measured certainty.
-
-Report selected, labeled, unresolved, and excluded tasks and calls separately.
-Also report candidate linkages, emitted rows, incorrect rows, unresolved rows,
-and export skips in their own units. Preserve `skipped_unlabelled_predictions`,
-`skipped_repository_ground_truth`, and `skipped_repository_predictions`; they
-aren't extra true negatives. The sum of confusion counts isn't a task count.
-Report observed fractions for the chosen corpus. Wilson intervals assume
-independent Bernoulli trials; related files and calls within a task don't supply
-independent task trials. Neither an interval nor a twelve-task census establishes
-precision for unmeasured populations.
+Keep the manual row audit bound to the actual saved bundle and exported training
+files. Report selected, labeled, unresolved, and excluded tasks and calls
+separately. Also report candidate linkages, emitted rows, incorrect rows,
+unresolved rows, and export skips in their own units. Report observed fractions
+for the chosen corpus, and don't convert missing evidence into a negative label.
+Neither a confidence interval nor a twelve-task census establishes precision for
+unmeasured populations.
 
 Independently review every emitted training row against its source evidence:
 

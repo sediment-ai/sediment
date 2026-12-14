@@ -5,8 +5,8 @@ resolves one ``confidence: float`` per
 :class:`~sediment_export.attributed_completions.AttributedCompletion`, consumed by
 the DPO (``dpo.py``), SFT (``sft.py``), and diff-SFT (``diff_sft.py``)
 projections. :func:`resolve_confidence_breakdown` exposes the same
-computation's three factors — decision, CI, similarity — for tooling
-(``sediment report label-confidence-inspection``) that needs to show *why* a confidence
+computation's factors — decision, CI, reliability, similarity — for callers
+that need to inspect *why* a confidence
 resolved the way it did, not just the final float; :func:`resolve_confidence`
 is the float-only entry point every projection uses.
 
@@ -359,8 +359,7 @@ def ci_failed(
 @dataclass(frozen=True)
 class ConfidenceBreakdown:
     """The four factors :func:`resolve_confidence_breakdown` multiplies
-    together — exposed so an operator (or ``sediment report
-    label-confidence-inspection``) can see *why* a attributed completion resolved to its
+    together — exposed so a caller can see *why* an attributed completion resolved to its
     confidence, not just the final number.
 
     ``decision_factor`` is ladder steps 1-4 (abandonment, explicit accept/reject,
@@ -464,38 +463,3 @@ def resolve_confidence(
         attributed_completion, policy, repository_context=repository_context
     )
     return breakdown.final if breakdown is not None else None
-
-
-def resolve_policy_v3_confidence(
-    attributed_completion: AttributedCompletion,
-    policy: LabelConfidencePolicy | None = None,
-) -> float | None:
-    """Recompute the prior version-3 confidence for diagnostic comparison.
-
-    Version 3 treated any pass as the CI verdict and applied no independent
-    CI reliability factor. Export projections must use :func:`resolve_confidence`;
-    this function exists only for inspection, calibration, and sensitivity
-    comparisons across the policy-version boundary.
-    """
-
-    policy = policy or LabelConfidencePolicy()
-    if (
-        attributed_completion.abandonment is None
-        and not attributed_completion.decisions
-        and not attributed_completion.ci_outcomes
-    ):
-        return None
-    decision_factor = _decision_factor(attributed_completion, policy)
-    if decision_factor is None:
-        decision_factor = policy.baseline_confidence
-    results = {outcome.result for outcome in attributed_completion.ci_outcomes}
-    ci_factor = 1.0
-    if CIResult.PASSED in results:
-        ci_factor = policy.ci_pass_multiplier
-    elif CIResult.FAILED in results:
-        ci_factor = policy.ci_fail_multiplier
-    similarity_discount = 1.0
-    if attributed_completion.attribution_source == AttributionSource.JACCARD:
-        similarity_discount = attributed_completion.similarity_score
-    confidence = decision_factor * ci_factor * similarity_discount
-    return max(0.0, min(1.0, confidence))

@@ -29,8 +29,6 @@ from sediment_export import (
     SFT_SKIP_REASONS,
     SFTPolicy,
     build_dataset_diagnostics,
-    build_label_confidence_inspection,
-    build_label_confidence_sensitivity,
     dpo_to_export_rows,
     project_dpo,
     project_recovery,
@@ -316,26 +314,6 @@ def test_recovery_rows_name_the_versioned_ci_recipe() -> None:
     assert body["recipe_id"] == "recovery_ci"
     assert body["recipe_version"] == 1
     assert "classification" not in asdict(row)
-
-
-def test_inspection_and_sensitivity_name_the_selected_recipe_and_source() -> None:
-    accepted = _attributed("accepted", decisions=[_decision(True)])
-    call = _call("accepted")
-
-    [inspection] = build_label_confidence_inspection(
-        [call], [accepted], sft_policy=SFTPolicy()
-    )
-    sensitivity = build_label_confidence_sensitivity(
-        [accepted], grids={"explicit_accept_confidence": (1.0,)}
-    )
-
-    assert inspection.recipe_id == "sft_curated"
-    assert inspection.recipe_version == 1
-    assert inspection.eligibility_source == "explicit_accept"
-    assert {
-        (row.recipe_id, row.recipe_version, row.eligibility_source)
-        for row in sensitivity
-    } == {("sft_curated", 1, "explicit_accept")}
 
 
 def test_dataset_diagnostics_stratify_recipes_and_sources_instead_of_pooling() -> None:

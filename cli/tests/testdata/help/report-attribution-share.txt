@@ -14,8 +14,7 @@ OPTIONS:
   --target-margin TARGET_MARGIN
                         target CI half-width in raw proportion points for the
                         decline verdict's min-cases gate, e.g. 0.1 for +/-10pp
-                        (worst-case p=0.5 planner -- see
-                        scripts/corpus_sizing.py)
+                        (worst-case p=0.5 planner)
   --window-days WINDOW_DAYS
                         current window width in days (default: 7)
   --baseline-window-days BASELINE_WINDOW_DAYS

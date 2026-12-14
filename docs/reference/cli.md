@@ -64,10 +64,8 @@ Global options:
 - [`sediment delivery replay`](#sediment-delivery-replay)
 - [`sediment report`](#sediment-report)
 - [`sediment report model`](#sediment-report-model)
-- [`sediment report label-confidence-inspection`](#sediment-report-label-confidence-inspection)
 - [`sediment report dataset-diagnostics`](#sediment-report-dataset-diagnostics)
 - [`sediment report recovery-yield`](#sediment-report-recovery-yield)
-- [`sediment report precision`](#sediment-report-precision)
 - [`sediment report abandonment`](#sediment-report-abandonment)
 - [`sediment report attribution-share`](#sediment-report-attribution-share)
 - [`sediment report merge-retention`](#sediment-report-merge-retention)
@@ -660,10 +658,8 @@ Read-only reports, forwarded to their own module. An empty result exits 0, never
 | Report | Description |
 |---|---|
 | [`model`](#sediment-report-model) | per-model attribution/CI/acceptance; --compare significance |
-| [`label-confidence-inspection`](#sediment-report-label-confidence-inspection) | sample resolved confidence for human validation |
 | [`dataset-diagnostics`](#sediment-report-dataset-diagnostics) | export-side dataset health checks |
 | [`recovery-yield`](#sediment-report-recovery-yield) | recovery-pair yield by skip reason |
-| [`precision`](#sediment-report-precision) | attribution precision/recall against a ground-truth manifest |
 | [`abandonment`](#sediment-report-abandonment) | sessions whose accepted edits never reached a commit |
 | [`attribution-share`](#sediment-report-attribution-share) | notes-attribution share and decline alert |
 | [`merge-retention`](#sediment-report-merge-retention) | attributed change retention through pull request merge |
@@ -687,30 +683,6 @@ Options:
 | `--json` | `false` | emit JSON rows instead of a table |
 | `--ci-grain` | `commit` | unit of analysis for ci_linked/ci_passed: 'commit' (default, correct) dedups a commit's file-grained attributed completions to one trial before counting; 'attributed_completion' is the legacy per-attributed-completion count, kept only as an escape hatch for explicit comparison — it inflates sample size and is not recommended for inference (choices: `commit`, `attributed_completion`) |
 | `--compare` | — | two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error |
-| `--database-url` | — | PostgreSQL URL (default: $SEDIMENT_DATABASE_URL) |
-| `--mirror-path` | `./mirrors` | base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or './mirrors') |
-
-### sediment report label-confidence-inspection
-
-Label-confidence inspection — a stratified sample of attributed_completions with
-
-```text
-sediment report label-confidence-inspection [-h] --org ORG [--n N] [--json] [--recipe {sft_curated,sft_verified}] [--sensitivity] [--knob {explicit_accept_confidence,explicit_reject_confidence,baseline_confidence,implicit_accept_multiplier,implicit_reject_multiplier,ci_pass_multiplier,ci_fail_multiplier,ci_resolution.clean_reliability,ci_resolution.suspected_flake_reliability,ci_resolution.non_verdict_reliability}] [--values VALUES] [--min-confidence MIN_CONFIDENCE] [--latency-buckets LATENCY_BUCKETS] [--database-url DATABASE_URL] [--mirror-path MIRROR_PATH]
-```
-
-Options:
-
-| Name | Default | Description |
-|---|---|---|
-| `--org` | — | org id (default: $SEDIMENT_ORG_ID) **(required)** |
-| `--n` | — | sample size, stratified across the confidence ladder's real branches (default: 50) |
-| `--json` | `false` | emit JSON rows instead of a table |
-| `--recipe` | — | SFT evidence recipe (default: sft_curated) (choices: `sft_curated`, `sft_verified`) |
-| `--sensitivity` | `false` | sweep LabelConfidencePolicy knobs over all assembled attributed_completions |
-| `--knob` | — | LabelConfidencePolicy knob to sweep in sensitivity mode; may repeat (choices: `explicit_accept_confidence`, `explicit_reject_confidence`, `baseline_confidence`, `implicit_accept_multiplier`, `implicit_reject_multiplier`, `ci_pass_multiplier`, `ci_fail_multiplier`, `ci_resolution.clean_reliability`, `ci_resolution.suspected_flake_reliability`, `ci_resolution.non_verdict_reliability`) |
-| `--values` | — | comma-separated grid for a single --knob in sensitivity mode |
-| `--min-confidence` | — | SFT confidence floor for sensitivity mode (default: 0.6) |
-| `--latency-buckets` | — | emit the decision-latency diagnostic using this many quantile buckets instead of the label-confidence-inspection sample |
 | `--database-url` | — | PostgreSQL URL (default: $SEDIMENT_DATABASE_URL) |
 | `--mirror-path` | `./mirrors` | base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or './mirrors') |
 
@@ -752,26 +724,6 @@ Options:
 | `--database-url` | — | PostgreSQL URL (default: $SEDIMENT_DATABASE_URL) |
 | `--mirror-path` | `./mirrors` | base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or './mirrors') |
 
-### sediment report precision
-
-Score derived attributions against a ground-truth manifest.
-
-```text
-sediment report precision [-h] --org ORG --manifest MANIFEST [--threshold THRESHOLD] [--sweep-thresholds SWEEP_THRESHOLDS] [--json] [--database-url DATABASE_URL] [--mirror-path MIRROR_PATH]
-```
-
-Options:
-
-| Name | Default | Description |
-|---|---|---|
-| `--org` | — | org id (default: $SEDIMENT_ORG_ID) **(required)** |
-| `--manifest` | — | JSONL ground-truth manifest **(required)** |
-| `--threshold` | `0.7` | default scoring threshold (default: 0.7) |
-| `--sweep-thresholds` | `[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]` | comma-separated sweep thresholds (default: 0.1,0.2,...,0.9) |
-| `--json` | `false` | emit JSON instead of a text report |
-| `--database-url` | — | PostgreSQL URL (default: $SEDIMENT_DATABASE_URL) |
-| `--mirror-path` | `./mirrors` | base dir for git mirrors (default: $SEDIMENT_MIRROR_PATH or './mirrors') |
-
 ### sediment report abandonment
 
 Accepted Session status from captured Session-to-commit observations.
@@ -803,7 +755,7 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--org` | — | org id (default: $SEDIMENT_ORG_ID) **(required)** |
-| `--target-margin` | — | target CI half-width in raw proportion points for the decline verdict's min-cases gate, e.g. 0.1 for +/-10pp (worst-case p=0.5 planner -- see scripts/corpus_sizing.py) **(required)** |
+| `--target-margin` | — | target CI half-width in raw proportion points for the decline verdict's min-cases gate, e.g. 0.1 for +/-10pp (worst-case p=0.5 planner) **(required)** |
 | `--window-days` | `7` | current window width in days (default: 7) |
 | `--baseline-window-days` | `28` | trailing baseline window width in days (default: 28) |
 | `--json` | `false` | emit JSON instead of a text report |

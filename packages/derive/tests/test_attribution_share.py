@@ -5,8 +5,7 @@ Attribution-share derivation and decline-alert tests.
 ``derive_attribution_share`` tests build real repos via subprocess git and a
 real ``FactStore`` (AGENTS.md: no git mocks). ``check_attribution_share_alerts``
 is a pure comparison over already-derived ``RepoAttributionShare`` rows, so
-its tests construct those rows directly — no git or facts involved, the same
-style ``test_precision_harness.py`` uses for ``PrecisionRecallResult`` math.
+its tests construct those rows directly — no git or facts involved.
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ from sediment_derive import (
     check_attribution_share_alerts,
     derive_attribution_share,
 )
-from sediment_derive.precision_harness import wilson_score_interval
+from sediment_derive.stats import wilson_score_interval
 
 ORG = "acme-corp"
 REPO = "acme-corp/backend-service"

@@ -104,10 +104,6 @@ _REPORTS = {
         "sediment_cli.reports.model_report",
         "per-model attribution/CI/acceptance; --compare significance",
     ),
-    "label-confidence-inspection": (
-        "sediment_cli.reports.label_confidence_inspection",
-        "sample resolved confidence for human validation",
-    ),
     "dataset-diagnostics": (
         "sediment_cli.reports.dataset_diagnostics",
         "export-side dataset health checks",
@@ -115,10 +111,6 @@ _REPORTS = {
     "recovery-yield": (
         "sediment_cli.reports.recovery_yield_report",
         "recovery-pair yield by skip reason",
-    ),
-    "precision": (
-        "sediment_cli.reports.precision_report",
-        "attribution precision/recall against a ground-truth manifest",
     ),
     "abandonment": (
         "sediment_cli.reports.abandonment_report",

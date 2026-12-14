@@ -31,7 +31,7 @@ GENERATOR_SOURCES = [
     "cli/sediment_cli/attribution.py",
     "apps/api/sediment_api/mirror_gc.py",
     "cli/sediment_cli/reports/model_report.py",
-    "cli/sediment_cli/reports/precision_report.py",
+    "cli/sediment_cli/reports/attribution_share_report.py",
     "apps/api/sediment_api/routers/gateway.py",
     "apps/api/sediment_api/routers/v1.py",
     "openapi.yaml",

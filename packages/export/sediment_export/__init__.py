@@ -15,35 +15,10 @@ at projection time since ``RecoverySample`` carries none.
 
 The per-model outcome report (``outcome_report.py``) aggregates over attributed
 completions, and its stdlib-only two-proportion significance testing
-(``significance.py``) compares two such rows. Label-confidence inspection
-(``label_confidence_inspection.py``) stratify-samples attributed completions across the
-confidence ladder's real branches and surfaces ``resolve_confidence``'s
-factor breakdown per row, for ``sediment report label-confidence-inspection``.
-Inter-rater reliability (``interrater.py``) computes standalone Cohen's kappa
-over future multi-labeler review columns; label-confidence sensitivity
-(``label_confidence_sensitivity.py``) sweeps one ``LabelConfidencePolicy`` knob at a time over a
-fixed attributed-completion set; decision-latency diagnostics
-(``decision_latency.py``) bucket those same joined decisions by
-inference-call-to-decision latency.
+(``significance.py``) compares two such rows.
 
 All export formats stay open-core (ADR 0006)."""
 
-from .calibration import (
-    BucketInversion,
-    CalibrationPair,
-    CalibrationRecord,
-    CalibrationMetrics,
-    CalibrationPolicyComparison,
-    CalibrationStratum,
-    ReliabilityBucket,
-    auroc,
-    brier_score,
-    bucket_inversions,
-    compare_calibration_policies,
-    expected_calibration_error,
-    reliability_diagram_data,
-    stratify_calibration,
-)
 from .accepted_work_lifecycle import (
     AcceptedWorkLifecycleReport,
     AcceptedWorkProgression,
@@ -76,12 +51,6 @@ from .dataset_diagnostics import (
     build_dataset_diagnostics,
     build_dpo_bucket_sparsity,
     generate_dataset_diagnostics,
-)
-from .decision_latency import (
-    DecisionLatencyBucket,
-    DecisionLatencyReport,
-    build_decision_latency_report,
-    generate_decision_latency_report,
 )
 from .derived_bundle import (
     BundleFileMetadata,
@@ -128,12 +97,6 @@ from .environment_manifest import (
     OpenEnvRuntimeSettings,
     build_manifest,
     write_manifest,
-)
-from .interrater import (
-    InterRaterAgreement,
-    Label,
-    cohens_kappa,
-    percent_agreement,
 )
 from .jsonl import ExportRow, WriteResult, write_jsonl
 from .outcome_report import (
@@ -195,26 +158,8 @@ from .label_confidence import (
     resolve_confidence_breakdown,
     resolve_ci_resolution,
     resolve_ci_resolution_result,
-    resolve_policy_v3_confidence,
 )
 from .verifier_commands import VerifierCommands, VerifierCommandsSettings
-from .label_confidence_inspection import (
-    CIOutcomeSummary,
-    DecisionSummary,
-    InspectionRow,
-    build_label_confidence_inspection,
-    generate_label_confidence_inspection,
-    stratified_sample,
-)
-from .label_confidence_sensitivity import (
-    DEFAULT_SWEEP_GRIDS,
-    LABEL_CONFIDENCE_POLICY_KNOBS,
-    ConfidenceStats,
-    LabelConfidencePolicyKnob,
-    LabelConfidenceSensitivityRow,
-    build_label_confidence_sensitivity,
-    generate_label_confidence_sensitivity,
-)
 from .rlvr import (
     NemoGymMetadata,
     NemoGymResponse,
@@ -306,11 +251,9 @@ __all__ = [
     "DEFAULT_BOOTSTRAP_ITERATIONS",
     "DEFAULT_BOOTSTRAP_SEED",
     "DEFAULT_DPO_NEAR_DUPLICATE_THRESHOLD",
-    "DEFAULT_SWEEP_GRIDS",
     "DIFF_SFT_SKIP_REASONS",
     "DPO_RECIPE_VERSION",
     "DPO_SKIP_REASONS",
-    "LABEL_CONFIDENCE_POLICY_KNOBS",
     "RECOVERY_RECIPE_ID",
     "RECOVERY_RECIPE_VERSION",
     "RETENTION_THRESHOLDS",
@@ -325,7 +268,6 @@ __all__ = [
     "AttributedCompletionAssemblyResult",
     "AttributedCompletionPolicy",
     "AttributedCompletionResult",
-    "BucketInversion",
     "BundleCapacityError",
     "BundleFileMetadata",
     "BundleLimits",
@@ -334,12 +276,6 @@ __all__ = [
     "BundleRecordStore",
     "BundleValidationError",
     "CIGrain",
-    "CIOutcomeSummary",
-    "CalibrationMetrics",
-    "CalibrationPair",
-    "CalibrationPolicyComparison",
-    "CalibrationRecord",
-    "CalibrationStratum",
     "ComputeArmComparison",
     "ComputeArmSummary",
     "ComputeReport",
@@ -347,7 +283,6 @@ __all__ = [
     "ConfidenceBreakdown",
     "ConfidenceDistributionRow",
     "ConfidenceFloorExclusionRow",
-    "ConfidenceStats",
     "CrossSplitDuplicateExample",
     "CrossSplitDuplicateReport",
     "DPOBucketSparsityReport",
@@ -364,9 +299,6 @@ __all__ = [
     "DPOSkipReason",
     "DatasetDiagnostics",
     "DecisionBranch",
-    "DecisionLatencyBucket",
-    "DecisionLatencyReport",
-    "DecisionSummary",
     "DerivationPolicy",
     "DerivationScope",
     "DerivedBundle",
@@ -380,12 +312,7 @@ __all__ = [
     "EditRetentionPanel",
     "ExportRow",
     "FateDiagnostic",
-    "InspectionRow",
-    "InterRaterAgreement",
-    "Label",
     "LabelConfidencePolicy",
-    "LabelConfidencePolicyKnob",
-    "LabelConfidenceSensitivityRow",
     "LabelConfidenceSettings",
     "LifecycleCoverage",
     "LifecycleProvenance",
@@ -424,7 +351,6 @@ __all__ = [
     "RecoveryRecipeVersion",
     "RecoveryRow",
     "RecoveryYieldReport",
-    "ReliabilityBucket",
     "RetentionDistribution",
     "RetentionScoreSummary",
     "RetentionThreshold",
@@ -460,20 +386,14 @@ __all__ = [
     "assemble_attributed_completions_result",
     "attribution_share_alert_payload",
     "attribution_share_row_payload",
-    "auroc",
     "base_model_report_payload",
     "bootstrap_median_difference",
-    "brier_score",
-    "bucket_inversions",
     "build_abandonment_summary",
     "build_compute_report",
     "build_dataset_diagnostics",
-    "build_decision_latency_report",
     "build_derived_bundle",
     "build_derived_bundle_context",
     "build_dpo_bucket_sparsity",
-    "build_label_confidence_inspection",
-    "build_label_confidence_sensitivity",
     "build_manifest",
     "build_merge_retention_report",
     "build_model_report",
@@ -484,8 +404,6 @@ __all__ = [
     "ci_failed",
     "ci_passed",
     "cohens_h",
-    "cohens_kappa",
-    "compare_calibration_policies",
     "compare_models",
     "compute_report_to_json",
     "compute_timings_to_export_rows",
@@ -493,16 +411,12 @@ __all__ = [
     "derive_model_report_attribution_share",
     "diff_sft_to_export_rows",
     "dpo_to_export_rows",
-    "expected_calibration_error",
     "export_rlvr",
     "export_rlvr_from_bundle",
     "export_rlvr_from_rollouts",
     "generate_accepted_work_lifecycle_report",
     "generate_compute_report_result",
     "generate_dataset_diagnostics",
-    "generate_decision_latency_report",
-    "generate_label_confidence_inspection",
-    "generate_label_confidence_sensitivity",
     "generate_merge_retention_report",
     "generate_merge_retention_report_result",
     "generate_model_report",
@@ -512,7 +426,6 @@ __all__ = [
     "load_derivation_policy",
     "merge_retention_to_export_rows",
     "open_derived_bundle",
-    "percent_agreement",
     "project_diff_sft",
     "project_dpo",
     "project_nemo_gym_rollouts",
@@ -523,16 +436,12 @@ __all__ = [
     "project_swe_bench_tasks",
     "read_derived_bundle",
     "recovery_to_export_rows",
-    "reliability_diagram_data",
     "resolve_ci_resolution",
     "resolve_ci_resolution_result",
     "resolve_confidence",
     "resolve_confidence_breakdown",
-    "resolve_policy_v3_confidence",
     "scope_model_report_evidence",
     "sft_to_export_rows",
-    "stratified_sample",
-    "stratify_calibration",
     "two_proportion_z_test",
     "validate_derived_bundle",
     "wilson_score_interval",

@@ -24,7 +24,7 @@ from sediment_derive import (
     derive_attribution_share,
     read_repository_context,
 )
-from sediment_derive.precision_harness import (
+from sediment_derive.stats import (
     required_labelled_examples_for_proportion_margin,
 )
 from sediment_derive.repository_identity import declared_repository_key
@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "target CI half-width in raw proportion points for the decline "
             "verdict's min-cases gate, e.g. 0.1 for +/-10pp (worst-case "
-            "p=0.5 planner -- see scripts/corpus_sizing.py)"
+            "p=0.5 planner)"
         ),
     )
     parser.add_argument(

@@ -263,20 +263,6 @@ def test_bulk_rejects_mixed_timezone_between_bounds(cli_db, capsys, bounds) -> N
             "r",
         ),
         ("report", "model", "--since-days", "0"),
-        (
-            "report",
-            "label-confidence-inspection",
-            "--knob",
-            "ci_pass_multiplier",
-        ),
-        (
-            "report",
-            "precision",
-            "--manifest",
-            "{manifest}",
-            "--threshold",
-            "-0.01",
-        ),
         ("mirror-gc", "--retention-days", "0"),
         ("install", "--out", "{out}"),
     ],
@@ -284,9 +270,7 @@ def test_bulk_rejects_mixed_timezone_between_bounds(cli_db, capsys, bounds) -> N
 def test_installed_cli_semantic_validation_exits_one(
     tmp_path, postgres_database_url, args
 ) -> None:
-    manifest = tmp_path / "manifest.jsonl"
-    manifest.write_text("", encoding="utf-8")
-    rendered = [value.format(manifest=manifest, out=tmp_path / "out") for value in args]
+    rendered = [value.format(out=tmp_path / "out") for value in args]
     env = os.environ.copy()
     env.update(
         SEDIMENT_DEV_MODE="true",
@@ -563,29 +547,6 @@ def test_store_open_failure_is_a_clean_error(tmp_path, monkeypatch, capsys) -> N
     assert "sentinel" not in captured.err
     assert "secret" not in captured.err
     assert "psycopg" not in captured.err
-
-
-def test_report_input_file_failure_is_a_clean_error(tmp_path, capsys) -> None:
-    assert (
-        main(
-            [
-                "report",
-                "precision",
-                "--org",
-                "testorg",
-                "--manifest",
-                str(tmp_path / "missing.jsonl"),
-                "--database-url",
-                "postgresql+psycopg://sentinel:secret@127.0.0.1:1/sediment",
-                "--mirror-path",
-                str(tmp_path / "mirrors"),
-            ]
-        )
-        == 1
-    )
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.startswith("error: ")
 
 
 def test_mirror_gc_store_failure_is_a_clean_error(tmp_path, capsys) -> None:
