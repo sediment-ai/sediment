@@ -60,17 +60,17 @@ openssl s_client -connect sediment.example.com:443 \
 ```
 
 ### ACME leaf certificates
-- Set `TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE=EC384` for NIST P-384 leaves. Traefik has no `RSA3072` option.
-- Keep key generation inside Traefik. When trusted issuers support ML-DSA, update both deployments together.
+- Set `TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE=EC384` for NIST P-384 leaves instead of Traefik's default `RSA4096`. Traefik has no `RSA3072` option.
+- Public certificate authorities don't generally issue ML-DSA leaves yet. Don't hand-roll leaf generation; when trusted issuers support ML-DSA, update both deployments together.
 - Traefik reuses `acme.json` until renewal. For early replacement, stop the proxy before removing certificate state (`sediment-certificates` or EC2 `certificates/acme.json`). Restart to request a certificate.
 ### SSH key exchange
-[Configure both peers](deploy-ec2.md#configure-ssh-hybrid-key-exchange). OpenSSH 9.9 adds `mlkem768x25519-sha256`. Version 10 prefers it. Unknown `KexAlgorithms` prevent startup or connection. Keep classical fallback until every peer supports hybrid exchange.
+[Configure both peers](deploy-ec2.md#configure-ssh-hybrid-key-exchange). OpenSSH 9.9 and later advertises `mlkem768x25519-sha256`; 10.0 and later prefers it by default. Unknown `KexAlgorithms` prevent startup or connection. Keep classical fallback until every peer supports hybrid exchange.
 
 Check the negotiated key exchange with `ssh -v -T git@github.com 2>&1 | grep 'kex: algorithm:'`.
 
 ### SSH identity keys
-- For host, user, and deploy keys, prefer ML-DSA where all peers support it. Otherwise use `ssh-keygen -t rsa -b 3072`. Never generate long-lived Ed25519-only keys.
-- OpenSSH 10.4 adds experimental `ssh-mldsa44-ed25519@openssh.com`. Enable it explicitly on compatible peers.
+- For host, user, and deploy keys, prefer ML-DSA where all peers support it. Otherwise use RSA-3072 (`ssh-keygen -t rsa -b 3072`). Never generate long-lived Ed25519-only keys.
+- OpenSSH 10.4 and later offers experimental `mldsa44-ed25519` (wire name `ssh-mldsa44-ed25519@openssh.com`). Enable it explicitly on compatible peers.
 - [Rotate host and client keys](deploy-ec2.md#configure-ssh-identity-keys) and [configure Mirror access](../capture/managed-capture.md#configure-repository-mirrors). Existing Ed25519 keys can remain until rotation.
 ## Bound API work
 Run one API process. Bounded thread pools share two 30-second slots across reports and evidence. A third read returns 503. Two Mirror workers accept 16 waiting jobs with a 120-second deadline.

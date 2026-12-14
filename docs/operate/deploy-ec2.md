@@ -12,7 +12,7 @@ If you already run PostgreSQL and HTTPS, follow [Deploy Sediment on your own hos
 
 ## Configure SSH hybrid key exchange
 1. Check both host and client. Ubuntu 24.04 can require an OpenSSH upgrade. Run `ssh -V`.
-   Before pinning `mlkem768x25519-sha256`, require OpenSSH 9.9 or later on both ends. Older peers need a classical fallback.
+   Before pinning `mlkem768x25519-sha256`, require OpenSSH 9.9 or later on both ends; OpenSSH 10.0 prefers it by default. Older peers need a classical fallback.
 2. As root, save only supported algorithms in `/etc/ssh/sshd_config.d/99-sediment-hybrid-kex.conf`. An unknown name prevents startup.
    ```text
    # Prefer hybrid ML-KEM; keep classical algorithms for peers that lack it.
@@ -30,7 +30,7 @@ If you already run PostgreSQL and HTTPS, follow [Deploy Sediment on your own hos
 Keep a classical algorithm until every client, jump host, and forge supports hybrid exchange. If you restrict `KexAlgorithms` to `mlkem768x25519-sha256`, retest every connection. See [SSH key exchange](security.md#ssh-key-exchange).
 
 ## Configure SSH identity keys
-1. Check the host, clients, and forge. Never overwrite live keys or generate long-lived Ed25519-only keys.
+1. Check the host, clients, and forge. Never overwrite live keys. Do not create long-lived Ed25519-only keys. Sediment doesn't ship host image tooling.
    ```bash
    ssh -V
    ssh -Q HostKeyAlgorithms | grep mldsa
@@ -52,7 +52,7 @@ Keep a classical algorithm until every client, jump host, and forge supports hyb
    ```bash
    sudo ssh-keygen -t rsa -b 3072 -f /etc/ssh/ssh_host_rsa3072_key -N "" -C "sediment-host"
    ```
-   Keep `/etc/ssh/ssh_host_rsa_key` intact. Save `/etc/ssh/sshd_config.d/99-sediment-rsa3072-hostkey.conf` with the existing Ed25519 key.
+   Do not overwrite `/etc/ssh/ssh_host_rsa_key` or other live keys. Save `/etc/ssh/sshd_config.d/99-sediment-rsa3072-hostkey.conf` with the existing Ed25519 key.
    ```text
    HostKey /etc/ssh/ssh_host_rsa3072_key
    HostKey /etc/ssh/ssh_host_ed25519_key
@@ -271,7 +271,7 @@ Startup migrates as `sediment_migrator`. Only the runtime role serves requests. 
   ```
   The health response matches the local check. Don't bypass certificate verification.
 
-If Traefik fails to obtain its `EC384` certificate, check DNS, ports 80 and 443, and proxy logs. After fixing DNS, run `docker compose restart proxy` and retry.
+If Traefik fails to obtain its `EC384` certificate, check DNS, ports 80 and 443, and proxy logs. After fixing DNS, run `docker compose restart proxy` and retry. See [ACME leaf certificates](security.md#acme-leaf-certificates).
 
 The [TLS options](security.md#inbound-traefik-tls) require TLS 1.3. Before enforcing `hybrid` on each router, test agents, browsers, and inspection appliances. On handshake failure, restore `compat` and restart the proxy.
 

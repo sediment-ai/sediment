@@ -39,9 +39,9 @@ machine github.com login x-access-token password <fine-grained PAT>
 
 Scope the personal access token (PAT) to **Contents: read-only** on the captured repositories.
 
-For SSH, grant the service account read-only access. [Verify key exchange](../operate/security.md#ssh-key-exchange) on each hop before removing classical fallback.
+For SSH, grant the service account read-only access. Prefer `mlkem768x25519-sha256` when both peers support it. [Verify key exchange](../operate/security.md#ssh-key-exchange) on each hop before removing classical fallback.
 
-Use [composite identity keys](../operate/security.md#ssh-identity-keys) when both peers support them. Otherwise use `ssh-keygen -t rsa -b 3072`. Never create Ed25519-only deploy keys.
+Use `mldsa44-ed25519` (wire name `ssh-mldsa44-ed25519@openssh.com`) when both peers support it. Otherwise use RSA-3072 (`ssh-keygen -t rsa -b 3072`). Do not create an Ed25519-only deploy key. See [SSH identity keys](../operate/security.md#ssh-identity-keys).
 
 A Push Fact alone doesn't prove that the mirror fetch worked. After a test push, the API log shows `attributions_derived` for that repository, and the [forge check](../operate/run-pilot.md#verify-forge-delivery) lists the Session. If the log shows `repository_mirror_identity_unresolved`, inspect the stored repository identities before you redeliver the Push.
 
