@@ -1,29 +1,20 @@
 # Simulation and capture checks
 
-A fake company's development history, run through the real Sediment
-pipeline, with the right answers written down in advance. It exists to
-answer one question: does the pipeline produce the Attributions, pairs,
-and exports it should, against known ground truth?
+A synthetic development history, run through the real Sediment pipeline,
+with the expected answers written down in advance. It answers one
+question: does the pipeline produce the Attributions, pairs, and exports
+it should, against known ground truth?
 
-Two halves:
-
-- **Scenarios** (`scenarios.py`) — scripted traffic replayed through the
-  real pipeline in-process: API → Facts → Derivations → exports, against an
-  isolated migrated PostgreSQL database. `gen_repo.py` deterministically generates the
-  synthetic repo (simcorp-billing: near-duplicate modules, a renamed
-  subtree, a vendored directory, five red→green executable pairs — same
-  bytes, same SHAs, every run). Each scenario appends the expected outcome
-  to a ground-truth manifest and asserts exact counts. `precision_report.py`
-  scores notes/jaccard Attribution precision and recall against that
-  manifest and exits nonzero below the pinned floors. This half runs in
-  CI in a few minutes.
-- **Driver** (`driver/`) — real agents (Claude Code, Codex) working on the
-  sim repo through a real deployment: live gateway traffic, real webhooks,
-  the stamper installed. The scenarios replay frozen wire captures, so
-  they cannot notice when a new agent build changes its telemetry — the
-  driver can, and `drift_report.py` diffs what it captured against the
-  frozen fixtures. Operator-gated: it needs a seeded remote, deployment
-  credentials, and the agents on PATH.
+**Scenarios** (`scenarios.py`) replay scripted traffic through the real
+pipeline in-process: API → Facts → Derivations → exports, against an
+isolated migrated PostgreSQL database. `gen_repo.py` deterministically
+generates the synthetic repo (simcorp-billing: near-duplicate modules, a
+renamed subtree, a vendored directory, five red→green executable pairs —
+same bytes, same SHAs, every run). Each scenario appends the expected
+outcome to a ground-truth manifest and asserts exact counts.
+`precision_report.py` scores notes/jaccard Attribution precision and
+recall against that manifest and exits nonzero below the pinned floors.
+This suite runs in CI in a few minutes.
 
 What it proves: the pipeline is correct against known ground truth, and
 regressions surface as a red scenario or a breached precision floor in
@@ -76,7 +67,7 @@ requires a matching Session-to-commit observation after a signed HTTP Push recei
 then checks redelivery. This distinguishes stored capture from completed mirror
 work during a Derivation.
 
-Conventions this half holds to (ADR 0001 — Facts, not derived state):
+Conventions this suite holds to (ADR 0001 — Facts, not derived state):
 Facts enter **only** through
 the ingest doors; reads go only through `FactStore` and the public
 `sediment_derive` / `sediment_export` APIs; no direct database writes;
@@ -86,16 +77,3 @@ parameterized from the wire-verified fixtures in
 use the stamper's exact format. Synthetic CI definitions have distinct stable
 provider IDs in both workflow identity fields. Reordering deliveries or retrying
 a run preserves its definition; display names don't substitute for that ID.
-
-For the live driver's required deployment inputs and flags:
-
-```bash
-uv run python sim/driver/run.py --help
-```
-
-### Credential transport
-
-The live driver requires HTTPS for a remote `--api` endpoint. Loopback HTTP
-remains available for local runs. The driver rejects redirects, including
-synthetic webhook and stub-agent requests, so a redirect cannot forward bearer
-credentials or signed payloads to another destination.
