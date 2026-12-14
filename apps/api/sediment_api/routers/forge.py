@@ -23,11 +23,11 @@ from datetime import UTC, datetime
 import psycopg
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from sediment_capture import (
-    parse_pull_request_merge,
+    parse_pull_request_merge_result,
     parse_pull_request_revision,
-    parse_push,
+    parse_push_result,
     parse_repository_rename,
-    parse_workflow_run,
+    parse_workflow_run_result,
 )
 from sediment_core import (
     FactStore,
@@ -256,9 +256,16 @@ async def ingest_push(
     # the X-GitHub-Event header is the discriminator.
     if x_github_event != "push":
         return IngestSkipped(skipped=True, reason="not a push event")
-    push = parse_push(payload, org_id=settings.org_id, github_host=settings.github_host)
+    push, skip_reason = parse_push_result(
+        payload, org_id=settings.org_id, github_host=settings.github_host
+    )
     if push is None:
-        return IngestSkipped(skipped=True, reason="not a storable push")
+        return IngestSkipped(
+            skipped=True,
+            reason=skip_reason.value
+            if skip_reason is not None
+            else "not a storable push",
+        )
     receipt = await run_in_threadpool(store.store_push_receipt, push)
     fetch_repo, fetch_clone_url = push.repo, push.clone_url
     push = receipt.fact
@@ -329,14 +336,19 @@ async def ingest_ci(
     payload = await read_verified_webhook(request, x_hub_signature_256)
     if x_github_event != "workflow_run":
         return IngestSkipped(skipped=True, reason="not a workflow_run event")
-    outcome = parse_workflow_run(
+    outcome, skip_reason = parse_workflow_run_result(
         payload,
         org_id=settings.org_id,
         source_event_id=x_github_delivery,
         github_host=settings.github_host,
     )
     if outcome is None:
-        return IngestSkipped(skipped=True, reason="not a completed workflow_run")
+        return IngestSkipped(
+            skipped=True,
+            reason=skip_reason.value
+            if skip_reason is not None
+            else "not a completed workflow_run",
+        )
     receipt = await run_in_threadpool(store.store_ci_outcome_receipt, outcome)
     outcome = receipt.fact
     stored = receipt.stored
@@ -362,14 +374,19 @@ async def ingest_pull_request(
     if x_github_event != "pull_request":
         return IngestSkipped(skipped=True, reason="not a pull_request event")
     if payload.get("action") == "closed":
-        merge = parse_pull_request_merge(
+        merge, skip_reason = parse_pull_request_merge_result(
             payload,
             org_id=settings.org_id,
             source_event_id=x_github_delivery,
             github_host=settings.github_host,
         )
         if merge is None:
-            return IngestSkipped(skipped=True, reason="not a merged pull_request")
+            return IngestSkipped(
+                skipped=True,
+                reason=skip_reason.value
+                if skip_reason is not None
+                else "not a merged pull_request",
+            )
         receipt = await run_in_threadpool(store.store_pull_request_merge_receipt, merge)
         merge = receipt.fact
         stored = receipt.stored

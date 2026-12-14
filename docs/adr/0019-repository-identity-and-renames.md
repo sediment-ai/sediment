@@ -93,7 +93,7 @@ legacy rows (`schema_version = 1` or null repository identity columns) exist
 across `pushes`, `ci_outcomes`, `pull_request_merges`,
 `pull_request_revisions`, and `session_commit_observations`, failing with
 `MigrationError` and per-table counts if any remain. When clean, it enforces
-`NOT NULL` on every repository identity column, restricts `schema_version >= 2`,
+`NOT NULL` on every repository identity column, restricts `schema_version = 2`,
 and replaces the paired partial UNIQUE indexes with single canonical UNIQUE
 indexes. Neither migration infers identity from names, URLs, raw payloads, or
 provider queries. Tightening the five repository-scoped Fact models and

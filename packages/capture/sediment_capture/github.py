@@ -213,26 +213,27 @@ def _repo_slug_or_absent(value: object) -> str:
         return ""
 
 
-def parse_push(
+def parse_push_result(
     payload: dict[str, object], *, org_id: str, github_host: str = "github.com"
-) -> Push | None:
-    """Parse a GitHub push webhook payload into a Push fact.
+) -> tuple[Push | None, RepositoryCaptureSkipReason | None]:
+    """Parse a GitHub push webhook payload into a Push fact and optional identity skip reason.
 
-    Returns None when there is nothing to correlate: a non-branch ref (a tag
-    push re-points at commits already seen on a branch), a branch deletion,
-    or a falsy ``after``.
+    Returns ``(None, None)`` when there is nothing to correlate: a non-branch
+    ref, a branch deletion, a falsy or invalid ``after`` SHA, or an invalid
+    fact. Returns ``(None, reason)`` when repository identity is absent or
+    malformed.
     """
     ref = _coerce_str(payload.get("ref"))
     if not ref.startswith("refs/heads/"):
-        return None
+        return None, None
     if not payload.get("after"):  # None / "" / 0 / False → nothing to correlate
-        return None
+        return None, None
     after = _coerce_str(payload.get("after"))
     # Branch deletion: the documented `deleted` flag (exact bool — a crafted
     # string like "false" must not skip a real push) plus the all-zeros sha
     # backstop, hash-size agnostic (40 for SHA-1, 64 for SHA-256).
     if payload.get("deleted") is True or after.strip("0") == "":
-        return None
+        return None, None
 
     # A malformed sha must skip-and-warn, never raise: both shas are
     # uq_pushes_natural components and Push validates them, so a crafted
@@ -243,7 +244,7 @@ def parse_push(
         after = normalize_commit_sha(after)
     except ValueError:
         logger.warning("push_invalid_sha", extra={"org_id": org_id, "ref": ref})
-        return None
+        return None, None
 
     repository = payload.get("repository")
     repository = repository if isinstance(repository, dict) else {}
@@ -251,23 +252,26 @@ def parse_push(
         repository, org_id=org_id, github_host=github_host
     )
     if reason is not None:
-        return None
+        return None, reason
     repo = _repo_slug_or_absent(repository.get("full_name"))
     if not repo:
         # Stored anyway (facts first; quarantine covers bad facts) but the
         # mirror cannot fetch a repo-less push — leave a trail.
         logger.warning("push_missing_repo", extra={"org_id": org_id, "ref": ref})
     try:
-        return Push(
-            org_id=org_id,
-            **identity,
-            provider=ForgeProvider.GITHUB,
-            repo=repo,
-            clone_url=_coerce_str(repository.get("clone_url")),
-            ref=ref,
-            before_sha=before,
-            after_sha=after,
-            forced=payload.get("forced") is True,
+        return (
+            Push(
+                org_id=org_id,
+                **identity,
+                provider=ForgeProvider.GITHUB,
+                repo=repo,
+                clone_url=_coerce_str(repository.get("clone_url")),
+                ref=ref,
+                before_sha=before,
+                after_sha=after,
+                forced=payload.get("forced") is True,
+            ),
+            None,
         )
     except ValidationError:
         logger.warning(
@@ -279,7 +283,14 @@ def parse_push(
                 "reason": "invalid_fact",
             },
         )
-        return None
+        return None, None
+
+
+def parse_push(
+    payload: dict[str, object], *, org_id: str, github_host: str = "github.com"
+) -> Push | None:
+    """Parse a GitHub push webhook payload into a Push fact."""
+    return parse_push_result(payload, org_id=org_id, github_host=github_host)[0]
 
 
 @dataclass(frozen=True)
@@ -384,21 +395,21 @@ def _decline_github_action(action: object, *, org_id: str) -> None:
     )
 
 
-def parse_pull_request_merge(
+def parse_pull_request_merge_result(
     payload: dict[str, object],
     *,
     org_id: str,
     source_event_id: str | None = None,
     github_host: str = "github.com",
-) -> PullRequestMerge | None:
-    """Parse a merged GitHub pull request into its immutable merge boundary."""
+) -> tuple[PullRequestMerge | None, RepositoryCaptureSkipReason | None]:
+    """Parse a merged GitHub pull request and return any repository identity skip reason."""
     action = payload.get("action")
     if not isinstance(action, str) or action != "closed":
         _decline_github_action(action, org_id=org_id)
-        return None
+        return None, None
     pull_request = payload.get("pull_request")
     if not isinstance(pull_request, dict) or pull_request.get("merged") is not True:
-        return None
+        return None, None
     boundary = _extract_pr_boundary(payload, pull_request)
     if _head_repository_deleted(boundary.head):
         logger.warning(
@@ -409,7 +420,7 @@ def parse_pull_request_merge(
                 "pr_number": boundary.pr_number,
             },
         )
-        return None
+        return None, None
     try:
         common = _pr_common_kwargs(
             boundary,
@@ -427,13 +438,16 @@ def parse_pull_request_merge(
         merged_at = datetime.fromisoformat(merged_at_value.replace("Z", "+00:00"))
         if merged_at.tzinfo is None or merged_at.utcoffset() is None:
             raise ValueError("naive merged_at")
-        return PullRequestMerge(
-            **common,
-            merge_commit_sha=normalize_commit_sha(merge_commit_sha_value),
-            merged_at=merged_at,
+        return (
+            PullRequestMerge(
+                **common,
+                merge_commit_sha=normalize_commit_sha(merge_commit_sha_value),
+                merged_at=merged_at,
+            ),
+            None,
         )
-    except _RepositoryIdentityDeclined:
-        return None
+    except _RepositoryIdentityDeclined as exc:
+        return None, exc.reason
     except (ValueError, ValidationError):
         logger.warning(
             "pull_request_merge_invalid_boundary",
@@ -443,7 +457,23 @@ def parse_pull_request_merge(
                 "pr_number": boundary.pr_number,
             },
         )
-        return None
+        return None, None
+
+
+def parse_pull_request_merge(
+    payload: dict[str, object],
+    *,
+    org_id: str,
+    source_event_id: str | None = None,
+    github_host: str = "github.com",
+) -> PullRequestMerge | None:
+    """Parse a merged GitHub pull request into its immutable merge boundary."""
+    return parse_pull_request_merge_result(
+        payload,
+        org_id=org_id,
+        source_event_id=source_event_id,
+        github_host=github_host,
+    )[0]
 
 
 def parse_pull_request_revision(
@@ -513,24 +543,16 @@ def parse_pull_request_revision(
         return None, PullRequestRevisionSkipReason.INVALID_BOUNDARY
 
 
-def parse_workflow_run(
+def parse_workflow_run_result(
     payload: dict[str, object],
     *,
     org_id: str,
     source_event_id: str | None = None,
     github_host: str = "github.com",
-) -> CIOutcome | None:
-    """Parse a GitHub workflow_run webhook payload into a CIOutcome fact.
-
-    Returns None unless the run is completed and carries a head SHA. Check
-    identity and the full ``workflow_run`` object are always captured:
-    ``workflow_run.name`` → ``workflow_name`` ("" when absent),
-    ``workflow_run.path`` → ``workflow_path`` (None when absent), the object
-    itself → ``raw``. Fail-soft: missing keys become defaults, never a
-    rejected fact.
-    """
+) -> tuple[CIOutcome | None, RepositoryCaptureSkipReason | None]:
+    """Parse a GitHub workflow_run webhook payload and return any identity skip reason."""
     if payload.get("action") != "completed":
-        return None
+        return None, None
 
     run = payload.get("workflow_run")
     run = run if isinstance(run, dict) else {}
@@ -541,7 +563,7 @@ def parse_workflow_run(
     run_id = _github_id_or_none(raw_run_id)
     if run_id is None:
         logger.warning("workflow_run_invalid_run_id", extra={"org_id": org_id})
-        return None
+        return None, None
 
     # Widened from "empty" to "not a valid CommitSha": a junk head_sha used
     # to store a CIOutcome that could never join a commit — the failure
@@ -553,7 +575,7 @@ def parse_workflow_run(
             "workflow_run_invalid_sha",
             extra={"org_id": org_id, "repo": repo, "run_id": raw_run_id},
         )
-        return None
+        return None, None
     if not repo:
         # Stored anyway (facts first; quarantine covers bad facts) but the
         # mirror can never resolve workflow_path without a repo — leave a trail.
@@ -565,35 +587,38 @@ def parse_workflow_run(
         repository, org_id=org_id, github_host=github_host
     )
     if reason is not None:
-        return None
+        return None, reason
 
     conclusion = _path_or_none(run.get("conclusion"))
     html_url = _str_or_none(run.get("html_url")) or ""
     run_url = html_url.strip() or None
 
     try:
-        return CIOutcome(
-            org_id=org_id,
-            provider=CIProvider.GITHUB_ACTIONS,
-            **identity,
-            run_id=run_id,
-            run_attempt=_positive_int_or_none(run.get("run_attempt")),
-            repo=repo,
-            commit_sha=head_sha,
-            branch=_coerce_str(run.get("head_branch")),
-            result=_RESULT_MAP.get(conclusion or "", CIResult.UNKNOWN),
-            workflow_name=_coerce_str(run.get("name")),
-            workflow_id=_github_id_or_none(run.get("workflow_id")),
-            # Whitespace-only degrades to absent: the model strips, and a
-            # stored "" is a different spelling of None that the comment on
-            # CIOutcome.workflow_path promises the parsers never produce.
-            workflow_path=_path_or_none(run.get("path")),
-            run_url=run_url,
-            provider_result=conclusion,
-            source_event_type="github.workflow_run.completed",
-            source_event_id=_path_or_none(source_event_id),
-            pr_number=_extract_pr_number(run),
-            raw=run,
+        return (
+            CIOutcome(
+                org_id=org_id,
+                provider=CIProvider.GITHUB_ACTIONS,
+                **identity,
+                run_id=run_id,
+                run_attempt=_positive_int_or_none(run.get("run_attempt")),
+                repo=repo,
+                commit_sha=head_sha,
+                branch=_coerce_str(run.get("head_branch")),
+                result=_RESULT_MAP.get(conclusion or "", CIResult.UNKNOWN),
+                workflow_name=_coerce_str(run.get("name")),
+                workflow_id=_github_id_or_none(run.get("workflow_id")),
+                # Whitespace-only degrades to absent: the model strips, and a
+                # stored "" is a different spelling of None that the comment on
+                # CIOutcome.workflow_path promises the parsers never produce.
+                workflow_path=_path_or_none(run.get("path")),
+                run_url=run_url,
+                provider_result=conclusion,
+                source_event_type="github.workflow_run.completed",
+                source_event_id=_path_or_none(source_event_id),
+                pr_number=_extract_pr_number(run),
+                raw=run,
+            ),
+            None,
         )
     except ValidationError:
         logger.warning(
@@ -605,7 +630,23 @@ def parse_workflow_run(
                 "reason": "invalid_fact",
             },
         )
-        return None
+        return None, None
+
+
+def parse_workflow_run(
+    payload: dict[str, object],
+    *,
+    org_id: str,
+    source_event_id: str | None = None,
+    github_host: str = "github.com",
+) -> CIOutcome | None:
+    """Parse a GitHub workflow_run webhook payload into a CIOutcome fact."""
+    return parse_workflow_run_result(
+        payload,
+        org_id=org_id,
+        source_event_id=source_event_id,
+        github_host=github_host,
+    )[0]
 
 
 def parse_repository_rename(

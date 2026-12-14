@@ -101,7 +101,7 @@ The operator shell reads the operator password from `database-roles.env`.
 
 Migration `0016_require_repository_identity` enforces `NOT NULL` on
 `repository_provider`, `repository_host`, and `repository_id` (and
-`head_repository_*` on pull request tables), requires `schema_version >= 2`,
+`head_repository_*` on pull request tables), requires `schema_version = 2`,
 and replaces the paired partial UNIQUE indexes with single canonical UNIQUE
 indexes. If any pre-identity row remains, `sediment db upgrade` fails before
 changing the schema and prints the offending tables and counts.
@@ -114,21 +114,21 @@ Before you upgrade a database that ran releases prior to repository identity:
 
    ```sql
    SELECT 'pushes' AS table_name, count(*) FROM pushes
-     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+     WHERE schema_version <> 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
    UNION ALL
    SELECT 'ci_outcomes', count(*) FROM ci_outcomes
-     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+     WHERE schema_version <> 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
    UNION ALL
    SELECT 'pull_request_merges', count(*) FROM pull_request_merges
-     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+     WHERE schema_version <> 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
         OR head_repository_provider IS NULL OR head_repository_host IS NULL OR head_repository_id IS NULL
    UNION ALL
    SELECT 'pull_request_revisions', count(*) FROM pull_request_revisions
-     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
+     WHERE schema_version <> 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL
         OR head_repository_provider IS NULL OR head_repository_host IS NULL OR head_repository_id IS NULL
    UNION ALL
    SELECT 'session_commit_observations', count(*) FROM session_commit_observations
-     WHERE schema_version < 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL;
+     WHERE schema_version <> 2 OR repository_provider IS NULL OR repository_host IS NULL OR repository_id IS NULL;
    ```
 
 3. If every count is `0`, run `sediment db upgrade`.

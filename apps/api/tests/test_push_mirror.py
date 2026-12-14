@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sediment_capture import sign_payload
+from sediment_capture import parse_push, sign_payload
 from sediment_core import (
     ForgeProvider,
     GatewayProvider,
@@ -245,7 +245,7 @@ def test_missing_identity_skips_push_without_touching_mirror(
     monkeypatch.setattr(settings, "dev_mode", True)
     _post_push(client, _push_payload(str(remote), head, repository_id=186853002))
     response = _post_push(client, _push_payload(str(remote), head, repository_id=None))
-    assert response.json()["skipped"] is True
+    assert response.json() == {"skipped": True, "reason": "repository_identity_absent"}
     assert len(app.state.fact_store.read_pushes(settings.org_id)) == 1
     assert any(
         r.message == "repository_identity_declined"
@@ -299,7 +299,7 @@ def test_context_read_failure_preserves_push_receipt_without_git(
         )
 
     monkeypatch.setattr(_FactSnapshot, "read_repository_identities", fail)
-    push = forge.parse_push(
+    push = parse_push(
         _push_payload(str(remote), head, repository_id=186853002),
         org_id=settings.org_id,
         github_host=settings.github_host,
@@ -339,7 +339,7 @@ def test_identity_snapshot_closes_before_mirror_ensure(client, tmp_path, monkeyp
 
     monkeypatch.setattr(_FactSnapshot, "read_repository_identities", read)
     monkeypatch.setattr(MirrorManager, "ensure", ensure)
-    push = forge.parse_push(
+    push = parse_push(
         _push_payload(str(remote), head, repository_id=186853002),
         org_id=settings.org_id,
         github_host=settings.github_host,

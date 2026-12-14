@@ -22,9 +22,9 @@
     `repository_identity_absent` or `repository_identity_invalid`.
   - Add forward-only Alembic migration `0016_require_repository_identity`,
     which fails with `MigrationError` and per-table counts if any
-    `schema_version < 2` or NULL-identity row exists before enforcing
-    `NOT NULL` and collapsing paired partial UNIQUE indexes into single
-    canonical UNIQUE indexes. See
+    `schema_version <> 2` or NULL-identity row exists before enforcing
+    `NOT NULL` and `schema_version = 2` and collapsing paired partial UNIQUE
+    indexes into single canonical UNIQUE indexes. See
     [Prepare for migration 0016](docs/operate/maintain.md#prepare-for-migration-0016).
   - Bump 23 canonical JSON Schema contract versions (`schemas/`) so published
     Fact, derived-artifact, bundle-evidence, and training-row schemas enforce
