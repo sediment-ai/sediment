@@ -242,8 +242,14 @@ def _claim_stage(directory: Path) -> int | None:
     lock = _stage_lock(directory)
     pending = lock.with_name(lock.name + ".pending")
     descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    fcntl.flock(descriptor, fcntl.LOCK_EX)
-    os.rename(pending, lock)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        os.write(descriptor, str(directory.stat().st_ino).encode())
+        os.rename(pending, lock)
+    except BaseException:
+        os.close(descriptor)
+        pending.unlink(missing_ok=True)
+        raise
     return descriptor
 
 
@@ -255,9 +261,11 @@ def _remove_abandoned_stages(parent: Path) -> None:
     except OSError:
         return
     for name in names:
+        if not name.startswith((".sediment-training-", ".sediment-bundle-")):
+            continue
         lock = parent / name
         try:
-            descriptor = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+            descriptor = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
             continue
         try:
@@ -266,12 +274,19 @@ def _remove_abandoned_stages(parent: Path) -> None:
                 continue
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             stage = parent / name.removesuffix(_STAGE_LOCK_SUFFIX)
-            if stage.is_dir() and not stage.is_symlink():
+            # The parent can contain unrelated exports and stale lock names.
+            info = stage.lstat()
+            if (
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == os.getuid()
+                and info.st_dev == status.st_dev
+                and os.read(descriptor, 64) == str(info.st_ino).encode()
+            ):
                 shutil.rmtree(stage)
                 logger.warning(
                     "abandoned_private_stage_removed", extra={"path": str(stage)}
                 )
-            lock.unlink(missing_ok=True)
+                lock.unlink(missing_ok=True)
         except OSError:
             continue
         finally:

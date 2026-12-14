@@ -78,7 +78,7 @@ The split isolates Sessions. [Audit task overlap](training-exports.md#audit-the-
 
 Choose a new path or an empty directory. Sediment stages all JSONL files together and publishes them in one directory rename. Any existing content blocks publication, including files from an earlier export.
 
-If no rows qualify, the destination stays unchanged. If two exports race, the first to publish its files keeps the directory.
+If no rows qualify, the destination stays unchanged. After an interruption, cleanup only removes abandoned private staging directories whose locks identify the same directory. Older staging directories with empty lock files may need manual review. If two exports race, the first to publish its files keeps the directory.
 
 ## Understand target contracts
 

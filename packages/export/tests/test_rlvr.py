@@ -1982,3 +1982,18 @@ def test_rlvr_prepared_files_share_the_private_staging_budget(tmp_path, monkeypa
             [rollout], None, output, target="nemo-gym", split_enabled=False
         )
     assert not output.exists()
+
+
+def test_rlvr_preserves_siblings_with_stage_like_names(tmp_path):
+    for name in ("other", ".sediment-training-abcdefgh"):
+        sibling = tmp_path / name
+        sibling.mkdir(mode=0o700)
+        (sibling / "keep").write_text("unrelated")
+        (tmp_path / f"{name}.sediment-stage-lock").touch(mode=0o600)
+    export_api.export_rlvr_from_rollouts(
+        [], None, tmp_path / "out", target="nemo-gym", split_enabled=False
+    )
+    assert not (tmp_path / "out").exists()
+    for name in ("other", ".sediment-training-abcdefgh"):
+        assert (tmp_path / name / "keep").read_text() == "unrelated"
+        assert (tmp_path / f"{name}.sediment-stage-lock").is_file()
