@@ -29,7 +29,7 @@ HOOK = REPO_ROOT / "scripts" / "hooks" / "pre-commit"
 GENERATOR_SOURCES = [
     "cli/sediment_cli/cli.py",
     "cli/sediment_cli/attribution.py",
-    "apps/api/sediment_api/mirror_gc.py",
+    "cli/sediment_cli/mirror_gc.py",
     "cli/sediment_cli/reports/model_report.py",
     "cli/sediment_cli/reports/attribution_share_report.py",
     "apps/api/sediment_api/routers/gateway.py",

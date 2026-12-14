@@ -1946,10 +1946,7 @@ def test_pure_regenerate_sequence_remains_excluded() -> None:
 
 
 def test_end_to_end_hook_ships_refusals_too(tmp_path: Path, capture_server) -> None:
-    # Through the real subprocess, not the helpers: main() walks the
-    # transcript twice (applied edits, then refusals), so the entries must be
-    # materialised. Pass a generator instead and refusals silently become
-    # zero — the one regression that would leave every other test green.
+    # One streamed transcript must supply both observations and refusals.
     target = tmp_path / "app.py"
     target.write_text("kept", encoding="utf-8")
     transcript = _write_transcript(
@@ -3428,3 +3425,21 @@ def test_nanos_and_iso_round_trip_preserves_exact_microseconds() -> None:
         assert nanos is not None
         expected = "2026-09-12T12:00:00+00:00" if microsecond == 0 else iso
         assert mod._iso_from_ns(nanos) == expected
+
+
+def test_claude_one_shot_iterator_supplies_all_three_event_types():
+    entries = _retry_fixture()
+    edits, rejected, links = mod._parse_claude_transcript(
+        iter(entries), entries[0]["sessionId"]
+    )
+    assert [e["tool_use_id"] for e in edits] == [links[0]["accepted_call_id"]]
+    assert [e["tool_use_id"] for e in rejected] == [links[0]["rejected_call_id"]]
+    assert len(links) == 1
+    entries[-1].pop("timestamp")
+    assert mod.extract_retry_linkages(reversed(entries)) == links
+
+
+def test_claude_correction_must_precede_retry():
+    entries = _retry_fixture()
+    entries[2]["timestamp"] = entries[3]["timestamp"]
+    assert mod.extract_retry_linkages(entries) == []

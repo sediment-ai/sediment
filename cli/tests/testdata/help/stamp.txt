@@ -1,5 +1,4 @@
-USAGE:
-  sediment stamp [-h]
+Usage: sediment stamp [OPTIONS]
 
   Send this repository's pending Session markers for HEAD as
   session_commit_observation events to POST /v1/events through the delivery
@@ -9,5 +8,5 @@ USAGE:
   command always exits 0, prints each failure on stderr, and logs it to
   ~/.sediment/attribution.log.
 
-OPTIONS:
-  -h, --help  show this help message and exit
+Options:
+  -h, --help  Show this message and exit.

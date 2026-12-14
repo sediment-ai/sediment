@@ -50,7 +50,7 @@ from __future__ import annotations
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
@@ -460,3 +460,50 @@ def check_attribution_share_alerts(
             )
         )
     return alerts
+
+
+def attribution_share_baseline(
+    store: FactStore,
+    mirrors: MirrorManager,
+    org_id: str,
+    policy: AttributionSharePolicy,
+    current: list[RepoAttributionShare],
+    *,
+    repository_context: RepositoryContext,
+) -> list[RepoAttributionShare]:
+    """Return the contiguous trailing baseline window preceding each repo's window."""
+    current_window_start = {
+        declared_repository_key(row): row.window_start for row in current
+    }
+    if not current_window_start:
+        return []
+    baseline_start = {
+        repo: ws - timedelta(days=policy.baseline_window_days)
+        for repo, ws in current_window_start.items()
+    }
+    older_pushes: list[Push] = [
+        push
+        for push in store.read_pushes(org_id, captured_through=repository_context.as_of)
+        if (key := repository_context.resolve_fact(push).key) in current_window_start
+        and baseline_start[key] <= push.captured_at < current_window_start[key]
+    ]
+    if not older_pushes:
+        return []
+    baseline_policy = replace(policy, window_days=policy.baseline_window_days)
+    derived = derive_attribution_share(
+        store,
+        mirrors,
+        org_id,
+        baseline_policy,
+        pushes=older_pushes,
+        repository_context=repository_context,
+        as_of=repository_context.as_of,
+    )
+    return [
+        replace(
+            row,
+            window_start=baseline_start[declared_repository_key(row)],
+            window_end=current_window_start[declared_repository_key(row)],
+        )
+        for row in derived
+    ]

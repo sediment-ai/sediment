@@ -1,11 +1,10 @@
-USAGE:
-  sediment delivery replay [-h] [--directory DIRECTORY] [--watch]
-                           [--retry-blocked]
+Usage: sediment delivery replay [OPTIONS]
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --directory DIRECTORY
-                        private buffer (default: SEDIMENT_DELIVERY_DIR)
-  --watch               supervise replay until stopped
-  --retry-blocked       retry blocked payloads once; stop the existing worker
-                        first
+  replay a bounded batch of due payloads
+
+Options:
+  --directory TEXT  private buffer (default: SEDIMENT_DELIVERY_DIR)
+  --watch           supervise replay until stopped
+  --retry-blocked   retry blocked payloads once; stop the existing worker
+                    first
+  -h, --help        Show this message and exit.

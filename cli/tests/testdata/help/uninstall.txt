@@ -1,11 +1,8 @@
-USAGE:
-  sediment uninstall [-h] [--agents] [repo]
+Usage: sediment uninstall [OPTIONS] [REPO]
 
-ARGUMENTS:
-  repo        repository to remove the git hooks from (default: current
-              directory)
+  remove hooks from a repo
 
-OPTIONS:
-  -h, --help  show this help message and exit
+Options:
   --agents    also remove user-level agent hooks, generated env, and managed
               Codex telemetry
+  -h, --help  Show this message and exit.

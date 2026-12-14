@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Generate command help and the CLI reference from Click. Reports now show
+  structured fields and tables in text mode. The JSON format is unchanged.
+  Claude Code hooks extract observations, refusals, and retries in one pass (#467).
+
 ### Documentation
 
 - Move navigation to onboarding, consolidate contributor guidance, and replace design drafts with shorter operator and training guides (#449).

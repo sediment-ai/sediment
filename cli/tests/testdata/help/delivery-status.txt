@@ -1,7 +1,7 @@
-USAGE:
-  sediment delivery status [-h] [--directory DIRECTORY]
+Usage: sediment delivery status [OPTIONS]
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --directory DIRECTORY
-                        private buffer (default: SEDIMENT_DELIVERY_DIR)
+  inspect private buffer and worker state
+
+Options:
+  --directory TEXT  private buffer (default: SEDIMENT_DELIVERY_DIR)
+  -h, --help        Show this message and exit.

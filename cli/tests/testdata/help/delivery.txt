@@ -1,12 +1,11 @@
-USAGE:
-  sediment delivery [-h] {enqueue,status,replay} ...
+Usage: sediment delivery [OPTIONS] COMMAND [ARGS]...
 
   Deliver prepared gateway and events requests.
 
-ARGUMENTS:
-  enqueue               durably enqueue a bounded JSON request from stdin
-  status                inspect private buffer and worker state
-  replay                replay a bounded batch of due payloads
+Options:
+  -h, --help  Show this message and exit.
 
-OPTIONS:
-  -h, --help            show this help message and exit
+Commands:
+  enqueue  durably enqueue a bounded JSON request from stdin
+  replay   replay a bounded batch of due payloads
+  status   inspect private buffer and worker state

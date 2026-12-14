@@ -1284,7 +1284,10 @@ def request_from_dict(value: object) -> DeliveryRequest:
 
 
 def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
-    args = build_parser(prog=prog).parse_args(argv)
+    return run(build_parser(prog=prog).parse_args(argv))
+
+
+def run(args: argparse.Namespace) -> int:
     directory = (
         args.directory
         if args.directory is not None

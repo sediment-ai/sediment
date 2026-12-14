@@ -1,19 +1,15 @@
-USAGE:
-  sediment doctor [-h] [--agent {cursor,codex,pi}] [--session-id SESSION_ID]
-                  [--transcripts] [--inference-calls]
-                  [REPO ...]
+Usage: sediment doctor [OPTIONS] [REPO]...
 
-ARGUMENTS:
-  REPO                  also run the per-repo checks on each REPO (default:
-                        agent and machine-level checks only)
+  Check capture configuration or verify one captured Session. Pass
+  repositories to include their Git hooks in the checks.
 
-OPTIONS:
-  -h, --help            show this help message and exit
-  --agent {cursor,codex,pi}
-                        verify this harness's installation and captured Session
-                        evidence
-  --session-id SESSION_ID
-                        verify this exact Session with --agent and one REPO
-  --transcripts         also require this harness's Edit observation and
-                        transcript opt-in
-  --inference-calls     also require an Inference call in the selected Session
+Options:
+  --agent [cursor|codex|pi]  verify this harness's installation and captured
+                             Session evidence
+  --session-id TEXT          verify this exact Session with --agent and one
+                             REPO
+  --transcripts              also require this harness's Edit observation and
+                             transcript opt-in
+  --inference-calls          also require an Inference call in the selected
+                             Session
+  -h, --help                 Show this message and exit.

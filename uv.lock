@@ -795,6 +795,7 @@ name = "sediment-cli"
 version = "0.8.0"
 source = { editable = "cli" }
 dependencies = [
+    { name = "click" },
     { name = "httpx" },
     { name = "sediment-api" },
     { name = "sediment-core" },
@@ -804,6 +805,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "click", specifier = ">=8.4.2" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "sediment-api", editable = "apps/api" },
     { name = "sediment-core", editable = "packages/core" },

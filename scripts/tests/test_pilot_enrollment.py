@@ -387,7 +387,9 @@ def test_uninstall_agents_reports_unreadable_codex_profiles(enrollment, kind):
         assert path.is_symlink()
 
 
-@pytest.mark.parametrize("args", [["install"], ["install", "--fleet"]])
+@pytest.mark.parametrize(
+    "args", [["install"], ["install", "--fleet"], ["install", "--", "--help"]]
+)
 def test_windows_install_refuses_before_posix_imports(enrollment, tmp_path, args):
     repo, home = enrollment
     before = {
@@ -1119,5 +1121,5 @@ raise SystemExit(main(sys.argv[1:]))
         timeout=15,
     )
     assert result.returncode == 0, result.stderr
-    assert "usage: sediment install" in result.stdout
+    assert "Usage: sediment install" in result.stdout
     assert "--transcripts" in result.stdout and "--fleet" in result.stdout

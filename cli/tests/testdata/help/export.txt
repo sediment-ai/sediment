@@ -1,14 +1,13 @@
-USAGE:
-  sediment export [-h] <format> ...
+Usage: sediment export [OPTIONS] COMMAND [ARGS]...
 
-  run an export projection
+  Run an export projection.
 
-FORMATS:
-  rlvr        export one explicit RLVR target
-  dpo         dpo.jsonl — chosen/rejected pairs
-  sft         sft.jsonl — supervised training targets
-  diff-sft    diff_sft.jsonl — per-commit, per-file training rows
-  recovery    recovery.jsonl — red-to-green CI-transition recovery pairs
+Options:
+  -h, --help  Show this message and exit.
 
-OPTIONS:
-  -h, --help  show this help message and exit
+Commands:
+  diff-sft  diff_sft.jsonl — per-commit, per-file training rows
+  dpo       dpo.jsonl — chosen/rejected pairs
+  recovery  recovery.jsonl — red-to-green CI-transition recovery pairs
+  rlvr      export one explicit RLVR target
+  sft       sft.jsonl — supervised training targets

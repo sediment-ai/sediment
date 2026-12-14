@@ -1046,15 +1046,15 @@ def test_export_dpo_and_sft_write_real_rows(cli_db, tmp_path, capsys) -> None:
 
 
 @pytest.mark.parametrize(
-    ("format_name", "recipe", "command_name"),
+    ("format_name", "recipe"),
     [
-        ("dpo", "dpo_outcome", "cmd_export_dpo"),
-        ("sft", "sft_verified", "cmd_export_sft"),
-        ("diff-sft", "sft_verified", "cmd_export_diff_sft"),
+        ("dpo", "dpo_outcome"),
+        ("sft", "sft_verified"),
+        ("diff-sft", "sft_verified"),
     ],
 )
 def test_export_recipe_selection_reaches_the_projection_policy(
-    cli_db, tmp_path, monkeypatch, format_name, recipe, command_name
+    cli_db, tmp_path, monkeypatch, format_name, recipe
 ) -> None:
     from sediment_cli import cli as cli_module
 
@@ -1066,11 +1066,12 @@ def test_export_recipe_selection_reaches_the_projection_policy(
 
     monkeypatch.setattr(cli_module, "_mirrors", lambda *_args: object())
     monkeypatch.setattr(cli_module, "_attributed_completion_pipeline", capture_pipeline)
-    args = cli_module.build_parser().parse_args(
-        ["export", format_name, "--recipe", recipe, "--out", str(tmp_path)]
+    assert (
+        cli_module.main(
+            ["export", format_name, "--recipe", recipe, "--out", str(tmp_path)]
+        )
+        == 0
     )
-    store = FactStore(cli_db)
-    assert getattr(cli_module, command_name)(store, "testorg", args) == 0
 
     assert captured["extra"]["policy"].recipe_id == recipe
 
@@ -1361,7 +1362,7 @@ def test_export_recovery_uses_canonical_eval_fraction(cli_db, tmp_path, capsys) 
 
 
 # Per-report behavior is covered by scripts/tests; these prove the CLI
-# forwards argv verbatim, never needs Settings, and defaults --org from env.
+# accepts report options, never needs Settings, and defaults --org from env.
 
 
 def test_report_model_forwards_argv(
@@ -1383,7 +1384,7 @@ def test_report_model_forwards_argv(
     assert code == 0
     out = capsys.readouterr().out
     assert "org: acme-corp" in out
-    assert "no data" in out
+    assert "rows: []" in out
 
 
 def test_report_org_defaults_from_env(
@@ -1406,7 +1407,7 @@ def test_report_org_defaults_from_env(
 
 def test_report_unknown_name_fails(capsys) -> None:
     assert main(["report", "nope"]) == 1
-    assert "unknown report 'nope'" in capsys.readouterr().err
+    assert "No such command 'nope'" in capsys.readouterr().err
 
 
 def test_report_bare_lists_choices_on_stderr_and_exits_2(capsys) -> None:
@@ -1827,11 +1828,10 @@ def test_direct_and_offline_rlvr_agree_by_value_and_keep_each_modes_bytes(
 
 def test_guide_prints_packaged_guide_without_settings(monkeypatch, capsys) -> None:
     """`sediment guide` is a static print: no server, no login, no org id."""
-    from sediment_cli.cli import main
-
     import socket
 
     import sediment_cli.cli as cli_module
+    from sediment_cli.cli import main
 
     def _deny(*_args, **_kwargs):
         raise AssertionError("sediment guide reached the store seam or the network")
