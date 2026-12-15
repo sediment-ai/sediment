@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- Retry one unassigned native macOS CI job on main when GitHub confirms
+  hosted runner acquisition failed and the required test gate passed (#510).
+
 ## 1.0.0 — 2026-12-15
 
 ### Fixed
