@@ -23,8 +23,8 @@ def _mini_repo(tmp_path: Path) -> Path:
     (tmp_path / "AGENTS.md").write_text(
         "`docs/ations.md`\nA broken [link](docs/nowhere.md#anchor) and `docs/absent.md`.\n"
     )
-    (tmp_path / "docs/onboarding.md").write_text(
-        "[guide](agents/derivations.md#module-map) and [missing](ghost.md).\n"
+    (tmp_path / "CONTRIBUTING.md").write_text(
+        "[guide](docs/agents/derivations.md#module-map) and [missing](ghost.md).\n"
         "`ations.md`\n"
     )
     (tmp_path / "CONTEXT.md").write_text("Vocabulary.\n")
@@ -81,7 +81,7 @@ def test_checker_fails_on_each_planted_violation(tmp_path):
     assert "_private.py" not in text  # underscore-prefixed excluded
     assert "orphan doc: docs/ations.md" in text  # substring match must not save it
     assert "orphan doc: docs/agents/derivations.md" not in text
-    assert "docs/onboarding.md: broken link: ghost.md" in text
+    assert "CONTRIBUTING.md: broken link: ghost.md" in text
     assert "line-number citation" in text
     assert "dead symbol citation mod.py::gone_symbol" in text
     assert "citation names no source file: phantom.py" in text
@@ -139,9 +139,9 @@ def test_navigation_ignores_remote_urls_and_checks_adjacent_local_docs(tmp_path)
     ]
 
 
-def test_router_requires_onboarding_and_covers_nested_pages(tmp_path):
+def test_router_requires_contributor_guide_and_covers_nested_pages(tmp_path):
     root = _mini_repo(tmp_path)
-    index = root / "docs/onboarding.md"
+    index = root / "CONTRIBUTING.md"
     nested = root / "docs/topics"
     nested.mkdir()
     (nested / "guide.md").write_text("guide")
@@ -152,7 +152,7 @@ def test_router_requires_onboarding_and_covers_nested_pages(tmp_path):
     index.unlink()
     problems.clear()
     check_docs.check_router(problems, root)
-    assert problems == ["docs/onboarding.md missing"]
+    assert problems == ["CONTRIBUTING.md missing"]
 
 
 def test_instruction_budgets(tmp_path):

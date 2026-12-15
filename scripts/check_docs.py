@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check onboarding coverage, navigation, citations, publication, and changelog freshness."""
+"""Check guide coverage, navigation, citations, publication, and changelog freshness."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-ONBOARDING = "docs/onboarding.md"
+CONTRIBUTOR_GUIDE = "CONTRIBUTING.md"
 AGENTS_CAP = 60
 CONTEXT_CAP = 250
 GUIDES_CAP = 399
@@ -28,9 +28,7 @@ _PUBLISHED_SOURCE = re.compile(r"^docs/[a-z0-9_./-]+\.md$")
 def _doc_files(root: Path) -> list[Path]:
     docs = root / "docs"
     return sorted(
-        path
-        for path in docs.rglob("*.md")
-        if path.relative_to(docs).parts[0] != "adr" and path != root / ONBOARDING
+        path for path in docs.rglob("*.md") if path.relative_to(docs).parts[0] != "adr"
     )
 
 
@@ -138,10 +136,10 @@ def _source_files(root: Path) -> dict[str, str]:
 
 
 def check_router(problems: list[str], root: Path) -> int:
-    """Require a direct link from onboarding to each maintained page."""
-    index = root / ONBOARDING
+    """Require a direct link from the contributor guide to each maintained page."""
+    index = root / CONTRIBUTOR_GUIDE
     if not index.is_file():
-        problems.append(f"{ONBOARDING} missing")
+        problems.append(f"{CONTRIBUTOR_GUIDE} missing")
         return 0
     routes = {
         ((root if link.startswith("/") else index.parent) / link.lstrip("/")).resolve()
@@ -152,7 +150,7 @@ def check_router(problems: list[str], root: Path) -> int:
     for doc in _doc_files(root):
         if doc.resolve() not in routes:
             problems.append(
-                f"orphan doc: {doc.relative_to(root)} missing from {ONBOARDING}"
+                f"orphan doc: {doc.relative_to(root)} missing from {CONTRIBUTOR_GUIDE}"
             )
     return len(routes)
 
@@ -253,7 +251,7 @@ def check_navigation(problems: list[str], root: Path) -> int:
 
 def check_module_coverage(problems: list[str], root: Path) -> int:
     """Check public module stems in the instructions and maintained guides."""
-    corpus_paths = [root / "AGENTS.md", root / ONBOARDING, *_doc_files(root)]
+    corpus_paths = [root / "AGENTS.md", root / CONTRIBUTOR_GUIDE, *_doc_files(root)]
     corpus = "\n".join(_read(p) for p in corpus_paths if p.exists())
     checked = 0
     for py in sorted(root.glob("packages/*/sediment_*/[!_]*.py")):
@@ -418,7 +416,7 @@ def check_glossary(problems: list[str], root: Path) -> None:
         "AGENTS.md",
         "docs/agents/*.md",
         "docs/architecture.md",
-        ONBOARDING,
+        CONTRIBUTOR_GUIDE,
         ".github/PULL_REQUEST_TEMPLATE.md",
     ):
         for path in sorted(root.glob(pattern)):

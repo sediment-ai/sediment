@@ -1,8 +1,9 @@
 # Sediment
 
-Start with [onboarding](docs/onboarding.md), [contributor checks](CONTRIBUTING.md),
-and the [glossary](CONTEXT.md). See the [data flow](docs/architecture.md). Claim an issue before starting. Include
-`Closes #<n>` in the pull request. Merging requires maintainer approval.
+Start with the [contributor guide](CONTRIBUTING.md)
+and the [glossary](CONTEXT.md). See the [data flow](docs/architecture.md).
+Claim an issue before starting. Include `Closes #<n>` in the pull request.
+Merging requires maintainer approval.
 
 ## Architecture
 

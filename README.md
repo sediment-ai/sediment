@@ -83,7 +83,7 @@ on Debian and Ubuntu. The [installer](install.sh) adds them and the CLI for you:
 
 ## Development
 
-[Contributing](CONTRIBUTING.md) ·
+[Contributor guide](CONTRIBUTING.md#reading-order) ·
 [Issues](https://github.com/sediment-ai/sediment/issues) ·
 [Security](SECURITY.md)
 

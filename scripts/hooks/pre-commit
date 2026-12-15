@@ -3,14 +3,8 @@
 #
 # Regenerate the committed artifacts a staged change invalidates — the CLI
 # references and `openapi.yaml` — and
-# stage the result. Opt-in, per developer — install the stub in
-# CONTRIBUTING.md §Mechanics, which resolves this file at commit time.
-#
-# The stub, not a symlink to this file: `.git/hooks` is SHARED by every
-# worktree, so a relative symlink resolves into the main checkout no matter
-# which worktree you commit from — and this repo works out of worktrees
-# (docs/onboarding.md). The stub asks git for the committing worktree
-# instead, and skips silently on a branch that predates this file.
+# stage the result.
+# See CONTRIBUTING.md §Optional hooks for a worktree-aware installer.
 #
 # This is convenience, not the gate. CI's `--check` runs are what actually
 # block a stale artifact, and they stay authoritative: the generators read
