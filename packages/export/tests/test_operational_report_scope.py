@@ -135,6 +135,10 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
         ("forks", 1),
         ("inactive_baseline", 1),
         ("candidate_forks", 1),
+        ("unscored_baseline", 1),
+        ("future_calls", 1),
+        ("unlinked_calls", 1),
+        ("linked_revisions", 1),
     ],
 )
 def test_scoped_report_dependencies(
@@ -152,7 +156,11 @@ def test_scoped_report_dependencies(
         reference["lifecycle"]["merge_durability"]["unique_pull_request_membership"]
         == 2
     )
-    allowed = {"520", "123"} if family == "candidate_forks" else {"520"}
+    allowed = (
+        {"520", "123"}
+        if family in ("candidate_forks", "unscored_baseline")
+        else {"520"}
+    )
     original = MirrorManager.read_repository_snapshot
 
     def checked(self, keys):
@@ -161,7 +169,11 @@ def test_scoped_report_dependencies(
         return original(self, keys)
 
     monkeypatch.setattr(MirrorManager, "read_repository_snapshot", checked)
-    grow(postgres_engine, family, 300 if family == "candidate_forks" else 50001)
+    grow(
+        postgres_engine,
+        family,
+        300 if family in ("candidate_forks", "linked_revisions") else 50001,
+    )
     assert {name: report() for name, report in run.items()} == reference
 
 
@@ -261,13 +273,16 @@ def test_historical_name_claims_and_missing_pushes(postgres_store, tmp_path):
 def test_overlapping_windows_do_not_expand_visible_calls(
     postgres_store, postgres_engine, tmp_path
 ):
-    from sim.report_capacity import note_probes, populate
+    from sim.report_capacity import note_probes, populate, valid_notes
 
     populate(postgres_store, tmp_path)
     probes = dict(note_probes(postgres_engine, postgres_store, 50001))
     assert set(probes) == {1, 100, 1000}
-    for metrics, _ in probes.values():
-        assert metrics["notes"] == 0
+    for hits, (metrics, _) in enumerate(probes.values(), 1):
+        assert valid_notes(metrics, 50001)
+        assert len(metrics["notes"]) == hits
+        if hits > 1:
+            assert not valid_notes(dict(metrics, notes=metrics["notes"][:1]), 50001)
         # Allow several full scans, but never 1,000 scans of 2,010 calls.
         assert metrics["examined"] < 10 * (50001 + 2010)
 
@@ -282,3 +297,92 @@ def test_capacity_rejects_dropped_retry_even_when_control_matches():
     assert not valid_report("model", metrics, True, "same")
     assert valid_report("model", dict(metrics, accepted=0), True, "same")
     assert valid_report("lifecycle", dict(metrics, linked=0, passed=0), True, "same")
+
+
+def test_partial_context_cannot_hide_historical_merge_or_share(
+    postgres_store, tmp_path
+):
+    from sim.report_capacity import context_probes, populate
+
+    populate(postgres_store, tmp_path)
+    for run, expected in context_probes(postgres_store, tmp_path).values():
+        assert run() == expected
+
+
+def test_same_commit_windows_coalesce_without_crossing_gaps(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sim.report_capacity import repeated_probes, populate, valid_notes, ORG, START
+
+    populate(postgres_store, tmp_path)
+    for _, (metrics, _) in repeated_probes(postgres_engine, postgres_store, 5001):
+        assert valid_notes(metrics, 5001)
+        assert len(metrics["notes"]) == 1
+    with postgres_store.read_snapshot() as snapshot:
+        sha = snapshot.read_pushes(ORG)[0].after_sha
+        before = START - timedelta(hours=1)
+        after = START + timedelta(hours=1)
+        key = (("github", "github.com", "520"), sha)
+        assert (
+            snapshot.report_share_notes(
+                ORG, {key: {(before, before), (after, after)}}, after, 1
+            )
+            == []
+        )
+
+
+def test_share_candidate_windows_are_inclusive_and_disjoint(postgres_store):
+    from sediment_core import InferenceCall
+    from sim.report_capacity import ORG, START
+
+    later = START + timedelta(days=10)
+    for i, (session, at) in enumerate(
+        [
+            ("other", START),
+            ("other", later),
+            ("other", START + timedelta(days=1)),
+            ("named", START - timedelta(days=2)),
+            ("other", START - timedelta(days=2)),
+            ("named", later + timedelta(seconds=1)),
+        ]
+    ):
+        postgres_store.store_inference_call(
+            InferenceCall(
+                org_id=ORG,
+                session_id=session,
+                inference_call_id=str(i),
+                gateway_provider="litellm",
+                observed_at=at,
+                input_messages=[],
+                output_messages=[],
+            )
+        )
+    with postgres_store.read_snapshot() as snapshot:
+        calls = snapshot.report_share_candidates(
+            ORG,
+            [(START, START), (later, later)],
+            [(START - timedelta(days=2), START), (later, later)],
+            {"named"},
+            3,
+        )
+    assert {c.inference_call_id for c in calls} == {"0", "1", "3"}
+
+
+def test_revision_heads_still_locked_without_ci_membership(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sediment_core import FactTable
+    from sim.report_capacity import ORG, MeasuredMirrors, grow, populate, reports
+
+    populate(postgres_store, tmp_path)
+    grow(postgres_engine, "linked_revisions", 1)
+    mirrors = MeasuredMirrors(str(tmp_path / "mirrors"))
+    run = reports(postgres_store, tmp_path, mirrors=mirrors)["lifecycle"]
+    run()
+    assert mirrors.peak_locks == 1
+    for identifier in ("selected-1", "selected-2"):
+        postgres_store.quarantine_fact(
+            ORG, FactTable.CI_OUTCOMES, identifier, reason="review"
+        )
+    run()
+    assert mirrors.peak_locks == 2

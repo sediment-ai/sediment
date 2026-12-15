@@ -35,7 +35,7 @@ from sqlalchemy import (
     union_all,
     values,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, array, insert
+from sqlalchemy.dialects.postgresql import ARRAY, TSTZMULTIRANGE, Range, array, insert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
@@ -2904,27 +2904,13 @@ class _FactSnapshot(_FactReadMixin):
         self,
         org_id: OrgId,
         attribution: tuple[datetime, datetime],
-        baseline_start: datetime,
         current_start: datetime,
         upper: datetime,
         limit: int,
     ) -> list[Push]:
-        """Apply the shared cap once, after filtering baseline-only repositories."""
+        """Load the union of current and attribution windows once."""
         _validate_bounded_fact_read(upper, limit, "Push")
         c = pushes.c
-        identity = tuple(c[name] for name in _REPOSITORY_COMPONENTS)
-        current = and_(c.captured_at >= current_start, c.captured_at < upper)
-        # Current and attribution windows may overlap or be disjoint. Only a
-        # visible named current Push can give a baseline repository a denominator.
-        current_keys = (
-            select(*identity)
-            .where(
-                *_fact_conditions(org_id, FactTable.PUSHES, False),
-                current,
-                c.repo != "",
-            )
-            .correlate(None)
-        )
         return _query_fact_models(
             self._connection,
             org_id,
@@ -2934,17 +2920,85 @@ class _FactSnapshot(_FactReadMixin):
             conditions=(
                 or_(
                     and_(*_captured_between_conditions(c.captured_at, attribution)),
-                    current,
-                    and_(
-                        c.captured_at >= baseline_start,
-                        c.captured_at < current_start,
-                        tuple_(*identity).in_(current_keys),
-                    ),
+                    and_(c.captured_at >= current_start, c.captured_at < upper),
                 ),
             ),
             order_by=(c.captured_at, c.push_id),
             limit=limit,
             label="Push",
+        )
+
+    def report_baseline_pushes(
+        self,
+        org_id: OrgId,
+        repositories: set[RepositoryReadKey],
+        bounds: tuple[datetime, datetime],
+        already_loaded: set[str],
+        limit: int,
+    ) -> list[Push]:
+        """Only current share rows can require earlier Pushes for comparison."""
+        _validate_bounded_fact_read(bounds[1], limit, "Push")
+        c = pushes.c
+        return _query_fact_models(
+            self._connection,
+            org_id,
+            FactTable.PUSHES,
+            False,
+            Push,
+            conditions=(
+                *_captured_between_conditions(c.captured_at, bounds),
+                _report_repositories(
+                    [c[name] for name in _REPOSITORY_COMPONENTS], repositories
+                ),
+                c.repo != "",
+                ~c.push_id.in_(sorted(already_loaded)),
+            ),
+            order_by=(c.captured_at, c.push_id),
+            limit=limit,
+            label="Push",
+        )
+
+    def report_share_candidates(
+        self,
+        org_id: OrgId,
+        activity: list[tuple[datetime, datetime]],
+        note_activity: list[tuple[datetime, datetime]],
+        sessions: set[str],
+        limit: int | None,
+    ) -> list[ReportInferenceCall]:
+        """Apply inclusive scoring windows and Session eligibility before byte and row limits."""
+        c = inference_calls.c
+
+        def within(spans):
+            lower = min(lo for lo, _ in spans)
+            upper = max(hi for _, hi in spans)
+            # Keep an indexable time bound and exclude gaps between Pushes.
+            condition = c.observed_at.between(lower, upper)
+            if len(spans) == 1:
+                return condition
+            ranges = [Range(lo, hi, bounds="[]") for lo, hi in spans]
+            return and_(
+                condition,
+                c.observed_at.bool_op("<@")(literal(ranges, type_=TSTZMULTIRANGE)),
+            )
+
+        population = within(activity)
+        if sessions:
+            population = or_(
+                population,
+                and_(
+                    within(note_activity),
+                    c.session_id
+                    == func.any(
+                        literal(sorted(sessions), type_=ARRAY(c.session_id.type))
+                    ),
+                ),
+            )
+        return _read_report_calls(
+            self._connection,
+            (*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False), population),
+            limit,
+            "Attribution candidate cohort",
         )
 
     def report_missing_pushes(
@@ -2975,7 +3029,18 @@ class _FactSnapshot(_FactReadMixin):
         rows = []
         for raw, spans in windows.items():
             key, sha = _REPOSITORY_COMMIT_READ_KEY.validate_python(raw)
-            rows.extend((*key, sha, start, min(end, as_of)) for start, end in spans)
+            # Union inclusive intervals per qualified commit before joining
+            # observations. Distinct pushes can list the same commit repeatedly.
+            merged: list[tuple[datetime, datetime]] = []
+            for start, end in sorted(spans):
+                end = min(end, as_of)
+                if start > end:
+                    continue
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                else:
+                    merged.append((start, end))
+            rows.extend((*key, sha, start, end) for start, end in merged)
         if not rows:
             return []
         n, c = session_commit_observations.c, inference_calls.c

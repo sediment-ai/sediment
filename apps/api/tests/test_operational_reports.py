@@ -315,8 +315,16 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
         lambda *args, **kwargs: SimpleNamespace(attributions=[]),
     )
 
+    from sediment_derive import CommitKey, RepositoryIdentity, RepositoryKey
+
+    repo_key = RepositoryKey("acme", RepositoryIdentity("github", "github.com", "101"))
+
     def attribution_share(*args, **kwargs):
-        captured.update(kwargs)
+        assert kwargs["note_session_ids_by_commit"] == {}
+        baseline, notes, _ = kwargs["load_baseline"](
+            {repo_key}, end - timedelta(days=30), end - timedelta(days=2)
+        )
+        captured.update(baseline=baseline, notes=notes)
         return [], []
 
     monkeypatch.setattr(
@@ -332,14 +340,10 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
         OperationalReportScope.trailing_days(2, as_of=end),
     )
 
-    from sediment_derive import CommitKey, RepositoryIdentity, RepositoryKey
-
-    assert captured["note_session_ids_by_commit"][
-        CommitKey(
-            RepositoryKey("acme", RepositoryIdentity("github", "github.com", "101")),
-            old_head,
-        )
-    ] == (frozenset({"baseline-session"}))
+    assert [push.push_id for push in captured["baseline"]] == [old_push.push_id]
+    assert captured["notes"][CommitKey(repo_key, old_head)] == frozenset(
+        {"baseline-session"}
+    )
 
 
 def test_operational_model_report_rejects_oversized_derived_keys_before_read(

@@ -23,7 +23,10 @@ from sediment_derive.merge_retention import (
     MergeRetentionPolicy,
     MergeRetentionResult,
 )
-from sediment_derive.repository_context import read_repository_context
+from sediment_derive.repository_context import (
+    read_repository_context,
+    validate_context_boundary,
+)
 from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
@@ -327,9 +330,8 @@ def generate_merge_retention_report_result(
         repository_context.as_of if repository_context else datetime.now(UTC)
     )
     with store.read_snapshot() as snapshot:
-        repository_context = repository_context or read_repository_context(
-            snapshot, org_id, as_of=as_of
-        )
+        validate_context_boundary(org_id, as_of, repository_context)
+        repository_context = read_repository_context(snapshot, org_id, as_of=as_of)
         with mirrors.read_repository_snapshot(repository_context.repository_keys()):
             attribution_result = derive_attribution_result(
                 snapshot,

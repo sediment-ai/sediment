@@ -62,11 +62,12 @@ from .attribution import (
     _resolve_note_bindings,
     _resolve_push_scope,
     _scope_candidates,
+    tokenize,
     _window,
     derive_attribution_result,
 )
 from .mirror import MirrorManager
-from .inference_call import inference_observed_at
+from .inference_call import inference_observed_at, render_scoring_text
 from .stats import MIN_DRIFT_CASES, wilson_score_interval
 from .provenance import Provenance
 from .repository_context import read_repository_context
@@ -264,9 +265,30 @@ def _derive_attribution_share_result(
     if not pushes:
         return result
 
-    candidates = _scope_candidates(
-        store, org_id, pushes, attribution_policy, limit=candidate_limit
-    )
+    if not implicit_boundary and note_session_ids_by_commit is not None:
+        # Jaccard needs organization activity. Only named Sessions can
+        # contribute during the longer git-notes lookback.
+        grace = timedelta(minutes=attribution_policy.post_push_grace_period_minutes)
+
+        def windows(minutes):
+            lookback = timedelta(minutes=minutes)
+            return [
+                (p.captured_at - lookback, min(as_of, p.captured_at + grace))
+                for p in pushes
+            ]
+
+        calls = store.report_share_candidates(
+            org_id,
+            windows(attribution_policy.jaccard.lookback_window_minutes),
+            windows(attribution_policy.git_notes.lookback_window_minutes),
+            {sid for ids in note_session_ids_by_commit.values() for sid in ids},
+            candidate_limit,
+        )
+        candidates = [(call, tokenize(render_scoring_text(call))) for call in calls]
+    else:
+        candidates = _scope_candidates(
+            store, org_id, pushes, attribution_policy, limit=candidate_limit
+        )
     if implicit_boundary:
         # Repository capture can precede an eligible call in the grace window.
         # Extend only the implicit cutoff using the projections already scored.

@@ -268,7 +268,7 @@ def load_operational_cohort(
     attribution_policy: AttributionPolicy,
     sources: ReportSources | None = None,
     supporting_fact_limit: int = SUPPORTING_FACT_LIMIT,
-    share_push_lookback_days: int | None = None,
+    include_current_share: bool = False,
     read_all_commit_observations: bool = False,
 ) -> OperationalCohort:
     """Load one bounded operational-report cohort from an open Fact snapshot."""
@@ -343,12 +343,11 @@ def load_operational_cohort(
                 )
             ),
         )
-    if scope and share_push_lookback_days is not None:
+    if scope and include_current_share:
         current_start = as_of - timedelta(days=scope.cohort_days)
         share_pushes = snapshot.report_model_pushes(
             org_id,
             (push_lower, push_upper),
-            current_start - timedelta(days=share_push_lookback_days),
             current_start,
             upper,
             supporting_fact_limit,

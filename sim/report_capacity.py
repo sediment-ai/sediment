@@ -25,9 +25,13 @@ from sediment_export.accepted_work_lifecycle import (
     generate_accepted_work_lifecycle_report,
     lifecycle_report_payload,
 )
+from sediment_export.merge_retention_report import (
+    generate_merge_retention_report_result,
+)
 from sediment_export.operational_scope import OperationalReportScope
 from sediment_export.outcome_report import (
     base_model_report_payload,
+    derive_model_report_attribution_share,
     generate_operational_model_report,
 )
 from sqlalchemy import create_engine, event
@@ -96,6 +100,19 @@ SELECT 2,'github','github.com','123','github','github.com',(1000+i)::text,k,org_
  'github','synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t,t,sha FROM h"""
 
 
+GROWTH["unscored_baseline"] = GROWTH["inactive_baseline"]
+GROWTH["linked_revisions"] = (
+    GROWTH["forks"]
+    .replace("'900'", "'520'")
+    .replace("'synthetic/unrelated',i", "'synthetic/tasks',1")
+)
+GROWTH["unlinked_calls"] = """INSERT INTO inference_calls
+(schema_version,inference_call_id,org_id,session_id,gateway_provider,input_messages,
+ output_messages,call_alias_count,observed_at,raw)
+SELECT 1,k,org_id,'unrelated-'||i,'litellm','[]','[]',0,t+interval '55 days','{}' FROM h"""
+GROWTH["future_calls"] = GROWTH["unlinked_calls"].replace("55 days", "61 days 1 second")
+
+
 def populate(store, root, *, collision=False):
     calls = [expected(p, 0, i) for i, p in enumerate(payloads(0, 10))]
     prior = next(history(1))
@@ -155,7 +172,17 @@ def populate(store, root, *, collision=False):
 
 def grow(engine, name, n):
     with engine.begin() as conn:
-        if name == "candidate_forks":
+        if name == "future_calls":
+            conn.exec_driver_sql(
+                """INSERT INTO pushes
+(schema_version,repository_provider,repository_host,repository_id,push_id,org_id,
+ provider,repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
+SELECT schema_version,repository_provider,repository_host,repository_id,'at-cutoff',org_id,
+ provider,repo,clone_url,'refs/heads/again',before_sha,after_sha,forced,%s
+FROM pushes WHERE org_id=%s AND push_id='push-520'""",
+                (START + timedelta(days=1), ORG),
+            )
+        if name in ("candidate_forks", "unscored_baseline"):
             conn.exec_driver_sql(
                 """INSERT INTO pushes
 (schema_version,repository_provider,repository_host,repository_id,push_id,org_id,
@@ -185,6 +212,11 @@ def examined(node):
     return own + sum(map(examined, node.get("Plans", [])))
 
 
+def intermediate_rows(node):
+    own = 0 if node.get("Relation Name") else node["Actual Rows"] * node["Actual Loops"]
+    return own + sum(map(intermediate_rows, node.get("Plans", [])))
+
+
 def measure(engine, run):
     queries = []
     metrics = {}
@@ -211,7 +243,7 @@ def measure(engine, run):
                         accepted=row["explicit_accepts"],
                     )
                 else:
-                    metrics["notes"] = payload["notes"]
+                    metrics.update(payload)
                 metrics["sha256"] = hashlib.sha256(
                     json.dumps(payload, sort_keys=True).encode()
                 ).hexdigest()
@@ -221,7 +253,7 @@ def measure(engine, run):
     finally:
         event.remove(engine, "after_cursor_execute", record)
     metrics["fetches"] = stats.counts["fetches"]
-    if "sha256" in metrics and "notes" not in metrics and not metrics["fetches"]:
+    if "linked" in metrics and not metrics["fetches"]:
         raise ValueError("missing server cursor measurements")
     metrics["rows"] = stats.counts["rows"]
     del stats.counts
@@ -231,11 +263,14 @@ def measure(engine, run):
             if sql.lstrip().upper().startswith(("SELECT", "WITH")):
                 plans.append(
                     conn.exec_driver_sql(
-                        "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params
+                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params
                     ).scalar_one()[0]
                 )
     metrics.update(
-        statements=len(queries), examined=sum(examined(p["Plan"]) for p in plans)
+        statements=len(queries),
+        examined=sum(examined(p["Plan"]) for p in plans),
+        intermediate=sum(intermediate_rows(p["Plan"]) for p in plans),
+        temp_blocks_written=sum(p["Plan"]["Temp Written Blocks"] for p in plans),
     )
     return metrics, plans
 
@@ -287,8 +322,51 @@ def valid_report(report, metrics, collision, digest):
     )
 
 
+def context_probes(store, root):
+    args = store, MirrorManager(str(root / "mirrors")), ORG
+    end = START + timedelta(days=60)
+    empty = OperationalReportScope(end - timedelta(hours=1), end, end)
+    context = generate_operational_model_report(*args, empty).repository_context
+
+    def retention():
+        result = generate_merge_retention_report_result(
+            *args, as_of=end, repository_context=context
+        )
+        return {
+            "scored": result.report.scored_rows,
+            "joined": result.report.candidates_joined_to_merge,
+        }
+
+    def share():
+        rows, _ = derive_model_report_attribution_share(
+            *args, now=end, repository_context=context
+        )
+        return {"repositories": len(rows)}
+
+    return {
+        "retention": (retention, {"scored": 2, "joined": 2}),
+        "share": (share, {"repositories": 1}),
+    }
+
+
+def measure_notes(engine, store, windows):
+    def probe():
+        with store.read_snapshot() as snapshot:
+            notes = snapshot.report_share_notes(
+                ORG, windows, START + timedelta(days=1), 50000
+            )
+            return {
+                "notes": sorted(
+                    (n.observation_id, n.commit_sha, n.session_id) for n in notes
+                )
+            }
+
+    return measure(engine, probe)
+
+
 def note_probes(engine, store, count):
-    """Vary overlapping commit windows independently from unrelated Session activity."""
+    """Positive matches at both ends of a batch, with many ineligible edges."""
+    (source,) = store.read_session_commit_observations(ORG)
     grow(engine, "notes", count)
     with engine.begin() as conn:
         conn.exec_driver_sql(
@@ -299,26 +377,54 @@ SELECT 1,'old-'||i,%s,'prior-'||i,'litellm','[]','[]',0,%s,'{}'
 FROM generate_series(1,2000) i""",
             (ORG, START - timedelta(days=1)),
         )
+    positives = []
+    for index in (0, 99, 999):
+        sha = f"{index:040x}"
+        identifier = f"positive-{index}"
+        store.store_session_commit_observation(
+            source.model_copy(update={"observation_id": identifier, "commit_sha": sha})
+        )
+        positives.append((identifier, sha, source.session_id))
+    with engine.begin() as conn:
         conn.exec_driver_sql("ANALYZE")
-
-    def probe(windows):
-        with store.read_snapshot() as snapshot:
-            return {
-                "notes": len(
-                    snapshot.report_share_notes(
-                        ORG, windows, START + timedelta(days=1), 50000
-                    )
-                )
-            }
-
-    for size in (1, 100, 1000):
+    for hits, size in enumerate((1, 100, 1000), 1):
         windows = {
             (("github", "github.com", "520"), f"{i:040x}"): {
                 (START - timedelta(days=7), START + timedelta(minutes=10))
             }
             for i in range(size)
         }
-        yield size, measure(engine, lambda windows=windows: probe(windows))
+        metrics, plans = measure_notes(engine, store, windows)
+        metrics["expected_notes"] = positives[:hits]
+        yield size, (metrics, plans)
+
+
+def repeated_probes(engine, store, count):
+    (source,) = store.read_session_commit_observations(ORG)
+    grow(engine, "same_commit", count)
+    for size in (1, 50, 200):
+        windows = {
+            (("github", "github.com", "520"), source.commit_sha): {
+                (
+                    START - timedelta(days=7) + timedelta(seconds=i),
+                    START + timedelta(minutes=10, seconds=i),
+                )
+                for i in range(size)
+            }
+        }
+        metrics, plans = measure_notes(engine, store, windows)
+        metrics["expected_notes"] = [
+            (source.observation_id, source.commit_sha, source.session_id)
+        ]
+        yield size, (metrics, plans)
+
+
+def valid_notes(metrics, count):
+    return (
+        metrics.get("notes") == metrics["expected_notes"]
+        and metrics["examined"] <= 10 * (count + 2010)
+        and metrics["intermediate"] <= 20 * (count + 2010)
+    )
 
 
 def main():
@@ -340,7 +446,9 @@ def main():
         "history",
         "reuse",
         *GROWTH,
+        "contexts",
         "overlap",
+        "repeated",
     ]:
         with (
             scratch_database(os.environ["SEDIMENT_TEST_DATABASE_URL"]) as url,
@@ -359,22 +467,35 @@ def main():
                         raise ValueError("Use PostgreSQL 17")
                 store = FactStore(engine)
                 populate(store, Path(path), collision=name == "collision")
-                if name == "overlap":
-                    for size, (metrics, plans) in note_probes(
-                        engine, store, args.count
-                    ):
+                if name == "contexts":
+                    for report, (run, expectation) in context_probes(
+                        store, Path(path)
+                    ).items():
+                        metrics, plans = measure(engine, run)
+                        if any(metrics.get(k) != v for k, v in expectation.items()):
+                            failures.append((name, report))
+                        (args.directory / f"{name}-{report}.json").write_text(
+                            json.dumps(dict(history=0, metrics=metrics, plans=plans))
+                        )
+                    continue
+                if name in ("overlap", "repeated"):
+                    probe = note_probes if name == "overlap" else repeated_probes
+                    count = args.count if name == "overlap" else min(5001, args.count)
+                    for size, (metrics, plans) in probe(engine, store, count):
                         print(name, size, json.dumps(metrics), flush=True)
-                        if metrics.get("notes") != 0 or metrics["examined"] > 10 * (
-                            args.count + 2010
-                        ):
+                        if not valid_notes(metrics, count):
                             failures.append((name, size))
-                        (args.directory / f"overlap-{size}.json").write_text(
+                        (args.directory / f"{name}-{size}.json").write_text(
                             json.dumps(
-                                dict(history=args.count, metrics=metrics, plans=plans)
+                                dict(history=count, metrics=metrics, plans=plans)
                             )
                         )
                     continue
-                count = 300 if name == "candidate_forks" else args.count
+                count = (
+                    300
+                    if name in ("candidate_forks", "linked_revisions")
+                    else args.count
+                )
                 grow(engine, name, count)
                 lag = 60 if name in ("late_control", "late_push") else 1
                 historical = name in ("history", "reuse")
@@ -399,9 +520,16 @@ def main():
                     mirrors.peak_locks = 0
                     metrics, plans = measure(engine, run)
                     metrics["peak_locks"] = mirrors.peak_locks
-                    if not valid_report(
-                        report, metrics, name == "collision", reference[control][report]
-                    ) or (name == "candidate_forks" and mirrors.peak_locks > 2):
+                    if (
+                        not valid_report(
+                            report,
+                            metrics,
+                            name == "collision",
+                            reference[control][report],
+                        )
+                        or (name == "candidate_forks" and mirrors.peak_locks > 2)
+                        or (name == "linked_revisions" and mirrors.peak_locks > 1)
+                    ):
                         failures.append((name, report))
                     print(name, report, json.dumps(metrics), flush=True)
                     (args.directory / f"{name}-{report}.json").write_text(

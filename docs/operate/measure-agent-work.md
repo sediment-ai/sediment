@@ -80,9 +80,10 @@ run can change these counts without changing the selected model's verdicts.
 
 When the evidence cutoff follows the cohort, attribution only needs Pushes
 within reach of the selected calls. Model attribution share uses a separate
-window ending at the cutoff and the preceding 28-day baseline. Repositories
-with no visible named Push in the current window do not need baseline-only
-Pushes. Historical reports rebuild repository evidence at the cutoff even
+window ending at the cutoff and the preceding 28-day baseline. Only repositories
+with a current share row need baseline Pushes. Scoring uses organization
+activity in the Jaccard window and calls from linked Sessions for the longer
+git-notes window. Both stop at the cutoff. Historical reports rebuild repository evidence at the cutoff even
 when given a previous report's context. A late CI retry remains eligible
 even in the gap between these windows.
 

@@ -975,18 +975,33 @@ def generate_accepted_work_lifecycle_report(
                         for m in merges
                         if repository_context.resolve_fact(m).key is not None
                     ]
+                    # CI establishes membership for a commit/PR even if a
+                    # different attempt wins the verdict. Keep revisions when
+                    # any attributed commit still needs an ancestry check.
+                    commits_by_repo = defaultdict(set)
+                    for key in attribution_keys:
+                        commits_by_repo[key.repository].add(key.commit_sha)
+                    linked = defaultdict(set)
+                    for outcome in ci_outcomes:
+                        if (
+                            outcome.pr_number is not None
+                            and (repo := repository_context.resolve_fact(outcome).key)
+                            is not None
+                        ):
+                            linked[repo, outcome.pr_number].add(outcome.commit_sha)
+                    ancestry_prs = set()
+                    for merge in merges:
+                        repo = repository_context.resolve_fact(merge).key
+                        if not commits_by_repo[repo].issubset(
+                            linked[repo, merge.pr_number]
+                        ):
+                            ancestry_prs.add(
+                                (repository_read_key(repo), merge.pr_number)
+                            )
                     revisions = snapshot.read_pull_request_revisions(
                         org_id,
                         captured_through=boundary,
-                        repository_prs={
-                            (
-                                repository_read_key(
-                                    repository_context.resolve_fact(item).key
-                                ),
-                                item.pr_number,
-                            )
-                            for item in merges
-                        },
+                        repository_prs=ancestry_prs,
                         limit=_SUPPORTING_FACT_LIMIT,
                     )
                     repository_context = sources.include(revisions)
