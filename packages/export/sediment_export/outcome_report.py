@@ -1127,7 +1127,9 @@ class _ModelEvidence(ABC):
             self.context,
             attribution_policy=self.policy.attribution,
             supporting_fact_limit=self.supporting_fact_limit,
-            share_push_lookback_days=30,
+            share_push_lookback_days=AttributionSharePolicy(
+                min_cases_for_decline_verdict=MIN_DRIFT_CASES
+            ).baseline_window_days,
             read_all_commit_observations=self.scope is None,
             sources=self.sources,
         )
@@ -1266,30 +1268,44 @@ def _assemble_model_report(
     push_skips = Counter(
         resolved.reason for _, resolved in resolved_pushes if resolved.key is None
     )
+    if evidence.sources and evidence.sources.missing_pushes:
+        push_skips["repository_identity_absent"] += evidence.sources.missing_pushes
     keys = {resolved.key for _, resolved in resolved_pushes if resolved.key is not None}
     with mirrors.read_repository_snapshot(keys):
-        share_commits: set[CommitKey] = set()
+        share = AttributionSharePolicy(min_cases_for_decline_verdict=MIN_DRIFT_CASES)
+        scoring = share.attribution
+        share_commits: dict[CommitKey, set[tuple[datetime, datetime]]] = defaultdict(
+            set
+        )
         for push, resolved in resolved_pushes:
-            if resolved.key is None:
+            if resolved.key is None or (
+                scope
+                and push.captured_at
+                < now - timedelta(days=scope.cohort_days + share.baseline_window_days)
+            ):
                 continue
             mirror = mirrors.open_repository(resolved.key)
             if mirror is not None:
-                share_commits.update(
-                    CommitKey(resolved.key, sha)
-                    for sha in mirror.list_push_commits(
-                        push, assembly_policy.attribution.max_commits_per_push
-                    )
+                window = (
+                    push.captured_at
+                    - timedelta(minutes=scoring.git_notes.lookback_window_minutes),
+                    push.captured_at
+                    + timedelta(minutes=scoring.post_push_grace_period_minutes),
                 )
+                for sha in mirror.list_push_commits(push, scoring.max_commits_per_push):
+                    share_commits[CommitKey(resolved.key, sha)].add(window)
         if evidence.sources is not None and share_commits:
-            # The share baseline can span more commits than one composite SQL filter.
             notes = []
             for batch in batched(share_commits, REPOSITORY_FILTER_KEY_LIMIT):
                 notes.extend(
-                    snapshot.read_session_commit_observations(
+                    snapshot.report_share_notes(
                         org_id,
                         as_of=now,
-                        repository_commits={
-                            (repository_read_key(k.repository), k.commit_sha)
+                        windows={
+                            (
+                                repository_read_key(k.repository),
+                                k.commit_sha,
+                            ): share_commits[k]
                             for k in batch
                         },
                         limit=max(1, evidence.supporting_fact_limit - len(notes)),
@@ -1321,7 +1337,7 @@ def _assemble_model_report(
             repository_context=repository_context,
             as_of=now,
         )
-        if evidence.sources is not None and evidence.sources.has_ci:
+        if evidence.sources is not None:
             _, attempts = read_scoped_ci_outcomes(
                 snapshot,
                 org_id,
@@ -1405,7 +1421,7 @@ def _assemble_model_report(
         quarantine_revision=quarantine_revision,
         fate_result=fate,
     )
-    if evidence.sources is not None and evidence.sources.has_ci:
+    if evidence.sources is not None:
         counts = snapshot.report_ci_counts(org_id, now)
         result = replace(result, ci_skipped=_report_ci_losses(counts))
         missing = counts.get("repository_identity_absent", 0) - sum(

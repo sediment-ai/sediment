@@ -11,7 +11,13 @@ from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
-from sediment_core import CIResult, FactStore, InferenceMessage, ToolCallPart
+from sediment_core import (
+    CIResult,
+    PullRequestMerge,
+    FactStore,
+    InferenceMessage,
+    ToolCallPart,
+)
 from sediment_core.postgres_migrations import upgrade_database
 from sediment_core.store import OperationalReportLimitExceeded
 from sediment_derive.mirror import MirrorManager
@@ -62,6 +68,22 @@ GROWTH["repos"] = (
     .replace("'synthetic/unrelated'", "'synthetic/r'||(i%100)")
 )
 
+GROWTH["distinct_repos"] = GROWTH["repos"].replace("i%100", "i")
+GROWTH["late_push"] = GROWTH["push"].replace(
+    "false,t FROM", "false,t+interval '75 days' FROM"
+)
+GROWTH["same_commit"] = GROWTH["notes"].replace(
+    "sha,'prior-0','push-520',t",
+    """(SELECT after_sha FROM pushes WHERE push_id='push-520'),
+'other-'||i,'push-520',t+interval '60 days'""",
+)
+GROWTH["forks"] = """INSERT INTO pull_request_revisions
+(schema_version,repository_provider,repository_host,repository_id,head_repository_provider,
+ head_repository_host,head_repository_id,revision_id,org_id,provider,repo,pr_number,
+ head_repo,head_ref,head_sha,base_ref,base_sha,captured_at)
+SELECT 2,'github','github.com','900','github','github.com',(1000+i)::text,k,org_id,
+ 'github','synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t FROM h"""
+
 
 def populate(store, root, *, collision=False):
     calls = [expected(p, 0, i) for i, p in enumerate(payloads(0, 10))]
@@ -80,6 +102,29 @@ def populate(store, root, *, collision=False):
     for call in [*calls, prior]:
         store.store_inference_call(call)
     head = training_fixture(store, calls[0], root, 1)
+    store.store_pull_request_merge(
+        PullRequestMerge(
+            org_id=ORG,
+            merge_id="joined-520",
+            provider="github",
+            repo="synthetic/tasks",
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="520",
+            pr_number=1,
+            head_repo="synthetic/tasks",
+            head_repository_provider="github",
+            head_repository_host="github.com",
+            head_repository_id="520",
+            head_ref="topic",
+            head_sha=head,
+            base_ref="main",
+            base_sha="0" * 40,
+            merge_commit_sha=head,
+            merged_at=START + timedelta(minutes=5),
+            captured_at=START + timedelta(minutes=5),
+        )
+    )
     for attempt, result in enumerate(("failed", "passed"), 1):
         store.store_ci_outcome(
             next(ci_history(1)).model_copy(
@@ -89,6 +134,7 @@ def populate(store, root, *, collision=False):
                     repo="synthetic/tasks",
                     commit_sha=head,
                     run_attempt=attempt,
+                    pr_number=1,
                     result=CIResult(result),
                     captured_at=START + timedelta(hours=attempt),
                 )
@@ -133,6 +179,10 @@ def measure(engine, run):
             start = time.perf_counter()
             try:
                 payload = run()
+                if "accepted_work" in payload:
+                    work = payload["accepted_work"]
+                    metrics["linked"] = work["ci_linked"]["count"]
+                    metrics["passed"] = work["ci_passed"]
                 metrics["sha256"] = hashlib.sha256(
                     json.dumps(payload, sort_keys=True).encode()
                 ).hexdigest()
@@ -161,10 +211,10 @@ def measure(engine, run):
     return metrics, plans
 
 
-def reports(store, root):
+def reports(store, root, *, lag_days=1):
     args = store, MirrorManager(str(root / "mirrors")), ORG
     scope = OperationalReportScope(
-        START, START + timedelta(hours=1), START + timedelta(days=1)
+        START, START + timedelta(hours=1), START + timedelta(days=lag_days)
     )
     return {
         "model": lambda: base_model_report_payload(
@@ -186,7 +236,7 @@ def main():
     args.directory.mkdir(parents=True, exist_ok=True)
     reference = {}
     failures = []
-    for name in ["control", "collision", *GROWTH]:
+    for name in ["control", "late_control", "collision", *GROWTH]:
         with (
             scratch_database(os.environ["SEDIMENT_TEST_DATABASE_URL"]) as url,
             tempfile.TemporaryDirectory() as path,
@@ -205,13 +255,19 @@ def main():
                 store = FactStore(engine)
                 populate(store, Path(path), collision=name == "collision")
                 grow(engine, name, args.count)
-                for report, run in reports(store, Path(path)).items():
+                lag = 60 if name in ("late_control", "late_push") else 1
+                for report, run in reports(store, Path(path), lag_days=lag).items():
                     metrics, plans = measure(engine, run)
                     digest = metrics.get("sha256")
-                    if name == "control":
-                        reference[report] = digest
-                    matches = digest == reference[report]
-                    if not digest or matches != (name != "collision"):
+                    if name in ("control", "late_control"):
+                        reference[report, lag] = digest
+                    matches = digest == reference[report, lag]
+                    expected = int(name != "collision")
+                    bad_ci = report == "lifecycle" and (
+                        metrics.get("linked"),
+                        metrics.get("passed"),
+                    ) != (expected, expected)
+                    if not digest or bad_ci or matches != (name != "collision"):
                         failures.append((name, report))
                     print(name, report, json.dumps(metrics), flush=True)
                     (args.directory / f"{name}-{report}.json").write_text(

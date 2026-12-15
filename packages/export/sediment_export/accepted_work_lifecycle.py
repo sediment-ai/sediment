@@ -944,6 +944,10 @@ def generate_accepted_work_lifecycle_report(
                 as_of=boundary,
             )
             if scope is not None:
+                if sources.missing_pushes:
+                    attribution.skipped["repository_identity_absent"] += (
+                        sources.missing_pushes
+                    )
                 attribution_keys, ci_outcomes = read_scoped_ci_outcomes(
                     snapshot,
                     org_id,

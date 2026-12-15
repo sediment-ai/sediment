@@ -25,6 +25,7 @@ from sediment_core.store import (
     InferenceCallIdentity,
     InferenceCallSummary,
     ReportInferenceCall,
+    OperationalReportLimitExceeded,
     _FactSnapshot,
     check_repository_filter_size,
 )
@@ -36,7 +37,9 @@ from sediment_derive import (
 )
 from sediment_derive.attribution import tokenize
 from sediment_derive.inference_call import render_scoring_text
+from sediment_derive.repository_context import validate_context_boundary
 from sediment_derive.repository_identity import (
+    RepositoryIdentity,
     CommitKey,
     RepositoryContext,
     RepositoryKey,
@@ -62,45 +65,57 @@ class ReportSources:
         self.snapshot = snapshot
         self.org_id = org_id
         self.as_of = as_of
-        self.supplied = context is not None
-        self.has_ci = True
-        if context is not None:
-            self.context = context
-            return
-        evidence, self.renames = snapshot.read_repository_context_witnesses(
-            org_id, captured_through=as_of, source_keys=set()
-        )
-        # Every visible CI identity state has a witness, including empty slugs.
-        self.has_ci = any(
-            item.source_table == FactTable.CI_OUTCOMES for item in evidence
-        )
-        self.rows = {
-            (item.source_table, item.source_fact_id, item.role): item
-            for item in evidence
-        }
-        self.context = resolve_repository_rows(
-            evidence, self.renames, org_id, as_of=as_of
-        )
+        # A returned context proves only the previous report's selected sources.
+        # Rebuild from this snapshot, including any quarantine changes.
+        validate_context_boundary(org_id, as_of, context)
+        self.loaded = set()
+        self.rows = {}
+        self.renames = {}
+        self.missing_pushes = 0
+        self.context = resolve_repository_rows([], [], org_id, as_of=as_of)
 
     def lifecycle_mirrors(self, pushes: list[Push]) -> set[RepositoryKey]:
-        """Lock candidate repositories and possible PR forks before attribution.
-
-        A nested retention snapshot cannot add locks. Each distinct head
-        identity has a witness even before selecting exact PR revisions.
-        """
-        if self.supplied:
-            return set(self.context.repository_keys())
+        """Nested retention snapshots cannot acquire additional locks."""
         keys = {
             resolved.key
             for push in pushes
             if (resolved := self.context.resolve_fact(push)).key is not None
         }
-        for table, identifier, role in self.rows:
-            if role == "head_repo":
-                head = self.context.resolve_source(table, identifier, role=role)
-                if head.key is not None:
-                    keys.add(head.key)
+        if keys:
+            heads = self.snapshot.report_fork_keys(
+                self.org_id, {repository_read_key(key) for key in keys}, self.as_of
+            )
+            keys.update(
+                RepositoryKey(self.org_id, RepositoryIdentity(*key)) for key in heads
+            )
         return keys
+
+    def _witnesses(self, keys, names):
+        evidence, renames = self.snapshot.read_repository_context_witnesses(
+            self.org_id,
+            captured_through=self.as_of,
+            source_keys=set(),
+            repositories=keys,
+            slugs=names,
+        )
+        aliases = set()
+        for item in evidence:
+            self.rows[item.source_table, item.source_fact_id, item.role] = item
+            if (
+                item.repository_provider,
+                item.repository_host,
+                item.repository_id,
+            ) in keys and item.repo:
+                aliases.add(item.repo)
+        for rename in renames:
+            self.renames[rename.rename_id] = rename
+            if (
+                rename.repository_provider,
+                rename.repository_host,
+                rename.repository_id,
+            ) in keys:
+                aliases.update((rename.old_repo, rename.new_repo))
+        return aliases - names
 
     def include(
         self,
@@ -112,8 +127,7 @@ class ReportSources:
             | PullRequestRevision
         ],
     ) -> RepositoryContext:
-        if self.supplied:
-            return self.context
+        keys, names = set(), set()
         before = len(self.rows)
         anchors = set()
         for facts in populations:
@@ -130,6 +144,21 @@ class ReportSources:
                 for role in roles:
                     row = repository_identity_evidence_of(fact, role=role)
                     self.rows[row.source_table, row.source_fact_id, role] = row
+                    key = (
+                        row.repository_provider,
+                        row.repository_host,
+                        row.repository_id,
+                    )
+                    if key not in self.loaded:
+                        keys.add(key)
+                        if row.repo:
+                            names.add(row.repo)
+        if keys:
+            aliases = self._witnesses(keys, names)
+            # Historical names may have competing claims from other lifetimes.
+            if aliases:
+                self._witnesses(set(), aliases)
+            self.loaded.update(keys)
         missing = {
             key for key in anchors if (FactTable.PUSHES, key, "repo") not in self.rows
         }
@@ -140,7 +169,7 @@ class ReportSources:
                 self.rows[row.source_table, row.source_fact_id, row.role] = row
         if len(self.rows) != before:
             self.context = resolve_repository_rows(
-                self.rows.values(), self.renames, self.org_id, as_of=self.as_of
+                self.rows.values(), self.renames.values(), self.org_id, as_of=self.as_of
             )
         return self.context
 
@@ -312,15 +341,53 @@ def load_operational_cohort(
         if scope
         else bounds[0]
     )
-    share_lower = (
-        bounds[0] - timedelta(days=share_push_lookback_days)
-        if scope and share_push_lookback_days is not None
-        else push_lower
-    )
-    share_pushes = snapshot.read_pushes(
-        org_id, captured_between=(share_lower, upper), limit=supporting_fact_limit
-    )
-    pushes = [push for push in share_pushes if push.captured_at >= push_lower]
+    push_upper = upper
+    if scope:
+        push_upper = min(
+            upper,
+            bounds[1]
+            + timedelta(
+                minutes=max(
+                    attribution_policy.git_notes.lookback_window_minutes,
+                    attribution_policy.jaccard.lookback_window_minutes,
+                )
+            ),
+        )
+    intervals = [(push_lower, push_upper)]
+    diagnostic_start = push_lower
+    if scope and share_push_lookback_days is not None:
+        # Share follows as_of, which can be much later than the call cohort.
+        share_lower = as_of - timedelta(
+            days=scope.cohort_days + share_push_lookback_days
+        )
+        diagnostic_start = bounds[0] - timedelta(days=30)
+        if share_lower <= push_upper:
+            intervals = [(min(push_lower, share_lower), upper)]
+        else:
+            intervals.append((share_lower, upper))
+    share_pushes = []
+    for start, end in intervals:
+        if sources and diagnostic_start < start:
+            sources.missing_pushes += snapshot.report_missing_pushes(
+                org_id, diagnostic_start, start
+            )
+        share_pushes.extend(
+            snapshot.read_pushes(
+                org_id,
+                captured_between=(start, end),
+                limit=max(1, supporting_fact_limit - len(share_pushes)),
+            )
+        )
+        if len(share_pushes) > supporting_fact_limit:
+            raise OperationalReportLimitExceeded("Push population exceeds limit")
+        diagnostic_start = end
+    if sources and diagnostic_start < upper:
+        sources.missing_pushes += snapshot.report_missing_pushes(
+            org_id, diagnostic_start, upper
+        )
+    pushes = [
+        push for push in share_pushes if push_lower <= push.captured_at < push_upper
+    ]
 
     if read_all_commit_observations:
         all_commit_observations = snapshot.read_session_commit_observations(

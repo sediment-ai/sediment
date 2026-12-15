@@ -249,6 +249,23 @@ def test_scoped_lifecycle_rejects_oversized_derived_pr_keys_before_read(
         30, as_of=datetime(2026, 9, 6, 12, tzinfo=UTC)
     )
     for index, repo in enumerate(("acme/one", "acme/two"), 1):
+        from sediment_core import Push
+
+        postgres_store.store_push(
+            Push(
+                org_id="acme",
+                provider="github",
+                repo=repo,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id=str(index),
+                clone_url="",
+                ref="refs/heads/main",
+                before_sha="0" * 40,
+                after_sha="a" * 40,
+                captured_at=scope.as_of,
+            )
+        )
         postgres_store.store_pull_request_merge(
             PullRequestMerge(
                 org_id="acme",

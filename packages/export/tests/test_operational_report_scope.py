@@ -62,7 +62,7 @@ def test_operational_scope_rejects_non_positive_cohort_cap() -> None:
 def test_scoped_reports_ignore_unrelated_facts(
     postgres_store, postgres_engine, tmp_path
 ):
-    from sim.report_capacity import GROWTH, grow, populate, reports
+    from sim.report_capacity import grow, populate, reports
     from sim.capacity_capture import ORG
     from sim.capacity_workload import START
 
@@ -79,9 +79,8 @@ def test_scoped_reports_ignore_unrelated_facts(
         """,
             (ORG, START - timedelta(days=60)),
         )
-    for family in GROWTH:
-        if family != "repos":
-            grow(postgres_engine, family, 50001)
+    for family in ("ci", "push", "notes", "decisions", "edits"):
+        grow(postgres_engine, family, 50001)
     assert {name: report() for name, report in run.items()} == reference
 
 
@@ -125,3 +124,119 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
             assert snapshot.report_ci_counts(ORG, START, sources_only=True) == {
                 "repository_identity_absent": 1
             }
+
+
+@pytest.mark.parametrize(
+    ("family", "lag"),
+    [("distinct_repos", 1), ("late_push", 60), ("same_commit", 1), ("forks", 1)],
+)
+def test_scoped_report_dependencies(
+    postgres_store, postgres_engine, tmp_path, monkeypatch, family, lag
+):
+    from sim.report_capacity import MirrorManager, grow, populate, reports
+
+    populate(postgres_store, tmp_path)
+    run = reports(postgres_store, tmp_path, lag_days=lag)
+    reference = {name: report() for name, report in run.items()}
+    work = reference["lifecycle"]["accepted_work"]
+    assert work["ci_linked"]["count"] == work["ci_passed"] == 1
+    assert work["pull_request_membership"]["count"] == 1
+    assert (
+        reference["lifecycle"]["merge_durability"]["unique_pull_request_membership"]
+        == 2
+    )
+    original = MirrorManager.read_repository_snapshot
+
+    def checked(self, keys):
+        keys = set(keys)
+        assert {k.identity.repository_id for k in keys} <= {"520"}
+        return original(self, keys)
+
+    monkeypatch.setattr(MirrorManager, "read_repository_snapshot", checked)
+    grow(postgres_engine, family, 50001)
+    assert {name: report() for name, report in run.items()} == reference
+
+
+def test_reused_report_context_observes_retries_and_quarantine(
+    postgres_store, tmp_path
+):
+    from sim.report_capacity import (
+        MirrorManager,
+        ORG,
+        START,
+        populate,
+        generate_operational_model_report,
+        generate_accepted_work_lifecycle_report,
+    )
+    from sediment_core import FactTable
+
+    populate(postgres_store, tmp_path)
+    args = postgres_store, MirrorManager(str(tmp_path / "mirrors")), ORG
+    end = START + timedelta(days=1)
+    scope = OperationalReportScope(START, START + timedelta(hours=1), end)
+    empty = OperationalReportScope(
+        START + timedelta(hours=6), START + timedelta(hours=7), end
+    )
+    context = generate_operational_model_report(*args, empty).repository_context
+    for action, passed in [
+        (None, 1),
+        (postgres_store.quarantine_fact, 0),
+        (postgres_store.release_fact, 1),
+    ]:
+        if action:
+            action(ORG, FactTable.CI_OUTCOMES, "selected-2", reason="test")
+        model = generate_operational_model_report(
+            *args, scope, repository_context=context
+        )
+        assert model.result == generate_operational_model_report(*args, scope).result
+        (row,) = model.result.rows
+        assert (row.ci_linked, row.ci_passed) == (1, passed)
+        work = generate_accepted_work_lifecycle_report(
+            *args, scope=scope, repository_context=context
+        ).accepted_work
+        assert (work.ci_linked.count, work.ci_passed) == (1, passed)
+        context = model.repository_context
+
+
+def test_historical_name_claims_and_missing_pushes(postgres_store, tmp_path):
+    from sediment_core import RepositoryReadAmbiguous
+    from sim.report_capacity import (
+        MirrorManager,
+        ORG,
+        START,
+        populate,
+        generate_operational_model_report,
+        generate_accepted_work_lifecycle_report,
+    )
+
+    populate(postgres_store, tmp_path)
+    (push,) = postgres_store.read_pushes(ORG)
+    for index, (repository_id, slug) in enumerate(
+        [
+            ("520", "synthetic/old"),
+            ("900", "synthetic/old"),
+            ("901", ""),
+        ]
+    ):
+        postgres_store.store_push(
+            push.model_copy(
+                update={
+                    "push_id": f"later-{index}",
+                    "repository_id": repository_id,
+                    "repo": slug,
+                    "captured_at": START + timedelta(days=15),
+                    "after_sha": str(index + 1) * 40,
+                }
+            )
+        )
+    args = postgres_store, MirrorManager(str(tmp_path / "mirrors")), ORG
+    scope = OperationalReportScope(
+        START, START + timedelta(hours=1), START + timedelta(days=60)
+    )
+    model = generate_operational_model_report(*args, scope)
+    with pytest.raises(RepositoryReadAmbiguous):
+        model.repository_context.select_repository(ORG, repo="synthetic/old")
+    missing = {"repository_identity_absent": 1}
+    assert model.result.repository_skipped["push_sources"] == missing
+    lifecycle = generate_accepted_work_lifecycle_report(*args, scope=scope)
+    assert lifecycle.repository_skipped["attribution_sources"] == missing

@@ -78,6 +78,11 @@ attempt through the cutoff for each relevant run, even if an attempt names a
 different commit. CI skip counts still describe the organization. An unrelated
 run can change these counts without changing the selected model's verdicts.
 
+When the evidence cutoff follows the cohort, attribution only needs Pushes
+within reach of the selected calls. Model attribution share uses a separate
+window ending at the cutoff and the preceding 28-day baseline. A late CI
+retry remains eligible even in the gap between these windows.
+
 A report can still exceed its evidence limit if a selected Session, the
 attribution share baseline or the required repository witnesses are too large.
 Narrow the cohort and check the evidence cutoff before retrying.

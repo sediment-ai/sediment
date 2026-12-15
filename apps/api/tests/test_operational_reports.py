@@ -271,6 +271,19 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
         ),
     ):
         postgres_store.store_push(push)
+    from sediment_core import InferenceCall
+
+    postgres_store.store_inference_call(
+        InferenceCall(
+            org_id="acme",
+            session_id="baseline-session",
+            inference_call_id="baseline",
+            gateway_provider="litellm",
+            input_messages=[],
+            output_messages=[],
+            observed_at=old_push.captured_at,
+        )
+    )
     postgres_store.store_session_commit_observation(
         SessionCommitObservation(
             org_id="acme",

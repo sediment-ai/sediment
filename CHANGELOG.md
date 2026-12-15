@@ -13,8 +13,9 @@
 
 ### Fixed
 
-- Scoped model and lifecycle reports now select supporting CI attempts and
-  commit observations without loading unrelated history (#523). Run
+- Scoped model and lifecycle reports now select supporting CI attempts,
+  Pushes, repository names and commit observations for the cohort. Reusing
+  a report context preserves eligible CI retries (#523). Run
   `sediment db upgrade` for the Session lookup index in migration 0017.
 
 ## 1.0.0 — 2026-12-15

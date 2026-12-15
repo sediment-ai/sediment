@@ -5,7 +5,7 @@
 Use the [disposable PostgreSQL 17 setup](capacity.md). Run the same driver
 with the original core and export packages first, then the current packages.
 The original exits nonzero after writing all results because it refuses
-eight reports. Each run creates and drops eight scratch databases.
+16 reports. Each run creates and drops 13 scratch databases.
 
 ```sh
 base=$(mktemp -d)
@@ -17,25 +17,39 @@ uv run python -m sim.report_capacity /tmp/after-523
 ```
 
 Each database has ten calls in one Session, two decisions, a Git Push, a
-Session-to-commit observation and a failed CI attempt followed by a pass.
+Session-to-commit observation, a PR merge and a failed CI attempt followed
+by a pass on the same PR.
 The calls start at 2025-01-01 UTC. Selection ends an hour later. The second
 attempt arrives two hours after the start, before the next midnight cutoff.
 A prior Session supplies an unrelated call. In the collision case it instead
 claims the accepted call's alias through a tool invocation.
 
-Each growth case adds 50,001 rows 60 days earlier with PostgreSQL
-`generate_series` and updates planner statistics. These inserts exercise
-reads only. The repository case distributes CI over 100 other identities.
-The notes case uses different commits in the selected repository. The
-combined PostgreSQL regression also adds 50,001 earlier calls.
+The lifecycle check requires one CI-linked accepted call and one pass.
+Both counts must be zero for the collision case. The regression test also
+checks the accepted call's PR membership and both attributed file candidates.
+
+Each growth case adds 50,001 rows with PostgreSQL `generate_series` and
+updates planner statistics. These inserts exercise reads only. Unless
+otherwise specified, the rows precede the cohort by 60 days.
+
+- `ci`, `push`, `decisions` and `edits` vary one Fact population at a time.
+  The combined regression test also adds 50,001 earlier calls.
+- `repos` distributes CI over 100 other repositories. `distinct_repos` uses
+  a different repository for every outcome.
+- `notes` uses different commits in the selected repository. `same_commit`
+  adds observations at cohort start for other Sessions on the selected
+  commit. Those Sessions have no call in its scoring window.
+- `forks` adds unrelated PR revisions with distinct head repositories.
+- `late_control` moves the evidence cutoff to day 60. `late_push` uses that
+  cutoff and adds Pushes on day 15, between attribution and share windows.
 
 ## Report dependencies
 
 | Entry point | Candidates and denominator | Supporting evidence and limits |
 | --- | --- | --- |
 | HTTP model and trailing CLI model | All visible call summaries in the cohort, including calls without attribution. CI counts each qualified commit once per model. | Selected call outputs for scoring. Selected Sessions' decisions, edits and commit observations through the cutoff. Historical call and tool alias witnesses precede attachment. The CLI trailing window includes the report instant. |
-| Model attribution share and alerts | Agent-plausible commits per repository, including unattributed commits. The loader includes 30 days before cohort start for baseline selection. | Pushes through the cutoff and all Sessions' notes on listed mirror commits. Scoring needs organization call activity within Policy windows, including outside the selected Sessions. |
-| HTTP lifecycle | Selected calls and explicit acceptances. Each progression stage, edit, Session, rework and merge panel keeps its own denominator. | Same Session evidence plus retry links. Pushes from cohort start minus grace through cutoff. Eligible merges in attributed repositories and revisions of those qualified PRs. Mirror file and diff data support retention. |
+| Model attribution share and alerts | Agent-plausible commits per repository, including unattributed commits. The current window ends at the evidence cutoff and spans the rounded-up cohort duration. The previous 28 days form the baseline. | Pushes in either window and notes on listed commits from Sessions with visible calls inside the corresponding git-notes scoring window. Scoring needs organization call activity within Policy windows, including outside the selected Sessions. |
+| HTTP lifecycle | Selected calls and explicit acceptances. Each progression stage, edit, Session, rework and merge panel keeps its own denominator. | Same Session evidence plus retry links. Pushes from cohort start minus grace until cohort end plus the longest scoring lookback, capped at the cutoff. Eligible merges in attributed repositories and revisions of those qualified PRs. Lock candidate bases and heads of eligible merges and their revisions before reading mirror files and diffs. |
 | Both scoped reports | CI verdicts depend on attributed repository commits. Model diagnostics count declined sources, conflicting runs and ambiguous commits globally. Lifecycle exposes global repository source losses only. | Select run namespaces from qualified commits and read every visible attempt through cutoff, including contradictory siblings. Exclude raw CI during resolution. Model assembly hydrates exact emitted Facts. PostgreSQL computes global counts. |
 | Compute | Allocation capture in the cohort selects Sessions. Session timing requires their allocation history through cutoff and all visible call summaries. | No message bodies, Git or CI. The initial allocation cap uses the scope limit. Session summary filters batch 30,000 keys. Follow-up Session populations can still grow. |
 | Merge retention and CLI lifecycle without scope | Complete attribution and merge populations through the boundary. Merge retention has no cohort parameter. | Pull requests, revisions, CI and Git evidence. Explicit acceptance uses all identities and decisions, each capped at 50,000 in merge retention. |
@@ -51,7 +65,12 @@ capture data. The projection budget is 64 MiB per call and 256 MiB total.
 Fate requires applied and observed edit text. Repository filters accept
 15,000 qualified keys per query. Name and claim witnesses, rename states,
 selected sources and source Push proofs preserve repository identity across
-renames. Distinct witness populations still have a 50,000 limit.
+renames. Load names for selected identities and competing claims for those
+names, including historical aliases. A supplied repository context must match
+the organization and cutoff. Each report rebuilds source proofs within its
+own snapshot so a previous cohort cannot hide a retry or a quarantine.
+Distinct witness populations still have a 50,000 limit. Missing Push names
+outside scoring windows still count toward the original skip diagnostics.
 
 ## Measurements
 
@@ -66,50 +85,41 @@ against the unchanged database. Peak RSS samples the Python process every
 5 ms and at boundaries, includes retained allocations from previous cases
 and excludes PostgreSQL and Git.
 
-### Original regression
-
-The [#527 measurements](baseline.md) are unchanged. Local reruns of
-`uv run python -m sim.capacity --profile regression --output before.json`
-and the same command with `after.json` both verified. The after run shared
-the machine with tests on a separate cluster. Other workloads on this
-host can affect timing. Neither experiment establishes a latency trend.
-
-| Calls | Statements | Returned | ms | Sampled peak MiB |
-| --- | ---: | ---: | ---: | ---: |
-| 10 | 28 → 28 | 49 → 50 | 86.63 → 80.64 | 131.2 → 115.7 |
-| 50,061 | 28 → 28 | 99 → 100 | 98.01 → 84.68 | 147.9 → 107.4 |
-
-The independent driver below uses a shorter call cohort, a later evidence
-cutoff and an explicit CI retry. Its control cost increased by 6.70 ms for
-model and 2.75 ms for lifecycle in this run. The model now makes two more
-statements when CI is present. Treat these as single samples. The combined
-PostgreSQL regression also exercises the alias collision at scale.
-
 ### Model report
 
 | History | Statements | Returned | Examined | ms | Peak MiB | Payload |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| control | 29 → 31 | 55 → 56 | 131 → 137 | 74.78 → 81.48 | 98.2 → 98.7 | identical |
-| collision | 29 → 31 | 55 → 56 | 135 → 141 | 73.77 → 81.02 | 101.7 → 102.2 | identical |
-| decisions | 29 → 31 | 55 → 56 | 131 → 137 | 72.83 → 77.19 | 119.9 → 106.6 | identical |
-| edits | 29 → 31 | 55 → 56 | 131 → 137 | 94.79 → 75.23 | 120.0 → 107.6 | identical |
-| push | 3 → 31 | 50002 → 57 | 50001 → 50138 | 553.71 → 264.01 | 135.5 → 105.8 | refused → control |
-| notes | 5 → 31 | 50002 → 56 | 50001 → 50138 | 628.41 → 348.18 | 139.5 → 105.8 | refused → control |
-| ci | 4 → 31 | 50002 → 57 | 50001 → 100139 | 609.18 → 370.96 | 135.4 → 104.6 | refused → control |
-| repos | 4 → 31 | 50002 → 156 | 50001 → 100139 | 579.18 → 304.0 | 137.5 → 107.7 | refused → control |
+| control | 29 → 32 | 57 → 59 | 133 → 141 | 173.41 → 209.33 | 106.1 → 99.6 | identical |
+| collision | 29 → 32 | 57 → 59 | 137 → 145 | 182.23 → 243.73 | 111.4 → 106.5 | identical |
+| decisions | 29 → 32 | 57 → 59 | 133 → 141 | 128.23 → 231.47 | 119.6 → 104.5 | identical |
+| edits | 29 → 32 | 57 → 59 | 133 → 141 | 187.25 → 191.77 | 119.7 → 104.8 | identical |
+| push | 3 → 32 | 50002 → 59 | 50001 → 50141 | 907.44 → 191.99 | 144.1 → 107.0 | refused → control |
+| notes | 5 → 32 | 50002 → 59 | 50001 → 50152 | 1022.64 → 615.84 | 138.9 → 107.1 | refused → control |
+| ci | 4 → 32 | 50002 → 59 | 50001 → 100143 | 1235.64 → 375.82 | 144.6 → 107.0 | refused → control |
+| repos | 4 → 32 | 50002 → 59 | 50001 → 100143 | 887.78 → 497.37 | 137.4 → 105.1 | refused → control |
+| distinct_repos | 4 → 32 | 50002 → 59 | 50001 → 100143 | 860.26 → 393.58 | 137.0 → 104.7 | refused → control |
+| late_control | 26 → 30 | 45 → 47 | 111 → 119 | 122.15 → 151.68 | 109.0 → 103.5 | identical |
+| late_push | 3 → 30 | 50002 → 47 | 50001 → 50117 | 759.25 → 132.51 | 137.5 → 105.5 | refused → control |
+| same_commit | 5 → 32 | 50002 → 59 | 50001 → 50152 | 1032.51 → 687.55 | 139.7 → 106.6 | refused → control |
+| forks | 8 → 32 | 50002 → 59 | 50007 → 100143 | 1506.89 → 285.31 | 135.8 → 106.9 | refused → control |
 
 ### Lifecycle report
 
 | History | Statements | Returned | Examined | ms | Peak MiB | Payload |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| control | 27 → 27 | 40 → 38 | 107 → 110 | 41.36 → 44.11 | 98.9 → 99.5 | identical |
-| collision | 27 → 27 | 41 → 39 | 111 → 114 | 39.95 → 41.26 | 102.0 → 102.5 | identical |
-| decisions | 27 → 27 | 40 → 38 | 107 → 110 | 40.71 → 41.87 | 120.0 → 106.9 | identical |
-| edits | 27 → 27 | 40 → 38 | 107 → 110 | 41.81 → 39.65 | 120.0 → 107.6 | identical |
-| push | 3 → 27 | 50002 → 39 | 50001 → 50111 | 570.47 → 193.19 | 134.5 → 105.8 | refused → control |
-| notes | 5 → 27 | 50002 → 38 | 50001 → 50111 | 644.36 → 335.71 | 138.8 → 105.8 | refused → control |
-| ci | 4 → 27 | 50002 → 39 | 50001 → 50109 | 575.23 → 201.14 | 135.1 → 105.0 | refused → control |
-| repos | 4 → 27 | 50002 → 138 | 50001 → 50109 | 571.07 → 154.8 | 136.0 → 107.7 | refused → control |
+| control | 27 → 28 | 43 → 42 | 110 → 114 | 700.14 → 601.31 | 106.8 → 100.4 | identical |
+| collision | 27 → 28 | 44 → 43 | 114 → 118 | 612.05 → 572.32 | 111.7 → 106.8 | identical |
+| decisions | 27 → 28 | 43 → 42 | 110 → 114 | 575.68 → 721.34 | 119.6 → 104.5 | identical |
+| edits | 27 → 28 | 43 → 42 | 110 → 114 | 639.01 → 635.26 | 119.7 → 104.8 | identical |
+| push | 3 → 28 | 50002 → 42 | 50001 → 50115 | 1062.59 → 558.17 | 143.7 → 107.0 | refused → control |
+| notes | 5 → 28 | 50002 → 42 | 50001 → 50115 | 1299.04 → 1013.47 | 139.0 → 103.8 | refused → control |
+| ci | 4 → 28 | 50002 → 42 | 50001 → 50113 | 1038.89 → 645.76 | 143.6 → 107.0 | refused → control |
+| repos | 4 → 28 | 50002 → 42 | 50001 → 50113 | 841.62 → 587.26 | 137.0 → 105.1 | refused → control |
+| distinct_repos | 4 → 28 | 50002 → 42 | 50001 → 50113 | 895.15 → 697.7 | 137.0 → 104.8 | refused → control |
+| late_control | 27 → 29 | 43 → 43 | 110 → 115 | 626.49 → 735.33 | 109.3 → 103.9 | identical |
+| late_push | 3 → 29 | 50002 → 43 | 50001 → 50115 | 838.87 → 641.47 | 137.0 → 105.9 | refused → control |
+| same_commit | 5 → 28 | 50002 → 42 | 50001 → 50115 | 993.03 → 1284.44 | 139.7 → 106.6 | refused → control |
+| forks | 8 → 28 | 50002 → 42 | 50007 → 100117 | 1697.87 → 636.99 | 135.8 → 106.9 | refused → control |
 
 Compare [all EXPLAIN ANALYZE plans and SHA-256 digests](report-plans.json.gz).
 For example, run
@@ -117,17 +127,20 @@ For example, run
 The driver hashes sorted JSON including coverage, skips, Provenance and
 denominators. Every successful original payload matches its replacement.
 Every previous refusal was a repository identity overflow. Each replacement
-matches the original ten-call control. Collision results match their separate
+matches the original ten-call control with the same cutoff. Collision results match their separate
 original control, which declines the ambiguous decision.
 
 ### Remaining work
 
-- The Session index removes a second sequential scan of 50,001 unrelated
-  observations. Compact repository witnesses still visit eligible history
-  to establish names, competing claims and source Push availability. The
-  repository case transfers one additional witness per distinct identity.
-  Profile this query next, especially the observation-to-Push join. Preserve
-  all competing claims when evaluating narrower witness queries.
+- The largest ordinary transfer after the change is 59 model rows and
+  43 lifecycle rows. Distinct repository and fork histories no longer add
+  result rows. PostgreSQL still examines history for names and competing
+  claims. The two PR roles can scan revisions twice. Profile indexes for
+  names and qualified identities against their write cost before adding them.
+- The Session index bounds the cohort read. The witness join still checks
+  source Push availability across the selected repository. The same-commit
+  workload shows that cost even though the share query excludes ineligible
+  Sessions. Compare plans on longer histories before changing the join.
 - Global CI loss counts still require work proportional to history. The
   model groups runs and then qualified commits. Lifecycle only needs the
   count of CI sources without a slug. Keep SQL and the pure resolver under

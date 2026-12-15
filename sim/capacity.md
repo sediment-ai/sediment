@@ -174,5 +174,6 @@ selection when #521 lands.
 Use the same disposable PostgreSQL 17 setup. Run
 `uv run python -m sim.report_capacity /tmp/report-plans` to compare both
 report payloads with ten fixed calls and independent histories of 50,001
-Facts. Use `--count 10` for a small control. See the
+Facts. The driver checks the PR-linked CI retry and compares each case with
+its matching cutoff, including a 60-day delay. Use `--count 10` for a small control. See the
 [dependency inventory, plans and results](report-capacity.md).
