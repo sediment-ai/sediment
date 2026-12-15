@@ -146,6 +146,8 @@ def test_report_visibility(fresh_postgres_store, tmp_path_factory):
     # Each permutation starts empty, including during shrinking.
     @settings(max_examples=8, derandomize=True, deadline=None)
     @example("acme", "t", START - TICK, "x", True, list(range(7)))
+    @example("acme", "t", AS_OF, "x", True, list(range(7)))
+    @example("acme", "t", AS_OF + TICK, "x", True, list(range(7)))
     @example("other", "s", AS_OF, "x", False, list(range(7)))
     @given(ORGS, SESSIONS, TIMES, KEYS, st.booleans(), st.permutations(range(7)))
     def check(org, session, observed, key, accepted, order):
@@ -174,7 +176,7 @@ def test_report_visibility(fresh_postgres_store, tmp_path_factory):
             # Permute Facts only. Each prefix of this action log has a
             # different visible population, including a possible lone decision.
             _check_reports(store, mirrors, calls, decisions)
-            # Removing an older competitor can make the in-window call unique.
+            # Removing a competitor can make the in-window call unique.
             target = calls[2] if org == "acme" else calls[0]
             visible = [c for c in calls if c != target]
             store.quarantine_fact(
@@ -184,6 +186,18 @@ def test_report_visibility(fresh_postgres_store, tmp_path_factory):
                 reason="test",
             )
             _check_reports(store, mirrors, visible, decisions)
+            if target == calls[2]:
+                # c0 now uniquely owns x. Its acceptance must disappear and
+                # return in both scopes while the competing call stays hidden.
+                store.quarantine_fact(
+                    "acme", FactTable.DEVELOPER_DECISIONS, "d0", reason="test"
+                )
+                _check_reports(store, mirrors, visible, decisions[1:])
+                store.release_fact(
+                    "acme", FactTable.DEVELOPER_DECISIONS, "d0", reason="test"
+                )
+                _check_reports(store, mirrors, visible, decisions)
+
             store.quarantine_fact(
                 "acme", FactTable.DEVELOPER_DECISIONS, "d2", reason="test"
             )
