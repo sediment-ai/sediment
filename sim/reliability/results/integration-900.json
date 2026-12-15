@@ -1,0 +1,601 @@
+{
+  "arch": "arm64",
+  "cpu": 12,
+  "duration": 900,
+  "peak_checkouts": 6,
+  "postgres": "17.12 (Homebrew)",
+  "profile": "integration",
+  "python": "3.12.16",
+  "revision": "c70a086eba56f24154dc629b65f73bea60a0e8a0",
+  "scenarios": {
+    "database-disk-full": {
+      "status": "untested"
+    },
+    "load": {
+      "elapsed_s": 900.0204263338819,
+      "expected": "All four probes overlap delivery, one DPO pair, no backlog or evidence gaps.",
+      "latency_s": {
+        "accepted": {
+          "count": 2736,
+          "p50": 0.018133697453626255,
+          "p95": 0.04760577311981086,
+          "p99": 0.08228774867673508
+        },
+        "drain": {
+          "count": 225,
+          "p50": 0.018498184772444144,
+          "p95": 0.06610966513530372,
+          "p99": 0.07523896566218409
+        },
+        "export": {
+          "count": 225,
+          "p50": 2.047099312100132,
+          "p95": 5.268286948389225,
+          "p99": 8.409573864264637
+        },
+        "report": {
+          "count": 225,
+          "p50": 0.5185484379416745,
+          "p95": 1.1494742132376226,
+          "p99": 1.7987096025387042
+        },
+        "session": {
+          "count": 225,
+          "p50": 0.03940519859763758,
+          "p95": 0.06743846940452333,
+          "p99": 0.11541490253769432
+        },
+        "single": {
+          "count": 225,
+          "p50": 0.019058698269233974,
+          "p95": 0.031657987073068154,
+          "p99": 0.05582151293537286
+        }
+      },
+      "offered_per_s": 4.039908310537774,
+      "overlap_s": {
+        "export": 61.70582616562024,
+        "report": 61.142479793168604,
+        "session": 7.366998010315001,
+        "single": 4.386947418097407
+      },
+      "peak_pending": 4,
+      "pending": 0,
+      "period_s": 4,
+      "refused": 0,
+      "samples": {
+        "120": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 21258767,
+          "heap_and_forks": 3096576,
+          "indexes": 1703936,
+          "rss": 212254720,
+          "snapshot_s": 477.944886,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 1787,
+              "live": 123,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 1787,
+              "live": 121,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 1771,
+              "live": 2853,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 1771,
+              "live": 1488,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 7,
+              "dead": 1596,
+              "frozen_xid_age": 1759,
+              "live": 122,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 7766016,
+          "total": 12566528,
+          "wal": 12821824,
+          "xmin_age": 1755
+        },
+        "150": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 24049331,
+          "heap_and_forks": 3694592,
+          "indexes": 1908736,
+          "rss": 224296960,
+          "snapshot_s": 623.212413,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 2215,
+              "live": 152,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 2215,
+              "live": 150,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 2,
+              "dead": 0,
+              "frozen_xid_age": 2199,
+              "live": 3566,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 2199,
+              "live": 1860,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 10,
+              "dead": 1999,
+              "frozen_xid_age": 2187,
+              "live": 153,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 9510912,
+          "total": 15114240,
+          "wal": 16262864,
+          "xmin_age": 2183
+        },
+        "180": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 26673679,
+          "heap_and_forks": 4423680,
+          "indexes": 2121728,
+          "rss": 246972416,
+          "snapshot_s": 738.717904,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 2637,
+              "live": 182,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 2637,
+              "live": 180,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 2,
+              "dead": 0,
+              "frozen_xid_age": 2621,
+              "live": 4256,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 2621,
+              "live": 2220,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 11,
+              "dead": 2389,
+              "frozen_xid_age": 2609,
+              "live": 183,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 11329536,
+          "total": 17874944,
+          "wal": 19563984,
+          "xmin_age": 2605
+        },
+        "210": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 29467151,
+          "heap_and_forks": 5079040,
+          "indexes": 2465792,
+          "rss": 267550720,
+          "snapshot_s": 838.116705,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 3063,
+              "live": 212,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 3063,
+              "live": 210,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 2,
+              "dead": 0,
+              "frozen_xid_age": 3047,
+              "live": 4946,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 3047,
+              "live": 2568,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 13,
+              "dead": 2766,
+              "frozen_xid_age": 3035,
+              "live": 212,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 13066240,
+          "total": 20611072,
+          "wal": 22723136,
+          "xmin_age": 3031
+        },
+        "30": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 12665359,
+          "heap_and_forks": 917504,
+          "indexes": 884736,
+          "rss": 149127168,
+          "snapshot_s": 116.601981,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 507,
+              "live": 29,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 507,
+              "live": 29,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 497,
+              "live": 783,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 507,
+              "live": 408,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 1,
+              "dead": 426,
+              "frozen_xid_age": 479,
+              "live": 32,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 2400256,
+          "total": 4202496,
+          "wal": 3417136,
+          "xmin_age": 475
+        },
+        "60": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 15565327,
+          "heap_and_forks": 1679360,
+          "indexes": 1130496,
+          "rss": 169738240,
+          "snapshot_s": 237.080788,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 933,
+              "live": 60,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 933,
+              "live": 60,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 917,
+              "live": 1496,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 933,
+              "live": 780,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 3,
+              "dead": 829,
+              "frozen_xid_age": 905,
+              "live": 63,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 4218880,
+          "total": 7028736,
+          "wal": 6358976,
+          "xmin_age": 901
+        },
+        "90": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 18326031,
+          "heap_and_forks": 2408448,
+          "indexes": 1343488,
+          "rss": 190398464,
+          "snapshot_s": 358.015323,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 1361,
+              "live": 93,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 1361,
+              "live": 91,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 1345,
+              "live": 2163,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 1361,
+              "live": 1128,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 5,
+              "dead": 1206,
+              "frozen_xid_age": 1333,
+              "live": 92,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 5955584,
+          "total": 9707520,
+          "wal": 9763424,
+          "xmin_age": 1329
+        },
+        "before": {
+          "blocked": 0,
+          "connections": 1,
+          "database": 9688755,
+          "heap_and_forks": 98304,
+          "indexes": 606208,
+          "rss": 120586240,
+          "snapshot_s": 0.0,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 22,
+              "live": 0,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 450560,
+          "total": 1155072,
+          "wal": 0,
+          "xmin_age": 0
+        },
+        "held": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 31028915,
+          "heap_and_forks": 5406720,
+          "indexes": 2621440,
+          "rss": 278233088,
+          "snapshot_s": 900.03676,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 3275,
+              "live": 227,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 3275,
+              "live": 225,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 3,
+              "dead": 0,
+              "frozen_xid_age": 3259,
+              "live": 5268,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 3259,
+              "live": 2748,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 14,
+              "dead": 2961,
+              "frozen_xid_age": 3247,
+              "live": 227,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 13950976,
+          "total": 21979136,
+          "wal": 24256992,
+          "xmin_age": 3243
+        },
+        "released": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 31086259,
+          "heap_and_forks": 5423104,
+          "indexes": 2621440,
+          "rss": 278200320,
+          "snapshot_s": 0.0,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 3252,
+              "live": 227,
+              "vacuum": 1
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 3246,
+              "live": 225,
+              "vacuum": 1
+            },
+            "inference_call_aliases": {
+              "autovacuum": 3,
+              "dead": 0,
+              "frozen_xid_age": 3264,
+              "live": 5268,
+              "vacuum": 1
+            },
+            "inference_calls": {
+              "autovacuum": 1,
+              "dead": 0,
+              "frozen_xid_age": 3264,
+              "live": 2748,
+              "vacuum": 1
+            },
+            "sessions": {
+              "autovacuum": 14,
+              "dead": 0,
+              "frozen_xid_age": 5,
+              "live": 227,
+              "vacuum": 1
+            }
+          },
+          "toast_with_indexes": 13950976,
+          "total": 21995520,
+          "wal": 24717536,
+          "xmin_age": 0
+        }
+      },
+      "seconds": 900.8276969171129,
+      "status": "pass",
+      "stored_per_s": 3.039931005949216,
+      "verified": {
+        "aliases": 5268,
+        "calls": 2748,
+        "decisions": 227,
+        "edits": 225,
+        "fixture_sha256": "a922b2c7b57c9c2d460db5c59ff270d8d42838a81674122f8aa38471f6079e11",
+        "hidden": 1,
+        "keyless": 2,
+        "receipts": {
+          "gateway_duplicate": 900,
+          "gateway_stored": 2746
+        }
+      }
+    }
+  },
+  "seed": 520,
+  "seed_check": {
+    "aliases": 21,
+    "calls": 12,
+    "decisions": 2,
+    "edits": 0,
+    "fixture_sha256": "cbfe018ff272499fdd8f3e41a920cf3568f19e4187109243f32b0111e7f87ef0",
+    "hidden": 1,
+    "keyless": 2,
+    "receipts": {
+      "gateway_stored": 10
+    }
+  },
+  "status": "pass",
+  "system": "Darwin"
+}
