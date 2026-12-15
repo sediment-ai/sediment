@@ -5,7 +5,7 @@
 # Depends on sediment-api deliberately: the operator verbs are DB-local by
 # design (ADR 0001) and `server` starts the API.
 name = "sediment-cli"
-version = "0.8.0"
+version = "1.0.0"
 description = "A self-hosted evidence store for coding agents: the sediment CLI and local server"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -15,10 +15,10 @@ license-files = ["LICENSE"]
 # so an install never mixes member versions (the release workflow asserts
 # the versions agree before publishing).
 dependencies = [
-    "sediment-core==0.8.0",
-    "sediment-derive==0.8.0",
-    "sediment-export==0.8.0",
-    "sediment-api==0.8.0",
+    "sediment-core==1.0.0",
+    "sediment-derive==1.0.0",
+    "sediment-export==1.0.0",
+    "sediment-api==1.0.0",
     "httpx>=0.29.0",
     "click>=8.4.2",
 ]

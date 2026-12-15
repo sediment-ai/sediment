@@ -81,7 +81,7 @@ curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 \
 Expect a healthy status and the release version, for example
 
 ```text
-{"status":"ok","version":"0.8.0"}
+{"status":"ok","version":"1.0.0"}
 ```
 PostgreSQL must pass health checks before `migrate` runs. The API waits for migration success. If readiness fails within 120 seconds after build, inspect logs before retrying.
 ```bash
