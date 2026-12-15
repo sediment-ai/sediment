@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.0 — 2026-12-15
+
 ### Fixed
 
 - Restore all-history model report counts for decisions in Sessions without
