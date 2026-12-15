@@ -456,7 +456,7 @@ def test_inference_call_round_trips_through_bundle(
     assert read_derived_bundle(destination) == bundle
 
 
-def test_rich_ci_fact_round_trips_through_canonical_bundle_v4(
+def test_rich_ci_fact_round_trips_through_canonical_bundle_v5(
     tmp_path: Path, postgres_store
 ) -> None:
     call = _inference_call(
@@ -497,7 +497,7 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v4(
 
     assert bundle.attributed_completions[0].ci_outcomes == [outcome]
     assert bundle.rollouts[0].terminal_outcomes == [outcome]
-    assert manifest["bundle_schema_version"] == 4
+    assert manifest["bundle_schema_version"] == 5
     assert manifest["implementation_versions"]["attribution"] == "3"
     assert read_derived_bundle(destination) == bundle
 
@@ -749,8 +749,8 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
     destination = write_derived_bundle(bundle, tmp_path / "bundle")
     assert read_derived_bundle(destination) == bundle
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["bundle_schema_version"] == 4
-    assert manifest["repository_population"] == "organization-through-as-of-v1"
+    assert manifest["bundle_schema_version"] == 5
+    assert manifest["repository_population"] == "repository-witnesses-v1"
     assert manifest["implementation_versions"]["repository_identity"] == "1"
     assert set(manifest["files"]) == {
         "attributed_completions",
@@ -940,3 +940,47 @@ def test_context_builder_capacity_failure_cleans_private_stage(
         ):
             pytest.fail("oversized construction must not expose a partial bundle")
     assert not list(staging.iterdir())
+
+
+def test_scoped_rename_and_late_conflicting_run(tmp_path, postgres_store):
+    from dataclasses import replace
+
+    reference, mirrors, _, outcome, _, _ = _identified_scenario(
+        tmp_path, postgres_store
+    )
+    scope = DerivationScope(since=T0, until=T0 + timedelta(seconds=1))
+    scoped = build_derived_bundle(postgres_store, mirrors, ORG, scope=scope)
+    assert scoped == replace(reference, scope=scope)
+    retry = outcome.model_copy(
+        update={
+            "outcome_id": "retry",
+            "run_attempt": 2,
+            "commit_sha": "f" * 40,
+            "captured_at": T0 + timedelta(days=30),
+        }
+    )
+    postgres_store.store_ci_outcome(retry)
+    conflict = build_derived_bundle(postgres_store, mirrors, ORG, scope=scope)
+    assert conflict.as_of == retry.captured_at
+    assert conflict.skipped["attributed_completion.conflicting_run_identity"] == 1
+    assert not conflict.attributed_completions[0].ci_outcomes
+    assert not conflict.rollouts[0].terminal_outcomes
+
+
+def test_other_session_can_win_outside_user_scope(tmp_path, postgres_store):
+    other = _inference_call("other", "bob", inference_call_id="winner", captured_at=T0)
+    selected = _inference_call(
+        "chosen", "alice", inference_call_id="selected", captured_at=T0
+    )
+    store, mirrors = _scenario(tmp_path, postgres_store, [other, selected])
+    reference = build_derived_bundle(store, mirrors, ORG)
+    assert [row.inference_call_id for row in reference.attributed_completions] == [
+        "winner"
+    ]
+    scoped = build_derived_bundle(
+        store, mirrors, ORG, scope=DerivationScope(users=("alice",))
+    )
+    assert not scoped.attributed_completions
+    assert scoped.rollouts == tuple(
+        row for row in reference.rollouts if row.session_id == "chosen"
+    )

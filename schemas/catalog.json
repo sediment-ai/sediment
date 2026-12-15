@@ -471,11 +471,11 @@
       "output_path": "schemas/training-rows/nemo-gym-metadata/v5.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-bundle/manifest/v4.json",
-      "schema_version": 4,
+      "schema_id": "https://sediment.so/schemas/derived-bundle/manifest/v5.json",
+      "schema_version": 5,
       "python_type": "sediment_export.derived_bundle.BundleManifest",
       "artifact_family": "derived-bundle",
-      "output_path": "schemas/derived-bundle/manifest/v4.json"
+      "output_path": "schemas/derived-bundle/manifest/v5.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-bundle/inference-call-identity/v1.json",

@@ -12,11 +12,12 @@ import re
 import sys
 import tempfile
 import tomllib
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar, cast, get_args
@@ -41,11 +42,19 @@ from sediment_core import (
     FactTable,
     InferenceCall,
     OrgId,
+    Push,
+    OperationalReportLimitExceeded,
     RepositoryIdentityEvidence,
     RepositoryRename,
 )
 from sediment_core.models import ScalarIdentity
-from sediment_core.store import InferenceCallIdentity
+from sediment_core.store import (
+    InferenceCallIdentity,
+    InferenceCallSummary,
+    ReportInferenceCall,
+    _FactSnapshot,
+    RepositorySourceReadKey,
+)
 from sediment_derive import (
     AbandonmentPolicy,
     AttributionPolicy,
@@ -54,7 +63,9 @@ from sediment_derive import (
     Rollout,
     RolloutPolicy,
     SimilarityPolicy,
+    bind_session_commit_keys_result,
     derive_abandonment,
+    derive_attribution_result,
     derive_ci_resolution_result,
     derive_rollout_result,
     split_of,
@@ -69,6 +80,8 @@ from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
     repository_sort_key,
+    repository_read_key,
+    repository_identity_evidence_of,
     resolve_repository_rows,
 )
 from sediment_derive.rollout import (
@@ -87,6 +100,7 @@ from .attributed_completions import (
     assemble_attributed_completions_result,
     preserve_integer,
 )
+from .operational_scope import _attribution_candidates, scoped_attribution_commits
 
 _ARTIFACT_FILES = {
     "attributed_completions": "attributed_completions.jsonl",
@@ -96,8 +110,8 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 4
-_IDENTITY_POPULATION = "organization-through-as-of-v1"
+_BUNDLE_SCHEMA_VERSION = 5
+_IDENTITY_POPULATION = "session-and-alias-witnesses-v1"
 _IDENTITY_LIMIT = 50_000
 _RECORD_ENCODING = "sediment-record-json-v1"
 _TIMESTAMP_PATTERN = (
@@ -187,14 +201,14 @@ class BundleInferenceCallIdentitiesFile(BundleFileMetadata):
 
 @dataclass(frozen=True)
 class BundleRepositoryIdentitiesFile(BundleFileMetadata):
-    """Integrity metadata for the complete repository projection population."""
+    """Integrity metadata for repository source and state witnesses."""
 
     path: Literal["repository_identities.jsonl"]
 
 
 @dataclass(frozen=True)
 class BundleRepositoryRenamesFile(BundleFileMetadata):
-    """Integrity metadata for the complete RepositoryRename population."""
+    """Integrity metadata for the distinct RepositoryRename edges."""
 
     path: Literal["repository_renames.jsonl"]
 
@@ -281,10 +295,10 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[4]
+    bundle_schema_version: Literal[5]
     record_encoding: Literal["sediment-record-json-v1"]
-    identity_population: Literal["organization-through-as-of-v1"]
-    repository_population: Literal["organization-through-as-of-v1"]
+    identity_population: Literal["session-and-alias-witnesses-v1"]
+    repository_population: Literal["repository-witnesses-v1"]
     org_id: Annotated[OrgId, Field(min_length=1)]
     scope: BundleScope
     policy: BundlePolicy
@@ -554,6 +568,86 @@ def build_derived_bundle_context(
         yield _build_derived_bundle(store, mirrors, org_id, policy, scope, stage)
 
 
+def _training_identities(
+    snapshot: _FactSnapshot,
+    org_id: str,
+    boundary: datetime,
+    calls: list[InferenceCallSummary],
+    decisions: list[DeveloperDecision],
+) -> tuple[InferenceCallIdentity, ...]:
+    """Expand partial ambiguity witnesses to complete offline identity records."""
+    if not calls:
+        return ()
+    witnesses = snapshot.read_inference_call_identity_witnesses(
+        org_id,
+        call_ids={d.call_id for d in decisions if d.call_id is not None},
+        observed_through=boundary,
+    )
+    ids = {call.inference_call_id for call in calls}
+    ids.update(item.inference_call_id for item in witnesses)
+    if len(ids) > _IDENTITY_LIMIT:
+        raise OperationalReportLimitExceeded(
+            f"Inference call identity population exceeds {_IDENTITY_LIMIT}"
+        )
+    return tuple(
+        snapshot.read_inference_call_identities(
+            org_id,
+            observed_through=boundary,
+            inference_call_ids=ids,
+            limit=_IDENTITY_LIMIT,
+        )
+    )
+
+
+def _merged_windows(
+    times: list[datetime], before: timedelta, after: timedelta
+) -> list[tuple[datetime, datetime]]:
+    """Union inclusive windows around ascending Fact timestamps."""
+    windows = []
+    for instant in times:
+        lo, hi = instant - before, instant + after
+        if windows and lo <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], hi)
+        else:
+            windows.append((lo, hi))
+    return windows
+
+
+def _training_attribution_inputs(
+    snapshot: _FactSnapshot,
+    org_id: str,
+    calls: list[InferenceCallSummary],
+    policy: AttributionPolicy,
+) -> tuple[list[Push], list[tuple[ReportInferenceCall, frozenset[str]]]]:
+    """Keep earlier Push owners, but score only windows able to select a Session call."""
+    if not calls:
+        return [], []
+    lookback = timedelta(
+        minutes=max(
+            policy.jaccard.lookback_window_minutes,
+            policy.git_notes.lookback_window_minutes,
+        )
+    )
+    grace = timedelta(minutes=policy.post_push_grace_period_minutes)
+    times = [call.observed_at for call in calls]
+    pushes = snapshot.read_training_pushes(
+        org_id, _merged_windows(times, grace, lookback)
+    )
+    relevant = []
+    for push in pushes:
+        lo, hi = push.captured_at - lookback, push.captured_at + grace
+        index = bisect_left(times, lo)
+        if index == len(times) or times[index] > hi:
+            continue
+        relevant.append(push)
+    if not relevant:
+        return [], []
+    candidates = snapshot.read_training_candidates(
+        org_id, _merged_windows([p.captured_at for p in relevant], lookback, grace)
+    )
+    return pushes, _attribution_candidates(candidates, relevant, policy)
+
+
 def _build_derived_bundle(
     store: FactStore,
     mirrors: MirrorManager,
@@ -565,44 +659,48 @@ def _build_derived_bundle(
     policy = policy or DerivationPolicy()
     scope = scope or DerivationScope()
     with store.read_snapshot() as snapshot:
-        pushes = snapshot.read_pushes(org_id)
-        inference_calls = snapshot.read_inference_call_summaries(org_id)
-        decisions = snapshot.read_decisions(org_id, include_raw=False)
-        edit_observations = snapshot.read_edit_observations(org_id, include_raw=False)
-        ci_outcomes = snapshot.read_ci_outcomes(org_id, include_raw=False)
-        session_observations = snapshot.read_session_commit_observations(org_id)
-        through = datetime.max.replace(tzinfo=UTC)
-        repository_identities = tuple(
-            snapshot.read_repository_identities(
-                org_id, captured_through=through, limit=REPOSITORY_IDENTITY_LIMIT
-            )
+        as_of = snapshot.training_as_of(org_id)
+        boundary = as_of or datetime.min.replace(tzinfo=UTC)
+        inference_calls = snapshot.read_training_sessions(
+            org_id, since=scope.since, until=scope.until, users=scope.users
         )
-        repository_renames = tuple(
-            snapshot.read_repository_renames(
-                org_id, captured_through=through, limit=REPOSITORY_IDENTITY_LIMIT
-            )
+        sessions = {call.session_id for call in inference_calls}
+        decisions = snapshot.read_decisions(
+            org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
         )
-        timestamps = [
-            inference_observed_at(fact).astimezone(UTC) for fact in inference_calls
-        ]
-        timestamps.extend(
-            fact.captured_at.astimezone(UTC)
-            for fact in (
-                *decisions,
-                *edit_observations,
-                *ci_outcomes,
-                *pushes,
-                *session_observations,
-                *repository_identities,
-                *repository_renames,
-            )
+        edit_observations = snapshot.read_edit_observations(
+            org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
         )
-        as_of = max(timestamps, default=None)
-        context = resolve_repository_rows(
-            repository_identities,
-            repository_renames,
+        identity_evidence = _training_identities(
+            snapshot, org_id, boundary, inference_calls, decisions
+        )
+
+        pushes, candidates = _training_attribution_inputs(
+            snapshot, org_id, inference_calls, policy.attribution
+        )
+        observation_sessions = sessions | {call.session_id for call, _ in candidates}
+        if len(observation_sessions) > REPOSITORY_IDENTITY_LIMIT:
+            raise OperationalReportLimitExceeded(
+                "Session observation filter exceeds limit"
+            )
+        session_observations = snapshot.read_session_commit_observations(
             org_id,
-            as_of=as_of or datetime.min.replace(tzinfo=UTC),
+            session_ids=observation_sessions,
+            limit=REPOSITORY_IDENTITY_LIMIT,
+        )
+        source_keys: set[RepositorySourceReadKey] = {
+            (FactTable.PUSHES, p.push_id, "repo") for p in pushes
+        }
+        source_keys.update(
+            (FactTable.SESSION_COMMIT_OBSERVATIONS, o.observation_id, "repo")
+            for o in session_observations
+        )
+        sources, renames = snapshot.read_repository_context_witnesses(
+            org_id, captured_through=boundary, source_keys=source_keys
+        )
+        repository_renames = tuple(renames)
+        context = resolve_repository_rows(
+            sources, repository_renames, org_id, as_of=boundary
         )
         disk_repositories = tuple(
             sorted(mirrors.list_mirrored_repositories(org_id), key=repository_sort_key)
@@ -612,21 +710,60 @@ def _build_derived_bundle(
             resolved = context.resolve_fact(push)
             if resolved.key is not None:
                 lock_repositories.add(resolved.key)
-        identity_evidence = (
-            tuple(
-                snapshot.read_inference_call_identities(
-                    org_id, observed_through=as_of, limit=_IDENTITY_LIMIT
-                )
-            )
-            if as_of is not None
-            else ()
-        )
         with mirrors.read_repository_snapshot(lock_repositories) as mirror_snapshot:
             mirror_revisions = {
                 _mirror_revision_key(key): mirror.refs()
                 for key in disk_repositories
                 if (mirror := mirror_snapshot.open_repository(key)) is not None
             }
+            bindings = bind_session_commit_keys_result(
+                session_observations, org_id, as_of=boundary, repository_context=context
+            ).bindings
+            notes: dict[CommitKey, set[str]] = {}
+            for key, sid in bindings:
+                notes.setdefault(key, set()).add(sid)
+            attribution = derive_attribution_result(
+                snapshot,
+                mirror_snapshot,
+                org_id,
+                policy.attribution,
+                pushes=pushes,
+                candidates=candidates,
+                policy_digest=policy.digest,
+                repository_context=context,
+                as_of=boundary,
+                note_session_ids_by_commit={
+                    key: frozenset(ids) for key, ids in notes.items()
+                },
+            )
+            attribution.attributions = [
+                a for a in attribution.attributions if a.session_id in sessions
+            ]
+            commits = scoped_attribution_commits(attribution.attributions, context)
+            commits.update(key for key, sid in bindings if sid in sessions)
+            ci_outcomes = snapshot.read_training_ci(
+                org_id,
+                {
+                    (repository_read_key(key.repository), key.commit_sha)
+                    for key in commits
+                },
+            )
+            evidence = {(e.source_table, e.source_fact_id, e.role): e for e in sources}
+            for outcome in ci_outcomes:
+                evidence[FactTable.CI_OUTCOMES, outcome.outcome_id, "repo"] = (
+                    repository_identity_evidence_of(outcome)
+                )
+            if len(evidence) > REPOSITORY_IDENTITY_LIMIT:
+                raise OperationalReportLimitExceeded(
+                    "Repository identity witness population exceeds limit"
+                )
+            repository_identities = tuple(
+                sorted(evidence.values(), key=_repository_evidence_sort_key)
+            )
+            context = resolve_repository_rows(
+                repository_identities, repository_renames, org_id, as_of=boundary
+            )
+            del candidates
             assembly_policy = AttributedCompletionPolicy(
                 attribution=policy.attribution,
                 abandonment=AbandonmentPolicy(attribution=policy.attribution),
@@ -651,6 +788,9 @@ def _build_derived_bundle(
                 mirror_snapshot,
                 org_id,
                 assembly_policy,
+                attributions=attribution.attributions,
+                completions=inference_calls,
+                decision_identities=list(identity_evidence),
                 decisions=decisions,
                 edit_observations=edit_observations,
                 ci_population=ci_outcomes,
@@ -661,6 +801,7 @@ def _build_derived_bundle(
                 as_of=context.as_of,
                 repository_context=context,
             )
+            attributed_result.skipped.update(attribution.skipped)
             del abandonment, edit_observations
             by_id = {inference_fact_id(call): call for call in inference_calls}
             excluded: Counter[str] = Counter()
@@ -696,6 +837,8 @@ def _build_derived_bundle(
                 repository_context=context,
                 decisions=decisions,
                 ci_population=ci_outcomes,
+                call_summaries=inference_calls,
+                attribution_result=attribution,
                 rollout_sink=collect_rollout,
             )
             del decisions, ci_outcomes
@@ -887,7 +1030,7 @@ def write_derived_bundle(
             bundle_schema_version=_BUNDLE_SCHEMA_VERSION,
             record_encoding=_RECORD_ENCODING,
             identity_population=_IDENTITY_POPULATION,
-            repository_population=_IDENTITY_POPULATION,
+            repository_population="repository-witnesses-v1",
             org_id=bundle.org_id,
             scope=_bundle_scope(bundle.scope),
             policy=_bundle_policy(bundle.policy),

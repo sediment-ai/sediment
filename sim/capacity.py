@@ -27,6 +27,7 @@ from sediment_core.store import OperationalReportLimitExceeded
 from sediment_derive.mirror import MirrorManager
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import (
+    canonical_json_bytes,
     BundleCapacityError,
     DerivationScope,
     build_derived_bundle_context,
@@ -98,8 +99,13 @@ def operations(store, first, calls, root, barrier=None, clock=None):
             with project_training_bundle(
                 bundle, objective="dpo", temporary_parent=stage
             ) as projection:
+                projection_s = time.perf_counter() - project_start
+                digest = hashlib.sha256()
+                for row in projection.rows:
+                    digest.update(canonical_json_bytes([row.split, row.body]) + b"\n")
                 return dict(
-                    projection_s=time.perf_counter() - project_start,
+                    training_sha256=digest.hexdigest(),
+                    projection_s=projection_s,
                     calls=len(bundle.inference_calls),
                     completions=len(bundle.attributed_completions),
                     skips=projection.skipped,
@@ -360,24 +366,15 @@ def check_outcomes(report):
     errors = []
     for phase_name in ("before", "probes", "operations"):
         for name, result in report[phase_name].items():
-            expected_refusal = (
-                phase_name == "operations"
-                and name == "export"
-                and p["profile"] == "regression"
-                and report["total_calls"] > 50000
-            )
-            if expected_refusal:
+            valid = result["status"] == "ok"
+            if name == "export" and valid:
                 valid = (
-                    result["status"] == "refused"
-                    and result.get("reason")
-                    == "Inference call identity population exceeds 50000"
+                    result["calls"] == p["calls"]
+                    and result["training_rows"]
+                    == (p["groups"] if p["calls"] >= 2 else 0)
+                    and result["training_sha256"]
+                    == report["before"]["export"].get("training_sha256")
                 )
-            else:
-                valid = result["status"] == "ok"
-                if name == "export" and valid:
-                    valid = result["calls"] == p["calls"] and result[
-                        "training_rows"
-                    ] == (p["groups"] if p["calls"] >= 2 else 0)
             if not valid:
                 errors.append(f"{phase_name}.{name}")
     return errors

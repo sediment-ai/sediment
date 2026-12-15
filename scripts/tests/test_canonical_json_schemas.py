@@ -366,10 +366,10 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 4,
-        "repository_population": "organization-through-as-of-v1",
+        "bundle_schema_version": 5,
+        "repository_population": "repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
-        "identity_population": "organization-through-as-of-v1",
+        "identity_population": "session-and-alias-witnesses-v1",
         "fragmented": {},
         "org_id": "acme",
         "scope": {"since": None, "until": None, "users": None},

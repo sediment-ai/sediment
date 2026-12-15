@@ -127,3 +127,68 @@ def test_postgres_recovery_accepts_projected_ci_enums(
         assert result.pairs == []
     finally:
         engine.dispose()
+
+
+def add_unrelated_history(engine, org_id, at):
+    """Bulk seed alias-free metadata outside every scoring window."""
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            """INSERT INTO sessions (org_id,session_id,first_observed_at,last_observed_at)
+               VALUES (%s,'prior',%s,%s)""",
+            (org_id, at, at),
+        )
+        connection.exec_driver_sql(
+            """INSERT INTO inference_calls
+               (schema_version,inference_call_id,org_id,session_id,gateway_provider,
+                observed_at,call_alias_count,input_messages,output_messages,raw)
+               SELECT 1,'prior-'||i,%s,'prior','litellm',%s,0,'[]','[]','{}'
+               FROM generate_series(1,50001) i""",
+            (org_id, at),
+        )
+
+
+def test_scoped_sessions_match_small_population(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sediment_export.derived_bundle import DerivationScope
+
+    store = postgres_store
+    store.store_decision(_decision())
+    store.store_inference_call(_call())
+    store.store_inference_call(
+        _call().model_copy(
+            update=dict(
+                observed_at=T0 - timedelta(days=14),
+                inference_call_id="early",
+                model_call_id="early",
+            )
+        )
+    )
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    scope = DerivationScope(
+        since=T0, until=T0 + timedelta(seconds=1), users=("developer-1",)
+    )
+    reference = build_derived_bundle(store, mirrors, "acme", scope=scope)
+    assert len(reference.inference_calls) == 2
+    assert len(reference.rollouts) == 1
+    add_unrelated_history(postgres_engine, "acme", T0 - timedelta(days=90))
+    assert build_derived_bundle(store, mirrors, "acme", scope=scope) == reference
+
+
+def test_disjoint_scoring_windows_include_endpoints_and_skip_history(
+    postgres_store, postgres_engine
+):
+    early = T0 - timedelta(days=90)
+    for identity, when in (("last", T0), ("first", early)):
+        postgres_store.store_inference_call(
+            _call().model_copy(
+                update={
+                    "inference_call_id": identity,
+                    "model_call_id": identity,
+                    "observed_at": when,
+                }
+            )
+        )
+    add_unrelated_history(postgres_engine, "acme", T0 - timedelta(days=45))
+    calls = postgres_store.read_training_candidates("acme", [(early, early), (T0, T0)])
+    assert [c.inference_call_id for c in calls] == ["first", "last"]

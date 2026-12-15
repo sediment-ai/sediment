@@ -1639,6 +1639,179 @@ class _FactReadMixin:
                 label="Pull request revision",
             )
 
+    def training_as_of(self, org_id: str) -> datetime | None:
+        """Newest visible input across the bundle source tables, independent of scope."""
+        latest = []
+        for kind in sorted(
+            {
+                FactTable.INFERENCE_CALLS,
+                FactTable.DEVELOPER_DECISIONS,
+                FactTable.EDIT_OBSERVATIONS,
+                FactTable.REPOSITORY_RENAMES,
+                *(kind for kind, _ in _REPOSITORY_SOURCE_ROLES),
+            }
+        ):
+            table = _FACT_TABLES[kind]
+            timestamp = (
+                table.c.observed_at
+                if kind == FactTable.INFERENCE_CALLS
+                else table.c.captured_at
+            )
+            latest.append(
+                select(timestamp)
+                .where(*_fact_conditions(org_id, kind, False))
+                .order_by(timestamp.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+        with self._conn() as connection:
+            return connection.scalar(select(func.greatest(*latest)))
+
+    def read_training_sessions(
+        self,
+        org_id: str,
+        *,
+        since: datetime | None,
+        until: datetime | None,
+        users: tuple[str, ...] | None,
+    ) -> list[InferenceCallSummary]:
+        """Expand matching visible calls to complete visible Sessions."""
+        c = inference_calls.c
+        filters = []
+        if since is not None:
+            _require_aware(since, "since must be timezone-aware")
+            filters.append(c.observed_at >= since)
+        if until is not None:
+            _require_aware(until, "until must be timezone-aware")
+            filters.append(c.observed_at < until)
+        if users is not None:
+            filters.append(c.user_id.in_(_validated_identity_filter(set(users))))
+        with self._snap() as snapshot:
+            sessions = None
+            if filters:
+                statement = (
+                    select(c.session_id)
+                    .where(
+                        *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                        *filters,
+                    )
+                    .limit(INFERENCE_REPORT_ROW_LIMIT + 1)
+                )
+                ids = snapshot._connection.scalars(statement).all()
+                if len(ids) > INFERENCE_REPORT_ROW_LIMIT:
+                    raise OperationalReportLimitExceeded(
+                        "Inference call cohort exceeds 50000"
+                    )
+                sessions = set(ids)
+                if not sessions:
+                    return []
+            return snapshot.read_inference_call_summaries(
+                org_id, session_ids=sessions, limit=INFERENCE_REPORT_ROW_LIMIT
+            )
+
+    def read_training_pushes(
+        self, org_id: str, windows: list[tuple[datetime, datetime]]
+    ) -> list[Push]:
+        """Include earlier Pushes in each eligible repository for first-claim replay."""
+        if not windows:
+            return []
+        c = pushes.c
+        bounds = _time_windows(windows, c.captured_at)
+        identity = [c[name] for name in _REPOSITORY_COMPONENTS]
+        eligible = (
+            select(*identity, func.max(c.captured_at).label("last_push"))
+            .select_from(
+                bounds.join(pushes, c.captured_at.between(bounds.c.lo, bounds.c.hi))
+            )
+            .where(*_fact_conditions(org_id, FactTable.PUSHES, False))
+            .group_by(*identity)
+            .subquery()
+        )
+        matches = (
+            select(1)
+            .select_from(eligible)
+            .where(
+                *(column == eligible.c[column.name] for column in identity),
+                c.captured_at <= eligible.c.last_push,
+            )
+            .exists()
+        )
+        with self._conn() as connection:
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.PUSHES,
+                False,
+                Push,
+                conditions=[matches],
+                order_by=(c.captured_at, c.push_id),
+                limit=REPOSITORY_IDENTITY_LIMIT,
+                label="Push",
+            )
+
+    def read_training_ci(
+        self, org_id: str, commits: set[RepositoryCommitReadKey]
+    ) -> list[CIOutcome]:
+        """Include conflicting attempts even when they name another commit or repository."""
+        if not commits:
+            return []
+        c = ci_outcomes.c
+        match = _repository_composite_condition(
+            ci_outcomes, c.commit_sha, qualified_keys=commits
+        )
+        run_key = (c.provider, c.repository_provider, c.repository_host, c.run_id)
+        runs = (
+            select(*run_key)
+            .where(*_fact_conditions(org_id, FactTable.CI_OUTCOMES, False), match)
+            .correlate(None)
+        )
+        with self._conn() as connection:
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.CI_OUTCOMES,
+                False,
+                CIOutcome,
+                include_raw=False,
+                conditions=[tuple_(*run_key).in_(runs)],
+                order_by=(c.captured_at, c.outcome_id),
+                limit=REPOSITORY_IDENTITY_LIMIT,
+                label="CI outcome",
+            )
+
+    def read_training_candidates(
+        self, org_id: str, windows: list[tuple[datetime, datetime]]
+    ) -> list[ReportInferenceCall]:
+        """Probe disjoint inclusive scoring windows without reading the gaps."""
+        if not windows:
+            return []
+        if len(windows) == 1:
+            return self.read_attribution_candidates(
+                org_id, observed_between=windows[0], limit=INFERENCE_REPORT_ROW_LIMIT
+            )
+        c = inference_calls.c
+        bounds = _time_windows(windows, c.observed_at)
+        probes = (
+            select(c.inference_call_id)
+            .select_from(
+                bounds.join(
+                    inference_calls, c.observed_at.between(bounds.c.lo, bounds.c.hi)
+                )
+            )
+            .where(c.org_id == org_id)
+            .correlate(None)
+        )
+        with self._conn() as connection:
+            return _read_report_calls(
+                connection,
+                [
+                    *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                    c.inference_call_id.in_(probes),
+                ],
+                INFERENCE_REPORT_ROW_LIMIT,
+                "Attribution candidate cohort",
+            )
+
     def read_inference_call_summaries(
         self,
         org_id: str,
@@ -1774,13 +1947,23 @@ class _FactReadMixin:
             )
 
     def read_inference_call_identities(
-        self, org_id: str, *, observed_through: datetime, limit: int
+        self,
+        org_id: str,
+        *,
+        observed_through: datetime,
+        limit: int,
+        inference_call_ids: set[str] | None = None,
     ) -> list[InferenceCallIdentity]:
-        """Read aliases for every visible Fact, including those with no aliases."""
+        """Read all aliases for selected visible Facts, including alias-free calls."""
         with self._snap() as snapshot:
             if type(limit) is not int or limit <= 0:
                 raise ValueError("Inference call identity limit must be positive")
             _require_aware(observed_through, "observed_through must be timezone-aware")
+            conditions = _inference_content_conditions(
+                org_id,
+                inference_call_ids=inference_call_ids,
+                observed_through=observed_through,
+            )
             population = (
                 select(
                     inference_calls.c.inference_call_id,
@@ -1788,10 +1971,7 @@ class _FactReadMixin:
                     inference_calls.c.session_id,
                     inference_calls.c.observed_at,
                 )
-                .where(
-                    *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
-                    inference_calls.c.observed_at <= observed_through,
-                )
+                .where(*conditions)
                 .limit(limit + 1)
                 .subquery()
             )
@@ -3233,6 +3413,24 @@ def _validated_identity_filter(identifiers: set[str]) -> tuple[str, ...]:
             f"Inference call identity filter exceeds {COMPOSITE_FILTER_KEY_LIMIT} keys"
         )
     return tuple(sorted({_EVIDENCE_ID.validate_python(value) for value in identifiers}))
+
+
+def _time_windows(windows: list[tuple[datetime, datetime]], column):
+    if len(windows) > INFERENCE_REPORT_ROW_LIMIT:
+        raise OperationalReportLimitExceeded("Too many scoring windows")
+    for lo, hi in windows:
+        _require_aware(lo, "window start must be timezone-aware")
+        _require_aware(hi, "window end must be timezone-aware")
+        if lo > hi:
+            raise ValueError("window end precedes start")
+    return (
+        func.unnest(
+            literal([lo for lo, _ in windows], type_=ARRAY(column.type)),
+            literal([hi for _, hi in windows], type_=ARRAY(column.type)),
+        )
+        .table_valued("lo", "hi")
+        .render_derived()
+    )
 
 
 def _read_report_calls(

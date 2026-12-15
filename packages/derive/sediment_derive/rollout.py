@@ -43,11 +43,13 @@ from sediment_core import (
     INFERENCE_REPORT_ROW_LIMIT,
 )
 
+from sediment_core.store import InferenceCallSummary
 from .attachment import (
     join_decisions_by_call_id_result,
 )
 from .ci_resolution import derive_ci_resolution_result
 from .attribution import (
+    AttributionResult,
     AttributionSource,
     AttributionPolicy,
     derive_attribution_result,
@@ -199,12 +201,15 @@ def derive_rollout_result(
     ci_population: list[CIOutcome] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
+    call_summaries: list[InferenceCallSummary] | None = None,
+    attribution_result: AttributionResult | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
 ) -> RolloutResult:
     """Derive complete Sessions and return their structured diagnostics.
 
-    Supplied Decisions and CI outcomes must cover the whole organization
-    through the boundary in the same snapshot. Raw payloads may be omitted.
+    Supplied summaries and Decisions must cover complete Sessions. CI outcomes
+    must include complete runs through the boundary. Supplied Attribution
+    must include all winners for those Sessions from the same snapshot.
     The store still supplies all Session calls and final captured payloads.
 
     Without ``rollout_sink``, the result materializes all Rollouts. With a sink,
@@ -226,6 +231,8 @@ def derive_rollout_result(
             ci_population=ci_population,
             as_of=as_of,
             repository_context=repository_context,
+            call_summaries=call_summaries,
+            attribution_result=attribution_result,
             rollout_sink=rollout_sink,
         )
 
@@ -242,15 +249,20 @@ def _derive_rollout_result(
     ci_population: list[CIOutcome] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
+    call_summaries: list[InferenceCallSummary] | None = None,
+    attribution_result: AttributionResult | None = None,
     rollout_sink: Callable[[Rollout], None] | None = None,
 ) -> RolloutResult:
     """Derive rollouts inside the caller's fact snapshot."""
 
     result = RolloutResult()
     validated_as_of = validate_context_boundary(org_id, as_of, repository_context)
-    call_summaries = store.read_inference_call_summaries(
-        org_id, limit=INFERENCE_REPORT_ROW_LIMIT
-    )
+    if call_summaries is None:
+        call_summaries = store.read_inference_call_summaries(
+            org_id, limit=INFERENCE_REPORT_ROW_LIMIT
+        )
+    elif any(call.org_id != org_id for call in call_summaries):
+        raise ValueError("Rollout calls must belong to the requested organization")
     if decisions is None:
         decisions = store.read_decisions(org_id, include_raw=False)
     elif any(item.org_id != org_id for item in decisions):
@@ -340,18 +352,24 @@ def _derive_rollout_result(
     # notes cover everything (notes supersede jaccard per session).
     jaccard_commits: dict[str, set[CommitRef]] = defaultdict(set)
     if any(not notes_commits.get(sid) for sid in session_ids):
-        attribution_result = derive_attribution_result(
-            store,
-            mirrors,
-            org_id,
-            policy.attribution,
-            policy_digest=policy_digest,
-            repository_context=repository_context,
-            as_of=as_of,
-            note_session_ids_by_commit={
-                key: frozenset(value) for key, value in qualified_note_sessions.items()
-            },
-        )
+        if attribution_result is None:
+            attribution_result = derive_attribution_result(
+                store,
+                mirrors,
+                org_id,
+                policy.attribution,
+                policy_digest=policy_digest,
+                repository_context=repository_context,
+                as_of=as_of,
+                note_session_ids_by_commit={
+                    key: frozenset(value)
+                    for key, value in qualified_note_sessions.items()
+                },
+            )
+        elif any(a.org_id != org_id for a in attribution_result.attributions):
+            raise ValueError(
+                "Rollout Attributions must belong to the requested organization"
+            )
         result.skipped.update(attribution_result.skipped)
         for attribution in attribution_result.attributions:
             jaccard_commits[attribution.session_id].add(

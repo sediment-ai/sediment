@@ -52,7 +52,14 @@ The default includes the organization's full history. For a narrower cohort,
 choose [Derivation options](../reference/cli.md#sediment-derive) before building.
 Time windows include the start and exclude the end. Use timezone-aware times.
 One matching call retains the complete Rollout, but all its users must qualify.
-Filtering follows organization-wide Derivation and doesn't reduce read limits.
+Sediment expands matching Sessions and checks earlier aliases, competing
+calls, repository history and complete CI runs. A narrow cohort can still
+exceed a limit if its dependencies are large. Exclusions and skips cover
+the evaluated Sessions and their dependencies.
+
+Use bundle v5 with this reader. Rebuild older bundles from Facts and review
+the new cutoff and Quarantine revision. The [offline evidence contract](../adr/0030-scoped-training-evidence.md)
+describes which source identities the producer must include.
 
 ### Set Derivation policy
 

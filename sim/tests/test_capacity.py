@@ -124,11 +124,12 @@ def test_scoped_identity_ceiling(tmp_path):
     data = benchmark(tmp_path, "regression")
     assert data["total_calls"] == 50001 + 60
     assert data["before"]["export"]["training_rows"] == 1
-    assert data["operations"]["export"]["status"] == "refused"
-    assert (
-        data["operations"]["export"]["reason"]
-        == "Inference call identity population exceeds 50000"
-    )
+    final = data["operations"]["export"]
+    assert final["status"] == "ok" and final["training_rows"] == 1
+    assert final["training_sha256"] == data["before"]["export"]["training_sha256"]
+    assert final["rows"] < 500
+    final["training_sha256"] = "different"
+    assert check_outcomes(data) == ["operations.export"]
 
 
 def test_latency_state_and_precision():

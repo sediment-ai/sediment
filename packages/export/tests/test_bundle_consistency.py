@@ -464,7 +464,7 @@ def test_reader_requires_versioned_complete_identity_contract(tmp_path, change):
     elif change == "missing-file":
         (destination / "inference_call_identities.jsonl").unlink()
     elif change == "old-version":
-        manifest["bundle_schema_version"] = 2
+        manifest["bundle_schema_version"] = 4
     else:
         _rewrite_record(
             destination,
@@ -606,3 +606,62 @@ def test_repeated_hour_bundle_roundtrip_preserves_chronology_and_export(
             exports.append(_tree_bytes(output))
     assert all(value == published[0] for value in published)
     assert all(value == exports[0] for value in exports)
+
+
+def test_scoped_offline_collision_after_history_growth(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sediment_core import FactTable
+    from sediment_export.derived_bundle import DerivationScope, build_derived_bundle
+    from test_derived_bundle import ORG, T0, _scenario, _inference_call
+    from test_postgres_derived_bundle import add_unrelated_history
+
+    selected = _inference_call(
+        "session-1", "alice", inference_call_id="1", captured_at=T0
+    )
+    store, mirrors = _scenario(tmp_path, postgres_store, [selected])
+    store.store_decision(_decision())
+    scope = DerivationScope(since=T0, until=T0 + timedelta(seconds=1))
+
+    def build():
+        return build_derived_bundle(store, mirrors, ORG, scope=scope)
+
+    reference = build()
+    assert reference.attributed_completions[0].decisions
+    add_unrelated_history(postgres_engine, ORG, T0 - timedelta(days=60))
+    hidden = _inference_call(
+        "outside",
+        "bob",
+        inference_call_id="collision",
+        captured_at=T0 - timedelta(days=30),
+    )
+    store.store_inference_call(
+        hidden.model_copy(
+            update={
+                "output_messages": [
+                    InferenceMessage(
+                        role="assistant",
+                        parts=[ToolCallPart(id="call-1", name="Edit", arguments={})],
+                    )
+                ]
+            }
+        )
+    )
+    collided = build()
+    assert not collided.attributed_completions[0].decisions
+    assert collided.rollouts == reference.rollouts
+    assert len(collided.inference_call_identities) == 2
+    write_derived_bundle(collided, tmp_path / "frozen")
+    store.quarantine_fact(ORG, FactTable.INFERENCE_CALLS, "collision", reason="control")
+    assert (
+        build().attributed_completions[0].decisions
+        == reference.attributed_completions[0].decisions
+    )
+    frozen = read_derived_bundle(tmp_path / "frozen")
+    assert frozen == collided
+    with pytest.raises(BundleValidationError, match="attachment"):
+        validate_derived_bundle(
+            replace(frozen, attributed_completions=reference.attributed_completions)
+        )
+    store.release_fact(ORG, FactTable.INFERENCE_CALLS, "collision", reason="control")
+    assert not build().attributed_completions[0].decisions

@@ -116,8 +116,9 @@ adds empty-content Facts through the store 30 days earlier. This isolates
 identity cost outside attribution lookbacks. For #523 use
 `--ci-history 50001` to add unrelated CI outcomes independently. History
 setup is excluded from storage, backup and HTTP rates. The regression
-test pins main's refusal. Replace that expectation with complete successful
-selection when #521 lands.
+test requires one pair and the same ordered training rows at each phase.
+See the [scoped selection measurements](scoped-selection.md) and the
+[historical baseline](baseline.md).
 
 ## Read the JSON
 
@@ -149,9 +150,9 @@ selection when #521 lands.
   pooled connections in use.
 - `verified` means receipts, exact redacted reads, population, codec round
   trips and restored evidence matched. Every probe must succeed and every
-  export must select the requested call and pair counts. The only expected
-  refusal is the final regression export above 50,000 calls with the exact
-  identity-limit reason. Unexpected outcomes write JSON and exit nonzero.
+  export must select the requested call and pair counts. The export also compares `training_sha256` across
+  phases. It hashes each canonical JSON array of split and row body in order,
+  including a trailing newline per array. Unexpected outcomes write JSON and exit nonzero.
   A capacity refusal has its own elapsed time. Missing or mismatched receipts
   fail the run. Unexpected exceptions abort it.
 - Logical bytes are the stored JSON text of three payload columns. Physical
