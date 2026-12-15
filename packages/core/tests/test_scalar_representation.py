@@ -655,7 +655,7 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
             with pytest.raises(RuntimeError, match="forward-only"):
                 command.downgrade(config, "0008_session_commit_observations")
         inspection = inspect_revision(url)
-        assert inspection.database_revision == "0016_require_repository_identity"
+        assert inspection.database_revision == "0017_session_commit_lookup"
         assert inspection.state is RevisionState.AT_HEAD
     finally:
         engine.dispose()

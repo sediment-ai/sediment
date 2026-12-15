@@ -12,6 +12,7 @@ from gitfixtures import FIB, commit_all, make_remote, make_work_repo
 from sediment_core import (
     CIOutcome,
     DeveloperDecision,
+    FactTable,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
@@ -264,6 +265,26 @@ def test_lifecycle_renamed_ci_retry_and_foreign_host_run_stay_separate(
     assert report.accepted_work.ci_linked.count == report.accepted_work.ci_passed == 1
     assert report.accepted_work.ci_failed == 0
     assert "ambiguous_ci_verdict" not in report.accepted_work.skips
+    scope = OperationalReportScope(
+        AT - timedelta(hours=1), AT + timedelta(minutes=1), END
+    )
+    for action in (None, postgres_store.quarantine_fact, postgres_store.release_fact):
+        if action:
+            action(ORG, FactTable.CI_OUTCOMES, "retry", reason="review")
+        scoped = generate_accepted_work_lifecycle_report(
+            postgres_store, mirrors, ORG, scope=scope
+        )
+        with postgres_store.read_snapshot() as snapshot:
+            context = read_repository_context(snapshot, ORG, as_of=END)
+        reference = generate_accepted_work_lifecycle_report(
+            postgres_store, mirrors, ORG, scope=scope, repository_context=context
+        )
+        assert scoped == reference
+        failed = int(action == postgres_store.quarantine_fact)
+        assert scoped.accepted_work.ci_passed == 1 - failed
+        # The foreign host and unattributed head are outside scoped rework.
+        assert scoped.rework[-1].denominator == 1
+        assert scoped.rework[-1].count == failed
 
 
 def test_merge_report_pure_population_separates_same_slug_and_pr_lifetimes(

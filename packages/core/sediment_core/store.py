@@ -1555,6 +1555,7 @@ class _FactReadMixin:
         *,
         captured_through: datetime | None = None,
         merged_through: datetime | None = None,
+        repositories: set[RepositoryReadKey] | None = None,
         repository_prs: set[RepositoryPRReadKey] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
@@ -1571,6 +1572,20 @@ class _FactReadMixin:
                 extra_bindings=0,
             )
             conditions = []
+            if repositories is not None:
+                check_repository_filter_size(len(repositories))
+                conditions.append(
+                    _repository_membership(
+                        tuple(
+                            pull_request_merges.c[name]
+                            for name in _REPOSITORY_COMPONENTS
+                        ),
+                        sorted(
+                            _REPOSITORY_READ_KEY.validate_python(key)
+                            for key in repositories
+                        ),
+                    )
+                )
             if captured_through is not None:
                 conditions.append(pull_request_merges.c.captured_at <= captured_through)
             if merged_through is not None:
@@ -2853,6 +2868,153 @@ class FactStore(_FactReadMixin):
 
 class _FactSnapshot(_FactReadMixin):
     """One borrowed connection's immutable PostgreSQL fact view."""
+
+    def report_push_sources(
+        self, org_id: OrgId, push_ids: set[str], as_of: datetime
+    ) -> list[RepositoryIdentityEvidence]:
+        """Project visible source Pushes for selected Session commit observations."""
+        _repository_read_bounds(as_of, REPOSITORY_IDENTITY_LIMIT)
+        if len(push_ids) > REPOSITORY_IDENTITY_LIMIT:
+            raise OperationalReportLimitExceeded(
+                "Repository source filter exceeds limit"
+            )
+        query = select(*_repository_projection_columns(FactTable.PUSHES, "repo")).where(
+            *_fact_conditions(org_id, FactTable.PUSHES, False),
+            pushes.c.captured_at <= as_of,
+            pushes.c.push_id.in_(sorted(push_ids)),
+        )
+        return [
+            _repository_evidence(row, FactTable.PUSHES, "repo")
+            for row in self._connection.execute(query).mappings()
+        ]
+
+    def report_ci_attempts(
+        self,
+        org_id: OrgId,
+        repository_commits: set[RepositoryCommitReadKey],
+        as_of: datetime,
+        limit: int,
+    ) -> list[CIOutcome]:
+        """Close selected commits over the forge run namespace, including conflicts."""
+        _validate_bounded_fact_read(as_of, limit, "CI outcome")
+        c = ci_outcomes.c
+        condition = _repository_composite_condition(
+            ci_outcomes, c.commit_sha, qualified_keys=repository_commits
+        )
+        if not repository_commits:
+            return []
+        namespace = (c.repository_provider, c.repository_host, c.provider, c.run_id)
+        runs = select(*namespace).where(
+            *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+            c.captured_at <= as_of,
+            condition,
+        )
+        return _query_fact_models(
+            self._connection,
+            org_id,
+            FactTable.CI_OUTCOMES,
+            False,
+            CIOutcome,
+            include_raw=False,
+            conditions=(c.captured_at <= as_of, tuple_(*namespace).in_(runs)),
+            order_by=(c.captured_at, c.outcome_id),
+            limit=limit,
+            label="CI outcome",
+        )
+
+    def report_ci_counts(
+        self, org_id: OrgId, as_of: datetime, *, sources_only: bool = False
+    ) -> dict[str, int]:
+        """Global source, run and commit diagnostics in one row (ADR 0010/0019).
+
+        uq_ci_run guarantees one result per attempt. A missing slug declines
+        its entire run. Workflow identity ignores empty optional fields.
+        """
+        _repository_read_bounds(as_of, REPOSITORY_IDENTITY_LIMIT)
+        c = ci_outcomes.c
+
+        if sources_only:
+            absent = self._connection.scalar(
+                select(func.count())
+                .select_from(ci_outcomes)
+                .where(
+                    *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                    c.captured_at <= as_of,
+                    c.repo == "",
+                )
+            )
+            return {"repository_identity_absent": absent} if absent else {}
+
+        def varies(col):
+            return func.min(col) != func.max(col)
+
+        conflict = or_(
+            *(
+                varies(col)
+                for col in (
+                    c.repository_id,
+                    c.commit_sha,
+                    c.branch,
+                    c.workflow_id,
+                    case((c.workflow_name != "", c.workflow_name)),
+                    func.nullif(c.workflow_path, ""),
+                )
+            )
+        )
+
+        # Last verdict by attempt; non-verdict attempts never replace a verdict.
+        def latest(result):
+            return func.coalesce(
+                func.max(func.coalesce(c.run_attempt, 0)).filter(c.result == result), -1
+            )
+
+        passed, failed = latest("passed"), latest("failed")
+        verdict = case((passed > failed, 1), (failed > passed, 0))
+        runs = (
+            select(
+                c.repository_provider,
+                c.repository_host,
+                func.min(c.repository_id).label("repo_id"),
+                func.min(c.commit_sha).label("sha"),
+                func.count().filter(c.repo == "").label("absent"),
+                func.coalesce(conflict, False).label("conflict"),
+                verdict.label("verdict"),
+            )
+            .where(
+                *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                c.captured_at <= as_of,
+            )
+            .group_by(c.repository_provider, c.repository_host, c.provider, c.run_id)
+            .cte("report_runs")
+        )
+        r = runs.c
+        ambiguous = (
+            select(r.sha)
+            .where(r.absent == 0, ~r.conflict)
+            .group_by(r.repository_provider, r.repository_host, r.repo_id, r.sha)
+            .having(varies(r.verdict))
+            .subquery()
+        )
+        row = self._connection.execute(
+            select(
+                func.sum(r.absent),
+                func.count().filter(r.absent == 0, r.conflict),
+                select(func.count()).select_from(ambiguous).scalar_subquery(),
+            )
+        ).one()
+        return {
+            k: int(v)
+            for k, v in zip(
+                (
+                    "repository_identity_absent",
+                    "conflicting_run_identity",
+                    "ambiguous_workflow_verdicts",
+                ),
+                row,
+                strict=True,
+            )
+            if v
+        }
 
     @contextmanager
     def stream_context_source(
