@@ -35,6 +35,7 @@ uv run python -m sim.reliability --scenario buffer-exhaustion
 uv run python -m sim.reliability --scenario backup-restore
 ```
 
+Choose a new output path for each run. The runner refuses an existing file or symlink.
 Running the module opts into fault injection. Omit `--scenario` for the whole
 sequence or use a matrix name for a single experiment on the seed. For the
 end-to-end pytest case set `SEDIMENT_RELIABILITY=1`. Normal tests exercise
@@ -67,10 +68,15 @@ over time at a lower rate.
 ### Isolation and limits
 
 `sim/reliability/cluster.py::Cluster` initializes a private SCRAM cluster on
-IPv4 loopback with no Unix socket. It verifies the data directory and controls
-only the postmaster child it launched. The CLI accepts no database target.
-It drops inherited PostgreSQL, Git and Sediment overrides and uses a temporary
-home under a private directory. The API, sender, Mirrors, database, staging
+IPv4 loopback with no Unix socket. It passes the temporary password to initdb through a pipe.
+Before connecting it checks the ready postmaster PID, directory and port.
+It checks the resolved data directory over SQL and its filesystem identity
+on restart. Only the postmaster child it launched receives shutdown signals.
+During offline delivery the harness holds the port and closes each connection
+before authentication. This tests a stopped database with a reset connection.
+It does not measure network blackholes. The CLI accepts no database target.
+It drops inherited PostgreSQL, Git, Uvicorn and Sediment overrides, disables
+API dotenv loading and runs sender helpers from the private temporary home. The API, sender, Mirrors, database, staging
 and backup use disposable resources. Keep the directory private even for
 synthetic traffic. Sender records contain pre-redaction bodies.
 
@@ -82,7 +88,11 @@ seconds. These are sampled abort thresholds. Shared pages can count multiple
 times and cleanup takes additional time. Keep space available for other jobs.
 PostgreSQL limits temporary files to 64 MiB per process and statement time
 to 30 seconds. Interrupt with Ctrl+C or SIGTERM for cleanup. SIGKILL or host
-failure can leave files and processes behind.
+failure can leave files and processes behind. Cleanup refuses to delete a
+replaced workspace or a directory with a remaining postmaster PID file.
+The watchdog fails the run if its sampling thread reports an error. It cannot
+enforce a hard quota or interrupt a blocked kernel operation. Use a dedicated
+host or external resource limits for stronger containment.
 
 ### What the runner measures
 
@@ -132,7 +142,39 @@ failure can leave files and processes behind.
   remain untested. Run them separately to isolate the failure. Results contain
   aggregate measurements and hashes. Keep raw database files and logs local.
 
-## Failure matrix, December 15, 2026
+## Adversarial review, December 15, 2026
+
+[Reviewed smoke results](reliability/results/review-smoke.json) at `49eec86`
+cover eleven scenarios. All passed. The source contained 96 calls from 98
+intents, including two keyless controls. The offline direct attempt and the
+expired entry remained absent. Both lacked API acknowledgment. The restore
+gap below concerns two different calls.
+
+| Challenge | Revised check and measured result |
+| --- | --- |
+| Replaying after commit cannot prove simultaneous first insertion | `--scenario concurrent-insert` gates four distinct PostgreSQL backends immediately before INSERT on a new key. One stored and three duplicates identified the same Fact. |
+| A second helper after clean enqueue cannot prove crash recovery | `--scenario sender-restart` also kills the installed replay process after commit while the API holds the response and the worker owns the lock. The next worker cleared the pending row with a duplicate receipt in 695 ms. |
+| A retry disposition can mask a failed HTTP assertion | Assert the entire 503 envelope and request count outside the sender exception handler. The negative test injects a canary into a plausible error. |
+| An interrupted insert might leave metadata that a later retry repairs | Inspect the Session, call and aliases before replay. Immediate restart recovered reads in 371 ms and drained in 1.608 s. A clean restart recovered reads in 110 ms. |
+| Audit reads alone cannot establish normal visibility | Compare every ordinary and audit batch separately. Check the Push, Session association, commit and Quarantine target and action. Reused intent IDs fail before submission. |
+| An unrelated disk error or consistently wrong row could pass export checks | Require the injected exception itself, the intended chosen and rejected proposals, a single JSONL record without the canary, unchanged previous file and identical retries. |
+| Subtracting two fixture lengths predetermines the backup gap | Compare the intended source IDs with IDs actually read from the restored database. Exactly the during and after calls were absent. RTO was 1.530 s and the observed two-call gap spanned 310 ms. |
+| A teardown error can hide the original outage | The source database lives until cluster removal. No source DROP reconnects during outage cleanup. A separate SIGTERM trial during load exited nonzero and removed the child and workspace. |
+
+[Reviewed integration results](reliability/results/review-120.json) used
+`--profile integration --duration 120` at the same revision. The load phase
+stored 396 new calls and acknowledged 120 duplicates with no refusals.
+Crash recovery returned a read in 417 ms and drained in 1.795 s. Restoring
+the 418-call prefix took 3.944 s through verified capture and retrieval. Two
+acknowledged calls fell outside the snapshot over 248 ms. The run shared
+CPU and disk with the test suite. These times are observations on one host.
+
+The historical runs below predate these additional checks. In particular,
+the earlier sender restart was a clean handoff, and its concurrent duplicate
+test started with a committed row. Timing changes between runs include
+different host contention and additional checks.
+
+## Original failure matrix, December 15, 2026
 
 [Smoke JSON](reliability/results/smoke.json) at `ea4abe8` uses PostgreSQL
 17.12 and Python 3.12.16 on a 12-CPU arm64 Mac. Other tests shared CPU and
