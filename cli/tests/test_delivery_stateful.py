@@ -76,9 +76,6 @@ class GatewaySocket:
         self.request.extend(data)
 
     def makefile(self, mode):
-        headers, body = bytes(self.request).split(b"\r\n\r\n", 1)
-        assert headers.startswith(b"POST /ingest/gateway HTTP/1.1\r\n")
-        self.machine.sent.append(body)
         code, payload = REPLIES[self.machine.reply]
         return io.BytesIO(
             f"HTTP/1.1 {code} Response\r\nContent-Length: {len(payload)}\r\n\r\n".encode()
@@ -89,6 +86,10 @@ class GatewaySocket:
         pass
 
     def close(self):
+        # Count the POST even if the sender never reads the response.
+        headers, body = bytes(self.request).split(b"\r\n\r\n", 1)
+        assert headers.startswith(b"POST /ingest/gateway HTTP/1.1\r\n")
+        self.machine.sent.append(body)
         self.machine.after_http()
 
 
@@ -120,11 +121,9 @@ class DeliveryMachine(RuleBasedStateMachine):
             "_delivery_worker", delivery.__file__
         )
         sender = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = sender
-        try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setitem(sys.modules, spec.name, sender)
             spec.loader.exec_module(sender)
-        finally:
-            del sys.modules[spec.name]
         self.sender = sender
         sender.time = SimpleNamespace(
             time=lambda: self.now, monotonic=lambda: 0, sleep=self.release
