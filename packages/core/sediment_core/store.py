@@ -32,6 +32,7 @@ from sqlalchemy import (
     text,
     tuple_,
     true,
+    union,
     union_all,
     values,
 )
@@ -1813,8 +1814,9 @@ class _FactReadMixin:
             observed = select(session_commit_observations.c.session_id).where(
                 *_fact_conditions(org_id, FactTable.SESSION_COMMIT_OBSERVATIONS, False)
             )
-            # Membership in the union deduplicates overlapping scoring methods.
-            probes = union_all(
+            # Deduplicate before joining back to calls. With stale statistics
+            # a semi-join over UNION ALL can rescan both windows per org call.
+            probes = union(
                 probes, matching_ids(note_windows).where(c.session_id.in_(observed))
             )
         with self._conn() as connection:

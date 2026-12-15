@@ -997,6 +997,9 @@ def test_notes_only_window_does_not_consume_unbound_history(
     store, mirrors = _scenario(tmp_path, postgres_store, [call])
     scope = DerivationScope(since=T0, until=T0 + timedelta(seconds=1))
     reference = build_derived_bundle(store, mirrors, ORG, scope=scope)
+    # Model a bulk load before autoanalyze catches up with the new population.
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql("ANALYZE inference_calls")
     add_unrelated_history(postgres_engine, ORG, T0 - timedelta(days=1))
     assert build_derived_bundle(store, mirrors, ORG, scope=scope) == reference
 
