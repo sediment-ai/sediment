@@ -41,11 +41,14 @@ ambiguity regardless of further matches. Fetch **all** aliases for the union
 of those owner IDs and every expanded Session call, including alias-free
 calls. Partial lookup rows never enter the bundle.
 
-The manifest also carries `unique_alias_owners`, a sorted set of SHA-256
-digests. Hash the canonical JSON array of alias and Inference call ID for
-each positive unique lookup. Compute this set from the indexed lookup
-before expanding to all aliases. Otherwise an incidental alias on a
-witness could look unique without a historical check. The existing
+The manifest requires `unique_alias_owners`, even when the array is empty.
+For each queried alias with exactly one visible owner, encode
+`[decision.call_id, owner.inference_call_id]` as compact ASCII JSON with
+non-ASCII characters escaped and no trailing newline. Store the lowercase
+hex SHA-256 digests in ascending order without duplicates. Compute this set
+from the indexed lookup before expanding to all aliases. Otherwise an
+incidental alias on a witness could look unique without a historical
+check. The existing
 30,000-key lookup limit bounds this declaration. An Attributed completion
 Decision must pass both the historical declaration and the replayed join.
 Deleting a collision witness cannot turn a dropped attachment into a
@@ -60,6 +63,25 @@ the producer attests completeness. Offline checks detect inconsistent claims
 but cannot detect a producer hiding both a Fact and its witness. The six
 members retain their encodings. Rebuild older bundles from Facts for this
 reader. Historical schemas remain published.
+
+## Compatibility and alternatives
+
+V4 declares both identity and repository populations complete across the
+organization. A scoped writer cannot make either claim. A v4 reader could
+mistake an omitted competitor for evidence of uniqueness, so v5 changes
+the version and both population declarations. A separate v4 reader could
+still validate archived bundles under the old rules. This reader accepts
+only v5. Changing a version number or filling in an empty array cannot
+migrate a bundle.
+
+A list of checked aliases alone cannot distinguish a unique lookup from
+an ambiguous one after a witness disappears. A list of owner IDs alone
+cannot distinguish two aliases on the same call. Explicit alias and owner
+pairs would preserve both guarantees, but duplicate variable-length
+identifiers in the manifest. The fixed-size digests bind the same pairs
+and allow each attachment to be checked independently. A single digest
+over all positive lookups would require the reader to reconstruct that
+set, including lookups for Decisions absent from the exported rows.
 
 ## Consequences
 

@@ -58,8 +58,15 @@ exceed a limit if its dependencies are large. Exclusions and skips cover
 the evaluated Sessions and their dependencies.
 
 Use bundle v5 with this reader. Rebuild older bundles from Facts and review
-the new cutoff and Quarantine revision. The [offline evidence contract](../adr/0030-scoped-training-evidence.md)
-describes which source identities the producer must include. The reader
+the new cutoff and Quarantine revision. V4 declared all organization call and
+repository identities. V5 carries the identities needed for the selected evidence.
+
+Every v5 `manifest.json` must include `unique_alias_owners`. It contains
+sorted, distinct SHA-256 digests binding each historically unique Decision
+alias to its Inference call. Use `[]` only when no lookup found a unique
+owner. A missing field invalidates the bundle. Rebuild preliminary v5
+bundles that lack it. The [offline evidence contract](../adr/0030-scoped-training-evidence.md)
+defines the encoding and witness rules. The reader
 checks the cohort, the producer's unique alias declarations and agreement
 on CI attempts across artifacts. It cannot authenticate a producer or
 recover evidence omitted from all views.

@@ -452,7 +452,8 @@ def test_subsumed_codex_claim_is_checked_across_carried_attributed_rows(tmp_path
 
 
 @pytest.mark.parametrize(
-    "change", ["population", "missing-file", "old-version", "duplicate-alias"]
+    "change",
+    ["population", "missing-owners", "missing-file", "old-version", "duplicate-alias"],
 )
 def test_reader_requires_versioned_complete_identity_contract(tmp_path, change):
     destination = tmp_path / "bundle"
@@ -461,6 +462,8 @@ def test_reader_requires_versioned_complete_identity_contract(tmp_path, change):
     manifest = json.loads(manifest_path.read_text())
     if change == "population":
         manifest.pop("identity_population")
+    elif change == "missing-owners":
+        manifest.pop("unique_alias_owners")
     elif change == "missing-file":
         (destination / "inference_call_identities.jsonl").unlink()
     elif change == "old-version":
