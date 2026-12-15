@@ -173,6 +173,65 @@ def test_unrelated_clock_methods_allowed_in_pure_derivations() -> None:
     assert found == []
 
 
+@pytest.mark.parametrize(
+    ("clock_import", "other_import", "call"),
+    [
+        ("import time as t", "import other as t", "t.time_ns()"),
+        ("from time import monotonic_ns as tick", "from other import tick", "tick()"),
+        ("from datetime import date as D", "from other import D", "D.today()"),
+    ],
+)
+def test_clock_aliases_are_local_to_each_function(
+    clock_import: str, other_import: str, call: str
+) -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    for first, second, line in [
+        (clock_import, other_import, 3),
+        (other_import, clock_import, 6),
+    ]:
+        source = (
+            f"def f():\n    {first}\n    return {call}\n"
+            f"def g():\n    {second}\n    return {call}\n"
+        )
+        assert _check(path, source) == [
+            f"FAIL {path}:{line}: wall-clock call in pure derivation module"
+        ]
+
+
+def test_parameters_shadow_clocks_only_in_their_body() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = (
+        "from datetime import date\n"
+        "from time import time_ns as tick\n"
+        "import time as t\n"
+        "def render(date=date.today()):\n"
+        "    return date.today()\n"
+        "async def read(*, t):\n"
+        "    return t.monotonic_ns()\n"
+        "callback = lambda tick: tick()\n"
+        "def real():\n"
+        "    return date.today(), tick(), t.monotonic_ns()\n"
+    )
+    assert _check(path, source) == [
+        f"FAIL {path}:{line}: wall-clock call in pure derivation module"
+        for line in (4, 10, 10, 10)
+    ]
+
+
+def test_nested_function_inherits_enclosing_clock_import() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = (
+        "def outer():\n"
+        "    import time as t\n"
+        "    def inner(): return t.time_ns()\n"
+        "    def unrelated(t): return t.time_ns()\n"
+        "    return inner, unrelated\n"
+    )
+    assert _check(path, source) == [
+        f"FAIL {path}:3: wall-clock call in pure derivation module"
+    ]
+
+
 def test_any_counting_catches_aliases_and_attribute_access() -> None:
     assert (
         _any_count("from typing import Any as X\ndef f(v: X) -> X:\n    return v\n")
