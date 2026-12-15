@@ -6,6 +6,7 @@ payload bytes. The experiment measures no database speedup from packing.
 
 [Commands and measurement definitions](capacity.md) apply to all runs.
 Benchmark `5107ea9` uses unchanged production code at `7f8ba75`. The
+one-group comparison at `6647b66` uses the same benchmark code. The
 machine ran Homebrew PostgreSQL 17.12 and Python 3.12.16 on macOS 26.5.2
 arm64, Apple M4 Pro, 12 logical CPUs and 24 GiB RAM. Each run used three
 writers, seed 520 and a one-Session warmup. These are single observations.
@@ -101,8 +102,12 @@ The [groups control](baseline/groups.json) selected 38 calls out of 228.
 The same 32 attributed completions yielded 16 distinct prompt pairs and
 zero skips before, during and after live capture. The final 638.54 ms export
 spent 286.91 ms preparing the DPO projection. Peak staging was 13,430,872
-bytes. This exercises representative comparisons for #35. It does not
-isolate comparator CPU or establish a speedup.
+bytes. The [one-group comparison](baseline/one-group.json) kept the
+same number of calls and Sessions. It produced one pair in 472.13 ms,
+including 132.56 ms in projection, and staged 10,260,756 bytes. Both
+exports issued 49 SQL statements and 970 streamed fetches. More groups
+also change prompt content, Decisions and Git evidence. This comparison
+exercises #35's grouping path without isolating comparator CPU.
 
 ## Offline compression
 
@@ -141,9 +146,8 @@ The JSON files include both scenarios and the calibration revisions.
 1. For #521 replace the regression refusal expectation and its test with
    successful selection. Preserve the pair, full Session and ambiguity
    checks. For #523 vary CI history and attribution windows independently.
-2. For #522 compare peak staging with the larger control. For #35 compare
-   the groups profile with `--profile groups --groups 1` and instrument
-   grouping and decoding before changing fetch sizes.
+2. For #522 compare peak staging with the larger control. For #35 instrument
+   grouping and decoding in the two 38-turn runs before changing fetch sizes.
 3. For #524 and #525 measure actual PostgreSQL reads, concurrent writes and
    restores with per-call and 1–4 MiB blocks. Include random-call decode
    amplification, redaction and failure recovery. The current evidence

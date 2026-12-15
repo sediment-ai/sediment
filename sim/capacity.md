@@ -26,6 +26,7 @@ export SEDIMENT_TEST_DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0
 export SEDIMENT_DATABASE_URL="$SEDIMENT_TEST_DATABASE_URL"
 
 uv run python -m sim.capacity --profile smoke --output /tmp/smoke.json
+uv run python -m sim.capacity --profile groups --groups 1 --output /tmp/one-group.json
 uv run python -m sim.capacity --profile groups --output /tmp/groups.json
 uv run python -m sim.capacity --profile regression --output /tmp/regression.json
 uv run python -m sim.capacity --calls 50 --size 20480 --execute --output /tmp/large.json
@@ -137,7 +138,8 @@ selection when #521 lands.
   Neither counts allocated filesystem blocks.
 - `latency_s` reports nearest-rank percentile bucket ceilings by receipt and accepted turn.
   Geometric buckets round up by at most 1% above a 1 ns floor. Counts
-  replace individual timing samples. Callback latency includes preparation. Ack starts at delivery. Rates exclude
+  replace individual timing samples. Callback latency includes preparation.
+  Ack starts at delivery. Rates exclude
   warmup and include generation, duplicate traffic and identity checks.
   CPU and peak RSS cover the benchmark and API process, excluding PostgreSQL,
   Git and backup children. Each phase samples process RSS every 5 ms and
