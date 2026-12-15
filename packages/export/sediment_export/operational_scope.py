@@ -25,7 +25,6 @@ from sediment_core.store import (
     InferenceCallIdentity,
     InferenceCallSummary,
     ReportInferenceCall,
-    OperationalReportLimitExceeded,
     _FactSnapshot,
     check_repository_filter_size,
 )
@@ -39,7 +38,6 @@ from sediment_derive.attribution import tokenize
 from sediment_derive.inference_call import render_scoring_text
 from sediment_derive.repository_context import validate_context_boundary
 from sediment_derive.repository_identity import (
-    RepositoryIdentity,
     CommitKey,
     RepositoryContext,
     RepositoryKey,
@@ -75,20 +73,12 @@ class ReportSources:
         self.context = resolve_repository_rows([], [], org_id, as_of=as_of)
 
     def lifecycle_mirrors(self, pushes: list[Push]) -> set[RepositoryKey]:
-        """Nested retention snapshots cannot acquire additional locks."""
-        keys = {
+        """Initially lock only bases needed for attribution."""
+        return {
             resolved.key
             for push in pushes
             if (resolved := self.context.resolve_fact(push)).key is not None
         }
-        if keys:
-            heads = self.snapshot.report_fork_keys(
-                self.org_id, {repository_read_key(key) for key in keys}, self.as_of
-            )
-            keys.update(
-                RepositoryKey(self.org_id, RepositoryIdentity(*key)) for key in heads
-            )
-        return keys
 
     def _witnesses(self, keys, names):
         evidence, renames = self.snapshot.read_repository_context_witnesses(
@@ -353,38 +343,35 @@ def load_operational_cohort(
                 )
             ),
         )
-    intervals = [(push_lower, push_upper)]
-    diagnostic_start = push_lower
     if scope and share_push_lookback_days is not None:
-        # Share follows as_of, which can be much later than the call cohort.
-        share_lower = as_of - timedelta(
-            days=scope.cohort_days + share_push_lookback_days
+        current_start = as_of - timedelta(days=scope.cohort_days)
+        share_pushes = snapshot.report_model_pushes(
+            org_id,
+            (push_lower, push_upper),
+            current_start - timedelta(days=share_push_lookback_days),
+            current_start,
+            upper,
+            supporting_fact_limit,
         )
-        diagnostic_start = bounds[0] - timedelta(days=30)
-        if share_lower <= push_upper:
-            intervals = [(min(push_lower, share_lower), upper)]
-        else:
-            intervals.append((share_lower, upper))
-    share_pushes = []
-    for start, end in intervals:
-        if sources and diagnostic_start < start:
-            sources.missing_pushes += snapshot.report_missing_pushes(
-                org_id, diagnostic_start, start
+        if sources:
+            # The original diagnostic includes unnamed Pushes even outside
+            # scoring windows and in repositories without current activity.
+            start = bounds[0] - timedelta(days=30)
+            sources.missing_pushes = snapshot.report_missing_pushes(
+                org_id, start, upper
+            ) - sum(
+                not push.repo and push.captured_at >= start for push in share_pushes
             )
-        share_pushes.extend(
-            snapshot.read_pushes(
-                org_id,
-                captured_between=(start, end),
-                limit=max(1, supporting_fact_limit - len(share_pushes)),
+    else:
+        share_pushes = snapshot.read_pushes(
+            org_id,
+            captured_between=(push_lower, push_upper),
+            limit=supporting_fact_limit,
+        )
+        if sources and push_upper < upper:
+            sources.missing_pushes = snapshot.report_missing_pushes(
+                org_id, push_upper, upper
             )
-        )
-        if len(share_pushes) > supporting_fact_limit:
-            raise OperationalReportLimitExceeded("Push population exceeds limit")
-        diagnostic_start = end
-    if sources and diagnostic_start < upper:
-        sources.missing_pushes += snapshot.report_missing_pushes(
-            org_id, diagnostic_start, upper
-        )
     pushes = [
         push for push in share_pushes if push_lower <= push.captured_at < push_upper
     ]

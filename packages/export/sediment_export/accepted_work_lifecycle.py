@@ -27,6 +27,7 @@ from sediment_derive.session_commit import (
     bind_session_commit_keys_result,
 )
 import json
+from contextlib import ExitStack
 from datetime import UTC, datetime
 
 from collections import Counter, defaultdict
@@ -887,16 +888,17 @@ def generate_accepted_work_lifecycle_report(
             if scope
             else None
         )
-        repository_context = (
-            sources.context
-            if sources
-            else repository_context
-            or read_repository_context(snapshot, org_id, as_of=boundary)
-        )
-        if repository_context.org_id != org_id or repository_context.as_of != boundary:
+        if repository_context is not None and (
+            repository_context.org_id != org_id or repository_context.as_of != boundary
+        ):
             raise ValueError(
                 "repository context must match report organization and boundary"
             )
+        repository_context = (
+            sources.context
+            if sources
+            else read_repository_context(snapshot, org_id, as_of=boundary)
+        )
         cohort = _load_lifecycle_cohort(
             snapshot,
             org_id,
@@ -931,71 +933,91 @@ def generate_accepted_work_lifecycle_report(
             if sources
             else repository_context.repository_keys()
         )
-        with mirrors.read_repository_snapshot(mirror_keys):
-            attribution = derive_attribution_result(
-                snapshot,
-                mirrors,
-                org_id,
-                attribution_policy,
-                pushes=cohort.pushes if scope is not None else None,
-                candidates=cohort.attribution_candidates,
-                note_session_ids_by_commit=cohort.note_sessions_by_commit,
-                repository_context=repository_context,
-                as_of=boundary,
-            )
-            if scope is not None:
-                if sources.missing_pushes:
-                    attribution.skipped["repository_identity_absent"] += (
-                        sources.missing_pushes
-                    )
-                attribution_keys, ci_outcomes = read_scoped_ci_outcomes(
+        with ExitStack() as locks:
+            while True:
+                locks.enter_context(mirrors.read_repository_snapshot(mirror_keys))
+                attribution = derive_attribution_result(
                     snapshot,
+                    mirrors,
                     org_id,
-                    attribution.attributions,
-                    repository_context,
-                    boundary,
-                    limit=_SUPPORTING_FACT_LIMIT,
+                    attribution_policy,
+                    pushes=cohort.pushes if scope is not None else None,
+                    candidates=cohort.attribution_candidates,
+                    note_session_ids_by_commit=cohort.note_sessions_by_commit,
+                    repository_context=repository_context,
+                    as_of=boundary,
                 )
-                merges = snapshot.read_pull_request_merges(
-                    org_id,
-                    captured_through=boundary,
-                    merged_through=boundary,
-                    repositories={
-                        repository_read_key(k.repository) for k in attribution_keys
-                    },
-                    limit=_SUPPORTING_FACT_LIMIT,
-                )
-                repository_context = sources.include(merges, ci_outcomes)
-                merges = [
-                    m
-                    for m in merges
-                    if repository_context.resolve_fact(m).key is not None
-                ]
-                revisions = snapshot.read_pull_request_revisions(
-                    org_id,
-                    captured_through=boundary,
-                    repository_prs={
-                        (
-                            repository_read_key(
-                                repository_context.resolve_fact(item).key
-                            ),
-                            item.pr_number,
+                if scope is not None:
+                    if sources.missing_pushes:
+                        attribution.skipped["repository_identity_absent"] += (
+                            sources.missing_pushes
                         )
-                        for item in merges
-                    },
-                    limit=_SUPPORTING_FACT_LIMIT,
-                )
-                repository_context = sources.include(revisions)
-                attempts = ci_outcomes
-                ci_outcomes = [
-                    item
-                    for item in attempts
-                    if CommitKey(
-                        RepositoryKey(org_id, repository_identity_of(item)),
-                        item.commit_sha,
+                    attribution_keys, ci_outcomes = read_scoped_ci_outcomes(
+                        snapshot,
+                        org_id,
+                        attribution.attributions,
+                        repository_context,
+                        boundary,
+                        limit=_SUPPORTING_FACT_LIMIT,
                     )
-                    in attribution_keys
-                ]
+                    merges = snapshot.read_pull_request_merges(
+                        org_id,
+                        captured_through=boundary,
+                        merged_through=boundary,
+                        repositories={
+                            repository_read_key(k.repository) for k in attribution_keys
+                        },
+                        limit=_SUPPORTING_FACT_LIMIT,
+                    )
+                    repository_context = sources.include(merges, ci_outcomes)
+                    merges = [
+                        m
+                        for m in merges
+                        if repository_context.resolve_fact(m).key is not None
+                    ]
+                    revisions = snapshot.read_pull_request_revisions(
+                        org_id,
+                        captured_through=boundary,
+                        repository_prs={
+                            (
+                                repository_read_key(
+                                    repository_context.resolve_fact(item).key
+                                ),
+                                item.pr_number,
+                            )
+                            for item in merges
+                        },
+                        limit=_SUPPORTING_FACT_LIMIT,
+                    )
+                    repository_context = sources.include(revisions)
+                    heads = {
+                        head.key
+                        for population in (merges, revisions)
+                        for item in population
+                        if (
+                            head := repository_context.resolve_fact(
+                                item, role="head_repo"
+                            )
+                        ).key
+                        is not None
+                    }
+                    if not heads.issubset(mirror_keys):
+                        # Never add locks out of order. Recompute attribution under
+                        # the expanded snapshot in case a base changed in the gap.
+                        mirror_keys.update(heads)
+                        locks.close()
+                        continue
+                    attempts = ci_outcomes
+                    ci_outcomes = [
+                        item
+                        for item in attempts
+                        if CommitKey(
+                            RepositoryKey(org_id, repository_identity_of(item)),
+                            item.commit_sha,
+                        )
+                        in attribution_keys
+                    ]
+                break
             abandonment = derive_abandonment(
                 snapshot,
                 mirrors,

@@ -555,3 +555,30 @@ def test_reports_hold_repository_snapshot_through_all_git_reads(
         )
         assert result.report.scored_rows == 1
     assert opened
+
+
+def test_scoped_retention_relocks_required_fork_and_recomputes_attribution(
+    tmp_path, postgres_store, monkeypatch
+):
+    from sediment_export import accepted_work_lifecycle as lifecycle
+
+    mirrors, *_ = _setup(tmp_path, postgres_store, head_id="202")
+    # Keep the fork mirror, but only the PR now identifies it.
+    postgres_store.quarantine_fact(ORG, FactTable.PUSHES, "fork", reason="test")
+    scope = OperationalReportScope(
+        AT - timedelta(hours=1), AT + timedelta(minutes=1), END
+    )
+    original = lifecycle.derive_attribution_result
+    calls = []
+
+    def observe(*args, **kwargs):
+        calls.append(mirrors._read_snapshot_state.held[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "derive_attribution_result", observe)
+    report = generate_accepted_work_lifecycle_report(
+        postgres_store, mirrors, ORG, scope=scope
+    )
+    assert len(calls) == 2 and len(calls[0]) == 1 and len(calls[1]) == 2
+    assert report.accepted_work.pull_request_membership.count == 1
+    assert report.merge_durability.scored_rows == 1

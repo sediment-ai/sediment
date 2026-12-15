@@ -128,7 +128,14 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
 
 @pytest.mark.parametrize(
     ("family", "lag"),
-    [("distinct_repos", 1), ("late_push", 60), ("same_commit", 1), ("forks", 1)],
+    [
+        ("distinct_repos", 1),
+        ("late_push", 60),
+        ("same_commit", 1),
+        ("forks", 1),
+        ("inactive_baseline", 1),
+        ("candidate_forks", 1),
+    ],
 )
 def test_scoped_report_dependencies(
     postgres_store, postgres_engine, tmp_path, monkeypatch, family, lag
@@ -145,20 +152,22 @@ def test_scoped_report_dependencies(
         reference["lifecycle"]["merge_durability"]["unique_pull_request_membership"]
         == 2
     )
+    allowed = {"520", "123"} if family == "candidate_forks" else {"520"}
     original = MirrorManager.read_repository_snapshot
 
     def checked(self, keys):
         keys = set(keys)
-        assert {k.identity.repository_id for k in keys} <= {"520"}
+        assert {k.identity.repository_id for k in keys} <= allowed
         return original(self, keys)
 
     monkeypatch.setattr(MirrorManager, "read_repository_snapshot", checked)
-    grow(postgres_engine, family, 50001)
+    grow(postgres_engine, family, 300 if family == "candidate_forks" else 50001)
     assert {name: report() for name, report in run.items()} == reference
 
 
+@pytest.mark.parametrize("historical", [False, True])
 def test_reused_report_context_observes_retries_and_quarantine(
-    postgres_store, tmp_path
+    postgres_store, tmp_path, historical
 ):
     from sim.report_capacity import (
         MirrorManager,
@@ -173,7 +182,11 @@ def test_reused_report_context_observes_retries_and_quarantine(
     populate(postgres_store, tmp_path)
     args = postgres_store, MirrorManager(str(tmp_path / "mirrors")), ORG
     end = START + timedelta(days=1)
-    scope = OperationalReportScope(START, START + timedelta(hours=1), end)
+    scope = (
+        None
+        if historical
+        else OperationalReportScope(START, START + timedelta(hours=1), end)
+    )
     empty = OperationalReportScope(
         START + timedelta(hours=6), START + timedelta(hours=7), end
     )
@@ -186,13 +199,16 @@ def test_reused_report_context_observes_retries_and_quarantine(
         if action:
             action(ORG, FactTable.CI_OUTCOMES, "selected-2", reason="test")
         model = generate_operational_model_report(
-            *args, scope, repository_context=context
+            *args, scope, now=end, repository_context=context
         )
-        assert model.result == generate_operational_model_report(*args, scope).result
+        assert (
+            model.result
+            == generate_operational_model_report(*args, scope, now=end).result
+        )
         (row,) = model.result.rows
         assert (row.ci_linked, row.ci_passed) == (1, passed)
         work = generate_accepted_work_lifecycle_report(
-            *args, scope=scope, repository_context=context
+            *args, scope=scope, as_of=end, repository_context=context
         ).accepted_work
         assert (work.ci_linked.count, work.ci_passed) == (1, passed)
         context = model.repository_context
@@ -240,3 +256,29 @@ def test_historical_name_claims_and_missing_pushes(postgres_store, tmp_path):
     assert model.result.repository_skipped["push_sources"] == missing
     lifecycle = generate_accepted_work_lifecycle_report(*args, scope=scope)
     assert lifecycle.repository_skipped["attribution_sources"] == missing
+
+
+def test_overlapping_windows_do_not_expand_visible_calls(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sim.report_capacity import note_probes, populate
+
+    populate(postgres_store, tmp_path)
+    probes = dict(note_probes(postgres_engine, postgres_store, 50001))
+    assert set(probes) == {1, 100, 1000}
+    for metrics, _ in probes.values():
+        assert metrics["notes"] == 0
+        # Allow several full scans, but never 1,000 scans of 2,010 calls.
+        assert metrics["examined"] < 10 * (50001 + 2010)
+
+
+def test_capacity_rejects_dropped_retry_even_when_control_matches():
+    from sim.report_capacity import valid_report
+
+    metrics = dict(sha256="same", linked=1, passed=1, accepted=1)
+    assert valid_report("model", metrics, False, "same")
+    assert not valid_report("model", dict(metrics, passed=0), False, "same")
+    assert not valid_report("model", metrics, False, "different")
+    assert not valid_report("model", metrics, True, "same")
+    assert valid_report("model", dict(metrics, accepted=0), True, "same")
+    assert valid_report("lifecycle", dict(metrics, linked=0, passed=0), True, "same")

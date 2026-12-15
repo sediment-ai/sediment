@@ -2900,45 +2900,52 @@ class FactStore(_FactReadMixin):
 class _FactSnapshot(_FactReadMixin):
     """One borrowed connection's immutable PostgreSQL fact view."""
 
-    def report_fork_keys(
-        self, org_id: OrgId, bases: set[RepositoryReadKey], as_of: datetime
-    ) -> set[RepositoryReadKey]:
-        """Cover nested retention locks for visible merges and their exact PR revisions."""
-        _repository_read_bounds(as_of, REPOSITORY_IDENTITY_LIMIT)
-        m, r = pull_request_merges.c, pull_request_revisions.c
-        base = tuple(m[name] for name in _REPOSITORY_COMPONENTS)
-        heads = tuple("head_" + name for name in _REPOSITORY_COMPONENTS)
-        visible = (
-            *_fact_conditions(org_id, FactTable.PULL_REQUEST_MERGES, False),
-            m.captured_at <= as_of,
-            m.merged_at <= as_of,
-            _report_repositories(base, bases),
+    def report_model_pushes(
+        self,
+        org_id: OrgId,
+        attribution: tuple[datetime, datetime],
+        baseline_start: datetime,
+        current_start: datetime,
+        upper: datetime,
+        limit: int,
+    ) -> list[Push]:
+        """Apply the shared cap once, after filtering baseline-only repositories."""
+        _validate_bounded_fact_read(upper, limit, "Push")
+        c = pushes.c
+        identity = tuple(c[name] for name in _REPOSITORY_COMPONENTS)
+        current = and_(c.captured_at >= current_start, c.captured_at < upper)
+        # Current and attribution windows may overlap or be disjoint. Only a
+        # visible named current Push can give a baseline repository a denominator.
+        current_keys = (
+            select(*identity)
+            .where(
+                *_fact_conditions(org_id, FactTable.PUSHES, False),
+                current,
+                c.repo != "",
+            )
+            .correlate(None)
         )
-        prs = select(*base, m.pr_number).where(*visible)
-        query = (
-            select(*(m[name] for name in heads))
-            .where(*visible)
-            .union(
-                select(*(r[name] for name in heads)).where(
-                    *_fact_conditions(org_id, FactTable.PULL_REQUEST_REVISIONS, False),
-                    r.captured_at <= as_of,
-                    tuple_(
-                        *(r[name] for name in _REPOSITORY_COMPONENTS), r.pr_number
-                    ).in_(prs),
-                )
-            )
+        return _query_fact_models(
+            self._connection,
+            org_id,
+            FactTable.PUSHES,
+            False,
+            Push,
+            conditions=(
+                or_(
+                    and_(*_captured_between_conditions(c.captured_at, attribution)),
+                    current,
+                    and_(
+                        c.captured_at >= baseline_start,
+                        c.captured_at < current_start,
+                        tuple_(*identity).in_(current_keys),
+                    ),
+                ),
+            ),
+            order_by=(c.captured_at, c.push_id),
+            limit=limit,
+            label="Push",
         )
-        keys = {
-            _REPOSITORY_READ_KEY.validate_python(tuple(row))
-            for row in self._connection.execute(
-                query.limit(REPOSITORY_IDENTITY_LIMIT + 1)
-            )
-        }
-        if len(keys) > REPOSITORY_IDENTITY_LIMIT:
-            raise OperationalReportLimitExceeded(
-                "Repository identity population exceeds limit"
-            )
-        return keys
 
     def report_missing_pushes(
         self, org_id: OrgId, start: datetime, end: datetime
@@ -2985,15 +2992,29 @@ class _FactSnapshot(_FactReadMixin):
                 )
             )
         ).subquery()
-        eligible = (
-            select(*(bounds.c[name] for name in names), c.session_id)
+        # Match notes before probing Session activity. The materialized keys
+        # prevent PostgreSQL from expanding every window against every call.
+        notes = session_commit_observations.alias("candidate_note")
+        matched = (
+            select(notes.c.observation_id, notes.c.session_id, bounds.c.lo, bounds.c.hi)
             .select_from(
-                bounds.join(
-                    inference_calls, c.observed_at.between(bounds.c.lo, bounds.c.hi)
+                notes.join(
+                    bounds, and_(*(notes.c[name] == bounds.c[name] for name in names))
                 )
             )
-            .where(*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False))
+            .where(notes.c.org_id == org_id, notes.c.captured_at <= as_of)
+            .cte("matched_notes")
+            .prefix_with("MATERIALIZED")
         )
+        visible_call = select(literal(1)).where(
+            *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+            c.session_id == matched.c.session_id,
+            c.observed_at.between(matched.c.lo, matched.c.hi),
+            c.observed_at.between(
+                min(row[-2] for row in rows), max(row[-1] for row in rows)
+            ),
+        )
+        eligible = select(matched.c.observation_id).where(visible_call.exists())
         return _query_fact_models(
             self._connection,
             org_id,
@@ -3002,7 +3023,7 @@ class _FactSnapshot(_FactReadMixin):
             SessionCommitObservation,
             conditions=(
                 n.captured_at <= as_of,
-                tuple_(*columns, n.session_id).in_(eligible),
+                n.observation_id.in_(eligible),
             ),
             order_by=(n.captured_at, n.observation_id),
             limit=limit,

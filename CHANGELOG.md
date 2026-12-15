@@ -15,7 +15,8 @@
 
 - Scoped model and lifecycle reports now select supporting CI attempts,
   Pushes, repository names and commit observations for the cohort. Reusing
-  a report context preserves eligible CI retries (#523). Run
+  a scoped context in historical reports preserves eligible CI retries.
+  Lifecycle locks fork mirrors only for attributed repositories (#523). Run
   `sediment db upgrade` for the Session lookup index in migration 0017.
 
 ## 1.0.0 — 2026-12-15

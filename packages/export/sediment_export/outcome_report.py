@@ -1220,7 +1220,9 @@ def generate_operational_model_report(
     share_fn = attribution_share_fn or derive_model_report_attribution_share
     with store.read_snapshot() as snapshot:
         if scope is None:
-            repository_context = repository_context or read_repository_context(
+            # A context returned by a scoped report is only a partial proof.
+            validate_context_boundary(org_id, boundary, repository_context)
+            repository_context = read_repository_context(
                 snapshot, org_id, as_of=boundary
             )
             evidence = _HistoricalModelEvidence(

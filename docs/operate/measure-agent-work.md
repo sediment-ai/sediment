@@ -80,8 +80,11 @@ run can change these counts without changing the selected model's verdicts.
 
 When the evidence cutoff follows the cohort, attribution only needs Pushes
 within reach of the selected calls. Model attribution share uses a separate
-window ending at the cutoff and the preceding 28-day baseline. A late CI
-retry remains eligible even in the gap between these windows.
+window ending at the cutoff and the preceding 28-day baseline. Repositories
+with no visible named Push in the current window do not need baseline-only
+Pushes. Historical reports rebuild repository evidence at the cutoff even
+when given a previous report's context. A late CI retry remains eligible
+even in the gap between these windows.
 
 A report can still exceed its evidence limit if a selected Session, the
 attribution share baseline or the required repository witnesses are too large.
