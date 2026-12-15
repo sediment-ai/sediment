@@ -5,6 +5,39 @@ file to learn how to cut a release — follow `SKILL.md`, `references/preparatio
 `references/publication.md`, and `CONTRIBUTING.md` instead. Append after a
 publication when you need a durable SHA / run URL record.
 
+## 1.0.0 publication — 2026-12-15
+
+- [Release issue](https://github.com/sediment-ai/sediment/issues/496) and
+  [preparation pull request](https://github.com/sediment-ai/sediment/pull/497).
+  Squash-merge commit `1cfbae8eebfc8bbe7d11e3b9f9af6cf769b22bc3` on `main`.
+- Decision: cut the requested 1.0.0 major release after completing the Wave 1
+  and Wave 2 architectural simplifications (SQLite WAL delivery buffer, native
+  `POST /v1/events`, zipapp hooks retiring Git notes, bounded in-process API
+  execution, Pydantic JSONL bundles and JSON Schema generation, canonical
+  repository identity migration `0016`, Click CLI, unified report rendering,
+  native Trivy/pip-audit/npm-audit security gates, sharded CI, and consolidated
+  12-page end-user docs + concise `CONTRIBUTING.md`).
+- `uv.lock` differs from `main` only in the seven first-party version labels
+  (`0.8.0` → `1.0.0`), preserving lockfile `revision = 5`.
+- Local checks pass: release check list, 196 focused tests across CLI help,
+  CI preflight, docs, API v1, and release rehearsal, plus the complete
+  no-publish rehearsal for `v1.0.0` against disposable PostgreSQL 17.12.
+  All 30 hosted preparation checks on PR #497 pass.
+- Annotated tag `v1.0.0` pushed to `1cfbae8eebfc8bbe7d11e3b9f9af6cf769b22bc3`.
+- [Publication workflow](https://github.com/sediment-ai/sediment/actions/runs/49492615264)
+  succeeds across build, compatibility, security, prepare-release, `publish-pypi`,
+  and `publish-github`.
+- [v1.0.0](https://github.com/sediment-ai/sediment/releases/tag/v1.0.0) is the
+  latest immutable release, published at `2026-12-15T08:02:12Z`, with upgrade
+  notes prepended to the generated release notes. All 20 GitHub assets download;
+  `SHA256SUMS` verifies 18/18 files (`SHA256SUMS.sigstore.json` present; local
+  `cosign` binary not installed). All twelve Python distribution SHA-256 hashes
+  match across GitHub Release assets and all six PyPI project records (0 yanked).
+- Fresh isolated Python 3.12.16 installation from public PyPI (`uv pip install sediment-cli==1.0.0`)
+  installs all six distributions at `1.0.0`; `sediment --version` (`sediment 1.0.0`)
+  and `sediment --help` pass.
+- Shields endpoint `?release=1.0.0` reports `aria-label="pypi: v1.0.0"`.
+
 ## 0.8.0 publication — 2026-12-06
 
 - [Release issue](https://github.com/sediment-ai/sediment/issues/403) and
