@@ -173,6 +173,7 @@ def test_suite_gates():
     commands = [s.get("run", "") for s in steps]
     assert "uv run ruff check ." in commands
     assert "uv run ruff format --check ." in commands
+    assert "uv run --locked ty check @scripts/ty-files.txt" in commands
     assert not any("docker build --pull" in c for c in commands)
     prose = next(s for s in steps if s.get("name") == "Check prose contracts")
     assert prose["if"] == "steps.scope.outputs.full == 'false'"

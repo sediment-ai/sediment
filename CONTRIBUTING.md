@@ -105,6 +105,7 @@ your commits against it. Run the following from the checkout root.
 git fetch origin main
 uv run ruff check .
 uv run ruff format --check .
+uv run --locked ty check @scripts/ty-files.txt
 uv run python scripts/check_dead_symbols.py
 uv run python scripts/check_duplicate_functions.py
 uv run python scripts/check_ai_lint.py
@@ -117,6 +118,11 @@ uv run python scripts/gen_schema_docs.py --check --compatibility-base origin/mai
 uv run python scripts/gen_compatibility_docs.py --check
 uv run python scripts/gen_data_flow_figure.py --check
 ```
+
+To extend Python type checking, append one repository-relative file path
+per line to [scripts/ty-files.txt](scripts/ty-files.txt). The `@` tells ty to
+read explicit paths, so a missing file fails preflight. Run the ty command
+above from the checkout root and fix any diagnostics before adding coverage.
 
 Run the role tests on a fresh cluster. Let each command finish before
 starting the next so the serial tests have exclusive access.

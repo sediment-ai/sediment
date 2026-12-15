@@ -6,6 +6,7 @@
 
 - Retry one unassigned native macOS CI job on main when GitHub confirms
   hosted runner acquisition failed and the required test gate passed (#510).
+- CI preflight now checks Python types in selected Derivation modules (#511).
 
 ## 1.0.0 — 2026-12-15
 
