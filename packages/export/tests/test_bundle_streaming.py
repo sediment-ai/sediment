@@ -413,3 +413,56 @@ def test_canonical_encoding_does_not_copy_protocol_containers():
     finally:
         tracemalloc.stop()
     assert peak < 4 * len(encoded)
+
+
+def test_complete_snapshot_and_publication_fit_small_work_budget(tmp_path):
+    bundle = _session_capacity_bundle(prompt_bytes=32768, raw_bytes=65536)
+    limits = implementation.BundleLimits(max_staging_bytes=32768)
+    source = implementation.write_derived_bundle(
+        bundle, tmp_path / "source", limits=limits
+    )
+    assert (
+        source / "inference_calls.jsonl"
+    ).stat().st_size > 20 * limits.max_staging_bytes
+    with implementation.open_derived_bundle(
+        source, limits=limits, temporary_parent=tmp_path
+    ) as opened:
+        assert tuple(opened.inference_calls) == bundle.inference_calls
+        assert tuple(opened.rollouts) == bundle.rollouts
+        assert opened.inference_calls.path.stat().st_size < limits.max_staging_bytes
+        implementation.write_derived_bundle(opened, tmp_path / "copy", limits=limits)
+    assert _tree_bytes(source) == _tree_bytes(tmp_path / "copy")
+    # Materialization counts original bytes even for a highly compressible snapshot.
+    with pytest.raises(implementation.BundleCapacityError, match="materialization"):
+        implementation.read_derived_bundle(
+            source, limits=replace(limits, max_materialized_bytes=32768)
+        )
+
+
+@pytest.mark.parametrize("damage", ["offset", "truncate", "flip", "missing"])
+def test_private_record_damage_fails_closed(tmp_path, damage):
+    bundle = _session_capacity_bundle(raw_bytes=32768)
+    with implementation.BundleRecordStore(
+        private=True, temporary_parent=tmp_path
+    ) as stage:
+        records = stage.records("inference_calls")
+        records.extend(bundle.inference_calls)
+        records.seal()
+        assert records.record_bytes(0) > records.path.stat().st_size
+        if damage == "offset":
+            records._spans[0] = records._spans[0]._replace(
+                offset=records._spans[1].offset
+            )
+        elif damage == "truncate":
+            records.path.write_bytes(b"")
+        elif damage == "flip":
+            with records.path.open("r+b") as handle:
+                handle.write(b"!")
+        else:
+            records.path.unlink()
+        for read in (lambda: records[0], lambda: next(iter(records))):
+            with pytest.raises(
+                (implementation.BundleValidationError, FileNotFoundError)
+            ):
+                read()
+    assert not list(tmp_path.iterdir())

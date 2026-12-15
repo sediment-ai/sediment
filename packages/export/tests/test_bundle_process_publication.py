@@ -160,3 +160,30 @@ def test_bundle_process_interruption_preserves_publication_and_replay(
 
 if __name__ == "__main__":
     _publication_worker(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+
+
+def test_destination_full_before_manifest_preserves_source_and_retry(
+    tmp_path, monkeypatch
+):
+    import errno
+    from sediment_export import _record_storage
+
+    source = write_derived_bundle(_bundle(), tmp_path / "source")
+    expected = _tree_bytes(source)
+    destination = tmp_path / "destination"
+    original = _record_storage._write_private
+
+    def full(path, data):
+        if path.name == "manifest.json":
+            raise OSError(errno.ENOSPC, "no space left on device")
+        original(path, data)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(_record_storage, "_write_private", full)
+        with pytest.raises(OSError) as failure:
+            write_derived_bundle(read_derived_bundle(source), destination)
+        assert failure.value.errno == errno.ENOSPC
+    assert list(tmp_path.iterdir()) == [source]
+    assert _tree_bytes(source) == expected
+    write_derived_bundle(read_derived_bundle(source), destination)
+    _assert_complete_private_bundle(destination, expected)

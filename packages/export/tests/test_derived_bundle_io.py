@@ -1791,3 +1791,20 @@ def test_protocol_nesting_limit_matches_v5_reader(tmp_path):
     _rewrite_record(path, "inference_calls", lambda row: row.update(raw=deeper))
     with pytest.raises(BundleValidationError):
         read_derived_bundle(path)
+
+
+@pytest.mark.parametrize("owners", [None, []])
+def test_offline_reader_requires_unique_alias_proof(tmp_path, owners):
+    base = _bundle()
+    row = replace(base.attributed_completions[0], decisions=[_decision()])
+    source = write_derived_bundle(
+        replace(base, attributed_completions=(row,)), tmp_path / "source"
+    )
+    path = source / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    assert manifest.pop("unique_alias_owners")
+    if owners is not None:
+        manifest["unique_alias_owners"] = owners
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(BundleValidationError):
+        read_derived_bundle(source)

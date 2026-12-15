@@ -97,6 +97,15 @@ class RecordStore:
         self._bytes += size
 
 
+def packed_record(data: bytes) -> bytes:
+    """Use the same independent frame for offline preflight and staging."""
+    if len(data) >= 4096:
+        packed = zstd.ZstdCompressor(level=1).compress(data)
+        if len(packed) < len(data):
+            return packed
+    return data
+
+
 class _Span(NamedTuple):
     offset: int
     stored: int
@@ -184,10 +193,8 @@ class StagedRecords(Sequence[_T]):
         size = len(data)
         if size > self._owner.limits.max_record_bytes:
             raise self._owner._capacity_error("bundle record exceeds byte budget")
-        if compress and size >= 4096:
-            packed = zstd.ZstdCompressor(level=1).compress(data)
-            if len(packed) < size:
-                data = packed
+        if compress:
+            data = packed_record(data)
         span = _Span(self._stored, len(data), size, hashlib.sha256(data).digest())
         self._owner._reserve(span.stored)
         try:
@@ -227,6 +234,10 @@ class StagedRecords(Sequence[_T]):
         max_line = self._owner.limits.max_record_bytes
         with source.open("rb") as original:
             while line := original.readline(max_line + 1):
+                if len(line) < len(b'{"record_json":"{}"}'):
+                    raise self._owner._validation_error(
+                        f"{source.name} envelope is invalid"
+                    )
                 if len(self._spans) >= metadata.rows:
                     raise self._owner._validation_error(
                         f"{source.name} row count does not match"

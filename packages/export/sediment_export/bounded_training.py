@@ -286,5 +286,5 @@ def project_training_bundle(
             order=[idx for _, _, idx in sorted(order_keys)] if spec.sort_rows else None
         )
         yield TrainingProjection(
-            rows, skipped, stage.limits.max_staging_bytes - rows.encoded_bytes
+            rows, skipped, stage.limits.max_staging_bytes - stage._bytes
         )

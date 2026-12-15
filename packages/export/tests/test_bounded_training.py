@@ -118,7 +118,10 @@ def test_bounded_training_matches_complete_projector_bytes_and_counts(
     ) as result:
         assert result.skipped == skipped
         assert _wire(result.rows) == _wire(expected)
-        assert result.remaining_bytes == 8 * 1024**3 - result.rows.encoded_bytes
+        live = sum(
+            p.stat().st_size for p in tmp_path.rglob("*.jsonl") if p.parent != tmp_path
+        )
+        assert result.remaining_bytes == 8 * 1024**3 - live
         write_jsonl(result.rows, tmp_path / "actual.jsonl", split_enabled=False)
     assert (tmp_path / "actual.jsonl").read_bytes() == (
         tmp_path / "expected.jsonl"
