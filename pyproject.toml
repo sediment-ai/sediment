@@ -24,6 +24,7 @@ dev = [
     "httpx>=0.29.0",
     "jsonschema>=4.23",
     "pytest-xdist>=3.8.0",
+    "hypothesis>=6.174.1",
 ]
 
 [tool.uv]

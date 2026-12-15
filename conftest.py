@@ -288,16 +288,32 @@ def postgres_engine(postgres_database_url: str):
     try:
         yield engine
     finally:
-        with engine.begin() as connection:
-            connection.exec_driver_sql(
-                "TRUNCATE TABLE fact_quarantine, inference_calls, "
-                "developer_decisions, edit_observations, rejected_edits, "
-                "retry_linkages, ci_outcomes, pushes, pull_request_merges, "
-                "pull_request_revisions, session_commit_observations, repository_renames, "
-                "compute_allocations, sessions "
-                "RESTART IDENTITY CASCADE"
-            )
+        _reset_postgres(engine)
         engine.dispose()
+
+
+def _reset_postgres(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "TRUNCATE TABLE fact_quarantine, inference_calls, "
+            "developer_decisions, edit_observations, rejected_edits, "
+            "retry_linkages, ci_outcomes, pushes, pull_request_merges, "
+            "pull_request_revisions, session_commit_observations, repository_renames, "
+            "compute_allocations, sessions "
+            "RESTART IDENTITY CASCADE"
+        )
+
+
+@pytest.fixture()
+def fresh_postgres_store(postgres_engine: Engine):
+    """Reset the worker database before each generated example or permutation."""
+    from sediment_core import FactStore
+
+    def fresh():
+        _reset_postgres(postgres_engine)
+        return FactStore(postgres_engine)
+
+    return fresh
 
 
 @pytest.fixture()
