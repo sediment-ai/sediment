@@ -2,6 +2,7 @@
 """Report cohorts cannot hide organization-wide decision ambiguity."""
 
 import random
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -746,16 +747,23 @@ def test_history_keeps_sessions_without_calls_out_of_model_attachment(
         postgres_store, mirrors, "acme", now=boundary
     )
     assert history.rows == baseline.rows
-    assert history.abandonment.derivation_skipped == {
-        "session_commit_unobserved": 2,
-        "no_accepted_decision": 1,
-    }
+    assert history.abandonment == replace(
+        baseline.abandonment,
+        derivation_skipped={
+            "session_commit_unobserved": 2,
+            "no_accepted_decision": 1,
+        },
+    )
     assert "decision attachment declined" not in caplog.text
 
     postgres_store.quarantine_fact(
         "acme", FactTable.DEVELOPER_DECISIONS, "unattached-0", reason="control"
     )
     after = generate_model_report_result(postgres_store, mirrors, "acme", now=boundary)
+    assert (
+        after.abandonment.provenance.quarantine_revision
+        == postgres_store.quarantine_revision("acme")
+    )
     assert after.abandonment.derivation_skipped == {
         "session_commit_unobserved": 1,
         "no_accepted_decision": 2,
