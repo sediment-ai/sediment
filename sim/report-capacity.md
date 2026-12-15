@@ -5,8 +5,8 @@
 Use the [disposable PostgreSQL 17 setup](capacity.md). Run the same driver
 with the previous PR head and then the current packages. Use a descriptor
 limit above 320 to measure the previous implementation's fork behavior.
-The previous head exits nonzero after writing the results because eight
-checks fail. Each run creates and drops 24 scratch databases.
+The previous head exits nonzero after writing the results because nine
+checks fail. Each run creates and drops 25 scratch databases.
 
 ```sh
 base=$(mktemp -d)
@@ -65,6 +65,9 @@ otherwise specified, the rows precede the cohort by 60 days.
   and intermediate rows. See `valid_notes` for the work budgets.
 - `contexts` reuses an empty scoped context in historical merge retention
   and attribution share. Require two scored rows, two joins and one share.
+- `one_day_calls` adds 50,001 calls in distinct unrelated Sessions exactly
+  24 hours before cohort start. The regression checks the timestamp and
+  Session count in PostgreSQL and compares both full payloads to the control.
 - `unlinked_calls` adds 50,001 calls five days earlier from other Sessions.
   `future_calls` places them one second after the cutoff with a Push at the
   cutoff, inside the grace period.
@@ -140,6 +143,7 @@ estimates because matching output alone can conceal a large temporary join.
 | late_push | 28 → 28 | 46 → 46 | 50117 → 50117 | 72.78 → 73.17 | 118.0 → 111.2 | identical |
 | linked_revisions | 32 → 33 | 60 → 60 | 752 → 753 | 104.92 → 150.26 | 133.7 → 110.6 | identical |
 | notes | 32 → 33 | 59 → 59 | 50153 → 50154 | 369.23 → 367.39 | 116.8 → 110.0 | identical |
+| one_day_calls | 28 → 33 | 46 → 59 | 50097 → 118 | 153.04 → 149.02 | 99.6 → 100.0 | refused → control |
 | push | 32 → 33 | 59 → 59 | 50153 → 50153 | 109.2 → 108.39 | 116.1 → 109.1 | identical |
 | repos | 32 → 33 | 59 → 59 | 100154 → 100155 | 278.07 → 251.54 | 118.0 → 111.1 | identical |
 | reuse | 29 → 29 | 57 → 57 | 73 → 73 | 90.82 → 72.29 | 114.6 → 107.2 | identical |
@@ -166,6 +170,7 @@ estimates because matching output alone can conceal a large temporary join.
 | late_push | 28 → 28 | 42 → 42 | 50114 → 50114 | 360.93 → 332.1 | 118.0 → 111.2 | identical |
 | linked_revisions | 39 → 27 | 946 → 42 | 1924 → 713 | 553.3 → 518.47 | 136.2 → 110.6 | identical |
 | notes | 27 → 27 | 41 → 41 | 50114 → 50114 | 661.32 → 605.49 | 117.2 → 110.5 | identical |
+| one_day_calls | 27 → 27 | 41 → 41 | 90 → 90 | 614.37 → 452.46 | 100.6 → 100.9 | identical |
 | push | 27 → 27 | 41 → 41 | 50114 → 50114 | 391.33 → 314.4 | 116.1 → 109.1 | identical |
 | repos | 27 → 27 | 41 → 41 | 50112 → 50112 | 396.3 → 337.69 | 118.0 → 111.1 | identical |
 | reuse | 34 → 34 | 62 → 62 | 78 → 78 | 359.95 → 299.38 | 114.9 → 107.6 | identical |
@@ -201,7 +206,7 @@ under `c70a086` and `fcd7b1f` where available. Those runs used earlier fixtures.
 For example, run
 `gzip -dc sim/report-plans.json.gz | jq '."repeated-200".after.plans'`.
 
-All 42 report payloads match the fixed references. Both historical context
+All 44 report payloads match the fixed references. Both historical context
 checks recovered their expected counts. The linked PR took one simultaneous
 mirror lock, down from 301. All six note checks returned the exact expected
 identities. At 200 windows the join produced 5,002 rows, down from 1,000,400.

@@ -138,6 +138,7 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
         ("unscored_baseline", 1),
         ("future_calls", 1),
         ("unlinked_calls", 1),
+        ("one_day_calls", 1),
         ("linked_revisions", 1),
     ],
 )
@@ -174,6 +175,18 @@ def test_scoped_report_dependencies(
         family,
         300 if family in ("candidate_forks", "linked_revisions") else 50001,
     )
+    if family == "one_day_calls":
+        from sim.report_capacity import ORG, START
+
+        with postgres_engine.connect() as conn:
+            assert (
+                conn.exec_driver_sql(
+                    "SELECT count(DISTINCT session_id) FROM inference_calls "
+                    "WHERE org_id=%s AND observed_at=%s",
+                    (ORG, START - timedelta(days=1)),
+                ).scalar_one()
+                == 50001
+            )
     assert {name: report() for name, report in run.items()} == reference
 
 

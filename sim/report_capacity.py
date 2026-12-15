@@ -110,6 +110,7 @@ GROWTH["unlinked_calls"] = """INSERT INTO inference_calls
 (schema_version,inference_call_id,org_id,session_id,gateway_provider,input_messages,
  output_messages,call_alias_count,observed_at,raw)
 SELECT 1,k,org_id,'unrelated-'||i,'litellm','[]','[]',0,t+interval '55 days','{}' FROM h"""
+GROWTH["one_day_calls"] = GROWTH["unlinked_calls"].replace("55 days", "59 days")
 GROWTH["future_calls"] = GROWTH["unlinked_calls"].replace("55 days", "61 days 1 second")
 
 
