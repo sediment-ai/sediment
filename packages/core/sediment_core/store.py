@@ -1780,27 +1780,43 @@ class _FactReadMixin:
             )
 
     def read_training_candidates(
-        self, org_id: str, windows: list[tuple[datetime, datetime]]
+        self,
+        org_id: str,
+        windows: list[tuple[datetime, datetime]],
+        *,
+        note_windows: list[tuple[datetime, datetime]] | None = None,
     ) -> list[ReportInferenceCall]:
-        """Probe disjoint inclusive scoring windows without reading the gaps."""
+        """Read scoring competitors once, including wider windows only for observed Sessions."""
         if not windows:
             return []
-        if len(windows) == 1:
+        if len(windows) == 1 and not note_windows:
             return self.read_attribution_candidates(
                 org_id, observed_between=windows[0], limit=INFERENCE_REPORT_ROW_LIMIT
             )
         c = inference_calls.c
-        bounds = _time_windows(windows, c.observed_at)
-        probes = (
-            select(c.inference_call_id)
-            .select_from(
+
+        def matching_ids(intervals):
+            query = (
+                select(c.inference_call_id).where(c.org_id == org_id).correlate(None)
+            )
+            if len(intervals) == 1:
+                return query.where(c.observed_at.between(*intervals[0]))
+            bounds = _time_windows(intervals, c.observed_at)
+            return query.select_from(
                 bounds.join(
                     inference_calls, c.observed_at.between(bounds.c.lo, bounds.c.hi)
                 )
             )
-            .where(c.org_id == org_id)
-            .correlate(None)
-        )
+
+        probes = matching_ids(windows)
+        if note_windows:
+            observed = select(session_commit_observations.c.session_id).where(
+                *_fact_conditions(org_id, FactTable.SESSION_COMMIT_OBSERVATIONS, False)
+            )
+            # Membership in the union deduplicates overlapping scoring methods.
+            probes = union_all(
+                probes, matching_ids(note_windows).where(c.session_id.in_(observed))
+            )
         with self._conn() as connection:
             return _read_report_calls(
                 connection,

@@ -444,6 +444,7 @@ def derive_attribution_result(
     policy: AttributionPolicy | None = None,
     *,
     pushes: list[Push] | None = None,
+    scoring_push_ids: set[str] | None = None,
     scorer: Scorer | None = None,
     policy_digest: str | None = None,
     candidates: list[_Candidate] | None = None,
@@ -451,7 +452,10 @@ def derive_attribution_result(
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
 ) -> AttributionResult:
-    """Derive attributions and count every fail-soft attribution skip."""
+    """Derive attributions and count fail-soft skips.
+
+    Pushes outside scoring_push_ids still claim commits in chronological order.
+    """
 
     with store.read_snapshot() as snapshot:
         return _derive_attribution_result(
@@ -460,6 +464,7 @@ def derive_attribution_result(
             org_id,
             policy,
             pushes=pushes,
+            scoring_push_ids=scoring_push_ids,
             scorer=scorer,
             policy_digest=policy_digest,
             candidates=candidates,
@@ -550,6 +555,7 @@ def _derive_attribution_result(
     policy: AttributionPolicy | None = None,
     *,
     pushes: list[Push] | None = None,
+    scoring_push_ids: set[str] | None = None,
     scorer: Scorer | None = None,
     policy_digest: str | None = None,
     candidates: list[_Candidate] | None = None,
@@ -613,6 +619,12 @@ def _derive_attribution_result(
         if mirror is None:
             result.skipped["mirror_absent"] += 1
             logger.debug("mirror_absent", extra={"repo": push.repo})
+            continue
+        if scoring_push_ids is not None and push.push_id not in scoring_push_ids:
+            seen.update(
+                CommitKey(resolved.key, sha)
+                for sha in mirror.list_push_commits(push, policy.max_commits_per_push)
+            )
             continue
         # Both windows depend only on (push, policy) — computed once per
         # push, not once per commit.

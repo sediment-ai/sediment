@@ -59,7 +59,10 @@ the evaluated Sessions and their dependencies.
 
 Use bundle v5 with this reader. Rebuild older bundles from Facts and review
 the new cutoff and Quarantine revision. The [offline evidence contract](../adr/0030-scoped-training-evidence.md)
-describes which source identities the producer must include.
+describes which source identities the producer must include. The reader
+checks the cohort, the producer's unique alias declarations and agreement
+on CI attempts across artifacts. It cannot authenticate a producer or
+recover evidence omitted from all views.
 
 ### Set Derivation policy
 

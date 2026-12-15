@@ -49,6 +49,7 @@ from sediment_core import (
 )
 from sediment_core.models import ScalarIdentity
 from sediment_core.store import (
+    COMPOSITE_FILTER_KEY_LIMIT,
     InferenceCallIdentity,
     InferenceCallSummary,
     ReportInferenceCall,
@@ -297,6 +298,9 @@ class BundleManifest:
 
     bundle_schema_version: Literal[5]
     record_encoding: Literal["sediment-record-json-v1"]
+    unique_alias_owners: Annotated[
+        tuple[Sha256, ...], Field(max_length=COMPOSITE_FILTER_KEY_LIMIT)
+    ]
     identity_population: Literal["session-and-alias-witnesses-v1"]
     repository_population: Literal["repository-witnesses-v1"]
     org_id: Annotated[OrgId, Field(min_length=1)]
@@ -460,6 +464,7 @@ class DerivedBundle:
     rollouts: Sequence[Rollout]
     inference_calls: Sequence[InferenceCall]
     inference_call_identities: tuple[InferenceCallIdentity, ...]
+    unique_alias_owners: tuple[str, ...]
     skipped: Mapping[str, int]
     excluded: Mapping[str, int]
     fragmented: Mapping[RolloutFragmentReason, int] = field(default_factory=dict)
@@ -568,16 +573,31 @@ def build_derived_bundle_context(
         yield _build_derived_bundle(store, mirrors, org_id, policy, scope, stage)
 
 
+def _unique_alias_owners(witnesses: Sequence[InferenceCallIdentity]) -> tuple[str, ...]:
+    """Commit only to aliases actually checked by the organization-wide lookup."""
+    owners: dict[str, str | None] = {}
+    for witness in witnesses:
+        for alias in witness.call_ids:
+            owners[alias] = None if alias in owners else witness.inference_call_id
+    return tuple(
+        sorted(
+            _canonical_digest((alias, owner)).hex()
+            for alias, owner in owners.items()
+            if owner is not None
+        )
+    )
+
+
 def _training_identities(
     snapshot: _FactSnapshot,
     org_id: str,
     boundary: datetime,
     calls: list[InferenceCallSummary],
     decisions: list[DeveloperDecision],
-) -> tuple[InferenceCallIdentity, ...]:
+) -> tuple[tuple[InferenceCallIdentity, ...], tuple[str, ...]]:
     """Expand partial ambiguity witnesses to complete offline identity records."""
     if not calls:
-        return ()
+        return (), ()
     witnesses = snapshot.read_inference_call_identity_witnesses(
         org_id,
         call_ids={d.call_id for d in decisions if d.call_id is not None},
@@ -589,7 +609,7 @@ def _training_identities(
         raise OperationalReportLimitExceeded(
             f"Inference call identity population exceeds {_IDENTITY_LIMIT}"
         )
-    return tuple(
+    identities = tuple(
         snapshot.read_inference_call_identities(
             org_id,
             observed_through=boundary,
@@ -597,6 +617,7 @@ def _training_identities(
             limit=_IDENTITY_LIMIT,
         )
     )
+    return identities, _unique_alias_owners(witnesses)
 
 
 def _merged_windows(
@@ -618,16 +639,13 @@ def _training_attribution_inputs(
     org_id: str,
     calls: list[InferenceCallSummary],
     policy: AttributionPolicy,
-) -> tuple[list[Push], list[tuple[ReportInferenceCall, frozenset[str]]]]:
+) -> tuple[list[Push], set[str], list[tuple[ReportInferenceCall, frozenset[str]]]]:
     """Keep earlier Push owners, but score only windows able to select a Session call."""
     if not calls:
-        return [], []
-    lookback = timedelta(
-        minutes=max(
-            policy.jaccard.lookback_window_minutes,
-            policy.git_notes.lookback_window_minutes,
-        )
-    )
+        return [], set(), []
+    jaccard = timedelta(minutes=policy.jaccard.lookback_window_minutes)
+    notes = timedelta(minutes=policy.git_notes.lookback_window_minutes)
+    lookback = max(jaccard, notes)
     grace = timedelta(minutes=policy.post_push_grace_period_minutes)
     times = [call.observed_at for call in calls]
     pushes = snapshot.read_training_pushes(
@@ -641,11 +659,20 @@ def _training_attribution_inputs(
             continue
         relevant.append(push)
     if not relevant:
-        return [], []
+        return [], set(), []
+    push_times = [p.captured_at for p in relevant]
     candidates = snapshot.read_training_candidates(
-        org_id, _merged_windows([p.captured_at for p in relevant], lookback, grace)
+        org_id,
+        _merged_windows(push_times, jaccard, grace),
+        note_windows=_merged_windows(push_times, notes, grace)
+        if notes > jaccard
+        else None,
     )
-    return pushes, _attribution_candidates(candidates, relevant, policy)
+    return (
+        pushes,
+        {p.push_id for p in relevant},
+        _attribution_candidates(candidates, relevant, policy),
+    )
 
 
 def _build_derived_bundle(
@@ -671,11 +698,11 @@ def _build_derived_bundle(
         edit_observations = snapshot.read_edit_observations(
             org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
         )
-        identity_evidence = _training_identities(
+        identity_evidence, unique_alias_owners = _training_identities(
             snapshot, org_id, boundary, inference_calls, decisions
         )
 
-        pushes, candidates = _training_attribution_inputs(
+        pushes, scoring_push_ids, candidates = _training_attribution_inputs(
             snapshot, org_id, inference_calls, policy.attribution
         )
         observation_sessions = sessions | {call.session_id for call, _ in candidates}
@@ -728,6 +755,7 @@ def _build_derived_bundle(
                 org_id,
                 policy.attribution,
                 pushes=pushes,
+                scoring_push_ids=scoring_push_ids,
                 candidates=candidates,
                 policy_digest=policy.digest,
                 repository_context=context,
@@ -869,6 +897,7 @@ def _build_derived_bundle(
                 rollouts=cast(Sequence[Rollout], selected_rollouts),
                 inference_calls=cast(Sequence[InferenceCall], referenced),
                 inference_call_identities=identity_evidence,
+                unique_alias_owners=unique_alias_owners,
                 repository_identities=repository_identities,
                 repository_renames=repository_renames,
                 skipped=dict(sorted(skipped.items())),
@@ -1030,6 +1059,7 @@ def write_derived_bundle(
             bundle_schema_version=_BUNDLE_SCHEMA_VERSION,
             record_encoding=_RECORD_ENCODING,
             identity_population=_IDENTITY_POPULATION,
+            unique_alias_owners=bundle.unique_alias_owners,
             repository_population="repository-witnesses-v1",
             org_id=bundle.org_id,
             scope=_bundle_scope(bundle.scope),
@@ -1053,6 +1083,8 @@ def write_derived_bundle(
             fragmented=bundle.fragmented,
         )
         manifest_bytes = canonical_json_bytes(manifest, extended=False) + b"\n"
+        if len(manifest_bytes) > min(limits.max_record_bytes, 8 * 1024 * 1024):
+            raise BundleCapacityError("bundle manifest exceeds byte budget")
         if budget[0] + len(manifest_bytes) > limits.max_staging_bytes:
             raise BundleCapacityError("bundle staging exceeds byte budget")
         _record_storage._write_private(temporary / "manifest.json", manifest_bytes)
@@ -1171,6 +1203,7 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
         raise BundleValidationError("manifest counts do not match artifact rows")
     bundle = DerivedBundle(
         org_id=manifest.org_id,
+        unique_alias_owners=manifest.unique_alias_owners,
         policy=policy,
         scope=scope,
         as_of=manifest.as_of,
@@ -1615,6 +1648,7 @@ class _BundleConsistencyState:
     call_content_bytes: dict[str, int]
     facts: dict[tuple[type, str], bytes] = field(default_factory=dict)
     carried_outcomes: dict[str, CIOutcome] = field(default_factory=dict)
+    attempts_by_commit: dict[CommitKey, set[str]] = field(default_factory=dict)
     artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
     decision_views: dict[tuple[bool, str], DeveloperDecision] = field(
         default_factory=dict
@@ -1719,13 +1753,24 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{identity}: Inference call {call_id!r} org_id or session_id does not match artifact"
                 )
+            if attributed and not _in_time_scope(
+                self.bundle.scope, call.observed_at.astimezone(UTC)
+            ):
+                raise BundleValidationError(f"{identity}: call outside time scope")
             self.referenced.add(call_id)
         for decision in decisions:
             if (decision.org_id, decision.session_id) != (row.org_id, row.session_id):
                 raise BundleValidationError(
                     f"{identity}: Developer decision {decision.decision_id!r} org_id or session_id does not match artifact"
                 )
+            if self.bundle.as_of is None or decision.captured_at.astimezone(
+                UTC
+            ) > self.bundle.as_of.astimezone(UTC):
+                raise BundleValidationError(
+                    f"{identity}: Decision captured_at exceeds as_of"
+                )
             self.remember_decision(decision, attributed=attributed, identity=identity)
+        attempts: dict[CommitKey, set[str]] = {key: set() for key in commits}
         for outcome in outcomes:
             repo_key = self.context.resolve_fact(outcome).key
             if (
@@ -1740,6 +1785,15 @@ class _BundleConsistencyState:
             self.carried_outcomes[outcome.outcome_id] = outcome.model_copy(
                 update={"raw": {}}
             )
+            key = CommitKey(repo_key, outcome.commit_sha)
+            if outcome.outcome_id in attempts[key]:
+                raise BundleValidationError(f"{identity}: duplicate CI attempt")
+            attempts[key].add(outcome.outcome_id)
+        for key, ids in attempts.items():
+            if self.attempts_by_commit.setdefault(key, ids) != ids:
+                raise BundleValidationError(
+                    f"{identity}: inconsistent CI attempts for commit {key.commit_sha}"
+                )
         for observation in row.session_commit_observations:
             if self.bundle.as_of is None:
                 raise BundleValidationError(
@@ -1868,13 +1922,19 @@ class _BundleConsistencyState:
         attached = join_decisions_by_call_id_result(
             self.identities.values(), attributed_decisions
         ).decisions_by_completion
+        checked_owners = set(self.bundle.unique_alias_owners)
         attached_ids = {
             call_id: {d.decision_id for d in decs} for call_id, decs in attached.items()
         }
         for row in self.bundle.attributed_completions:
             for decision in row.decisions:
-                if decision.decision_id not in attached_ids.get(
-                    row.inference_call_id, ()
+                if (
+                    decision.decision_id
+                    not in attached_ids.get(row.inference_call_id, ())
+                    or _canonical_digest(
+                        (decision.call_id, row.inference_call_id)
+                    ).hex()
+                    not in checked_owners
                 ):
                     raise BundleValidationError(
                         f"Attributed completion {row.inference_call_id!r}: Decision {decision.decision_id!r} attachment does not match"
@@ -1895,6 +1955,13 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{name}: incomplete or duplicate Session Turn coverage"
                 )
+            if not any(
+                _in_time_scope(
+                    self.bundle.scope, self.identities[cid].observed_at.astimezone(UTC)
+                )
+                for cid in turn_ids
+            ):
+                raise BundleValidationError(f"{name}: no Turn in time scope")
             decisions = list(
                 {d.decision_id: d for turn in turns for d in turn.decisions}.values()
             )
@@ -1923,6 +1990,17 @@ def _validate_bundle_identities(
     *,
     decoded: bool,
 ) -> tuple[dict[str, InferenceCallIdentity], dict[str, list[InferenceCallIdentity]]]:
+    owners = bundle.unique_alias_owners
+    if (
+        not isinstance(owners, tuple)
+        or len(owners) > COMPOSITE_FILTER_KEY_LIMIT
+        or any(
+            not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+            for value in owners
+        )
+        or tuple(sorted(set(owners))) != owners
+    ):
+        raise BundleValidationError("invalid unique alias owner declaration")
     if not isinstance(bundle.inference_call_identities, tuple):
         raise BundleValidationError("identity population must be an explicit tuple")
     if len(bundle.inference_call_identities) > _IDENTITY_LIMIT:
@@ -1958,6 +2036,7 @@ def _validate_bundle_calls(
 ) -> tuple[dict[str, int], dict[str, int]]:
     calls: dict[str, int] = {}
     call_content_bytes: dict[str, int] = {}
+    allowed_users = set(bundle.scope.users or ())
     for call_index, call in enumerate(bundle.inference_calls):
         identity = f"Inference call {call.inference_call_id!r}"
         if not decoded:
@@ -1966,6 +2045,8 @@ def _validate_bundle_calls(
             raise BundleValidationError(f"{identity}: duplicate inference-call ID")
         if call.org_id != bundle.org_id:
             raise BundleValidationError(f"{identity}: org_id does not match manifest")
+        if bundle.scope.users is not None and call.user_id not in allowed_users:
+            raise BundleValidationError(f"{identity}: call outside user scope")
         projected = InferenceCallIdentity(
             inference_call_id=call.inference_call_id,
             org_id=call.org_id,

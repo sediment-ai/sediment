@@ -1,5 +1,49 @@
 # Scoped DPO selection, December 15, 2026
 
+## Adversarial review of #529
+
+The [review regression](scoped-selection/review.json) returned 94 rows in
+36 statements at both 10 and 50,061 calls. It produced one identical DPO
+pair and used 1,162,602 staging bytes. The 10-call export took 219.85 ms
+with 117.7 MiB peak process RSS. At 50,061 calls it took 154.86 ms with
+123.3 MiB peak RSS. Tests shared the machine and the disposable PostgreSQL
+17.12 cluster. Compare evidence and work counts before comparing latency.
+
+The first implementation read the 50 full calls from the previous day
+because they fell inside the Git-notes window. They have no Session commit
+observations and fall outside the Jaccard window. A new PostgreSQL test
+with 50,001 such calls reproduced a scoring capacity refusal. The revised
+query unions the Jaccard window with observed Sessions in the wider window.
+An observed competing Session can still win. Earlier Pushes retain commit
+ownership without fetching diffs outside eligible windows.
+
+The [review sweep](scoped-selection/review-sweep.json) repeats the bulk
+method below. The one-day variant puts the metadata inside the Git-notes
+window. I captured the export transaction separately from the preceding
+report and replayed its 35 SELECTs. The transaction setup accounts for the
+remaining statement. With one-day history, the preceding operational
+report still hit its own capacity limit. That separate path belongs to
+#523. The export succeeded in every case with the original training digest.
+
+| Version | Calls | Statements | Returned | Examined | ms | Peak RSS MiB | Peak staging bytes | Pairs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| review | 10 | 36 | 94 | 301 | 217.40 | 119.0 | 1,162,602 | 1 |
+| review | 1,000 | 36 | 94 | 2,253 | 188.56 | 139.8 | 1,162,602 | 1 |
+| review | 10,000 | 36 | 94 | 185 | 219.94 | 139.8 | 1,162,602 | 1 |
+| review | 50,061 | 36 | 94 | 185 | 182.30 | 139.8 | 1,162,602 | 1 |
+| review | 250,060 | 36 | 94 | 185 | 179.96 | 139.8 | 1,162,602 | 1 |
+| review | 1,000,060 | 36 | 94 | 285 | 273.11 | 139.8 | 1,162,602 | 1 |
+| one-day | 10 | 36 | 94 | 301 | 176.75 | 117.5 | 1,162,602 | 1 |
+| one-day | 50,061 | 36 | 94 | 185 | 179.44 | 139.6 | 1,162,602 | 1 |
+
+At 50,061 calls the new plan visits 185 call and alias rows, including
+two passes over 10 Jaccard candidates and 10 observed Session calls.
+At 1,000,060 calls PostgreSQL chose the time index for the wider window
+and examined 60 calls per pass before filtering by Session. This explains
+the extra 100 visits. The result size stays fixed.
+
+## Initial implementation before review
+
 The [original baseline](baseline.md) remains unchanged. I ran the
 [regression profile](capacity.md) on disposable Homebrew PostgreSQL 17.12
 before editing production code at `c70a086` and again with this change.
@@ -13,13 +57,13 @@ The second run shared the machine with tests on another cluster.
 | [After](scoped-selection/after.json) | 10 | 36 | 94 | 114.36 | 117.7 | 1,162,602 | 1 |
 | After | 50,061 | 36 | 144 | 212.26 | 110.6 | 1,162,602 | 1 |
 
-## Increasing history
+### Increasing history
 
 For a separate [plan sweep](scoped-selection/sweep.json), I used the same
 regression callbacks, Git fixture and export probe on each implementation,
 including the new ordered row digest on the old production packages.
 The 10-call control precedes the other five full Sessions. They add 50
-legitimate scoring competitors. After 60 calls, I bulk inserted synthetic
+calls inside the wider scoring window. After 60 calls, I bulk inserted synthetic
 metadata in the disposable database with `generate_series`, 50 calls per
 Session, empty messages, a unique model ID and one matching alias per call,
 30 days earlier. I ran `ANALYZE` on both tables at each step. Setup and plan
@@ -45,7 +89,7 @@ split and body, including provenance and labels.
 RSS samples cover the process including the API. Staging counts file lengths.
 The refused operation stopped before writing training evidence.
 
-## Plans and limits
+### Plans and limits
 
 I replayed the export SELECTs with their bound parameters using
 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` after each timed probe. Examined

@@ -272,6 +272,7 @@
     "RepositoryRename.new_repo": "Normalized repository label after the rename.",
     "RepositoryRename.occurred_at": "Provider-reported rename time; null when the provider supplies none.",
     "BundleManifest.record_encoding": "The declared lossless inner-record decoder: `sediment-record-json-v1`.",
+    "BundleManifest.unique_alias_owners": "Sorted distinct SHA-256 digests of canonical [Decision call ID, Inference call ID] pairs verified unique across visible organization history.",
     "BundleManifest.identity_population": "The producer-declared complete selected Session identities and historical alias witnesses through inclusive `as_of`; not proof of undisclosed external Facts.",
     "InferenceCallIdentity.call_ids": "Sorted distinct provider-call and output tool-call aliases belonging to this Fact.",
     "BundleManifest.fragmented": "Retained Rollout boundaries by closed reason: `prior_output_absent`, `input_history_changed`, or `prior_output_not_replayed`; nonnegative counts copied from Derivation.",

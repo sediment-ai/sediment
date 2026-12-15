@@ -1274,6 +1274,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/derived-bundle/manifest
 |---|---|---|
 | `bundle_schema_version` | `5` | The derived-bundle container version. Canonical bundles use 5. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
+| `unique_alias_owners` | array of string | Sorted distinct SHA-256 digests of canonical [Decision call ID, Inference call ID] pairs verified unique across visible organization history. |
 | `identity_population` | `session-and-alias-witnesses-v1` | The producer-declared complete selected Session identities and historical alias witnesses through inclusive `as_of`; not proof of undisclosed external Facts. |
 | `repository_population` | `repository-witnesses-v1` | The producer-declared required source roles and distinct repository and rename states through inclusive `as_of`; not proof of undisclosed external Facts. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |

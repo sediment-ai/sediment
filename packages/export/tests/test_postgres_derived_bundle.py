@@ -130,7 +130,7 @@ def test_postgres_recovery_accepts_projected_ci_enums(
 
 
 def add_unrelated_history(engine, org_id, at):
-    """Bulk seed alias-free metadata outside every scoring window."""
+    """Bulk seed alias-free calls in a Session without commit observations."""
     with engine.begin() as connection:
         connection.exec_driver_sql(
             """INSERT INTO sessions (org_id,session_id,first_observed_at,last_observed_at)

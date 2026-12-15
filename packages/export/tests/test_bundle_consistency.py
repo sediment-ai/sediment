@@ -663,5 +663,73 @@ def test_scoped_offline_collision_after_history_growth(
         validate_derived_bundle(
             replace(frozen, attributed_completions=reference.attributed_completions)
         )
+    # Removing the second owner and transplanting a unique Decision used to
+    # manufacture an attachment even though the lookup returned two owners.
+    with pytest.raises(BundleValidationError, match="attachment"):
+        validate_derived_bundle(
+            replace(
+                frozen,
+                attributed_completions=reference.attributed_completions,
+                inference_call_identities=reference.inference_call_identities,
+            )
+        )
     store.release_fact(ORG, FactTable.INFERENCE_CALLS, "collision", reason="control")
     assert not build().attributed_completions[0].decisions
+
+
+@pytest.mark.parametrize("kind", ["user", "time", "unchecked", "late"])
+def test_offline_reader_rejects_unsupported_claims(tmp_path, kind):
+    """Rehashing a member cannot extend the scope or mint a checked attachment."""
+    bundle = _bundle()
+    if kind == "unchecked":
+        bundle = replace(bundle, unique_alias_owners=())
+    destination = tmp_path / "bundle"
+    write_derived_bundle(bundle, destination)
+    if kind in {"user", "time"}:
+        path = destination / "manifest.json"
+        manifest = json.loads(path.read_text())
+        if kind == "user":
+            manifest["scope"]["users"] = ["someone-else"]
+        else:
+            manifest["scope"]["until"] = manifest["as_of"]
+        path.write_text(json.dumps(manifest))
+    else:
+        decision = _decision()
+        if kind == "late":
+            decision = decision.model_copy(
+                update={"captured_at": bundle.as_of + timedelta(seconds=1)}
+            )
+        _rewrite_record(
+            destination,
+            "attributed_completions",
+            lambda row: row.update(decisions=[decision.model_dump(mode="json")]),
+        )
+    with pytest.raises(BundleValidationError, match="scope|attachment|as_of"):
+        read_derived_bundle(destination)
+
+
+def test_offline_rejects_missing_retry_in_one_view(tmp_path):
+    from test_derived_bundle_io import _outcome
+    from sediment_derive.repository_identity import repository_identity_evidence_of
+
+    bundle = _bundle()
+    first = _outcome(run_attempt=1)
+    retry = _outcome(outcome_id="retry", run_attempt=2)
+    attempts = [first, retry]
+    bundle = replace(
+        bundle,
+        repository_identities=(
+            *bundle.repository_identities,
+            *(repository_identity_evidence_of(o) for o in attempts),
+        ),
+        attributed_completions=(
+            replace(bundle.attributed_completions[0], ci_outcomes=attempts),
+        ),
+        rollouts=(replace(bundle.rollouts[0], terminal_outcomes=attempts),),
+    )
+    write_derived_bundle(bundle, tmp_path / "ci")
+    _rewrite_record(
+        tmp_path / "ci", "attributed_completions", lambda row: row["ci_outcomes"].pop()
+    )
+    with pytest.raises(BundleValidationError, match="CI attempt"):
+        read_derived_bundle(tmp_path / "ci")

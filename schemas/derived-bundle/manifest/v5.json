@@ -15,6 +15,15 @@
       "type": "string",
       "description": "The declared lossless inner-record decoder: `sediment-record-json-v1`."
     },
+    "unique_alias_owners": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "maxItems": 30000,
+      "description": "Sorted distinct SHA-256 digests of canonical [Decision call ID, Inference call ID] pairs verified unique across visible organization history."
+    },
     "identity_population": {
       "const": "session-and-alias-witnesses-v1",
       "type": "string",
@@ -124,6 +133,7 @@
   "required": [
     "bundle_schema_version",
     "record_encoding",
+    "unique_alias_owners",
     "identity_population",
     "repository_population",
     "org_id",

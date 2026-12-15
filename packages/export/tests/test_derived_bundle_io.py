@@ -161,6 +161,7 @@ def _bundle() -> DerivedBundle:
         split=split_of("session-1", policy.eval_fraction),
     )
     return DerivedBundle(
+        unique_alias_owners=(hashlib.sha256(b'["call-1","inference-1"]').hexdigest(),),
         org_id=ORG,
         policy=policy,
         scope=DerivationScope(),
@@ -288,6 +289,7 @@ def test_bundle_round_trip_preserves_abandonment_evidence(tmp_path: Path) -> Non
         interaction_mode=InteractionMode.AGENT,
         call_id="call-1",
         occurred_at=AT,
+        captured_at=AT,
     )
     abandoned = replace(
         bundle.attributed_completions[0],
@@ -336,6 +338,7 @@ def test_bundle_reader_rejects_abandonment_without_explicit_accept(
         interaction_mode=InteractionMode.AGENT,
         call_id="call-1",
         occurred_at=AT,
+        captured_at=AT,
     )
     abandoned = replace(
         bundle.attributed_completions[0],
@@ -520,7 +523,12 @@ def test_reader_rejects_ci_outcome_without_schema_version(tmp_path: Path) -> Non
     attributed = replace(bundle.attributed_completions[0], ci_outcomes=[outcome])
     destination = tmp_path / "missing-ci-schema-version"
     write_derived_bundle(
-        replace(bundle, attributed_completions=(attributed,)), destination
+        replace(
+            bundle,
+            attributed_completions=(attributed,),
+            rollouts=(replace(bundle.rollouts[0], terminal_outcomes=[outcome]),),
+        ),
+        destination,
     )
     artifact_path = destination / "attributed_completions.jsonl"
     row = json.loads(
@@ -1020,7 +1028,16 @@ def test_bundle_qualifies_embedded_evidence(
         )
     bundle = replace(
         bundle,
-        **{artifact: (row,)},
+        attributed_completions=(
+            row
+            if artifact == "attributed_completions"
+            else replace(bundle.attributed_completions[0], ci_outcomes=[_outcome()]),
+        ),
+        rollouts=(
+            row
+            if artifact == "rollouts"
+            else replace(bundle.rollouts[0], terminal_outcomes=[_outcome()]),
+        ),
         repository_identities=(
             *bundle.repository_identities,
             repository_identity_evidence_of(_outcome()),
@@ -1530,6 +1547,7 @@ def _identified_bundle():
     )
     rollout = replace(
         bundle.rollouts[0],
+        terminal_outcomes=[outcome],
         commits=[
             replace(commit, repository_identity=repository_identity_of(push))
             for commit in bundle.rollouts[0].commits

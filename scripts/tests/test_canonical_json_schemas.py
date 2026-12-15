@@ -369,6 +369,7 @@ def _valid_bundle_manifest() -> dict:
         "bundle_schema_version": 5,
         "repository_population": "repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
+        "unique_alias_owners": [],
         "identity_population": "session-and-alias-witnesses-v1",
         "fragmented": {},
         "org_id": "acme",

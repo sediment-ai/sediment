@@ -16,6 +16,7 @@ from sediment_export import diff_sft, dpo, sft
 from sediment_export.derived_bundle import (
     BundleCapacityError,
     BundleRecordStore,
+    _unique_alias_owners,
     validate_derived_bundle,
 )
 from sediment_export.jsonl import write_jsonl
@@ -79,6 +80,7 @@ def _training_bundle(prompts=("z", "a"), *, copies=1, source_bytes=0):
         inference_calls=tuple(calls),
         attributed_completions=tuple(members),
         inference_call_identities=identities,
+        unique_alias_owners=_unique_alias_owners(identities),
         rollouts=(),
     )
 

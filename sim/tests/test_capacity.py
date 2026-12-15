@@ -128,6 +128,9 @@ def test_scoped_identity_ceiling(tmp_path):
     assert final["status"] == "ok" and final["training_rows"] == 1
     assert final["training_sha256"] == data["before"]["export"]["training_sha256"]
     assert final["rows"] < 500
+    # The 50 additional full calls have no observations and precede the
+    # Jaccard window. They cannot compete through Git notes.
+    assert final["rows"] == data["before"]["export"]["rows"]
     final["training_sha256"] = "different"
     assert check_outcomes(data) == ["operations.export"]
 

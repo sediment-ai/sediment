@@ -984,3 +984,67 @@ def test_other_session_can_win_outside_user_scope(tmp_path, postgres_store):
     assert scoped.rollouts == tuple(
         row for row in reference.rollouts if row.session_id == "chosen"
     )
+
+
+def test_notes_only_window_does_not_consume_unbound_history(
+    tmp_path, postgres_store, postgres_engine
+):
+    from test_postgres_derived_bundle import add_unrelated_history
+
+    call = _inference_call(
+        "selected", "alice", inference_call_id="selected", captured_at=T0
+    )
+    store, mirrors = _scenario(tmp_path, postgres_store, [call])
+    scope = DerivationScope(since=T0, until=T0 + timedelta(seconds=1))
+    reference = build_derived_bundle(store, mirrors, ORG, scope=scope)
+    add_unrelated_history(postgres_engine, ORG, T0 - timedelta(days=1))
+    assert build_derived_bundle(store, mirrors, ORG, scope=scope) == reference
+
+
+def test_prior_push_owns_commit_without_scoring_its_diff(
+    tmp_path, postgres_store, monkeypatch
+):
+    from sediment_derive.mirror import RepoMirror
+
+    call = _inference_call(
+        "selected", "alice", inference_call_id="selected", captured_at=T0
+    )
+    store, mirrors = _scenario(tmp_path, postgres_store, [call], observe=False)
+    [push] = store.read_pushes(ORG)
+    store.store_push(
+        push.model_copy(
+            update={
+                "push_id": "earlier",
+                "captured_at": T0 - timedelta(days=30),
+                "ref": "refs/heads/earlier",
+            }
+        )
+    )
+
+    def unexpected(*args):
+        pytest.fail("An ownership-only Push must not score a diff")
+
+    monkeypatch.setattr(RepoMirror, "fetch_commit_diff", unexpected)
+    scoped = build_derived_bundle(store, mirrors, ORG, scope=DerivationScope(since=T0))
+    assert not scoped.attributed_completions
+    assert not scoped.rollouts[0].commits
+
+
+def test_notes_only_competitor_can_still_win_across_sessions(tmp_path, postgres_store):
+    other = _inference_call(
+        "observed",
+        "bob",
+        inference_call_id="earlier",
+        captured_at=T0 - timedelta(days=1),
+    )
+    selected = _inference_call(
+        "chosen", "alice", inference_call_id="selected", captured_at=T0
+    )
+    store, mirrors = _scenario(tmp_path, postgres_store, [other, selected])
+    full = build_derived_bundle(store, mirrors, ORG)
+    assert [row.inference_call_id for row in full.attributed_completions] == ["earlier"]
+    scoped = build_derived_bundle(store, mirrors, ORG, scope=DerivationScope(since=T0))
+    assert not scoped.attributed_completions
+    assert scoped.rollouts == tuple(
+        row for row in full.rollouts if row.session_id == "chosen"
+    )

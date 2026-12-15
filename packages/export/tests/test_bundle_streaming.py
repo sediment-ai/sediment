@@ -263,7 +263,7 @@ def test_validation_keeps_compact_decision_and_outcome_indices(tmp_path):
     from test_derived_bundle_io import _decision, _outcome
     from sediment_derive.repository_identity import repository_identity_evidence_of
 
-    base = _bundle()
+    base = replace(_bundle(), rollouts=())
     bundle = replace(
         base,
         repository_identities=(
@@ -283,6 +283,7 @@ def test_validation_keeps_compact_decision_and_outcome_indices(tmp_path):
                 replace(
                     bundle.attributed_completions[0],
                     file_path=f"file-{index}.py",
+                    commit_sha=f"{index + 1:040x}",
                     decisions=[
                         _decision(
                             decision_id=f"decision-{index}",
@@ -293,6 +294,7 @@ def test_validation_keeps_compact_decision_and_outcome_indices(tmp_path):
                         _outcome(
                             outcome_id=f"outcome-{index}",
                             run_id=f"run-{index}",
+                            commit_sha=f"{index + 1:040x}",
                             raw={"value": "c" * (256 * 1024)},
                         )
                     ],
