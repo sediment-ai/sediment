@@ -20,4 +20,4 @@ Preconditions: Use the [history proof prerequisites](./model-report-history.md#d
 
 ## Gotchas
 
-Reusing a bundle also reuses its visibility. Check fresh destinations in `commands.log` and the checkout revision in `manifest.json`. Cleanup removes raw bundles and training rows.
+Reusing a bundle also reuses its visibility. Check fresh destinations in `commands.log` and the checkout revision in `manifest.json`. Exports run without database credentials. Before cleanup removes the raw files, the proof rechecks all three bundle and export fingerprints.

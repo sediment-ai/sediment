@@ -203,13 +203,16 @@ def observe(run, operator, ids, actual, history):
     return sorted(members)
 
 
-def fingerprint(bundle):
+def fingerprint(directory):
     return digest(
-        {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in bundle.iterdir()}
+        {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in directory.iterdir()
+        }
     )
 
 
-def export(home, operator, ids, calls, revision, org, hashes):
+def export(home, run, operator, ids, calls, revision, org, hashes):
     bundle = f"bundle-{revision}"
     out = f"export-{revision}"
     require(not (home / bundle).exists() and not (home / out).exists())
@@ -223,7 +226,10 @@ def export(home, operator, ids, calls, revision, org, hashes):
         == {"manifest.json", *(item["path"] for item in manifest["files"].values())}
     )
     require(manifest["org_id"] == org and manifest["quarantine_revision"] == revision)
-    operator("export", "sft", "--from", bundle, "--recipe", "sft_curated", "--out", out)
+    # Only derive gets the operator connection. A live export must fail even
+    # when the current snapshot happens to match the frozen bundle.
+    run("export", "sft", "--from", bundle, "--recipe", "sft_curated", "--out", out)
+    hashes["exports"].append(fingerprint(home / out))
     require(before == fingerprint(home / bundle))
     hashes["original"].append(fingerprint(home / "bundle-0"))
     hashes["bundles"].append(before)
@@ -310,13 +316,20 @@ def verify(home, bootstrap, evidence, manifest, comparison, log, fixture):
                 home, client, credentials, keys, calls, log, manifest["org"]
             )
             actual["rows"] = []
-            hashes.update(original=[], bundles=[], rows={})
+            hashes.update(original=[], bundles=[], exports=[], rows={})
 
         def snapshot():
             members = observe(run, operator, ids, actual, history)
             if sft:
                 exported = export(
-                    home, operator, ids, calls, len(history), manifest["org"], hashes
+                    home,
+                    run,
+                    operator,
+                    ids,
+                    calls,
+                    len(history),
+                    manifest["org"],
+                    hashes,
                 )
                 require(exported == members)
                 actual["rows"].append(len(exported))
@@ -342,12 +355,21 @@ def verify(home, bootstrap, evidence, manifest, comparison, log, fixture):
         snapshot()
         if sft:
             actual.update(frozen=len(set(hashes["original"])) == 1, schema_valid=True)
-        manifest["stage"] = "comparison"
-        save(evidence / "digests.json", hashes)
-        require(
-            decode((evidence / "digests.json").read_bytes()) == hashes
-            and actual == comparison["expected"]
-        )
+    if sft:
+        manifest["stage"] = "integrity"
+        # Later commands must not remove or rewrite earlier artifacts.
+        for revision, bundle_hash, export_hash in zip(
+            actual["revision"], hashes["bundles"], hashes["exports"], strict=True
+        ):
+            require(fingerprint(home / f"bundle-{revision}") == bundle_hash)
+            require(fingerprint(home / f"export-{revision}") == export_hash)
+
+    manifest["stage"] = "comparison"
+    save(evidence / "digests.json", hashes)
+    require(
+        decode((evidence / "digests.json").read_bytes()) == hashes
+        and actual == comparison["expected"]
+    )
 
 
 if __name__ == "__main__":

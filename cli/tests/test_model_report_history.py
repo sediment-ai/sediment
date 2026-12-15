@@ -232,6 +232,7 @@ def test_quarantine_proof(feature):
         assert actual["revision"] == [0, 1, 2]
         assert digests["original"] == [digests["bundles"][0]] * 3
         assert len(set(digests["bundles"])) == 3
+        assert len(set(digests["exports"])) == 3
         for i in range(3):
             assert f"sediment derive --out bundle-{i}\nexit 0" in log
             assert (
@@ -244,21 +245,34 @@ def test_quarantine_proof(feature):
     ("feature", "fault", "stage"),
     [
         ("quarantine-visibility", "visibility", "comparison"),
+        ("sft-export", "live", "export"),
+        ("sft-export", "late-missing", "integrity"),
+        ("sft-export", "late-mutation", "integrity"),
         ("sft-export", "stale", "export"),
         ("sft-export", "missing", "export"),
         ("sft-export", "bundle", "export"),
     ],
 )
 def test_quarantine_corruption_fails(feature, fault, stage):
-    # Corrupt only a completed CLI operation. Replaying the first export after
-    # release preserves membership, so only provenance can expose this reuse.
+    # After release the first export has the right membership but stale provenance.
     script = """
 import runpy, shutil, subprocess, sys
 from pathlib import Path
 original = subprocess.run
 fault = sys.argv.pop(1)
 def corrupt(args, **kwargs):
+    if fault == "live" and args[1:3] == ["export", "sft"]:
+        # Simulate ignoring the bundle and taking the real direct export path.
+        index = args.index("--from")
+        args = args[:index] + args[index+2:]
     result = original(args, **kwargs)
+    if args[1:2] == ["release"] and result.returncode == 0:
+        home = Path(kwargs["cwd"])
+        if fault == "late-missing":
+            (home / "export-1").rename(home / "moved-export")
+        if fault == "late-mutation":
+            (home / "bundle-1" / "rollouts.jsonl").write_bytes(b"")
+
     if args[1:2] == ["facts"] and fault == "visibility":
         result.stdout = "\\n".join("inference_calls 2 2" if line.split()[:1] == ["inference_calls"] else line for line in result.stdout.splitlines())
     if args[1:3] == ["export", "sft"] and result.returncode == 0:
@@ -298,5 +312,15 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     if fault == "visibility":
         assert comparison["actual"]["visible"] == [2, 2, 2, 2]
     else:
-        assert comparison["actual"]["rows"] == ([2, 1] if fault == "stale" else [2])
+        expected_rows = {
+            "live": [],
+            "stale": [2, 1],
+            "late-missing": [2, 1, 2],
+            "late-mutation": [2, 1, 2],
+        }
+        assert comparison["actual"]["rows"] == expected_rows.get(fault, [2])
+        if fault == "live":
+            log = (evidence / "commands.log").read_text()
+            assert "export-0\nexit 0" not in log
+            assert "export-0\nexit " in log
         assert "sediment server exit" in (evidence / "commands.log").read_text()
