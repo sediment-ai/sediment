@@ -131,3 +131,54 @@ failure can leave files and processes behind.
   exception class, code location and any invariant message. Later scenarios
   remain untested. Run them separately to isolate the failure. Results contain
   aggregate measurements and hashes. Keep raw database files and logs local.
+
+## Failure matrix, December 15, 2026
+
+[Smoke JSON](reliability/results/smoke.json) at `ea4abe8` uses PostgreSQL
+17.12 and Python 3.12.16 on a 12-CPU arm64 Mac. Other tests shared CPU and
+disk. These are individual observations. Timing includes sender backoff where
+applicable. Restart times start when starting the postmaster, after shutdown.
+
+| Scenario | Status | Observed result |
+| --- | --- | --- |
+| `load` | Pass | 72 new HTTP calls and 12 duplicates in 3.13 s. No refusal. Pending went from four to zero per cycle. |
+| `disconnect` | Pass | Closed the driver connection after alias insert. HTTP 503, no visible call. Lost retrieval connection failed visibly. Write and read recovered in 34 ms. |
+| `database-restart` | Pass | Immediate shutdown during insert. No partial Session. Interrupted and offline requests returned 503. Read recovered in 328 ms, queue drained in 1.937 s. A subsequent clean restart recovered reads in 90 ms. No acknowledged loss. |
+| `lost-ack` | Pass | Discarded the response body after HTTP 200. Four concurrent copies and a new capture UUID with the same provider key returned the retained ID. Local retry cleared in 1.075 s. |
+| `sender-restart` | Pass | Enqueue CLI exited with one pending record. A fresh CLI replayed once in 426 ms including startup. |
+| `buffer-exhaustion` | Pass | Reduced entry and byte ceilings returned `buffer_full`. Over 8 MiB failed preparation. Injected ENOSPC before commit rolled back. Unsafe mode declined strict enqueue and allowed explicit direct fallback. Authentication blocked replay until deliberate retry, then drained in 15 ms. |
+| `expiry` | Pass | Shortened the replay window to zero. Maintenance cleared one unacknowledged body without HTTP. |
+| `saturation` | Pass | Occupied all eight connections and, separately, both query slots. Ingest and worker supervisor returned 503. Pool release to verified write and read took 21 ms. Query slots recovered. |
+| `export-interruption` | Pass | Disconnected selection and injected I/O exceptions during staging, DPO validation and final replacement. Prior inode and bytes survived with no leaked scratch. Equivalent retries took 643, 469, 426 and 374 ms respectively. |
+| `backup-restore` | Pass | Restored all 92 calls at cutoff, including Quarantine and keyless controls. Two later acknowledged calls absent as expected. Observed RPO 254 ms, RTO 903 ms. Resumed capture and provider dedup passed. |
+| Database disk exhaustion | Untested | No isolated PostgreSQL volume quota. No host disk filling. Sender and export exceptions simulate failure. |
+| Hour and multi-hour profiles | Untested | Hour preflight declined with under 6 GiB free. Extended run deferred. |
+
+The source ended with 94 calls from 96 intents, 182 aliases, five Decisions
+and three Edit observations. The two absent intents were the offline direct
+attempt and the expired entry. Neither had an API acknowledgment. These are
+separate from the two acknowledged calls outside the backup. Counts include
+one hidden call. No production durability invariant failed in this sample.
+
+## Priorities and follow-up reproductions
+
+These operational risks follow from existing contracts. No new issue was filed.
+
+1. **High impact for evidence completeness.** Run `--scenario database-restart`.
+   An unbuffered attempt during downtime returns a retryable disposition, but
+   no worker owns the bytes. The buffered control survives. Run `--scenario expiry`
+   for the other loss boundary. Enroll replay workers where retention matters,
+   monitor oldest pending age, count direct fallback and alert on terminal
+   declines. Preserve the absent-intent checks and add a real stopped-worker
+   deadline test before promising a retention SLA.
+2. **High impact for disaster recovery.** Run `--scenario backup-restore`.
+   Writes after snapshot acquisition are missing even when the dump is still
+   running. Define the acceptable gap with operators. For a tighter RPO, retain
+   physical base backups and continuously archive WAL off-host. Test restores
+   to selected recovery points, validate segment continuity and recover Mirrors
+   independently. Keep the current acknowledged suffix as a regression control.
+3. **Medium impact for client retries.** Run `--scenario saturation`. Query
+   capacity refusal has no Retry-After header. Admission resumes when work
+   completes. Resolve the bounded retry and cancellation contract in
+   [#45](https://github.com/sediment-ai/sediment/issues/45). Test client
+   behavior under repeated 503s before adding automatic retries.

@@ -1,0 +1,579 @@
+{
+  "arch": "arm64",
+  "cpu": 12,
+  "duration": 3,
+  "limits": {
+    "reserve_bytes": 2147483648,
+    "rss_bytes": 2147483648,
+    "seconds": 183,
+    "tree_bytes": 2147483648
+  },
+  "peak_checkouts": 8,
+  "peak_tree_bytes": 80308010,
+  "peak_tree_rss": 375013376,
+  "postgres": "17.12 (Homebrew)",
+  "profile": "smoke",
+  "python": "3.12.16",
+  "revision": "ea4abe89e19c2322223c92056070436e10ad1448",
+  "scenarios": {
+    "backup-restore": {
+      "archive_bytes": 401073,
+      "dump_s": 0.24485120922327042,
+      "during_ack_s": 0.07475729193538427,
+      "expected": "Export snapshot before concurrent commit. Restore prefix exactly and ingest into clean target.",
+      "missing_acknowledged": 2,
+      "prefix": {
+        "aliases": 178,
+        "calls": 92,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 2,
+        "fixture_sha256": "7b208c908e0c06e5aca4141bd09c20106b3df0b01362d02caab76343d6303dae",
+        "hidden": 1,
+        "intended": 94,
+        "keyless": 2,
+        "receipts": {
+          "expired": 1,
+          "gateway_duplicate": 18,
+          "gateway_stored": 89
+        }
+      },
+      "restore_s": 0.12910645781084895,
+      "resumed": {
+        "aliases": 180,
+        "calls": 93,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 2,
+        "fixture_sha256": "df86d5b0c9072e68f66a78721653ab610344f1f6d0d73705251241d30dcc31d8",
+        "hidden": 1,
+        "intended": 95,
+        "keyless": 2,
+        "receipts": {
+          "expired": 1,
+          "gateway_duplicate": 19,
+          "gateway_stored": 90
+        }
+      },
+      "rpo_s": 0.2538185832090676,
+      "rto_s": 0.9031320000067353,
+      "seconds": 2.0628370828926563,
+      "status": "pass",
+      "verified": {
+        "aliases": 182,
+        "calls": 94,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 2,
+        "fixture_sha256": "92686535ed07b1d2a1156b07ac8117650b9922ad43f50ed26a6730e309affc86",
+        "hidden": 1,
+        "intended": 96,
+        "keyless": 2,
+        "receipts": {
+          "expired": 1,
+          "gateway_duplicate": 18,
+          "gateway_stored": 91
+        }
+      }
+    },
+    "buffer-exhaustion": {
+      "MAX_ACTIVE_BYTES": "buffer_full",
+      "MAX_ACTIVE_ENTRIES": "buffer_full",
+      "best_effort": "gateway_stored",
+      "blocked": {
+        "acknowledged": 0,
+        "attempted": 1,
+        "blocked": 1,
+        "format_version": 2,
+        "pending": 0,
+        "skipped": 0,
+        "worker_busy": false
+      },
+      "drain_s": 0.014595500193536282,
+      "expected": "Reduced sender quotas decline without HTTP, unsafe storage permits explicit fallback.",
+      "injected_enospc": "storage_unavailable",
+      "oversize": "entry_too_large",
+      "seconds": 0.19029495818540454,
+      "status": "pass",
+      "strict": "unsafe_storage",
+      "verified": {
+        "aliases": 174,
+        "calls": 90,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 1,
+        "fixture_sha256": "7d8a0148b7661196a2a058c879a9998aa5eabce1958d3e272cd46cf0c2e06675",
+        "hidden": 1,
+        "intended": 91,
+        "keyless": 2,
+        "receipts": {
+          "gateway_duplicate": 18,
+          "gateway_stored": 87
+        }
+      }
+    },
+    "database-disk-full": {
+      "status": "untested"
+    },
+    "database-restart": {
+      "best_effort_http": 503,
+      "clean_restart_read_s": 0.09001608286052942,
+      "drain_s": 1.937082584016025,
+      "expected": "Rollback interrupted insert, reject offline work, recover every prior receipt and drain once.",
+      "in_flight": "retryable_http",
+      "interrupted_http": 503,
+      "offline": {
+        "acknowledged": 0,
+        "attempted": 1,
+        "blocked": 0,
+        "format_version": 2,
+        "pending": 1,
+        "skipped": 0,
+        "worker_busy": false
+      },
+      "offline_http": 503,
+      "read_s": 0.3282214589416981,
+      "seconds": 2.3117025420069695,
+      "status": "pass",
+      "unbuffered_pending": 1,
+      "verified": {
+        "aliases": 166,
+        "calls": 86,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 1,
+        "fixture_sha256": "4b73f9fdf259ee43c90e6b4f526d9570bd3386094e6bfc690c322911efaf5401",
+        "hidden": 1,
+        "intended": 87,
+        "keyless": 2,
+        "receipts": {
+          "gateway_duplicate": 12,
+          "gateway_stored": 84
+        }
+      }
+    },
+    "disconnect": {
+      "expected": "Lost connection before commit rolls back, unavailable read fails, retry succeeds.",
+      "precommit": "retryable_http",
+      "precommit_http": 503,
+      "read": "failed visibly",
+      "recovery_s": 0.034009333699941635,
+      "seconds": 0.2645975421182811,
+      "status": "pass",
+      "verified": {
+        "aliases": 164,
+        "calls": 85,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 0,
+        "fixture_sha256": "8da97d56e64ed325a3526ec04620f8e6b232c603926f59ff7c510ea9615db7a4",
+        "hidden": 1,
+        "intended": 85,
+        "keyless": 2,
+        "receipts": {
+          "gateway_duplicate": 12,
+          "gateway_stored": 83
+        }
+      }
+    },
+    "expiry": {
+      "expected": "A shortened replay deadline removes payload and records terminal expiry without HTTP.",
+      "expired_unacknowledged": 1,
+      "seconds": 0.0992291672155261,
+      "status": "pass",
+      "verified": {
+        "aliases": 174,
+        "calls": 90,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 2,
+        "fixture_sha256": "4663acb1964acff76c08008e67acfe7e893c6cddbf766b5f09d979fc4dc0dd58",
+        "hidden": 1,
+        "intended": 92,
+        "keyless": 2,
+        "receipts": {
+          "expired": 1,
+          "gateway_duplicate": 18,
+          "gateway_stored": 87
+        }
+      }
+    },
+    "export-interruption": {
+      "expected": "Disconnect selection and inject staging, validation and publication errors. Retry identical bytes.",
+      "publication": {
+        "retry_s": 0.3741814997047186
+      },
+      "seconds": 3.723976166918874,
+      "selection": {
+        "retry_s": 0.643183832988143
+      },
+      "sha256": "87a481b70f49c636b00a5ceed95a83eb0ca466ce6d02980ab016c97398cbc6a2",
+      "staging": {
+        "retry_s": 0.46929258294403553
+      },
+      "status": "pass",
+      "validation": {
+        "retry_s": 0.42597879096865654
+      },
+      "verified": {
+        "aliases": 176,
+        "calls": 91,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 2,
+        "fixture_sha256": "c9e0a5209dab22b841966a4a19a9a157f9f7be0f72d7ef2e8eed6b4945b9874e",
+        "hidden": 1,
+        "intended": 93,
+        "keyless": 2,
+        "receipts": {
+          "expired": 1,
+          "gateway_duplicate": 18,
+          "gateway_stored": 88
+        }
+      }
+    },
+    "load": {
+      "calls_per_cycle": 12,
+      "cycles": 3,
+      "duplicate_burst": 4,
+      "duplicates": 12,
+      "elapsed_s": 3.1255322080105543,
+      "expected": "All four probes overlap delivery, one DPO pair, no backlog or evidence gaps.",
+      "initial_calls": 48,
+      "latency_s": {
+        "accepted": {
+          "count": 72,
+          "p50": 0.018498184772444144,
+          "p95": 0.049048275651114255,
+          "p99": 0.0964888568371879
+        },
+        "drain": {
+          "count": 3,
+          "p50": 0.1287647534947681,
+          "p95": 0.1339931188333172,
+          "p99": 0.1339931188333172
+        },
+        "export": {
+          "count": 3,
+          "p50": 0.5785280784242706,
+          "p95": 0.5901564928005985,
+          "p99": 0.5901564928005985
+        },
+        "report": {
+          "count": 3,
+          "p50": 0.5032980050894589,
+          "p95": 0.6783696702490425,
+          "p99": 0.6783696702490425
+        },
+        "session": {
+          "count": 3,
+          "p50": 0.06743846940452333,
+          "p95": 0.07751878156071393,
+          "p99": 0.07751878156071393
+        },
+        "single": {
+          "count": 3,
+          "p50": 0.04100520767554804,
+          "p95": 0.051039832326134855,
+          "p99": 0.051039832326134855
+        }
+      },
+      "offered": 84,
+      "offered_per_s": 26.875422939079932,
+      "overlap_s": {
+        "export": 0.90124287083745,
+        "report": 0.9605517471209168,
+        "session": 0.16608679061755538,
+        "single": 0.10791399981826544
+      },
+      "peak_pending": 4,
+      "pending": 0,
+      "period_s": 1,
+      "refused": 0,
+      "samples": {
+        "before": {
+          "blocked": 0,
+          "connections": 1,
+          "database": 9688755,
+          "heap_and_forks": 98304,
+          "indexes": 606208,
+          "rss": 122322944,
+          "snapshot_s": 0.0,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 22,
+              "live": 0,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 32,
+              "live": 0,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 450560,
+          "total": 1155072,
+          "wal": 0,
+          "xmin_age": 0
+        },
+        "held": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 10376883,
+          "heap_and_forks": 319488,
+          "indexes": 671744,
+          "rss": 145571840,
+          "snapshot_s": 3.111213,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 110,
+              "live": 2,
+              "vacuum": 0
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 110,
+              "live": 2,
+              "vacuum": 0
+            },
+            "inference_call_aliases": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 100,
+              "live": 118,
+              "vacuum": 0
+            },
+            "inference_calls": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 110,
+              "live": 60,
+              "vacuum": 0
+            },
+            "sessions": {
+              "autovacuum": 0,
+              "dead": 50,
+              "frozen_xid_age": 110,
+              "live": 2,
+              "vacuum": 0
+            }
+          },
+          "toast_with_indexes": 851968,
+          "total": 1843200,
+          "wal": 571744,
+          "xmin_age": 78
+        },
+        "released": {
+          "blocked": 0,
+          "connections": 6,
+          "database": 10499763,
+          "heap_and_forks": 409600,
+          "indexes": 671744,
+          "rss": 145539072,
+          "snapshot_s": 0.0,
+          "tables": {
+            "developer_decisions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 87,
+              "live": 5,
+              "vacuum": 1
+            },
+            "edit_observations": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 81,
+              "live": 3,
+              "vacuum": 1
+            },
+            "inference_call_aliases": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 99,
+              "live": 162,
+              "vacuum": 1
+            },
+            "inference_calls": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 99,
+              "live": 84,
+              "vacuum": 1
+            },
+            "sessions": {
+              "autovacuum": 0,
+              "dead": 0,
+              "frozen_xid_age": 87,
+              "live": 5,
+              "vacuum": 1
+            }
+          },
+          "toast_with_indexes": 860160,
+          "total": 1941504,
+          "wal": 665288,
+          "xmin_age": 0
+        }
+      },
+      "seconds": 3.306544541846961,
+      "status": "pass",
+      "stored_per_s": 23.036076804925656,
+      "successful": 72,
+      "tool_bytes": 512,
+      "verified": {
+        "aliases": 162,
+        "calls": 84,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 0,
+        "fixture_sha256": "f85419c9f6fc63d14f2295e991e83d4af386f475370927c44b4b7461b6424608",
+        "hidden": 1,
+        "intended": 84,
+        "keyless": 2,
+        "receipts": {
+          "gateway_duplicate": 12,
+          "gateway_stored": 82
+        }
+      }
+    },
+    "lost-ack": {
+      "drain_s": 1.0750545002520084,
+      "expected": "Drop committed response at sender, concurrent replay returns only retained identity.",
+      "new_capture_same_provider": "gateway_duplicate",
+      "recovery_s": 0.018142000306397676,
+      "replays": [
+        "gateway_duplicate",
+        "gateway_duplicate",
+        "gateway_duplicate",
+        "gateway_duplicate"
+      ],
+      "seconds": 1.1745488326996565,
+      "status": "pass",
+      "unknown": {
+        "acknowledged": 0,
+        "attempted": 1,
+        "blocked": 0,
+        "format_version": 2,
+        "pending": 1,
+        "skipped": 0,
+        "worker_busy": false
+      },
+      "verified": {
+        "aliases": 168,
+        "calls": 87,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 1,
+        "fixture_sha256": "3101c2f693e06275d9014520051eb2244530636c4052d1a7c8f0d550caef31e3",
+        "hidden": 1,
+        "intended": 88,
+        "keyless": 2,
+        "receipts": {
+          "gateway_duplicate": 18,
+          "gateway_stored": 84
+        }
+      }
+    },
+    "saturation": {
+      "expected": "Exhaust pool and query slots, verify explicit refusal then read and write recovery.",
+      "pool": "retryable_http",
+      "pool_http": 503,
+      "recovery_s": 0.020736957900226116,
+      "retry_after": null,
+      "seconds": 1.1863232916221023,
+      "status": "pass",
+      "verified": {
+        "aliases": 176,
+        "calls": 91,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 2,
+        "fixture_sha256": "c9e0a5209dab22b841966a4a19a9a157f9f7be0f72d7ef2e8eed6b4945b9874e",
+        "hidden": 1,
+        "intended": 93,
+        "keyless": 2,
+        "receipts": {
+          "expired": 1,
+          "gateway_duplicate": 18,
+          "gateway_stored": 88
+        }
+      },
+      "worker_http": 503
+    },
+    "sender-restart": {
+      "drain_s": 0.4264871249906719,
+      "expected": "Fresh installed helper replays another process's durable enqueue.",
+      "pending": 1,
+      "restart": {
+        "acknowledged": 1,
+        "attempted": 1,
+        "blocked": 0,
+        "format_version": 2,
+        "pending": 0,
+        "skipped": 0,
+        "worker_busy": false
+      },
+      "seconds": 0.9872742919251323,
+      "status": "pass",
+      "verified": {
+        "aliases": 170,
+        "calls": 88,
+        "decisions": 5,
+        "edits": 3,
+        "expected_absent": 1,
+        "fixture_sha256": "888b42c3d2c9e6b967c21684b109ca936812f9b8cf89ba21f58b4d60994f4f38",
+        "hidden": 1,
+        "intended": 89,
+        "keyless": 2,
+        "receipts": {
+          "gateway_duplicate": 18,
+          "gateway_stored": 85
+        }
+      }
+    }
+  },
+  "seed": 520,
+  "seed_check": {
+    "aliases": 21,
+    "calls": 12,
+    "decisions": 2,
+    "edits": 0,
+    "expected_absent": 0,
+    "fixture_sha256": "cbfe018ff272499fdd8f3e41a920cf3568f19e4187109243f32b0111e7f87ef0",
+    "hidden": 1,
+    "intended": 12,
+    "keyless": 2,
+    "receipts": {
+      "gateway_stored": 10
+    }
+  },
+  "status": "pass",
+  "system": "Darwin"
+}
