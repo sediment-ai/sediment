@@ -46,15 +46,18 @@ from sediment_derive.attribution_share import (
     RepoAttributionShare,
 )
 from sediment_derive.recovery import RecoveryResult
+from sediment_derive.repository_identity import build_repository_context
 from sediment_derive.stats import wilson_score_interval
 from sediment_derive.survival import EditFate, Fate, FateResult
-from sediment_export import AttributedCompletion
+from sediment_export import AttributedCompletion, AttributedCompletionPolicy
 from sediment_export.attributed_completions import AbandonmentSummary
 from sediment_export.operational_scope import OperationalReportScope
 from sediment_export.outcome_report import (
     UNNAMED_WORKFLOW_LABEL,
     CIGrain,
     ModelOutcomeReport,
+    _BoundedModelEvidence,
+    _HistoricalModelEvidence,
     build_model_report,
     build_model_report_result,
     scope_model_report_evidence,
@@ -172,16 +175,39 @@ def test_model_report_result_uses_explicit_scope() -> None:
     assert result.rows[0].completions == 1
 
 
-def test_model_report_scope_rejects_unscoped_abandonment_summary() -> None:
-    scope = OperationalReportScope(
-        NOW - timedelta(days=30),
-        NOW + timedelta(days=1),
-        NOW + timedelta(days=7),
-    )
+@pytest.mark.parametrize(
+    "scope", [None, OperationalReportScope.trailing_days(1, as_of=NOW)]
+)
+def test_model_report_rejects_detached_summary(scope) -> None:
     summary = AbandonmentSummary(abandoned_sessions=1, negative_completions=1)
-
-    with pytest.raises(ValueError, match="scoped abandonment summary"):
+    with pytest.raises(TypeError, match="unexpected keyword argument 'abandonment'"):
         build_model_report_result([], [], scope=scope, abandonment=summary)
+
+
+def test_model_evidence_rejects_incompatible_scope(postgres_store) -> None:
+    scope = OperationalReportScope.trailing_days(1, as_of=NOW)
+    context = build_repository_context([], [], ORG, as_of=NOW)
+    with postgres_store.read_snapshot() as snapshot:
+        source = dict(
+            snapshot=snapshot,
+            org_id=ORG,
+            context=context,
+            policy=AttributedCompletionPolicy(),
+            supporting_fact_limit=10,
+        )
+        with pytest.raises(TypeError, match="unexpected keyword argument 'scope'"):
+            _HistoricalModelEvidence(**source, scope=scope)
+        with pytest.raises(ValueError, match="requires an operational scope"):
+            _BoundedModelEvidence(**source, scope=None)
+        with pytest.raises(ValueError, match="boundary"):
+            _BoundedModelEvidence(
+                **source, scope=replace(scope, as_of=NOW + timedelta(seconds=1))
+            )
+        foreign = dict(source, org_id="other")
+        with pytest.raises(ValueError, match="organization"):
+            _HistoricalModelEvidence(**foreign)
+        with pytest.raises(ValueError, match="organization"):
+            _BoundedModelEvidence(**foreign, scope=scope)
 
 
 def _sha(seed: str) -> str:
@@ -592,22 +618,6 @@ def test_model_report_accepts_inference_call_facts() -> None:
     assert (
         build_model_report([_inference_call("model-absent", None)], [], now=NOW) == []
     )
-
-
-def test_model_report_result_carries_the_shared_abandonment_summary() -> None:
-    summary = AbandonmentSummary(
-        abandoned_sessions=2,
-        grade_eligible_sessions=1,
-        implicit_only_sessions=1,
-        negative_completions=3,
-        explicit_accepts_unjoined=1,
-        derivation_skipped={"within_grace_horizon": 4},
-        provenance=Provenance(policy_version="2", quarantine_revision=0),
-    )
-
-    result = build_model_report_result([], [], now=NOW, abandonment=summary)
-
-    assert result.abandonment == summary
 
 
 def test_model_report_result_carries_attribution_share_and_alerts() -> None:

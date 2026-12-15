@@ -8,6 +8,7 @@ commits per model. Attach decisions independently of commit evidence (ADR 0014).
 from __future__ import annotations
 
 import logging
+from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -24,10 +25,12 @@ from sediment_core import (
     InferenceCall,
     NonEmptyId,
     Push,
+    SessionCommitObservation,
 )
 from sediment_core.store import (
     InferenceCallIdentity,
     InferenceCallSummary,
+    _FactSnapshot,
 )
 from sediment_derive import (
     MirrorManager,
@@ -60,6 +63,7 @@ from sediment_derive.inference_call import (
     inference_model,
     inference_observed_at,
 )
+from sediment_derive.repository_context import validate_context_boundary
 from sediment_derive.repository_identity import (
     REPOSITORY_IDENTITY_SKIP_REASONS,
     CommitKey,
@@ -70,7 +74,10 @@ from sediment_derive.repository_identity import (
     repository_identity_of,
     resolve_repository_rows,
 )
-from sediment_derive.session_commit import bind_session_commit_keys_result
+from sediment_derive.session_commit import (
+    SessionCommitBindingResult,
+    bind_session_commit_keys_result,
+)
 from sediment_derive.stats import MIN_DRIFT_CASES, wilson_score_interval
 from sediment_derive.survival import FatePolicy, FateResult
 from sediment_derive.survival_scoring import four_gram_containment
@@ -85,6 +92,7 @@ from .attributed_completions import (
 )
 from .operational_scope import (
     SUPPORTING_FACT_LIMIT,
+    OperationalCohort,
     OperationalReportScope,
     load_operational_cohort,
     scoped_attribution_commits,
@@ -745,8 +753,6 @@ def build_model_report_result(
     policy: OutcomeReportPolicy | None = None,
     attribution_share: list[RepoAttributionShare] | None = None,
     attribution_alerts: list[AttributionShareAlert] | None = None,
-    abandonment: AbandonmentSummary | None = None,
-    abandonment_is_scoped: bool = False,
     quarantine_revision: int = 0,
     policy_digest: str | None = None,
     fate_result: FateResult | None = None,
@@ -756,8 +762,6 @@ def build_model_report_result(
     """Qualify one population for row metrics and repository loss counts."""
     if scope is not None and since_days is not None:
         raise ValueError("scope and since_days are mutually exclusive")
-    if scope is not None and abandonment is not None and not abandonment_is_scoped:
-        raise ValueError("scope requires a boundary-native scoped abandonment summary")
     now = scope.as_of if scope is not None else _report_now(now, repository_context)
     policy = policy if policy is not None else OutcomeReportPolicy()
     completions_list = list(completions)
@@ -812,7 +816,6 @@ def build_model_report_result(
         rows=rows,
         attribution_share=attribution_share or [],
         attribution_alerts=attribution_alerts or [],
-        abandonment=abandonment or AbandonmentSummary(),
         fate_skipped=(
             dict(sorted(fate_result.skipped.items())) if fate_result is not None else {}
         ),
@@ -1091,6 +1094,89 @@ class OperationalModelReport:
     ci_population: tuple[CIOutcome, ...] = ()
 
 
+@dataclass(frozen=True, kw_only=True)
+class _ModelEvidence(ABC):
+    """Select attachment and commit evidence together in the caller's snapshot."""
+
+    snapshot: _FactSnapshot
+    org_id: str
+    context: RepositoryContext
+    policy: AttributedCompletionPolicy
+    supporting_fact_limit: int
+    scope: OperationalReportScope | None
+    cohort: OperationalCohort = field(init=False)
+    share_bindings: SessionCommitBindingResult = field(init=False)
+
+    def __post_init__(self) -> None:
+        validate_context_boundary(
+            self.org_id,
+            self.scope.as_of if self.scope is not None else None,
+            self.context,
+        )
+        cohort = load_operational_cohort(
+            self.snapshot,
+            self.org_id,
+            self.scope,
+            self.context,
+            attribution_policy=self.policy.attribution,
+            supporting_fact_limit=self.supporting_fact_limit,
+            share_push_lookback_days=30,
+            read_all_commit_observations=True,
+        )
+        bindings = bind_session_commit_keys_result(
+            cohort.all_commit_observations,
+            self.org_id,
+            as_of=self.context.as_of,
+            repository_context=self.context,
+        )
+        object.__setattr__(self, "cohort", cohort)
+        object.__setattr__(self, "share_bindings", bindings)
+
+    @property
+    @abstractmethod
+    def abandonment_observations(self) -> list[SessionCommitObservation]:
+        """Select commit observations for the audit population."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _HistoricalModelEvidence(_ModelEvidence):
+    scope: None = field(default=None, init=False)
+
+    @property
+    def abandonment_observations(self) -> list[SessionCommitObservation]:
+        return self.cohort.all_commit_observations
+
+    def decision_only_skips(self) -> Counter[str]:
+        """Stream the audit outside the Mirror lock without hydrating decisions."""
+        observed = {session for _, session in self.share_bindings.bindings}
+        skips = Counter(
+            session_skip_reason(accepted=accepted, observed=session in observed)
+            for session, accepted in self.snapshot.iter_session_acceptance(
+                self.org_id,
+                captured_through=self.context.as_of,
+                exclude_session_ids=self.cohort.session_ids,
+            )
+        )
+        if skips and not self.cohort.decisions:
+            # Without cohort decisions derive_abandonment skips commit binding.
+            skips.update(self.share_bindings.skipped)
+        return skips
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BoundedModelEvidence(_ModelEvidence):
+    scope: OperationalReportScope
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scope, OperationalReportScope):
+            raise ValueError("bounded model evidence requires an operational scope")
+        super().__post_init__()
+
+    @property
+    def abandonment_observations(self) -> list[SessionCommitObservation]:
+        return self.cohort.commit_observations
+
+
 def generate_operational_model_report(
     store: FactStore,
     mirrors: MirrorManager,
@@ -1109,167 +1195,169 @@ def generate_operational_model_report(
     | None = None,
 ) -> OperationalModelReport:
     """Build a scoped model report from one Fact and mirror snapshot."""
-    now = _report_now(scope.as_of if scope else now, repository_context)
+    if scope is not None and now is not None and _report_now(now, None) != scope.as_of:
+        raise ValueError("scope and report boundary differ")
+    now = _report_now(scope.as_of if scope is not None else now, repository_context)
     assembly_policy = assembly_policy or AttributedCompletionPolicy()
     share_fn = attribution_share_fn or derive_model_report_attribution_share
     with store.read_snapshot() as snapshot:
         repository_context = repository_context or read_repository_context(
             snapshot, org_id, as_of=now
         )
-        cohort = load_operational_cohort(
-            snapshot,
-            org_id,
-            scope,
-            repository_context,
-            attribution_policy=assembly_policy.attribution,
-            supporting_fact_limit=supporting_fact_limit,
-            share_push_lookback_days=30,
-            read_all_commit_observations=True,
-        )
-        resolved_pushes = [
-            (push, repository_context.resolve_fact(push))
-            for push in cohort.share_pushes
-        ]
-        push_skips = Counter(
-            resolved.reason for _, resolved in resolved_pushes if resolved.key is None
-        )
-        keys = {
-            resolved.key for _, resolved in resolved_pushes if resolved.key is not None
-        }
-        with mirrors.read_repository_snapshot(keys):
-            share_commits: set[CommitKey] = set()
-            for push, resolved in resolved_pushes:
-                if resolved.key is None:
-                    continue
-                mirror = mirrors.open_repository(resolved.key)
-                if mirror is not None:
-                    share_commits.update(
-                        CommitKey(resolved.key, sha)
-                        for sha in mirror.list_push_commits(
-                            push, assembly_policy.attribution.max_commits_per_push
-                        )
-                    )
-            share_bindings = bind_session_commit_keys_result(
-                cohort.all_commit_observations,
-                org_id,
-                as_of=now,
-                repository_context=repository_context,
-            )
-            share_notes: dict[CommitKey, set[str]] = defaultdict(set)
-            for commit, session_id in share_bindings.bindings:
-                if commit in share_commits:
-                    share_notes[commit].add(session_id)
-            share_note_session_ids_by_commit = {
-                key: frozenset(value) for key, value in share_notes.items()
-            }
-            attribution = derive_attribution_result(
-                snapshot,
-                mirrors,
-                org_id,
-                assembly_policy.attribution,
-                pushes=cohort.pushes,
-                candidates=cohort.attribution_candidates,
-                note_session_ids_by_commit=cohort.note_session_ids_by_commit,
-                repository_context=repository_context,
-                as_of=now,
-            )
-            scoped_attribution_commits(attribution.attributions, repository_context)
-            abandonment = derive_abandonment(
-                snapshot,
-                mirrors,
-                org_id,
-                assembly_policy.abandonment,
-                attributions=attribution.attributions,
-                decisions=cohort.decisions,
-                pushes=cohort.pushes,
-                completions=cohort.calls,
-                as_of=now,
-                session_commits=cohort.session_commits,
-                session_commit_observations=(
-                    cohort.all_commit_observations
-                    if scope is None
-                    else cohort.commit_observations
-                ),
-                repository_context=repository_context,
-            )
-            assembly = assemble_attributed_completions_result(
-                snapshot,
-                mirrors,
-                org_id,
-                assembly_policy,
-                attributions=attribution.attributions,
-                completions=cohort.calls,
-                decisions=cohort.decisions,
-                decision_identities=cohort.decision_identities,
-                edit_observations=cohort.observations,
-                # Assembly resolves the entire cohort and hydrates only emitted CI Facts.
-                ci_population=cohort.ci_population,
-                ci_population_includes_raw=False,
-                abandonment=abandonment,
-                session_commit_observations=cohort.commit_observations,
-                as_of=now,
-                repository_context=repository_context,
-            )
-            since_days = scope.cohort_days if scope else None
-            attribution_share, attribution_alerts = share_fn(
-                snapshot,
-                mirrors,
-                org_id,
-                since_days,
-                now=now,
-                pushes=cohort.share_pushes,
-                candidate_limit=supporting_fact_limit,
-                note_session_ids_by_commit=share_note_session_ids_by_commit,
-                repository_context=repository_context,
-            )
-        summary = build_abandonment_summary(assembly)
         if scope is None:
-            # Sessions without calls contribute only to the historical audit.
-            observed = {session for _, session in share_bindings.bindings}
-            skips = Counter(summary.derivation_skipped)
-            skips.update(
-                session_skip_reason(accepted=accepted, observed=session in observed)
-                for session, accepted in snapshot.iter_session_acceptance(
-                    org_id,
-                    captured_through=now,
-                    exclude_session_ids=cohort.session_ids,
-                )
+            evidence = _HistoricalModelEvidence(
+                snapshot=snapshot,
+                org_id=org_id,
+                context=repository_context,
+                policy=assembly_policy,
+                supporting_fact_limit=supporting_fact_limit,
             )
-            if skips and not cohort.decisions:
-                # With no cohort decisions, derive_abandonment skips commit binding.
-                skips.update(share_bindings.skipped)
-            summary = replace(summary, derivation_skipped=dict(sorted(skips.items())))
-        quarantine_revision = snapshot.quarantine_revision(org_id)
-        fate = derive_fate_result(
-            cohort.observations,
-            four_gram_containment,
-            fate_policy,
-            quarantine_revision=quarantine_revision,
+        else:
+            evidence = _BoundedModelEvidence(
+                snapshot=snapshot,
+                org_id=org_id,
+                context=repository_context,
+                policy=assembly_policy,
+                supporting_fact_limit=supporting_fact_limit,
+                scope=scope,
+            )
+        return _assemble_model_report(
+            evidence, mirrors, share_fn, report_policy, fate_policy
         )
-        result = build_model_report_result(
-            cohort.calls,
-            assembly.rows,
-            ci_population=cohort.ci_population,
-            scope=scope,
-            now=now,
+
+
+def _assemble_model_report(
+    evidence: _HistoricalModelEvidence | _BoundedModelEvidence,
+    mirrors: MirrorManager,
+    share_fn: Callable[
+        ..., tuple[list[RepoAttributionShare], list[AttributionShareAlert]]
+    ],
+    report_policy: OutcomeReportPolicy | None,
+    fate_policy: FatePolicy | None,
+) -> OperationalModelReport:
+    snapshot, org_id = evidence.snapshot, evidence.org_id
+    repository_context = evidence.context
+    now = repository_context.as_of
+    assembly_policy = evidence.policy
+    scope, cohort = evidence.scope, evidence.cohort
+    share_bindings = evidence.share_bindings
+    resolved_pushes = [
+        (push, repository_context.resolve_fact(push)) for push in cohort.share_pushes
+    ]
+    push_skips = Counter(
+        resolved.reason for _, resolved in resolved_pushes if resolved.key is None
+    )
+    keys = {resolved.key for _, resolved in resolved_pushes if resolved.key is not None}
+    with mirrors.read_repository_snapshot(keys):
+        share_commits: set[CommitKey] = set()
+        for push, resolved in resolved_pushes:
+            if resolved.key is None:
+                continue
+            mirror = mirrors.open_repository(resolved.key)
+            if mirror is not None:
+                share_commits.update(
+                    CommitKey(resolved.key, sha)
+                    for sha in mirror.list_push_commits(
+                        push, assembly_policy.attribution.max_commits_per_push
+                    )
+                )
+        share_notes: dict[CommitKey, set[str]] = defaultdict(set)
+        for commit, session_id in share_bindings.bindings:
+            if commit in share_commits:
+                share_notes[commit].add(session_id)
+        share_note_session_ids_by_commit = {
+            key: frozenset(value) for key, value in share_notes.items()
+        }
+        attribution = derive_attribution_result(
+            snapshot,
+            mirrors,
+            org_id,
+            assembly_policy.attribution,
+            pushes=cohort.pushes,
+            candidates=cohort.attribution_candidates,
+            note_session_ids_by_commit=cohort.note_session_ids_by_commit,
             repository_context=repository_context,
+            as_of=now,
+        )
+        scoped_attribution_commits(attribution.attributions, repository_context)
+        abandonment = derive_abandonment(
+            snapshot,
+            mirrors,
+            org_id,
+            assembly_policy.abandonment,
+            attributions=attribution.attributions,
+            decisions=cohort.decisions,
+            pushes=cohort.pushes,
+            completions=cohort.calls,
+            as_of=now,
+            session_commits=cohort.session_commits,
+            session_commit_observations=evidence.abandonment_observations,
+            repository_context=repository_context,
+        )
+        assembly = assemble_attributed_completions_result(
+            snapshot,
+            mirrors,
+            org_id,
+            assembly_policy,
+            attributions=attribution.attributions,
+            completions=cohort.calls,
             decisions=cohort.decisions,
             decision_identities=cohort.decision_identities,
-            policy=report_policy,
-            attribution_share=attribution_share,
-            attribution_alerts=attribution_alerts,
-            abandonment=summary,
-            abandonment_is_scoped=True,
-            quarantine_revision=quarantine_revision,
-            fate_result=fate,
+            edit_observations=cohort.observations,
+            # Assembly resolves the entire cohort and hydrates only emitted CI Facts.
+            ci_population=cohort.ci_population,
+            ci_population_includes_raw=False,
+            abandonment=abandonment,
+            session_commit_observations=cohort.commit_observations,
+            as_of=now,
+            repository_context=repository_context,
         )
-        result = with_model_assembly_diagnostics(result, assembly)
-        skipped = dict(result.repository_skipped)
-        if push_skips:
-            skipped["push_sources"] = dict(sorted(push_skips.items()))
-        if cohort.bindings.skipped:
-            skipped["preload_session_observations"] = dict(cohort.bindings.skipped)
-        result = replace(result, repository_skipped=skipped)
+        since_days = scope.cohort_days if scope else None
+        attribution_share, attribution_alerts = share_fn(
+            snapshot,
+            mirrors,
+            org_id,
+            since_days,
+            now=now,
+            pushes=cohort.share_pushes,
+            candidate_limit=evidence.supporting_fact_limit,
+            note_session_ids_by_commit=share_note_session_ids_by_commit,
+            repository_context=repository_context,
+        )
+    summary = build_abandonment_summary(assembly)
+    if isinstance(evidence, _HistoricalModelEvidence):
+        skips = Counter(summary.derivation_skipped)
+        skips.update(evidence.decision_only_skips())
+        summary = replace(summary, derivation_skipped=dict(sorted(skips.items())))
+    quarantine_revision = snapshot.quarantine_revision(org_id)
+    fate = derive_fate_result(
+        cohort.observations,
+        four_gram_containment,
+        fate_policy,
+        quarantine_revision=quarantine_revision,
+    )
+    result = build_model_report_result(
+        cohort.calls,
+        assembly.rows,
+        ci_population=cohort.ci_population,
+        scope=scope,
+        now=now,
+        repository_context=repository_context,
+        decisions=cohort.decisions,
+        decision_identities=cohort.decision_identities,
+        policy=report_policy,
+        attribution_share=attribution_share,
+        attribution_alerts=attribution_alerts,
+        quarantine_revision=quarantine_revision,
+        fate_result=fate,
+    )
+    result = with_model_assembly_diagnostics(result, assembly)
+    skipped = dict(result.repository_skipped)
+    if push_skips:
+        skipped["push_sources"] = dict(sorted(push_skips.items()))
+    if cohort.bindings.skipped:
+        skipped["preload_session_observations"] = dict(cohort.bindings.skipped)
+    result = replace(result, repository_skipped=skipped, abandonment=summary)
 
     return OperationalModelReport(
         result,

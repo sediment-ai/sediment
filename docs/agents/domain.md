@@ -66,6 +66,10 @@ implementation. Record the replacement decision and update the [glossary](../../
 - Keep `operational_scope` consistent across comparisons. In `outcome_report`,
   report denominators with `stats.py::wilson_score_interval`.
   Check repository strata for reversals. Shared commits violate independence.
+- In `outcome_report.py::generate_operational_model_report`, select one evidence
+  type per snapshot and report scope. Only historical audits stream decisions
+  grouped by Session for Sessions without visible calls. Keep those Sessions
+  outside model attachment and its decision limit.
 - For `compute_report` and `compute_timing`, compare like workloads and record the `price_manifest`.
 - `accepted_work_lifecycle` and `merge_retention_report` describe observed work.
   Missing follow-up evidence doesn't imply rejection or deletion.
