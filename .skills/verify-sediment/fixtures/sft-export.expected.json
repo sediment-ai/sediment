@@ -1,0 +1,52 @@
+{
+  "total": [
+    2,
+    2,
+    2
+  ],
+  "visible": [
+    2,
+    1,
+    2
+  ],
+  "revision": [
+    0,
+    1,
+    2
+  ],
+  "members": [
+    [
+      "control",
+      "target"
+    ],
+    [
+      "control"
+    ],
+    [
+      "control",
+      "target"
+    ]
+  ],
+  "actions": [
+    [],
+    [
+      "quarantine"
+    ],
+    [
+      "quarantine",
+      "release"
+    ]
+  ],
+  "rows": [
+    2,
+    1,
+    2
+  ],
+  "schema_valid": true,
+  "frozen": true,
+  "events": {
+    "stored": 4,
+    "duplicates": 0,
+    "skipped": {}
+  }
+}

@@ -56,3 +56,5 @@ handles, required state, commands, and observable proof.
 - [Install capture](./install-capture.md) — wire a scratch repo and run doctor.
 - [Facts](./facts.md) — read Fact counts for the logged-in org.
 - [Model report history](./model-report-history.md) — compare a decision-only Session across history and a one-day window.
+- [Quarantine visibility](./quarantine-visibility.md) — preview, exclude and release one keyed Inference call.
+- [Curated SFT export](./sft-export.md) — compare fresh exports with a frozen bundle.
