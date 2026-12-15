@@ -113,6 +113,19 @@ reduces comparison reads but cannot remove them for all long prompts.
 The 24-Session result still requires scratch proportional to the packed
 selected content. It averages 49,663 bytes per Session in this fixture.
 
+A second pass reversed revision order after the capacity runs finished.
+The local test suite still shared the Apple M4 Pro and APFS SSD.
+Stage lengths, digests, skips and indexed call reads matched the first pass.
+The smaller one-Session cases were slower on this repeat. The large case
+still spent more CPU. Neither pass establishes a general latency win.
+
+| Sessions × calls | Median elapsed ms before → after | Median CPU ms before → after |
+| --- | ---: | ---: |
+| 1 × 10 | 107 → 136 | 62 → 78 |
+| 1 × 38 | 507 → 582 | 450 → 485 |
+| 24 × 10 | 542 → 538 | 471 → 459 |
+| 1 × 50 | 1,677 → 1,637 | 1,300 → 1,439 |
+
 ## Reproduce
 
 Use the disposable PostgreSQL 17 setup and dimensions in
