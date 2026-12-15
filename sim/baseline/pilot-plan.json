@@ -8,6 +8,7 @@
     "ci_history": 0,
     "developers": 100,
     "execute": false,
+    "groups": 1,
     "history": 0,
     "profile": "pilot",
     "seed": 520,
@@ -16,13 +17,40 @@
     "workers": 3
   },
   "projection": {
-    "disk_bytes": 1471610880000,
-    "memory_bytes": 1862803456,
-    "seconds_at_50_calls_s": 4800.0
+    "disk_bytes": 394891996057,
+    "history_memory_bytes": 250159017,
+    "memory_bytes": 806182825,
+    "scenarios": [
+      {
+        "disk": {
+          "database_and_restore": 70820780066,
+          "dump": 11403844591,
+          "metadata": 0,
+          "staging": 97391742,
+          "wal": 27734064263
+        },
+        "disk_bytes": 110056080660,
+        "reference": "5107ea94876b54d3523e591c2919f187d70c212f",
+        "seconds": 65887
+      },
+      {
+        "disk": {
+          "database_and_restore": 217723699200,
+          "dump": 64759612800,
+          "metadata": 0,
+          "staging": 147461657,
+          "wal": 112261222400
+        },
+        "disk_bytes": 394891996057,
+        "reference": "5107ea94876b54d3523e591c2919f187d70c212f",
+        "seconds": 54468
+      }
+    ],
+    "seconds": 65887
   },
   "python": "3.12.16",
   "ram_bytes": 25769803776,
-  "revision": "429a30607610bfac8f74670d6baaffc4bdb3a422",
-  "schema_version": 1,
+  "revision": "d27fd3b3bdb181a09c981824d12bb286990a66b2",
+  "schema_version": 2,
   "status": "plan_only"
 }
