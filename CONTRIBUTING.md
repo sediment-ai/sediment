@@ -84,13 +84,13 @@ role that can create and drop databases and manage roles. Put compatible
 
 Replace the example URL with your disposable instance's administrative URL.
 The fixtures create and remove isolated databases and retain a migrated
-template for reuse. The upgrade command migrates the database in
-`SEDIMENT_DATABASE_URL` directly. Keep both URLs away from deployments.
+template for reuse. Pass the test URL explicitly so an inherited
+`SEDIMENT_MIGRATOR_DATABASE_URL` cannot redirect the migration.
 
 ```bash
 export SEDIMENT_TEST_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/postgres
 export SEDIMENT_DATABASE_URL="$SEDIMENT_TEST_DATABASE_URL"
-uv run sediment db upgrade
+uv run sediment db upgrade --database-url "$SEDIMENT_TEST_DATABASE_URL"
 ```
 
 While you work, run the smallest relevant suite, such as

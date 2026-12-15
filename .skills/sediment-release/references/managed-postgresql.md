@@ -145,16 +145,21 @@ first of two deployments on the instance.
    done
    ```
 
-6. Start the server, sign in, and plant the demo Session. Note the Session
-   identifier that `sediment demo` prints:
+6. Start the server and plant the demo Session. The subshell keeps the
+   temporary login under `$WORK` and leaves your usual CLI configuration
+   unchanged. Record the Session identifier that `sediment demo` prints.
 
    ```bash
    serve 8101 "$WORK/a" "$(db_url qual_a_migrator "$A_MIGRATOR" qual_a)" \
      "$(db_url qual_a_runtime "$A_RUNTIME" qual_a)"
    healthy 8101
-   sed -n 's/^SEDIMENT_OPERATOR_TOKEN=//p' "$WORK/a/server.env" \
-     | sediment login --with-token http://127.0.0.1:8101
-   sediment demo
+   (
+     export HOME="${WORK:?}"
+     unset SEDIMENT_URL SEDIMENT_SESSION_TOKEN
+     sed -n 's/^SEDIMENT_OPERATOR_TOKEN=//p' "$WORK/a/server.env" \
+       | sediment login --with-token http://127.0.0.1:8101 &&
+       sediment demo
+   )
    ```
 
 7. Quarantine the demo Session's Inference calls, and save the counts:
