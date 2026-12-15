@@ -135,11 +135,21 @@ def sustained(book, engine, cluster, r, args):
                 times["accepted"].add(time.perf_counter() - tick)
                 if not i:
                     developer(book, item[0], s)
-            for name, metrics in probe.result().items():
+            probes = probe.result()
+            require(
+                set(probes) == {"single", "session", "report", "export"},
+                "missing probe",
+            )
+            for name, metrics in probes.items():
                 if metrics["status"] != "ok":
                     r["refused"] += 1
                     raise ValueError("probe refused")
-                require(metrics.get("training_rows", 1) == 1, "DPO mismatch")
+                if name == "export":
+                    require(
+                        metrics.get("training_rows") == 1
+                        and metrics.get("calls") == 10,
+                        "DPO mismatch",
+                    )
                 times[name].add(metrics["seconds"])
                 overlap[name] += metrics["overlap_s"]
             if not count:

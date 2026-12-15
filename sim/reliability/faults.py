@@ -6,6 +6,7 @@ import errno
 import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -29,6 +30,8 @@ from .ledger import check_receipt
 
 
 def intent(book, n):
+    # Keep injected failures outside even the longest load population.
+    n += 10000
     return book.prepare(n, 0, next(payloads(n, 1)))
 
 
@@ -44,18 +47,20 @@ def lookup(book, item, present):
 @contextmanager
 def interrupt_query(engine, needle, interrupt):
     hit = threading.Event()
+    completed = threading.Event()
 
     def after(conn, cursor, statement, *_):
         if not hit.is_set() and needle in statement.lower():
             hit.set()
             interrupt(conn)
+            completed.set()
 
     event.listen(engine, "after_cursor_execute", after)
     try:
         yield
     finally:
         event.remove(engine, "after_cursor_execute", after)
-        require(hit.is_set(), "fault missed")
+        require(completed.is_set(), "fault missed or failed")
 
 
 @contextmanager
@@ -63,25 +68,53 @@ def unavailable(r, key):
     """Observe error envelopes without returning driver messages or request data."""
     get = http.client.HTTPConnection.getresponse
 
+    observed = []
+
     def inspect(conn):
         response = get(conn)
-        r[key] = response.status
-        data = response.read(4096)
-        require(
-            response.status == 503
-            and CANARY.encode() not in data
-            and os.environ["SEDIMENT_API_BEARER_TOKEN"].encode() not in data,
-            "unsafe or unexpected database refusal",
-        )
-        require(
-            json.loads(data)["detail"]["code"] == "database_unavailable",
-            "database refusal code",
-        )
+        observed.append((response.status, response.read(4097)))
         return response
 
     with patch.object(http.client.HTTPConnection, "getresponse", inspect):
         yield
-    require(key in r, "HTTP refusal missing")
+    # The sender catches ValueError while reading responses, so assertions
+    # inside getresponse could accidentally become a passing retry.
+    require(len(observed) == 1, "expected one HTTP refusal")
+    status, data = observed[0]
+    r[key] = status
+    require(
+        status == 503
+        and len(data) <= 4096
+        and CANARY.encode() not in data
+        and os.environ["SEDIMENT_API_BEARER_TOKEN"].encode() not in data,
+        "unsafe or unexpected database refusal",
+    )
+    require(
+        json.loads(data)
+        == {
+            "detail": {
+                "code": "database_unavailable",
+                "message": "PostgreSQL fact store unavailable",
+            }
+        },
+        "database refusal envelope",
+    )
+
+
+def no_partial_write(engine, item):
+    f = item[0]
+    with engine.connect() as c:
+        require(
+            not c.exec_driver_sql(
+                """
+        select exists(select from sessions where session_id=%s)
+        or exists(select from inference_calls where inference_call_id=%s)
+        or exists(select from inference_call_aliases where inference_call_id=%s)
+        """,
+                (f.session_id, f.inference_call_id, f.inference_call_id),
+            ).scalar_one(),
+            "partial transaction",
+        )
 
 
 def database_restart(book, engine, cluster, r, args):
@@ -100,20 +133,23 @@ def database_restart(book, engine, cluster, r, args):
     require(outcome.status == "pending", "crash receipt")
     queue = book.root / "outage"
     require(delivery.enqueue(item[1], queue).status == "queued", "outage enqueue")
-    with unavailable(r, "offline_http"):
-        r["offline"] = delivery.replay(queue)
-    require(r["offline"]["attempted"] == r["offline"]["pending"] == 1, "offline retry")
-    require(delivery.replay(queue)["attempted"] == 0, "retry amplification")
-    # Without local publication the same retryable response leaves no worker
-    # responsible for replay. Preserve that gap separately from committed Facts.
-    direct = intent(book, 1009)
-    with unavailable(r, "best_effort_http"):
-        attempt = delivery.deliver(direct[1])
-    require(
-        attempt.status == "pending" and attempt.reason == "retryable_http",
-        "best effort classification",
-    )
-    r["unbuffered_pending"] = 1
+    with cluster.offline():
+        with unavailable(r, "offline_http"):
+            r["offline"] = delivery.replay(queue)
+        require(
+            r["offline"]["attempted"] == r["offline"]["pending"] == 1, "offline retry"
+        )
+        require(delivery.replay(queue)["attempted"] == 0, "retry amplification")
+        # Without local publication the same retryable response leaves no worker
+        # responsible for replay. Preserve that gap separately from committed Facts.
+        direct = intent(book, 1009)
+        with unavailable(r, "best_effort_http"):
+            attempt = delivery.deliver(direct[1])
+        require(
+            attempt.status == "pending" and attempt.reason == "retryable_http",
+            "best effort classification",
+        )
+        r["unbuffered_pending"] = 1
     start = time.monotonic()
     cluster.start()
     lookup(book, direct, False)
@@ -123,15 +159,8 @@ def database_restart(book, engine, cluster, r, args):
         book.store.read_session_inference_calls(ORG, item[0].session_id) == [],
         "partial call",
     )
-    with engine.connect() as c:
-        require(
-            c.exec_driver_sql(
-                "select count(*) from sessions where session_id=%s",
-                (item[0].session_id,),
-            ).scalar()
-            == 0,
-            "partial Session",
-        )
+    no_partial_write(engine, item)
+    no_partial_write(engine, direct)
     require(
         book.store.read_inference_calls(
             ORG, inference_call_ids={book.first.inference_call_id}
@@ -177,6 +206,7 @@ def disconnect(book, engine, cluster, r, args):
     r["precommit"] = outcome.reason
     require(outcome.status == "pending", "false success")
     lookup(book, item, False)
+    no_partial_write(engine, item)
     with interrupt_query(engine, "from inference_calls", close):
         try:
             lookup(book, (book.first, None), True)
@@ -194,8 +224,11 @@ def lost_ack(book, engine, cluster, r, args):
     """Drop committed response at sender, concurrent replay returns only retained identity."""
     item = intent(book, 1003)
 
+    dropped = threading.Event()
+
     def lose(response, *a, **kw):
         require(response.status == 200, "unexpected HTTP response")
+        dropped.set()
         raise ConnectionResetError
 
     queue = book.root / "lost"
@@ -203,7 +236,9 @@ def lost_ack(book, engine, cluster, r, args):
     with patch.object(http.client.HTTPResponse, "read1", lose):
         r["unknown"] = delivery.replay(queue)
     require(
-        r["unknown"]["pending"] == 1 and delivery.status(queue)["pending"] == 1,
+        dropped.is_set()
+        and r["unknown"]["attempted"] == r["unknown"]["pending"] == 1
+        and delivery.status(queue)["pending"] == 1,
         "lost response misclassified",
     )
     lookup(book, item, True)
@@ -232,20 +267,54 @@ def lost_ack(book, engine, cluster, r, args):
     r["drain_s"] = time.monotonic() - start
 
 
+def concurrent_insert(book, engine, cluster, r, args):
+    """Four requests contend on a new key before any INSERT can complete."""
+    item = intent(book, 1014)
+    barrier = threading.Barrier(4)
+    connected = set()
+
+    def wait(conn, cursor, statement, *_):
+        if statement.lower().startswith("insert into inference_calls "):
+            connected.add(conn.connection.driver_connection.info.backend_pid)
+            barrier.wait(10)
+
+    event.listen(engine, "before_cursor_execute", wait)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            outcomes = list(
+                pool.map(lambda _: book.submit(item, stored=None).stored, range(4))
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", wait)
+    require(
+        len(connected) == 4
+        and barrier.n_waiting == 0
+        and not barrier.broken
+        and sum(outcomes) == 1,
+        "concurrent winners",
+    )
+    r.update(
+        stored=sum(outcomes), duplicates=outcomes.count(False), backends=len(connected)
+    )
+
+
 def sender_restart(book, engine, cluster, r, args):
     """Fresh installed helper replays another process's durable enqueue."""
     item = intent(book, 1004)
     queue = book.root / "restart"
 
+    cli = Path(sys.executable).with_name("sediment")
+
     def helper(cmd, data=None):
         result = subprocess.run(
             [
-                Path(sys.executable).with_name("sediment"),
+                cli,
                 "delivery",
                 cmd,
                 "--directory",
                 queue,
             ],
+            cwd=book.root,
             input=data,
             capture_output=True,
             check=True,
@@ -270,6 +339,55 @@ def sender_restart(book, engine, cluster, r, args):
     check_receipt(queue, item, True)
     book.receipts["gateway_stored"] += 1
     r["drain_s"] = time.monotonic() - start
+
+    # Hold the server response after COMMIT while the installed worker owns
+    # the directory lock. A crash must leave the prepared row replayable.
+    second = intent(book, 1015)
+    require(delivery.enqueue(second[1], queue).status == "queued", "crash enqueue")
+    committed = threading.Event()
+    release = threading.Event()
+    write = book.store.store_inference_call_receipt
+
+    def pause(call):
+        receipt = write(call)
+        require(
+            receipt.stored and receipt.fact_id == second[0].inference_call_id,
+            "commit identity",
+        )
+        committed.set()
+        require(release.wait(15), "sender gate")
+        return receipt
+
+    with patch.object(book.store, "store_inference_call_receipt", pause):
+        with subprocess.Popen(
+            [cli, "delivery", "replay", "--directory", queue],
+            cwd=book.root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as child:
+            try:
+                require(
+                    committed.wait(10) and delivery.status(queue)["worker_running"],
+                    "sender missed commit",
+                )
+                lookup(book, second, True)
+                require(child.poll() is None, "sender exited early")
+                child.kill()
+                require(child.wait(timeout=5) == -signal.SIGKILL, "sender survived")
+            finally:
+                release.set()
+                if child.poll() is None:
+                    child.terminate()
+    require(delivery.status(queue)["pending"] == 1, "lost pending crash row")
+    start = time.monotonic()
+    require(
+        helper("replay")["acknowledged"] == 1
+        and delivery.status(queue)["active_bytes"] == 0,
+        "crash replay",
+    )
+    check_receipt(queue, second, False)
+    book.receipts["gateway_duplicate"] += 1
+    r["crash_drain_s"] = time.monotonic() - start
 
 
 def buffer_exhaustion(book, engine, cluster, r, args):

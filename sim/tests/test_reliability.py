@@ -91,6 +91,9 @@ def test_qualification_smoke(tmp_path):
     assert checks["database-restart"]["offline_http"] == 503
     assert checks["lost-ack"]["replays"] == ["gateway_duplicate"] * 4
     assert checks["lost-ack"]["new_capture_same_provider"] == "gateway_duplicate"
+    assert checks["concurrent-insert"]["stored"] == 1
+    assert checks["concurrent-insert"]["duplicates"] == 3
+    assert checks["sender-restart"]["crash_drain_s"] > 0
     assert checks["expiry"]["expired_unacknowledged"] == 1
     assert min(checks["load"]["overlap_s"].values()) > 0
     assert all(
@@ -98,3 +101,106 @@ def test_qualification_smoke(tmp_path):
         for key, entry in checks.items()
         if key != "database-disk-full"
     )
+
+
+def test_refuse_foreign_child_before_signalling(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from sim.reliability.cluster import Cluster
+
+    cluster = object.__new__(Cluster)
+    cluster.data = tmp_path / "pg"
+    child = cluster.process = Mock(pid=42)
+    child.poll.return_value = None
+    foreign = Mock()
+    foreign.ppid.return_value = os.getpid()
+    foreign.cmdline.return_value = ["postgres", "-D", str(tmp_path / "other")]
+    monkeypatch.setattr("sim.reliability.cluster.psutil.Process", lambda _: foreign)
+    with pytest.raises(InvariantError, match="foreign process"):
+        cluster.stop(crash=True)
+    child.send_signal.assert_not_called()
+
+
+def test_no_cleanup_with_live_postmaster_marker(tmp_path, monkeypatch):
+    from sim.reliability.cluster import workspace
+
+    root = tmp_path / "owned"
+    root.mkdir()
+    monkeypatch.setattr(
+        "sim.reliability.cluster.tempfile.mkdtemp", lambda **kw: str(root)
+    )
+    with pytest.raises(InvariantError, match="unsafe cleanup"), workspace() as owned:
+        (owned / "pg").mkdir()
+        (owned / "pg/postmaster.pid").touch()
+    assert (root / "pg/postmaster.pid").exists()
+
+
+def test_duplicate_intent_cannot_overwrite_prior_evidence(monkeypatch, tmp_path):
+    monkeypatch.setenv("SEDIMENT_INGEST_URL", "http://127.0.0.1:1")
+    book = Ledger(None, tmp_path)
+    item = next(payloads(0, 10))
+    book.prepare(0, 0, item)
+    with pytest.raises(InvariantError, match="reused intent"):
+        book.prepare(0, 0, item)
+
+
+def test_missing_injection_cannot_pass():
+    from sqlalchemy import create_engine
+
+    from sim.reliability.faults import interrupt_query
+
+    engine = create_engine("postgresql+psycopg://127.0.0.1:1/unreachable")
+    with (
+        pytest.raises(InvariantError, match="fault missed"),
+        interrupt_query(engine, "never", lambda conn: None),
+    ):
+        pass
+
+
+def test_swallowed_response_error_does_not_count_as_refusal(monkeypatch):
+    import http.client
+    from unittest.mock import Mock
+
+    from sim.reliability.faults import unavailable
+
+    response = Mock(status=503)
+    response.read.return_value = json.dumps(
+        {"detail": {"code": "database_unavailable", "leak": CANARY}}
+    ).encode()
+    monkeypatch.setattr(
+        http.client.HTTPConnection, "getresponse", lambda conn: response
+    )
+    monkeypatch.setenv("SEDIMENT_API_BEARER_TOKEN", "test-only")
+    with pytest.raises(InvariantError, match="unsafe"), unavailable({}, "probe"):
+        try:
+            http.client.HTTPConnection("127.0.0.1").getresponse()
+        except ValueError:
+            pass
+
+
+def test_result_cannot_replace_existing_file_or_follow_link(tmp_path):
+    target = tmp_path / "keep"
+    target.write_text("original")
+    link = tmp_path / "result"
+    link.symlink_to(target)
+    for output in (target, link):
+        result = subprocess.run(
+            [sys.executable, "-m", "sim.reliability", "--output", output],
+            capture_output=True,
+            timeout=15,
+        )
+        assert result.returncode == 2
+    assert target.read_text() == "original"
+
+
+def test_replaced_cluster_never_starts(tmp_path):
+    from sim.reliability.cluster import Cluster
+
+    cluster = object.__new__(Cluster)
+    cluster.data = tmp_path / "pg"
+    cluster.data.mkdir()
+    cluster.identity = cluster.data.stat()
+    cluster.data.rename(tmp_path / "old")
+    cluster.data.mkdir()
+    with pytest.raises(InvariantError, match="replaced cluster"):
+        cluster.start()

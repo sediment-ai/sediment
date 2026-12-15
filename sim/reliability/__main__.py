@@ -6,21 +6,23 @@ import os
 import platform
 import signal
 import subprocess
-import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
+import psycopg
+from pydantic_settings import DotEnvSettingsSource
 from sediment_core import FactStore
 from sediment_core.postgres_migrations import upgrade_database
 from sqlalchemy import create_engine
 
-from scripts.release_rehearsal import scratch_database
 from sim.capacity import instrument
 from sim.capacity_capture import gateway
 
-from .cluster import InvariantError, private_cluster
+from .cluster import InvariantError, private_cluster, require, workspace
 from .faults import (
     buffer_exhaustion,
+    concurrent_insert,
     database_restart,
     disconnect,
     expired,
@@ -36,16 +38,23 @@ PROFILES = dict(smoke=3, integration=900, soak=3600, extended=10800)
 
 
 def run(args, report):
-    with tempfile.TemporaryDirectory(prefix="qualification-", dir="/tmp") as tmp:
-        root = Path(tmp).resolve()
+    with (
+        workspace() as root,
+        patch.dict(os.environ),
+        patch.object(DotEnvSettingsSource, "_read_env_files", return_value={}),
+    ):
         for key in list(os.environ):
-            if key.startswith(("PG", "SEDIMENT_", "GIT_")):
+            if key.upper().startswith(("PG", "SEDIMENT_", "GIT_", "UVICORN_")):
                 del os.environ[key]
         os.environ.update(HOME=str(root), TZ="UTC", GIT_CONFIG_NOSYSTEM="1")
-        with (
-            private_cluster(root, args.duration, report) as cluster,
-            scratch_database(cluster.url) as url,
-        ):
+        with private_cluster(root, args.duration, report) as cluster:
+            # The entire cluster is disposable. A DROP after an outage could
+            # reconnect to a recycled port and mask the original exception.
+            with psycopg.connect(
+                cluster.url.replace("+psycopg", ""), autocommit=True
+            ) as admin:
+                admin.execute("CREATE DATABASE qualification")
+            url = cluster.url.rsplit("/", 1)[0] + "/qualification"
             upgrade_database(url)
             engine = create_engine(
                 url, pool_size=8, max_overflow=0, pool_timeout=1, pool_pre_ping=True
@@ -81,6 +90,7 @@ scenarios = {
     "disconnect": disconnect,
     "database-restart": database_restart,
     "lost-ack": lost_ack,
+    "concurrent-insert": concurrent_insert,
     "sender-restart": sender_restart,
     "buffer-exhaustion": buffer_exhaustion,
     "expiry": expired,
@@ -99,6 +109,8 @@ def main():
     parser.add_argument("--calls", type=int, default=12, choices=range(4, 25))
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.output and (args.output.is_symlink() or args.output.exists()):
+        parser.error("choose a new result file")
     if args.duration is None:
         args.duration = PROFILES[args.profile]
     if (
@@ -109,7 +121,7 @@ def main():
         parser.error("duration outside profile")
     if args.period is None:
         args.period = max(4, args.duration / 600) if args.profile != "smoke" else 1
-    if args.period < 1 or args.duration / args.period * args.calls > 7200:
+    if args.period < 1 or args.duration * args.calls > 7200 * args.period:
         parser.error("choose a positive period with at most 7200 scheduled calls")
     logging.disable(logging.CRITICAL)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -131,6 +143,10 @@ def main():
     )
     try:
         run(args, report)
+        require(
+            not report.get("limit_exceeded") and not report.get("monitor_failed"),
+            "resource guard failed",
+        )
         report["status"] = "pass"
     except (Exception, KeyboardInterrupt) as exc:
         report["error"] = type(exc).__name__
@@ -146,7 +162,8 @@ def main():
     finally:
         output = json.dumps(report, indent=2, sort_keys=True)
         if args.output:
-            args.output.write_text(output + "\n")
+            with args.output.open("x", encoding="utf-8") as result_file:
+                result_file.write(output + "\n")
         else:
             print(output)
     return int(report["status"] != "pass")

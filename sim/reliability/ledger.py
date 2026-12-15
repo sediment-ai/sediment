@@ -75,6 +75,7 @@ class Ledger:
             sort_keys=True,
         ).encode()
         self.digest.update(body)
+        require(f.inference_call_id not in self.calls, "reused intent")
         self.calls[f.inference_call_id] = f
         return f, delivery.prepare_request(
             "gateway", os.environ["SEDIMENT_INGEST_URL"], body
@@ -86,7 +87,11 @@ class Ledger:
         with self.lock:
             self.receipts[result.reason] += 1
         require(
-            result.fact_id == f.inference_call_id and result.stored is stored,
+            result.status == "acknowledged"
+            and result.fact_id == f.inference_call_id
+            and result.reason
+            == ("gateway_stored" if result.stored else "gateway_duplicate")
+            and (stored is None or result.stored is stored),
             "unexpected receipt " + result.reason,
         )
         return result
@@ -106,7 +111,8 @@ class Ledger:
         for t, p in enumerate(payloads(0, 10)):
             self.submit(self.prepare(0, t, p))
         self.first = next(iter(self.calls.values()))
-        training_fixture(self.store, self.first, self.root, 1)
+        head = training_fixture(self.store, self.first, self.root, 1)
+        self.pushes = self.store.read_pushes(ORG)
         self.choices.extend(decisions(self.first, 1))
         control, _ = self.prepare(1, 0, next(payloads(1, 1)))
         self.calls.pop(control.inference_call_id)
@@ -122,7 +128,25 @@ class Ledger:
         )
         self.audit = self.store.read_quarantine_log(ORG)
         self.observations = self.store.read_session_commit_observations(ORG)
-        require(len(self.audit) == len(self.observations) == 1, "seed history")
+        require(
+            len(self.pushes) == len(self.audit) == len(self.observations) == 1,
+            "seed history",
+        )
+        record = self.audit[0]
+        require(
+            record.fact_id == self.hidden
+            and record.fact_table == "inference_calls"
+            and record.action == "quarantine"
+            and record.reason == "control",
+            "incorrect quarantine",
+        )
+        obs = self.observations[0]
+        require(
+            obs.session_id == self.first.session_id
+            and obs.commit_sha == head == self.pushes[0].after_sha
+            and obs.source_push_id == self.pushes[0].push_id == "push-520",
+            "incorrect attribution seed",
+        )
 
     def check(self, engine):
         wanted = {key: f for key, f in self.calls.items() if key not in self.absent}
@@ -134,10 +158,11 @@ class Ledger:
                     ORG, include_quarantined=True, inference_call_ids=ids
                 ),
             )
-        require(
-            not self.store.read_inference_calls(ORG, inference_call_ids={self.hidden}),
-            "quarantine visibility",
-        )
+            reconcile(
+                {k: wanted[k] for k in ids if k != self.hidden},
+                self.store.read_inference_calls(ORG, inference_call_ids=ids),
+            )
+        require(self.store.read_pushes(ORG) == self.pushes, "Push mismatch")
         require(self.store.read_quarantine_log(ORG) == self.audit, "audit mismatch")
         require(
             self.store.read_session_commit_observations(ORG) == self.observations,

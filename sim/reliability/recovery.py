@@ -3,6 +3,7 @@
 
 import errno
 import hashlib
+import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,7 @@ from sqlalchemy.exc import DBAPIError
 from scripts.release_rehearsal import scratch_database
 from sim.capacity_capture import ORG
 from sim.capacity_storage import fingerprint, native
-from sim.capacity_workload import START
+from sim.capacity_workload import CANARY, START, proposal
 
 from .cluster import require
 from .faults import intent, interrupt_query, lookup
@@ -49,7 +50,18 @@ def publish(book):
         require(len(projected.rows) == 1, "missing DPO pair")
         result = write_jsonl(projected.rows, out, split_enabled=False)
         require(result.written == {str(out): 1}, "publication count")
-    return out.read_bytes()
+    raw = out.read_bytes()
+    require(len(raw.splitlines()) == 1 and CANARY.encode() not in raw, "unsafe JSONL")
+    row = json.loads(raw)
+    require(
+        row["metadata"]["org_id"] == ORG
+        and row["prompt"]
+        and row["tools"] == []
+        and proposal(1).strip() in row["chosen"][0]["content"]
+        and proposal(0).strip() in row["rejected"][0]["content"],
+        "wrong DPO evidence",
+    )
+    return raw
 
 
 def export_interrupt(book, engine, cluster, r, args):
@@ -58,8 +70,10 @@ def export_interrupt(book, engine, cluster, r, args):
     r["sha256"] = hashlib.sha256(control).hexdigest()
     out = book.root / "pairs.jsonl"
 
+    injected = OSError(errno.ENOSPC, "injected")
+
     def full(*_):
-        raise OSError(errno.ENOSPC, "injected")
+        raise injected
 
     original = os.replace
 
@@ -95,7 +109,7 @@ def export_interrupt(book, engine, cluster, r, args):
         except DBAPIError:
             require(name == "selection", "unexpected disconnect")
         except OSError as exc:
-            require(name != "selection" and exc.errno == errno.ENOSPC, "unexpected IO")
+            require(name != "selection" and exc is injected, "unexpected IO")
         else:
             raise ValueError("export interruption missed")
         require(
@@ -118,7 +132,8 @@ def backup_restore(book, engine, cluster, r, args):
 
     url = engine.url.render_as_string(hide_password=False)
     archive = book.root / "backup.dump"
-    book.submit(intent(book, 1010))
+    before = intent(book, 1010)
+    book.submit(before)
     prefix = copy(book)
     prefix.calls = book.calls.copy()
     prefix.receipts = book.receipts.copy()
@@ -137,6 +152,8 @@ def backup_restore(book, engine, cluster, r, args):
                 native,
                 url,
                 cluster.bin / "pg_dump",
+                "--no-password",
+                "--lock-wait-timeout=15000",
                 "--snapshot",
                 snap,
                 "-Fc",
@@ -170,6 +187,7 @@ def backup_restore(book, engine, cluster, r, args):
         r["restore_s"] = native(
             target,
             cluster.bin / "pg_restore",
+            "--no-password",
             "-e",
             "-d",
             make_url(target).database,
@@ -182,11 +200,21 @@ def backup_restore(book, engine, cluster, r, args):
             r["prefix"] = prefix.check(restored)
             lookup(prefix, during, False)
             lookup(prefix, after, False)
-            r["missing_acknowledged"] = len(book.calls) - len(prefix.calls)
-            require(r["missing_acknowledged"] == 2, "wrong cutoff")
+            with restored.connect() as conn:
+                recovered = set(
+                    conn.exec_driver_sql(
+                        "select inference_call_id from inference_calls"
+                    ).scalars()
+                )
+            missing = set(book.calls) - book.absent - recovered
+            require(
+                missing == {during[0].inference_call_id, after[0].inference_call_id},
+                "wrong cutoff",
+            )
+            r["missing_acknowledged"] = len(missing)
             require(publish(prefix) == control, "restore artifact")
             with patch.object(app.state, "fact_store", prefix.store):
-                prefix.replay_natural_key(intent(prefix, 1010))
+                prefix.replay_natural_key(before)
                 resumed = intent(prefix, 1013)
                 prefix.submit(resumed)
                 lookup(prefix, resumed, True)
