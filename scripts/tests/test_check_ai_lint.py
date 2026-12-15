@@ -232,6 +232,28 @@ def test_nested_function_inherits_enclosing_clock_import() -> None:
     ]
 
 
+def test_class_imports_do_not_leak_into_methods() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = (
+        "class Example:\n"
+        "    import other as t\n"
+        "    value = t.time_ns()\n"
+        "    def read(self): return t.time_ns()\n"
+        "import time as t\n"
+    )
+    assert _check(path, source) == [
+        f"FAIL {path}:4: wall-clock call in pure derivation module"
+    ]
+
+
+def test_clock_reimport_does_not_hide_earlier_calls() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = "import time as t\nt.time_ns()\nfrom other import t\nt.time_ns()\n"
+    assert _check(path, source) == [
+        f"FAIL {path}:2: wall-clock call in pure derivation module"
+    ]
+
+
 def test_any_counting_catches_aliases_and_attribute_access() -> None:
     assert (
         _any_count("from typing import Any as X\ndef f(v: X) -> X:\n    return v\n")
