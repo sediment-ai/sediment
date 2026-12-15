@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "events": [
+    {
+      "kind": "developer_decision",
+      "agent_harness": "claude-code",
+      "session_id": "history-decision-only",
+      "call_id": "edit-1",
+      "tool_name": "Edit",
+      "file_path": "a.py",
+      "accepted": true,
+      "explicit": true,
+      "occurred_at": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
