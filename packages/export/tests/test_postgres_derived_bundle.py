@@ -178,6 +178,10 @@ def test_scoped_sessions_match_small_population(
 def test_disjoint_scoring_windows_include_endpoints_and_skip_history(
     postgres_store, postgres_engine
 ):
+    # Collect statistics before the first batch for the target organization.
+    postgres_store.store_inference_call(_call().model_copy(update={"org_id": "other"}))
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql("ANALYZE inference_calls")
     early = T0 - timedelta(days=90)
     for identity, when in (("last", T0), ("first", early)):
         postgres_store.store_inference_call(

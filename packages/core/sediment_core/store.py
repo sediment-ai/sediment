@@ -1809,16 +1809,18 @@ class _FactReadMixin:
                 )
             )
 
+        # Deduplicate window matches before joining back to calls. With stale
+        # statistics PostgreSQL can otherwise rescan the windows per org call.
         probes = matching_ids(windows)
         if note_windows:
             observed = select(session_commit_observations.c.session_id).where(
                 *_fact_conditions(org_id, FactTable.SESSION_COMMIT_OBSERVATIONS, False)
             )
-            # Deduplicate before joining back to calls. With stale statistics
-            # a semi-join over UNION ALL can rescan both windows per org call.
             probes = union(
                 probes, matching_ids(note_windows).where(c.session_id.in_(observed))
             )
+        else:
+            probes = probes.distinct()
         with self._conn() as connection:
             return _read_report_calls(
                 connection,
