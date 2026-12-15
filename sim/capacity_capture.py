@@ -30,6 +30,23 @@ def capture_id(payload):
     return uuid5(NAMESPACE_URL, payload["litellm_call_id"])
 
 
+def receipt_id(payload, session, turn):
+    # Capture identity depends on tenant and callback UUID. Avoid a second
+    # normalization and redaction of the growing history inside the timer.
+    return (
+        ADAPTERS[GatewayProvider.LITELLM]
+        .normalize(
+            {},
+            session_id=payload["trace_id"],
+            user_id=payload["end_user"],
+            org_id=ORG,
+            capture_id=capture_id(payload),
+            observed_at=instant(session, turn),
+        )
+        .inference_call_id
+    )
+
+
 def expected(payload, session, turn):
     fact = ADAPTERS[GatewayProvider.LITELLM].normalize(
         payload,

@@ -36,7 +36,7 @@ from sqlalchemy import create_engine, event
 
 from scripts.release_rehearsal import scratch_database
 
-from .capacity_capture import ORG, expected, gateway, send
+from .capacity_capture import ORG, expected, gateway, receipt_id, send
 from .capacity_storage import (
     MIB,
     backup,
@@ -55,6 +55,7 @@ class Stream(psycopg.ServerCursor):
     def fetchmany(self, *args, **kwargs):
         rows = super().fetchmany(*args, **kwargs)
         if hasattr(stats, "counts"):
+            stats.counts["fetches"] += 1
             stats.counts["rows"] += len(rows)
         return rows
 
@@ -126,7 +127,7 @@ def operations(store, first, calls, root):
 
     results = {}
     for fn in (single, session, report, export):
-        stats.counts = Counter(queries=0, rows=0)
+        stats.counts = Counter(queries=0, rows=0, fetches=0)
         start = time.perf_counter()
         try:
             result = dict(status="ok", **fn())
@@ -157,7 +158,7 @@ async def capture(handler, store, fixture, sessions, calls, workers, report, roo
             for _replay in range(1 + (t == 0)):
                 kind, elapsed, ack, fid = await send(handler, p, s, t)
                 counts[kind] += 1
-                if fid and fid != expected(p, s, t).inference_call_id:
+                if fid and fid != receipt_id(p, s, t):
                     raise ValueError("receipt identity mismatch")
                 if not s:
                     continue
@@ -339,6 +340,7 @@ def main():
         seconds_at_50_calls_s=(total + args.history + args.ci_history) / 50,
     )
     report = dict(
+        ram_bytes=os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"),
         schema_version=1,
         profile={k: v for k, v in vars(args).items() if k != "output"},
         projection=plan,
@@ -361,12 +363,14 @@ def main():
         logging.disable(logging.WARNING)
         admin = os.environ["SEDIMENT_TEST_DATABASE_URL"]
         start = time.perf_counter()
+        cpu = time.process_time()
         with tempfile.TemporaryDirectory() as root, scratch_database(admin) as url:
             report["status"] = (
                 "verified"
                 if run(args, report, admin, url, Path(root))
                 else "receipt_mismatch"
             )
+        report["cpu_s"] = time.process_time() - cpu
         report["duration_s"] = time.perf_counter() - start
         report["peak_rss_bytes"] = resource.getrusage(
             resource.RUSAGE_SELF

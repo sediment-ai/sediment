@@ -6,6 +6,7 @@ import os
 import random
 import subprocess
 import time
+from datetime import timedelta
 from uuid import NAMESPACE_URL, uuid5
 
 import zstandard as zstd
@@ -40,7 +41,7 @@ def history(count):
             gateway_provider=GatewayProvider.LITELLM,
             model_call_id=key,
             inference_call_id=str(uuid5(NAMESPACE_URL, key)),
-            observed_at=instant(1, index % 50),
+            observed_at=instant(1, index % 50) - timedelta(days=29),
             input_messages=[],
             output_messages=[],
         )
