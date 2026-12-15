@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -24,7 +25,7 @@ from .derived_bundle import (
     BundleLimits,
     BundleRecordStore,
     DerivedBundle,
-    validate_derived_bundle,
+    _validate_consistency,
 )
 from .jsonl import ExportRow
 from .staged_rows import ExportRowStore
@@ -42,13 +43,17 @@ class TrainingProjection:
 class _CallIndex(Mapping[str, object]):
     """Map call IDs to staged positions without caching decoded Facts."""
 
-    def __init__(self, records: StagedRecords[object], max_group_bytes: int) -> None:
+    def __init__(
+        self,
+        records: StagedRecords[object],
+        indices: dict[str, int],
+        max_group_bytes: int,
+    ) -> None:
         self.records = records
-        self.indices: dict[str, int] = {}
+        self.indices = indices
         for index in range(len(records)):
             if records.record_bytes(index) > max_group_bytes:
                 raise BundleCapacityError("training source exceeds group byte budget")
-            self.indices[records[index].inference_call_id] = index
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -97,11 +102,17 @@ def _bucket_digest(key: object) -> bytes:
 def _dpo_groups(
     evidence: _EvidenceGroups, skipped: Counter[str]
 ) -> Iterator[list[int]]:
+    # Keep exact small keys within a fixed allowance. Larger keys are
+    # reconstructed from records for ties and ordering, never from digests.
+    remaining = 1024 * 1024
+    keys: dict[int, tuple] = {}
     representatives: list[int] = []
     buckets: list[list[int]] = []
     digest_groups: defaultdict[bytes, list[int]] = defaultdict(list)
 
     def key_at(index: int) -> tuple[object, ...]:
+        if index in keys:
+            return keys[index]
         call = evidence.calls[evidence.call_ids[index]]
         member = evidence.members[index]
         return member.org_id, inference_model(call), inference_prompt_key(call)
@@ -109,9 +120,10 @@ def _dpo_groups(
     for index in range(len(evidence.members)):
         evidence.preflight([index])
         local_skipped: Counter[str] = Counter()
-        candidates, _, _ = dpo._bucket_candidates(
+        candidates, conversations, failures = dpo._bucket_candidates(
             [evidence.members[index]], evidence.calls, local_skipped
         )
+        del conversations, failures
         if not candidates:
             skipped.update(local_skipped)
             continue
@@ -125,8 +137,13 @@ def _dpo_groups(
             group = len(buckets)
             buckets.append([])
             representatives.append(index)
+            size = sum(sys.getsizeof(part) for part in (key, *key, *key[2]))
+            if size <= remaining:
+                keys[index] = key
+                remaining -= size
             digest_groups[digest].append(group)
         buckets[group].append(index)
+        del candidates, key
 
     def compare(left: int, right: int) -> int:
         left_key, right_key = (
@@ -214,20 +231,33 @@ def project_training_bundle(
         raise ValueError("max_group_bytes must be a positive integer")
     if spec.needs_mirrors and mirrors is None:
         raise ValueError("diff-SFT requires a MirrorManager")
-    context = validate_derived_bundle(bundle)
+    owners = {
+        records._owner
+        for records in (
+            bundle.inference_calls,
+            bundle.rollouts,
+            bundle.attributed_completions,
+        )
+        if isinstance(records, StagedRecords)
+    }
+    context, positions = _validate_consistency(bundle, decoded=False)
     with (
         BundleRecordStore(
             limits=limits, temporary_parent=temporary_parent, private=True
         ) as inputs,
         ExportRowStore(limits=limits, temporary_parent=temporary_parent) as stage,
     ):
+        # Count each live input stage once, including offline witnesses.
+        inputs._reserve(sum(owner._bytes for owner in owners))
         calls = _CallIndex(
             _stage_population(bundle.inference_calls, inputs, "inference_calls"),
+            positions,
             max_group_bytes,
         )
         members = _stage_population(
             bundle.attributed_completions, inputs, "attributed_completions"
         )
+        stage._reserve(inputs._bytes)
         evidence = _EvidenceGroups(members, calls, max_group_bytes)
         skipped: Counter[str] = Counter()
         rows = stage.records("rows")
