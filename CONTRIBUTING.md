@@ -47,7 +47,7 @@ issues and pull requests. Report vulnerabilities through the
 | `apps/api` | Authentication, ingest and bounded reads |
 | `cli` | Operator commands and hooks |
 | `shims` | Capture clients, including the TypeScript pi extension |
-| `sim` | [Synthetic scenarios](sim/README.md), [capacity benchmark](sim/capacity.md), [baseline](sim/baseline.md) |
+| `sim` | [Synthetic scenarios](sim/README.md), [capacity benchmark](sim/capacity.md), [baseline](sim/baseline.md), [reliability qualification](sim/reliability.md) |
 | `scripts` | Repository checks, generators and release tools |
 
 ## Ground rules
