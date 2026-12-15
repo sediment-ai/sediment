@@ -1,0 +1,62 @@
+{
+  "control": {
+    "provider": "litellm",
+    "session_id": "control",
+    "capture": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "observed_at": "2026-01-01T00:00:00Z"
+    },
+    "payload": {
+      "litellm_call_id": "model-control",
+      "model": "fixture-model",
+      "custom_llm_provider": "fixture-provider",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Implement control"
+        }
+      ],
+      "response": {
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": "def control(value):\n    result = value + 1\n    return result\n"
+            },
+            "finish_reason": "stop"
+          }
+        ]
+      }
+    }
+  },
+  "target": {
+    "provider": "litellm",
+    "session_id": "target",
+    "capture": {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "observed_at": "2026-01-01T00:00:00Z"
+    },
+    "payload": {
+      "litellm_call_id": "model-target",
+      "model": "fixture-model",
+      "custom_llm_provider": "fixture-provider",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Implement target"
+        }
+      ],
+      "response": {
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": "def target(value):\n    result = value + 2\n    return result\n"
+            },
+            "finish_reason": "stop"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -3,8 +3,8 @@
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
-if [[ $# != 1 || "$1" != model-report-history ]]; then
-  echo "usage: $0 model-report-history" >&2
+if [[ $# != 1 || ! "$1" =~ ^(model-report-history|quarantine-visibility|sft-export)$ ]]; then
+  echo "usage: $0 model-report-history|quarantine-visibility|sft-export" >&2
   exit 2
 fi
 
@@ -12,4 +12,8 @@ _verify_clean_env
 cd "$REPO_ROOT"
 revision="$(git rev-parse HEAD)"
 port="$(_verify_free_port)"
-exec uv run --locked python "$VERIFY_BIN/model_report_history.py" "$revision" "$port"
+driver=quarantine.py
+if [[ "$1" == model-report-history ]]; then
+  driver=model_report_history.py
+fi
+exec uv run --locked python "$VERIFY_BIN/$driver" "$revision" "$port" "$1"

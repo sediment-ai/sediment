@@ -41,17 +41,26 @@ def run_proof(command, expected_exit):
             os.kill(manifest[key], 0)
     with socket.socket() as probe:
         assert probe.connect_ex(("127.0.0.1", manifest["port"])) != 0
-    assert {path.name for path in evidence.iterdir()} == {
-        "manifest.json",
-        "ingest-response.json",
-        "commands.log",
-        "facts.txt",
-        "historical.json",
-        "windowed.json",
-        "assertions.json",
-    }
+    required = {"manifest.json", "commands.log", "assertions.json"}
+    if manifest["feature"] == FEATURE:
+        required.update(
+            {"ingest-response.json", "facts.txt", "historical.json", "windowed.json"}
+        )
+    elif expected_exit == 0 or manifest["stage"] == "comparison":
+        required.add("digests.json")
+    assert {path.name for path in evidence.iterdir()} == required
     contents = "".join(path.read_text() for path in evidence.iterdir())
-    for forbidden in ("postgresql", "canary", "Bearer ", "SEDIMENT_"):
+    for forbidden in (
+        "postgresql",
+        "canary",
+        "Bearer ",
+        "SEDIMENT_",
+        "Implement control",
+        "def target(",
+        "completion_id",
+        "prompt",
+        "record_json",
+    ):
         assert forbidden not in contents
     return evidence, manifest, json.loads((evidence / "assertions.json").read_text())
 
@@ -189,3 +198,129 @@ def test_setup_failure_cannot_pass(driver, monkeypatch, capsys):
     assert manifest["fixture_sha256"] == hashlib.sha256(fixture).hexdigest()
     assert not Path(manifest["home"]).exists()
     assert not json.loads((evidence / "assertions.json").read_text())["passed"]
+
+
+@pytest.mark.parametrize("feature", ["quarantine-visibility", "sft-export"])
+def test_quarantine_proof(feature):
+    evidence, manifest, comparison = run_proof([SKILL / "bin/prove", feature], 0)
+    assert manifest["feature"] == feature
+    assert manifest["stage"] == "complete"
+    fixture = SKILL / f"fixtures/{feature}.json"
+    assert (
+        manifest["fixture_sha256"] == hashlib.sha256(fixture.read_bytes()).hexdigest()
+    )
+    assert comparison["passed"]
+    actual = comparison["actual"]
+    assert (
+        actual
+        == comparison["expected"]
+        == json.loads((SKILL / f"fixtures/{feature}.expected.json").read_text())
+    )
+    digests = json.loads((evidence / "digests.json").read_text())
+    members = digests["membership"]
+    assert members[0] == members[-1] != members[-2]
+    assert actual["members"][-2] == ["control"]
+    log = (evidence / "commands.log").read_text()
+    assert log.count("POST /ingest/gateway 200") == 2
+    assert log.count("sediment quarantine-log --all") == len(members)
+    if feature == "quarantine-visibility":
+        assert members[0] == members[1]
+        assert actual["visible"] == [2, 2, 1, 2]
+        assert actual["actions"] == [[], [], ["quarantine"], ["quarantine", "release"]]
+    else:
+        assert actual["rows"] == [2, 1, 2]
+        assert actual["revision"] == [0, 1, 2]
+        assert digests["original"] == [digests["bundles"][0]] * 3
+        assert len(set(digests["bundles"])) == 3
+        assert len(set(digests["exports"])) == 3
+        for i in range(3):
+            assert f"sediment derive --out bundle-{i}\nexit 0" in log
+            assert (
+                f"sediment export sft --from bundle-{i} --recipe sft_curated --out export-{i}\nexit 0"
+                in log
+            )
+
+
+@pytest.mark.parametrize(
+    ("feature", "fault", "stage"),
+    [
+        ("quarantine-visibility", "visibility", "comparison"),
+        ("sft-export", "live", "export"),
+        ("sft-export", "late-missing", "integrity"),
+        ("sft-export", "late-mutation", "integrity"),
+        ("sft-export", "stale", "export"),
+        ("sft-export", "missing", "export"),
+        ("sft-export", "bundle", "export"),
+    ],
+)
+def test_quarantine_corruption_fails(feature, fault, stage):
+    # After release the first export has the right membership but stale provenance.
+    script = """
+import runpy, shutil, subprocess, sys
+from pathlib import Path
+original = subprocess.run
+fault = sys.argv.pop(1)
+def corrupt(args, **kwargs):
+    if fault == "live" and args[1:3] == ["export", "sft"]:
+        # Simulate ignoring the bundle and taking the real direct export path.
+        index = args.index("--from")
+        args = args[:index] + args[index+2:]
+    result = original(args, **kwargs)
+    if args[1:2] == ["release"] and result.returncode == 0:
+        home = Path(kwargs["cwd"])
+        if fault == "late-missing":
+            (home / "export-1").rename(home / "moved-export")
+        if fault == "late-mutation":
+            (home / "bundle-1" / "rollouts.jsonl").write_bytes(b"")
+
+    if args[1:2] == ["facts"] and fault == "visibility":
+        result.stdout = "\\n".join("inference_calls 2 2" if line.split()[:1] == ["inference_calls"] else line for line in result.stdout.splitlines())
+    if args[1:3] == ["export", "sft"] and result.returncode == 0:
+        home = Path(kwargs["cwd"])
+        out = home / args[-1]
+        if fault == "bundle" and out.name == "export-1":
+            (home / "bundle-1" / "rollouts.jsonl").unlink()
+        if fault == "missing" and out.name == "export-1":
+            next(out.glob("*.jsonl")).unlink()
+        if fault == "stale" and out.name == "export-2":
+            shutil.rmtree(out)
+            shutil.copytree(home / "export-0", out)
+    return result
+subprocess.run = corrupt
+sys.argv.pop(0)
+sys.path.insert(0,str(Path(sys.argv[0]).parent))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = str(listener.getsockname()[1])
+    evidence, manifest, comparison = run_proof(
+        [
+            sys.executable,
+            "-c",
+            script,
+            fault,
+            SKILL / "bin/quarantine.py",
+            "test",
+            port,
+            feature,
+        ],
+        1,
+    )
+    assert manifest["stage"] == stage
+    assert not comparison["passed"]
+    if fault == "visibility":
+        assert comparison["actual"]["visible"] == [2, 2, 2, 2]
+    else:
+        expected_rows = {
+            "live": [],
+            "stale": [2, 1],
+            "late-missing": [2, 1, 2],
+            "late-mutation": [2, 1, 2],
+        }
+        assert comparison["actual"]["rows"] == expected_rows.get(fault, [2])
+        if fault == "live":
+            log = (evidence / "commands.log").read_text()
+            assert "export-0\nexit 0" not in log
+            assert "export-0\nexit " in log
+        assert "sediment server exit" in (evidence / "commands.log").read_text()

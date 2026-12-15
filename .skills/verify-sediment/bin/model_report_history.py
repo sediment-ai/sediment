@@ -125,6 +125,8 @@ def logged_in_server(home, bootstrap, manifest, log):
         env={
             **env,
             "SEDIMENT_ORG_ID": org,
+            # The SFT fixture's signed Push points to a local Git repository.
+            "SEDIMENT_DEV_MODE": str(manifest["feature"] == "sft-export"),
             "SEDIMENT_DATABASE_URL": role_url("runtime"),
             "SEDIMENT_MIGRATOR_DATABASE_URL": role_url("migrator"),
         },
@@ -233,15 +235,15 @@ def drive(home, bootstrap, evidence, manifest, comparison, log, fixture):
             raise ValueError("comparison failed")
 
 
-def main(revision, port):
+def main(revision, port, feature=FEATURE, journey=drive):
     started = time.monotonic()
     root = Path("/tmp/sediment-verify-evidence")
     root.mkdir(mode=0o700, exist_ok=True)
-    evidence = Path(tempfile.mkdtemp(prefix=FEATURE + "-", dir=root))
+    evidence = Path(tempfile.mkdtemp(prefix=feature + "-", dir=root))
     print(evidence, flush=True)
     manifest = {
-        "feature": FEATURE,
-        "entry_point": f".skills/verify-sediment/bin/prove {FEATURE}",
+        "feature": feature,
+        "entry_point": f".skills/verify-sediment/bin/prove {feature}",
         "revision": revision,
         "org": "verify-" + secrets.token_hex(8),
         "port": int(port),
@@ -250,10 +252,10 @@ def main(revision, port):
     }
     comparison = {"passed": False}
     try:
-        fixture = (FIXTURES / f"{FEATURE}.json").read_bytes()
+        fixture = (FIXTURES / f"{feature}.json").read_bytes()
         manifest["fixture_sha256"] = hashlib.sha256(fixture).hexdigest()
         comparison["expected"] = json.loads(
-            (FIXTURES / f"{FEATURE}.expected.json").read_text(),
+            (FIXTURES / f"{feature}.expected.json").read_text(),
             object_pairs_hook=unique_object,
         )
         with (
@@ -271,13 +273,15 @@ def main(revision, port):
                 manifest["postgres_pid"] = int(
                     (home / "postgres/postmaster.pid").read_text().splitlines()[0]
                 )
-                drive(home, bootstrap, evidence, manifest, comparison, log, fixture)
+                journey(home, bootstrap, evidence, manifest, comparison, log, fixture)
                 manifest["stage"] = "cleanup"
+        if not (evidence / "commands.log").stat().st_size:
+            raise ValueError("missing transcript")
         comparison["passed"] = True
         manifest.update(stage="complete", exit_code=0)
     except (Exception, KeyboardInterrupt) as error:
         print(
-            f"{FEATURE} failed at {manifest['stage']} ({type(error).__name__})",
+            f"{feature} failed at {manifest['stage']} ({type(error).__name__})",
             file=sys.stderr,
         )
     finally:
@@ -291,10 +295,14 @@ def interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-if __name__ == "__main__":
+def entry_point(journey):
     # libpq can redirect even an explicit loopback URL via PGHOSTADDR.
     for key in list(os.environ):
         if key.startswith(("PG", "SEDIMENT_")):
             del os.environ[key]
     signal.signal(signal.SIGTERM, interrupt)
-    sys.exit(main(*sys.argv[1:]))
+    sys.exit(main(*sys.argv[1:], journey=journey))
+
+
+if __name__ == "__main__":
+    entry_point(drive)

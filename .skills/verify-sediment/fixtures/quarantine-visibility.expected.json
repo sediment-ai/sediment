@@ -1,0 +1,49 @@
+{
+  "total": [
+    2,
+    2,
+    2,
+    2
+  ],
+  "visible": [
+    2,
+    2,
+    1,
+    2
+  ],
+  "revision": [
+    0,
+    0,
+    1,
+    2
+  ],
+  "members": [
+    [
+      "control",
+      "target"
+    ],
+    [
+      "control",
+      "target"
+    ],
+    [
+      "control"
+    ],
+    [
+      "control",
+      "target"
+    ]
+  ],
+  "actions": [
+    [],
+    [],
+    [
+      "quarantine"
+    ],
+    [
+      "quarantine",
+      "release"
+    ]
+  ],
+  "dry_run": 1
+}
