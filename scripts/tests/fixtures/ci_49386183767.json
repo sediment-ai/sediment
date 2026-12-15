@@ -1,0 +1,203 @@
+{
+  "run": {
+    "id": 49386183767,
+    "path": ".github/workflows/ci.yml",
+    "workflow_id": 363168896,
+    "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+    "head_branch": "main",
+    "run_attempt": 1,
+    "event": "push",
+    "status": "completed",
+    "conclusion": "failure",
+    "created_at": "2026-12-14T20:33:21Z",
+    "repository": {
+      "full_name": "sediment-ai/sediment"
+    },
+    "head_repository": {
+      "full_name": "sediment-ai/sediment"
+    }
+  },
+  "jobs": {
+    "total_count": 7,
+    "jobs": [
+      {
+        "id": 152000596181,
+        "name": "compose-and-rehearsal",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49386183767,
+        "run_attempt": 1,
+        "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+        "steps": [
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"}
+        ]
+      },
+      {
+        "id": 152000596569,
+        "name": "local-server / native (ubuntu-24.04)",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49386183767,
+        "run_attempt": 1,
+        "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+        "steps": [
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "skipped"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"}
+        ]
+      },
+      {
+        "id": 152000596857,
+        "name": "suite",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49386183767,
+        "run_attempt": 1,
+        "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+        "steps": [
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "skipped"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "skipped"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "skipped"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"}
+        ]
+      },
+      {
+        "id": 152000597066,
+        "name": "local-server / native (ubuntu-24.04-arm)",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49386183767,
+        "run_attempt": 1,
+        "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+        "steps": [
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "skipped"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"}
+        ]
+      },
+      {
+        "id": 152000597138,
+        "name": "local-server / native (macos-15-intel)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "run_id": 49386183767,
+        "run_attempt": 1,
+        "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+        "runner_id": 0,
+        "runner_name": "",
+        "steps": [],
+        "labels": [
+          "macos-15-intel"
+        ],
+        "check_run_url": "https://api.github.com/repos/sediment-ai/sediment/check-runs/152000597138"
+      },
+      {
+        "id": 152000597257,
+        "name": "local-server / native (macos-15)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "run_id": 49386183767,
+        "run_attempt": 1,
+        "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+        "runner_id": 0,
+        "runner_name": "",
+        "steps": [],
+        "labels": [
+          "macos-15"
+        ],
+        "check_run_url": "https://api.github.com/repos/sediment-ai/sediment/check-runs/152000597257"
+      },
+      {
+        "id": 152006695407,
+        "name": "test",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49386183767,
+        "run_attempt": 1,
+        "head_sha": "b4a17be7ad03f6fbdff3f94f46e7baf6bdeca01d",
+        "steps": [
+          {"conclusion": "success"},
+          {"conclusion": "success"},
+          {"conclusion": "success"}
+        ]
+      }
+    ]
+  },
+  "annotations": {
+    "152000597138": [
+      {
+        "path": ".github",
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      }
+    ],
+    "152000597257": [
+      {
+        "path": ".github",
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      },
+      {
+        "path": ".github",
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      }
+    ]
+  }
+}

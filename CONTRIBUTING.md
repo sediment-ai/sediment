@@ -230,6 +230,24 @@ A maintainer reviews every pull request. Once required checks pass and a
 maintainer approves, the pull request can squash-merge. Maintainers manage
 labels, milestones and issue closure under the [tracker rules](docs/agents/issue-tracker.md).
 
+### Native macOS runner recovery
+
+For a failed main push, open **Native CI recovery** in Actions and follow
+the original run link in its summary. Recovery requires a passing `test`
+gate. For each cancelled native macOS job, `scripts/ci_recovery.py::classify`
+requires an empty step list, no assigned runner and GitHub's explicit
+hosted acquisition failure. A queue notice alone is insufficient. Any
+other failure or gap in the relevant recovery history stops the request.
+
+For the first natural recovery, compare each linked job's annotations and
+empty step list with the summary. Verify that main still pointed to the
+original commit when recovery ran. For one cancellation, expect a single
+job request. For two, expect one failed-jobs request. Check that attempt 2
+ran exactly the listed jobs, retained the passing gate and reported the
+actual results. Confirm no second request followed. If GitHub rejects the
+request or omits a cancelled job, inspect the attempt history before
+taking manual action.
+
 ## License and Contributor License Agreement
 
 Use AGPL-3.0-or-later SPDX headers for first-party Python and MIT headers for
