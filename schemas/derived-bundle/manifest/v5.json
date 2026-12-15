@@ -343,17 +343,17 @@
         "inference_call_identities": {
           "type": "integer",
           "minimum": 0,
-          "description": "The declared complete identity population row count."
+          "description": "Number of expanded Session identities and historical witnesses."
         },
         "repository_identities": {
           "type": "integer",
           "minimum": 0,
-          "description": "Complete declared repository source-role projection count."
+          "description": "Number of required source and repository state witnesses."
         },
         "repository_renames": {
           "type": "integer",
           "minimum": 0,
-          "description": "Complete declared Repository rename Fact count."
+          "description": "Number of distinct Repository rename witnesses."
         }
       },
       "additionalProperties": false,
