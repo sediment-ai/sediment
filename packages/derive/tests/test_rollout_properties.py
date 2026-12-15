@@ -35,6 +35,7 @@ STEPS = st.lists(
             ["replay", "cache", "compact", "reasoning", "tool_cache", "reorder"]
         ),
         st.sampled_from(["shared", "other", "model"]),
+        st.sampled_from(["single", "multiple", "absent"]),
     ),
     max_size=4,
 )
@@ -75,6 +76,25 @@ class Conversation:
     fragments: Counter[str]
 
 
+def _response(shape, fact, key):
+    if shape == "absent":
+        return [], (), ""
+    edit = ToolCallPart(id=key, name="Edit", arguments={"cache_control": "keep"})
+    plan = ReasoningPart(content="plan")
+    text = TextPart(content=fact)
+    if shape == "multiple":
+        read = ToolCallPart(id=f"read-{fact}", name="Read", arguments={"path": "a.py"})
+        parts = [plan, read, text, edit]
+        tools = (read, edit)
+        completion = f"a.py\n{fact}\nkeep"
+    else:
+        parts = [plan, text, edit]
+        tools = (edit,)
+        completion = f"{fact}\nkeep"
+    output = InferenceMessage(role="assistant", finish_reason="tool_calls", parts=parts)
+    return [output], tools, completion
+
+
 def _conversation(session, steps):
     # Generate in Turn order. Adjacent calls can tie on time. Across pairs,
     # descending IDs make ordering by identity alone observably wrong.
@@ -85,19 +105,30 @@ def _conversation(session, steps):
     prompt = "start"
     cached = False
     history = [_prompt(session, prompt, cached)]
-    for i, (edit, alias) in enumerate([("start", "shared"), *steps]):
+    for i, (edit, alias, shape) in enumerate([("start", "shared", "single"), *steps]):
         key = f"{session}-0" if alias == "model" else alias
         fact = f"{session}-{5 - i // 2}-{i}"
         model = f"{session}-{i}"
         reason = None
-        if calls:
+        if calls and not calls[-1].output_messages:
+            # A retry cannot prove continuity without a captured response.
+            if edit == "compact":
+                prompt = f"summary {i}"
+                history = [_prompt(session, prompt, cached)]
+            reason = "prior_output_absent"
+        elif calls:
             previous = calls[-1]
             echo = previous.output_messages[0].model_copy(
                 update={"finish_reason": None}
             )
             previous_tool = echo.parts[-1]
             assert isinstance(previous_tool, ToolCallPart)
-            suffix = [echo, _result(previous_tool.id, "keep")]
+            suffix = [echo]
+            suffix.extend(
+                _result(part.id, "keep")
+                for part in echo.parts
+                if isinstance(part, ToolCallPart)
+            )
             if edit == "cache":
                 cached = not cached
                 history = [_prompt(session, prompt, cached), *history[1:]]
@@ -105,7 +136,7 @@ def _conversation(session, steps):
                 prompt = f"summary {i}"
                 history = [_prompt(session, prompt, cached)]
                 reason = "input_history_changed"
-            elif edit == "tool_cache" and i > 1:
+            elif edit == "tool_cache" and history[-1].role == "tool":
                 history = [
                     *history[:-1],
                     _result(history[-1].parts[0].id, f"changed {i}"),
@@ -129,12 +160,7 @@ def _conversation(session, steps):
         if not calls or reason:
             segments.append([])
             suffix = history
-        tool = ToolCallPart(id=key, name="Edit", arguments={"cache_control": "keep"})
-        output = InferenceMessage(
-            role="assistant",
-            finish_reason="tool_calls",
-            parts=[ReasoningPart(content="plan"), TextPart(content=fact), tool],
-        )
+        outputs, tools, completion = _response(shape, fact, key)
         calls.append(
             InferenceCall(
                 org_id="acme",
@@ -144,12 +170,12 @@ def _conversation(session, steps):
                 observed_at=BASE + timedelta(seconds=i // 2),
                 gateway_provider=GatewayProvider.LITELLM,
                 input_messages=history,
-                output_messages=[output],
+                output_messages=outputs,
             )
         )
-        for identifier in {model, key}:
+        for identifier in {model, *(tool.id for tool in tools)}:
             owners.setdefault(identifier, []).append(fact)
-        segments[-1].append((fact, suffix, f"{fact}\nkeep", (tool,)))
+        segments[-1].append((fact, suffix, completion, tools))
 
     decisions, attached, skips = _decisions(session, owners, calls)
     return Conversation(calls, decisions, segments, attached, skips, fragments)
@@ -218,10 +244,13 @@ def test_session_reconstruction(fresh_postgres_store, tmp_path):
     mirrors = MirrorManager(str(tmp_path))
     policy = RolloutPolicy(eval_fraction=0.5)
 
+    session_ids = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=5)
+
     @settings(max_examples=8, derandomize=True, deadline=None)
-    @given(STEPS, STEPS, st.data())
-    def check(left, right, data):
-        sessions = {"b": _conversation("b", left), "t": _conversation("t", right)}
+    @given(st.dictionaries(session_ids, STEPS, min_size=2, max_size=2), st.data())
+    def check(plans, data):
+        sessions = {sid: _conversation(sid, steps) for sid, steps in plans.items()}
+        left, right = sessions.values()
         facts = [
             fact
             for case in sessions.values()
@@ -235,11 +264,9 @@ def test_session_reconstruction(fresh_postgres_store, tmp_path):
                 else:
                     store.store_decision(fact)
             result = derive_rollout_result(store, mirrors, "acme", policy)
-            assert [r.session_id for r in result.rollouts] == ["b", "t"]
-            assert result.skipped == sessions["b"].skips + sessions["t"].skips
-            assert (
-                result.fragmented == sessions["b"].fragments + sessions["t"].fragments
-            )
+            assert [r.session_id for r in result.rollouts] == sorted(sessions)
+            assert result.skipped == left.skips + right.skips
+            assert result.fragmented == left.fragments + right.fragments
             for row in result.rollouts:
                 _check_turns(row.segments, sessions[row.session_id])
                 # At one half the high bit alone determines membership.

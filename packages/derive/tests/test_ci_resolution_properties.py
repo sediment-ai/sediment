@@ -41,10 +41,12 @@ def _population(draw):
     runs = draw(st.lists(_run(), min_size=1, max_size=4))
     size = sum(len(results) for *_, results in runs)
     times = draw(st.lists(st.integers(0, 10), min_size=size, max_size=size))
-    return runs, times, draw(st.permutations(range(size)))
+    # Draw identifiers separately so neither delivery nor ID order encodes retries.
+    identifiers = draw(st.permutations(range(size)))
+    return runs, times, identifiers, draw(st.permutations(range(size)))
 
 
-def _facts(runs, times):
+def _facts(runs, times, identifiers):
     facts = []
     valid = defaultdict(list)
     for index, (repo, conflict, unnumbered, results) in enumerate(runs):
@@ -66,7 +68,7 @@ def _facts(runs, times):
                 run_attempt=attempt,
                 workflow_id="changed" if change == "workflow" else f"workflow-{index}",
                 workflow_name=f"tests-{index}",
-                outcome_id=f"{index}-{4 - position}",
+                outcome_id=f"outcome-{identifiers[len(facts)]}",
                 result=result,
                 provider_result=result.value,
                 captured_at=BASE + timedelta(seconds=times[len(facts)]),
@@ -139,12 +141,13 @@ def _check_commit(row, histories, policy):
             (2, "repository", False, [CIResult.PASSED, CIResult.FAILED]),
         ],
         [5, 1, 0, 4, 3, 4, 2],
+        [2, 6, 1, 0, 3, 5, 4],
         [3, 1, 6, 5, 4, 2, 0],
     )
 )
 def test_provider_histories(population):
-    runs, times, order = population
-    facts, valid = _facts(runs, times)
+    runs, times, identifiers, order = population
+    facts, valid = _facts(runs, times, identifiers)
     context = build_repository_context(
         [repository_identity_evidence_of(r) for r in facts],
         (),
