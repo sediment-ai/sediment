@@ -980,6 +980,7 @@ def test_zipapp_runs_hooks_outside_checkout(
     )
 
 
+@pytest.mark.usefixtures("isolated_hook_paths")
 def test_installed_hook_stamps_new_head_and_consumes_marker(
     tmp_path: Path, cursor_decision_endpoint: str, monkeypatch
 ) -> None:

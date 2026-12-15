@@ -26,17 +26,28 @@ Preconditions:
 - Launch, Doctor, and Login have passed for this run.
 - A disposable directory is available under `$SEDIMENT_VERIFY_HOME`.
 
-- **Scratch repo.** Run the following blocks in one disposable Bash shell
-  from the checkout root (`bash --noprofile --norc`). Keep Git and the post-commit hook inside the verify HOME.
-  Use a synthetic Repository identity and no remote.
+- **Isolate the shell.** From the checkout root, start a clean shell for
+  all remaining steps. This excludes inherited Codex and Git overrides.
 
   ```bash
-  set -e
-  export HOME="${SEDIMENT_VERIFY_HOME:?}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  env -i PATH="$PATH" HOME="${SEDIMENT_VERIFY_HOME:?}" \
+    SEDIMENT_VERIFY_RUN_DIR="${SEDIMENT_VERIFY_RUN_DIR:?}" \
+    SEDIMENT_VERIFY_LOG="${SEDIMENT_VERIFY_LOG:?}" \
+    SEDIMENT_VERIFY_EVIDENCE="${SEDIMENT_VERIFY_EVIDENCE:?}" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null bash --noprofile --norc
+  ```
+
+- **Scratch repo.** Use a synthetic Repository identity and no remote.
+  Stop before installation unless Git resolves hooks inside the scratch repo.
+
+  ```bash
+  set -eu
   cli=.skills/verify-sediment/bin/cli
   repo="$HOME/scratch"
   mkdir "$repo"
   git init -q --template= "$repo"
+  hooks=$(git -C "$repo" rev-parse --path-format=absolute --git-path hooks)
+  test "$hooks" = "$(cd "$repo" && pwd -P)/.git/hooks"
   git -C "$repo" config sediment.repo acme/billing
   git -C "$repo" config sediment.repositoryProvider github
   git -C "$repo" config sediment.repositoryHost github.com
@@ -48,19 +59,18 @@ Preconditions:
 
   ```bash
   "$cli" -- install "$repo"
+  test -x "$hooks/post-commit"
   test -s "$HOME/.sediment/env.sh"
   "$cli" -- doctor "$repo"
   ```
 
 - **Mark and commit.** Confirm the pending Session before committing.
-  Give the hook a clean environment so it uses the isolated capture settings.
 
   ```bash
   marker="$repo/.git/sediment-sessions"
   printf '{"session_id":"verify-stamp","cwd":"%s"}\n' "$repo" | "$cli" -- mark --tool codex
   grep -F verify-stamp "$marker"
-  env -i HOME="$HOME" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    git -C "$repo" -c user.name=Verify -c user.email=verify@example.invalid \
+  git -C "$repo" -c user.name=Verify -c user.email=verify@example.invalid \
     commit --allow-empty -m verify
   sha=$(git -C "$repo" rev-parse HEAD)
   test ! -e "$marker"

@@ -81,7 +81,8 @@ curl -sf -H "Authorization: Bearer <operator-token>" \
 Existing repo harnesses that already exercise this path (reuse their
 expectations; do not reinvent):
 
-- `cli/tests/test_e2e_quickstart.py` — server → login → install → vendor OTLP (`/v1/logs`) → facts
+- `cli/tests/test_e2e_quickstart.py` — vendor OTLP (`/v1/logs`) and a separate
+  installed-hook journey that reads the stored observation by commit
 - `cli/tests/test_demo_verb.py` — gateway ingest, native decision receipts and replay counts
 - `cli/tests/test_attribution.py` — post-commit HTTP delivery and marker cleanup
 - `cli/tests/test_installed_wheel.py` — managed PostgreSQL server + login + demo
