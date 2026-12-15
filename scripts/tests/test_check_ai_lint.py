@@ -152,15 +152,16 @@ def test_wall_clock_diagnostic(
     ],
 )
 def test_wall_clock_allowed_outside_pure_derivations(path: str) -> None:
-    assert _check(
+    found = _check(
         path,
         "import datetime as dt, time\n"
         "dt.date.today(), dt.datetime.today(), time.time(), time.time_ns(), time.monotonic_ns()\n",
-    ) == []
+    )
+    assert found == []
 
 
 def test_unrelated_clock_methods_allowed_in_pure_derivations() -> None:
-    assert _check(
+    found = _check(
         "packages/derive/sediment_derive/attribution.py",
         "import calendar as cal\n"
         "from other import date, datetime, time, time_ns, monotonic_ns\n"
@@ -168,7 +169,8 @@ def test_unrelated_clock_methods_allowed_in_pure_derivations() -> None:
         "time.time_ns(), time.monotonic_ns(), time_ns(), monotonic_ns()\n"
         "def f(obj):\n"
         "    return obj.today(), obj.time_ns(), obj.monotonic_ns()\n",
-    ) == []
+    )
+    assert found == []
 
 
 def test_any_counting_catches_aliases_and_attribute_access() -> None:

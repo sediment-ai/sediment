@@ -47,6 +47,14 @@ CLOUD_SDK_ROOTS: frozenset[str] = frozenset({"boto3", "botocore", "google", "azu
 
 DERIVE_WALL_CLOCK_EXCLUDED: frozenset[str] = frozenset({"mirror.py", "gc.py"})
 
+_TIME_CLOCKS = frozenset({"time", "time_ns", "monotonic", "monotonic_ns"})
+_DATETIME_CLOCKS = {
+    ("date", "today"),
+    ("datetime", "today"),
+    ("datetime", "now"),
+    ("datetime", "utcnow"),
+}
+
 TYPE_ADAPTER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
         ("packages/core/sediment_core/evidence.py", "_class_adapter"),
@@ -170,26 +178,28 @@ def _dynamic_import_target(node: ast.Call, aliases: _ImportAliases) -> str | Non
 def _is_wall_clock_call(node: ast.Call, aliases: _ImportAliases) -> bool:
     func = node.func
     if isinstance(func, ast.Name):
-        return aliases.symbols.get(func.id) in {
-            ("time", "time"),
-            ("time", "monotonic"),
-        }
+        module, name = aliases.symbols.get(func.id, ("", ""))
+        return module == "time" and name in _TIME_CLOCKS
     if not isinstance(func, ast.Attribute):
         return False
-    if func.attr in {"now", "utcnow"}:
-        if isinstance(func.value, ast.Name):
-            return func.value.id == "datetime" or aliases.symbols.get(
-                func.value.id
-            ) == ("datetime", "datetime")
-        if (
-            isinstance(func.value, ast.Attribute)
-            and func.value.attr == "datetime"
-            and isinstance(func.value.value, ast.Name)
-        ):
-            return aliases.modules.get(func.value.value.id) == "datetime"
-    if func.attr in {"time", "monotonic"} and isinstance(func.value, ast.Name):
-        return func.value.id == "time" or aliases.modules.get(func.value.id) == "time"
-    return False
+
+    owner = func.value
+    if isinstance(owner, ast.Name):
+        # Keep the original bare-name checks even without a resolved import.
+        if owner.id == "datetime" and func.attr in {"now", "utcnow"}:
+            return True
+        if owner.id == "time" and func.attr in {"time", "monotonic"}:
+            return True
+        if func.attr in _TIME_CLOCKS:
+            return aliases.modules.get(owner.id) == "time"
+        module, name = aliases.symbols.get(owner.id, ("", ""))
+        return module == "datetime" and (name, func.attr) in _DATETIME_CLOCKS
+    return (
+        isinstance(owner, ast.Attribute)
+        and isinstance(owner.value, ast.Name)
+        and aliases.modules.get(owner.value.id) == "datetime"
+        and (owner.attr, func.attr) in _DATETIME_CLOCKS
+    )
 
 
 def _is_type_adapter_call(node: ast.Call, aliases: _ImportAliases) -> bool:
