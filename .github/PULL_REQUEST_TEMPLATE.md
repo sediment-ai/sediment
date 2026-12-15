@@ -26,13 +26,28 @@ unverified checks unchecked and describe the validation that ran.
 
 - [ ] `uv run ruff check .` and `uv run ruff format --check .` pass
 - [ ] `uv run python scripts/add_spdx.py --check` passes
-- [ ] `uv run pytest -q` passes
+
+Run these partitions in order on a fresh cluster as described in
+`CONTRIBUTING.md#full-pre-review-check`.
+
+- [ ] `uv run pytest -q -m cluster_roles` passes
+- [ ] `uv run pytest -q -n 4 -m "not cluster_roles and not serial"` passes
+- [ ] `uv run pytest -q -m serial` passes
+
+### CI and documentation
+
+- [ ] Hosted `test` passes after both `suite` (preflight and selected pytest
+      shards) and `compose-and-rehearsal` pass. Leave pending on drafts.
 - [ ] Docs synced in this PR per `CONTRIBUTING.md#documentation` — or N/A
-      (doc-only / pure-test PR); `uv run python scripts/check_docs.py`
+      (doc-only / pure-test PR); `uv run python scripts/check_docs.py --base origin/main`
       passes either way
 - [ ] Generated references pass `dump_openapi.py --check`,
-      `gen_cli_docs.py --check`, `gen_api_docs.py --check`, and
-      `gen_schema_docs.py --check`, and `gen_compatibility_docs.py --check`
+      `gen_cli_docs.py --check`, `gen_api_docs.py --check`,
+      `gen_schema_docs.py --check --compatibility-base origin/main`,
+      `gen_compatibility_docs.py --check` and `gen_data_flow_figure.py --check`
+
+### Implementation
+
 - [ ] Changes under `shims/pi/` pass `npm ci --no-audit --no-fund`,
       `npm run typecheck`, and `npm test`
 - [ ] Library and service code uses structured logging; operator CLIs and scripts may print

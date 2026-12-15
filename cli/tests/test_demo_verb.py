@@ -8,7 +8,7 @@ the facts the demo claims it does.
 
 Every assertion below therefore runs the demo's own payloads through the
 *real* ingest machinery — the route's request model, capture's adapter,
-and capture's OTLP translator — never a restatement of their shapes.
+and the native event validator — never a restatement of their shapes.
 """
 
 from __future__ import annotations
@@ -58,8 +58,6 @@ def test_decision_payload_translates_to_exactly_one_decision() -> None:
     assert decision.session_id == cli.DEMO_SESSION_ID
     assert decision.accepted is True
     assert decision.explicit is True
-    # An unregistered agent would be skipped by the server with a log trail
-    # and no fact — the demo would print zeros and claim success.
     assert decision.agent_harness == AgentHarness.CLAUDE_CODE
 
 
@@ -120,22 +118,32 @@ def test_demo_stores_both_facts_and_reports_them(remote, capsys) -> None:
     assert _count(out, "sessions") == 1
 
 
-def test_demo_is_idempotent(remote, capsys) -> None:
-    """Both doors dedup on their natural keys, so a second run is safe —
-    the reader who runs it twice must not see two of everything."""
-    assert cli.main(["demo", "--force"]) == 0
-    capsys.readouterr()
-    assert cli.main(["demo", "--force"]) == 0
-    out = capsys.readouterr().out
+def test_demo_is_idempotent(remote, client, capsys) -> None:
+    """Check the native receipts and independently read back both deliveries."""
+    receipts = []
 
-    assert _count(out, "inference_calls") == 1
-    assert _count(out, "developer_decisions") == 1
+    def record_receipt(response):
+        if response.request.url.path == "/v1/events":
+            response.read()
+            receipts.append(response.json())
+
+    client.event_hooks["response"].append(record_receipt)
+    for _ in range(2):
+        assert cli.main(["demo", "--force"]) == 0
+        demo = capsys.readouterr().out
+        assert cli.main(["facts"]) == 0
+        facts = capsys.readouterr().out
+        for table in ("sessions", "inference_calls", "developer_decisions"):
+            assert _count(demo, table) == _count(facts, table) == 1
+
+    assert receipts == [
+        {"stored": 1, "duplicates": 0, "skipped": {}},
+        {"stored": 0, "duplicates": 1, "skipped": {}},
+    ]
 
 
 def test_demo_fails_loudly_when_nothing_landed(remote, capsys, monkeypatch) -> None:
-    """The OTLP door answers {} whether it stored the record or dropped it, so
-    a silent drop would otherwise print a table of zeros under a success
-    message and exit 0 — the one outcome a proof verb must not have."""
+    """A successful POST must not mask a missing decision on Session readback."""
     from sediment_cli import client as api_client
 
     real = api_client.get_json

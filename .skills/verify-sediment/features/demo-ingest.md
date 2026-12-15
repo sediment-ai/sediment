@@ -6,10 +6,11 @@ on captured Facts rather than empty tables.
 
 ## Sub-features
 
-- `demo-post` posts one gateway inference call and one OTLP decision.
+- `demo-post` posts an Inference call to `/ingest/gateway` and a native
+  `developer_decision` to `/v1/events`.
 - `demo-counts` prints org Fact table totals after the post.
 - `demo-session` leaves Facts under the demo session id for a follow-up read.
-- `demo-dedup` collapses a repeated demo on UNIQUE indexes (`stored: false`).
+- `demo-dedup` collapses a repeated demo on UNIQUE indexes.
 
 ## How to get to it (user POV)
 
@@ -23,10 +24,18 @@ Preconditions:
 - Launch, Doctor, and Login have passed for this run.
 - The logged-in URL is loopback (`127.0.0.1` or `localhost`).
 
+- **Baseline.** On a fresh server, run `.skills/verify-sediment/bin/cli -- facts`.
+  Require zero Sessions, Inference calls and Developer decisions.
 - **Plant Facts.** Run `.skills/verify-sediment/bin/cli -- demo`. Exit code `0`. Stdout includes `posted 1 inference call and 1 decision` and ends with `These are synthetic facts, not your agent's. They prove the ingest path works end to end.`
-- **Confirm counts.** Run `.skills/verify-sediment/bin/cli -- facts`. Exit code `0`. The `inference_calls` and `developer_decisions` rows each show a total of at least `1`.
-- **Dedup.** Run `.skills/verify-sediment/bin/cli -- demo` again. Exit code `0`. Counts stay at the same totals (redelivery collapsed).
-- **Proof.** Save both demo and facts transcripts under `$SEDIMENT_VERIFY_EVIDENCE/demo-ingest/`. Require the success sentence and non-zero inference and decision counts.
+- **Confirm counts.** Run `.skills/verify-sediment/bin/cli -- facts`. Exit code `0`. The `sessions`, `inference_calls` and `developer_decisions` totals must each be `1`.
+- **Dedup.** Run `.skills/verify-sediment/bin/cli -- demo` again. Exit code `0`. Run
+  `.skills/verify-sediment/bin/cli -- facts` again. All totals must be unchanged.
+- **Check the routes.** Run
+  `grep -E 'POST /ingest/gateway|POST /v1/events|events_received|GET /v1/facts/session/sediment-demo' "$SEDIMENT_VERIFY_LOG"`.
+  Require HTTP 200 for both POSTs and the Session read on each run.
+  In the native batch logs, `developer_decisions` must show one stored
+  decision first, then zero stored and one duplicate, with no skips.
+- **Proof.** Save the matching log lines and all CLI transcripts under `$SEDIMENT_VERIFY_EVIDENCE/demo-ingest/`. Require the success sentence and non-zero inference and decision counts.
 
 ## Gotchas
 

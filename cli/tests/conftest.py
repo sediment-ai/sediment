@@ -56,6 +56,17 @@ def _isolate_capture_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture()
+def isolated_hook_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep inherited hook locations out of installs under a scratch HOME."""
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    for name in list(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+
+@pytest.fixture()
 def client(postgres_database_url, postgres_engine, monkeypatch):
     """Run the API against the worker's migrated PostgreSQL database."""
     from sediment_api.config import settings

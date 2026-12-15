@@ -9,9 +9,10 @@ README's missing OTEL_LOGS_EXPORTER and the hook path rot)."""
 
 from __future__ import annotations
 
+import io
 import json
-import secrets
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from gitfixtures import run_git
 from sqlalchemy.engine import make_url
 
 import sediment_cli.client as api_client
@@ -112,17 +114,18 @@ def quickstart_server(tmp_path, postgres_database_url):
         proc.wait(timeout=10)
 
 
-def test_quickstart_end_to_end(quickstart_server, tmp_path, monkeypatch, capsys):
-    url, token, home, bootstrap_url, passwords = quickstart_server
+@pytest.fixture()
+def installed_repo(quickstart_server, isolated_hook_paths, monkeypatch, capsys):
+    url, _, home, *_ = quickstart_server
+    for name in list(os.environ):
+        if name.startswith("SEDIMENT_"):
+            monkeypatch.delenv(name)
 
     # sediment login — against the real subprocess server, exactly as
     # docs/quickstart.md §3 spells it: the bare loopback URL, nothing
     # piped. The prompt is trapped; reaching it means the documented step
     # still asks a question.
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("SEDIMENT_SESSION_TOKEN", raising=False)
-    monkeypatch.delenv("SEDIMENT_URL", raising=False)
-    monkeypatch.delenv("SEDIMENT_DATABASE_URL", raising=False)
     monkeypatch.setattr(api_client, "CONFIG_PATH", home / ".sediment" / "config.json")
     monkeypatch.setattr(api_client, "_transport", None)
     monkeypatch.setattr(cli, "_prompt_token", lambda: pytest.fail("prompted"))
@@ -130,13 +133,19 @@ def test_quickstart_end_to_end(quickstart_server, tmp_path, monkeypatch, capsys)
     assert "logged in" in capsys.readouterr().out
 
     # sediment install — a scratch repo; agent hooks + env land in fake HOME.
-    repo = tmp_path / "repo"
+    repo = home / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    run_git(repo, "init", "-q", "--template=")
+    hooks = run_git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+    assert Path(hooks.strip()) == repo.resolve() / ".git/hooks"
     (home / ".claude").mkdir()  # "agent present" — install wires it
     assert cli.main(["install", str(repo)]) == 0
-    hooks = repo / ".git" / "hooks"
-    assert (hooks / "post-commit").exists()
+    assert (repo / ".git/hooks/post-commit").exists()
+    return repo
+
+
+def test_quickstart_end_to_end(quickstart_server, installed_repo, tmp_path, capsys):
+    url, token, home, bootstrap_url, passwords = quickstart_server
     env_sh = (home / ".sediment" / "env.sh").read_text()
     assert "OTEL_LOGS_EXPORTER=otlp" in env_sh
     assert f"OTEL_EXPORTER_OTLP_ENDPOINT={url}" in env_sh
@@ -194,3 +203,47 @@ def test_quickstart_end_to_end(quickstart_server, tmp_path, monkeypatch, capsys)
     )
     assert result.returncode == 0, result.stderr
     assert "0 rows" in result.stdout
+
+
+def test_post_commit_persists_session_for_new_head(installed_repo, monkeypatch):
+    repo = installed_repo
+    run_git(repo, "config", "sediment.repo", "acme/billing")
+    run_git(repo, "config", "sediment.repositoryProvider", "github")
+    run_git(repo, "config", "sediment.repositoryHost", "github.com")
+    run_git(repo, "config", "sediment.repositoryId", "101")
+    session = "verify-stamp"
+    payload = json.dumps({"session_id": session, "cwd": str(repo)})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    assert cli.main(["mark", "--tool", "codex"]) == 0
+    marker = repo / ".git/sediment-sessions"
+    assert json.loads(marker.read_text())["session_id"] == session
+
+    run_git(
+        repo,
+        "-c",
+        "user.name=Verify",
+        "-c",
+        "user.email=verify@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "verify",
+    )
+    head = run_git(repo, "rev-parse", "HEAD").strip()
+    assert not marker.exists()
+
+    result = api_client.get_json(
+        f"/query/commit/{head}?repository_provider=github&repository_host=github.com&repository_id=101"
+    )
+    assert result["commit_sha"] == head
+    [observed_repo] = result["repos"]
+    assert observed_repo["repo"] == "acme/billing"
+    assert observed_repo["repository_identity"] == {
+        "provider": "github",
+        "host": "github.com",
+        "repository_id": "101",
+    }
+    [observed] = observed_repo["observed_sessions"]
+    assert observed["session_id"] == session
+    [observation_id] = observed["session_commit_observation_ids"]
+    assert observation_id

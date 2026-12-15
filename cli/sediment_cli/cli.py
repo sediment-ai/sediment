@@ -559,11 +559,7 @@ def cmd_demo(force: bool) -> int:
             "the server skipped the demo inference call: "
             f"{inference_call.get('reason')}"
         )
-    # The OTLP door answers {} whether it stored the record or skipped it —
-    # per-record results are invisible to an exporter by design. So this
-    # says what was *posted*; the counts below are the only authority on
-    # what landed, and the check after them is what makes the difference
-    # actionable instead of a table the reader has to audit.
+    # A duplicate is a valid redelivery. Verify both Facts on the demo Session.
     post_json("/v1/events", _demo_decision())
     print(f"  posted 1 inference call and 1 decision as session {DEMO_SESSION_ID}")
     print()
