@@ -4,8 +4,11 @@
 from datetime import timedelta
 
 from hypothesis import example, given, settings, strategies as st
+from psycopg import ServerCursor
+from sqlalchemy import event
 
 from sediment_core import AgentHarness, DeveloperDecision, FactTable, InteractionMode
+from sediment_core.store import _FactSnapshot
 from sediment_derive import MirrorManager, project_session_turns
 from sediment_derive.attachment import join_decisions_by_call_id_result
 from sediment_export.operational_scope import OperationalReportScope
@@ -126,6 +129,7 @@ def test_attachment_and_model_rows(call_specs, decision_specs, data):
 
 
 def _check_reports(store, mirrors, calls, decisions):
+    revision = store.quarantine_revision("acme")
     for scope in (None, SCOPE):
         actual = generate_operational_model_report(
             store,
@@ -140,6 +144,8 @@ def _check_reports(store, mirrors, calls, decisions):
             _rows(actual.result),
             actual.result.abandonment.derivation_skipped,
         ) == report(calls, decisions, bounded=scope is not None)
+        for row in actual.result.rows:
+            assert row.provenance.quarantine_revision == revision
 
 
 def test_report_visibility(fresh_postgres_store, tmp_path_factory):
@@ -218,8 +224,50 @@ def test_report_visibility(fresh_postgres_store, tmp_path_factory):
     check()
 
 
-def test_history_crosses_session_acceptance_fetch_boundary(postgres_store, tmp_path):
-    # iter_session_acceptance fetches 256 groups at a time.
+def test_history_keeps_one_snapshot_during_quarantine(
+    postgres_store, tmp_path, monkeypatch
+):
+    call = _call(0, "acme", "s", "x", [], START)
+    decision = _decision(0, "acme", "alone", "x", True, AS_OF)
+    assert postgres_store.store_inference_call(call)
+    assert postgres_store.store_decision(decision)
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    before = postgres_store.quarantine_revision("acme")
+    read = _FactSnapshot.read_inference_call_summaries
+
+    def quarantine_after_cohort(snapshot, *args, **kwargs):
+        summaries = read(snapshot, *args, **kwargs)
+        # The report still holds its connection. Commit on a second one.
+        postgres_store.quarantine_fact(
+            "acme", FactTable.DEVELOPER_DECISIONS, decision.decision_id, reason="test"
+        )
+        return summaries
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            _FactSnapshot, "read_inference_call_summaries", quarantine_after_cohort
+        )
+        current = generate_operational_model_report(
+            postgres_store, mirrors, "acme", None, now=AS_OF, report_policy=POLICY
+        ).result
+    assert postgres_store.quarantine_revision("acme") > before
+    assert current.abandonment.derivation_skipped == {"session_commit_unobserved": 1}
+    assert current.rows[0].provenance.quarantine_revision == before
+    _check_reports(postgres_store, mirrors, [call], [])
+
+
+def test_history_crosses_session_acceptance_fetch_boundary(
+    postgres_store, postgres_engine, tmp_path
+):
+    # With no calls, only the streamed Session aggregate should read decisions.
+    reads = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        if "FROM developer_decisions" in statement:
+            reads.append(
+                (statement, cursor, context.execution_options.get("yield_per"))
+            )
+
     decisions = [
         _decision(i, "acme", f"s{i}", None, i % 2 == 0, AS_OF) for i in range(257)
     ]
@@ -227,4 +275,13 @@ def test_history_crosses_session_acceptance_fetch_boundary(postgres_store, tmp_p
     assert all(postgres_store.store_decisions(decisions[:256]))
     _check_reports(postgres_store, mirrors, [], decisions[:256])
     assert postgres_store.store_decision(decisions[-1])
-    _check_reports(postgres_store, mirrors, [], decisions)
+    event.listen(postgres_engine, "after_cursor_execute", record)
+    try:
+        _check_reports(postgres_store, mirrors, [], decisions)
+    finally:
+        event.remove(postgres_engine, "after_cursor_execute", record)
+    assert len(reads) == 1
+    statement, cursor, batch_size = reads[0]
+    assert isinstance(cursor, ServerCursor)
+    assert batch_size == 256
+    assert "GROUP BY developer_decisions.session_id" in statement
