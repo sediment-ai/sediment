@@ -1195,14 +1195,16 @@ def generate_operational_model_report(
     | None = None,
 ) -> OperationalModelReport:
     """Build a scoped model report from one Fact and mirror snapshot."""
-    if scope is not None and now is not None and _report_now(now, None) != scope.as_of:
+    boundary = _report_now(
+        scope.as_of if scope is not None else now, repository_context
+    )
+    if scope is not None and now is not None and _report_now(now, None) != boundary:
         raise ValueError("scope and report boundary differ")
-    now = _report_now(scope.as_of if scope is not None else now, repository_context)
     assembly_policy = assembly_policy or AttributedCompletionPolicy()
     share_fn = attribution_share_fn or derive_model_report_attribution_share
     with store.read_snapshot() as snapshot:
         repository_context = repository_context or read_repository_context(
-            snapshot, org_id, as_of=now
+            snapshot, org_id, as_of=boundary
         )
         if scope is None:
             evidence = _HistoricalModelEvidence(

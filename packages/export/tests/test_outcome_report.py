@@ -34,6 +34,7 @@ from sediment_core import (
     ToolCallPart,
 )
 from sediment_derive import (
+    MirrorManager,
     Provenance,
     RecoverySample,
     RepositoryIdentity,
@@ -60,6 +61,7 @@ from sediment_export.outcome_report import (
     _HistoricalModelEvidence,
     build_model_report,
     build_model_report_result,
+    generate_operational_model_report,
     scope_model_report_evidence,
 )
 from sediment_export.recovery import (
@@ -1550,6 +1552,26 @@ def test_model_report_fold_boundary_excludes_late_calls_ci_and_decisions(late_ev
     assert row.model == "model-a"
     assert row.completions == 1
     assert row.ci_linked == row.explicit_accepts == 0
+
+
+@pytest.mark.parametrize("fold", [0, 1])
+def test_operational_report_compares_boundary_instants(postgres_store, tmp_path, fold):
+    from zoneinfo import ZoneInfo
+
+    boundary = datetime(
+        2026, 10, 25, 1, 30, tzinfo=ZoneInfo("Europe/London"), fold=fold
+    )
+    scope = OperationalReportScope.trailing_days(1, as_of=boundary)
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    report = generate_operational_model_report(
+        postgres_store, mirrors, ORG, scope, now=boundary.astimezone(UTC)
+    )
+    assert report.repository_context.as_of == boundary.astimezone(UTC)
+
+    with pytest.raises(ValueError, match="scope and report boundary differ"):
+        generate_operational_model_report(
+            postgres_store, mirrors, ORG, scope, now=boundary.replace(fold=1 - fold)
+        )
 
 
 @pytest.mark.parametrize("boundary_kind", ["cohort", "evidence"])
