@@ -76,7 +76,7 @@ class GatewaySocket:
         self.request.extend(data)
 
     def makefile(self, mode):
-        code, payload = REPLIES[self.machine.reply]
+        code, payload = REPLIES[next(self.machine.responses)]
         return io.BytesIO(
             f"HTTP/1.1 {code} Response\r\nContent-Length: {len(payload)}\r\n\r\n".encode()
             + payload
@@ -188,6 +188,9 @@ class DeliveryMachine(RuleBasedStateMachine):
         if fault == "busy":
             self.writer = sqlite3.connect(self.db, timeout=0)
             self.writer.execute("BEGIN IMMEDIATE")
+        elif fault == "cross_deadline":
+            # Only the clock moves. No competing enqueue runs maintenance.
+            self.now += 2
         elif fault == "late":
             self.now += DAY
             self.maintain()
@@ -201,25 +204,46 @@ class DeliveryMachine(RuleBasedStateMachine):
     @precondition(lambda self: bool(self.due(True)))
     @rule(fault=st.sampled_from(["late", "busy", "interrupt"]))
     def race(self, fault):
-        self.run_batch("stored", True, fault)
+        self.run_batch(["stored"] * 3, True, fault)
 
-    @rule(reply=st.sampled_from(tuple(REPLIES)), explicit=st.booleans())
-    def replay(self, reply, explicit):
-        self.run_batch(reply, explicit, None)
+    @precondition(lambda self: not self.entries)
+    @rule()
+    def cross_deadline(self):
+        # A starts in time. B expires during A's POST. C is still eligible.
+        self.enqueue(1, False)
+        self.enqueue(2, False)
+        self.advance(DAY - 1)
+        self.enqueue(3, False)
+        self.check_buffer()
+        self.run_batch(["stored", "retry", "auth"], False, "cross_deadline")
 
-    def run_batch(self, reply, explicit, fault):
+    @rule(
+        replies=st.lists(st.sampled_from(tuple(REPLIES)), min_size=3, max_size=3),
+        explicit=st.booleans(),
+    )
+    def replay(self, replies, explicit):
+        self.run_batch(replies, explicit, None)
+
+    def run_batch(self, replies, explicit, fault):
         self.maintain()
-        self.reply, self.fault = reply, fault
+        self.responses, self.fault = iter(replies), fault
         due = self.due(explicit)
         if fault:
             self.first = due[0]
         counts = Counter()
+        attempts = 0
+        finished = self.now + (2 if fault == "cross_deadline" else 0)
         for did in due:
             entry = self.entries[did]
+            if attempts and finished >= entry.published + DAY:
+                entry.finish(finished, "declined", "expired")
+                continue
             self.expected.append(entry.body)
+            reply = replies[attempts]
+            attempts += 1
             if fault in ("late", "interrupt"):
                 break
-            entry.record(self.now, reply)
+            entry.record(finished, reply)
             counts[entry.status] += 1
 
         if fault == "interrupt":
@@ -244,7 +268,7 @@ class DeliveryMachine(RuleBasedStateMachine):
                 self.writer.close()
                 self.writer = None
         assert self.fault is None
-        assert result["attempted"] == (1 if fault == "late" else len(due))
+        assert result["attempted"] == attempts
         for status in ("pending", "blocked", "acknowledged", "skipped"):
             assert result[status] == counts[status]
 
@@ -293,28 +317,51 @@ TestDelivery.settings = settings(
 )
 
 
-@pytest.mark.parametrize("fault", ["busy", "interrupt", "late"])
-def test_receipt_recovery(fault):
-    machine = DeliveryMachine()
+@pytest.fixture
+def machine():
+    instance = DeliveryMachine()
     try:
-        machine.enqueue(1, False)
-        machine.replay("auth", False)
-        machine.check_buffer()
-        machine.enqueue(1, False)
-        machine.restart()
-        machine.advance(1)
-        machine.replay("stored", False)
-        machine.check_buffer()
-        machine.replay("retry", True)
-        machine.check_buffer()
-        machine.advance(1)
-        machine.replay("stored", True)
-        machine.check_buffer()
-        machine.advance(1)
-        machine.race(fault)
-        machine.check_buffer()
-        machine.restart()
-        machine.replay("duplicate", False)
-        machine.check_buffer()
+        yield instance
     finally:
-        machine.teardown()
+        instance.teardown()
+
+
+@pytest.mark.parametrize("fault", ["busy", "interrupt", "late"])
+def test_receipt_recovery(machine, fault):
+    machine.enqueue(1, False)
+    machine.replay(["auth"], False)
+    machine.check_buffer()
+    machine.enqueue(1, False)
+    machine.restart()
+    machine.advance(1)
+    machine.replay(["stored"], False)
+    machine.check_buffer()
+    machine.replay(["retry"], True)
+    machine.check_buffer()
+    machine.advance(1)
+    machine.replay(["stored"], True)
+    machine.check_buffer()
+    machine.advance(1)
+    machine.race(fault)
+    machine.check_buffer()
+    machine.restart()
+    machine.replay(["duplicate"], False)
+    machine.check_buffer()
+
+
+def test_batch_crosses_deadline(machine):
+    machine.cross_deadline()
+    machine.check_buffer()
+
+
+def test_mixed_batch_recovery(machine):
+    for slot in (1, 2, 3):
+        machine.enqueue(slot, False)
+    machine.replay(["auth", "retry", "stored"], False)
+    machine.check_buffer()
+    machine.restart()
+    machine.advance(1)
+    machine.replay(["duplicate"], False)
+    machine.check_buffer()
+    machine.replay(["skip"], True)
+    machine.check_buffer()
