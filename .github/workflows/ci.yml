@@ -75,6 +75,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run python scripts/check_dead_symbols.py
       - run: uv run python scripts/check_duplicate_functions.py
+      - run: uv run --locked ty check @scripts/ty-files.txt
       - run: uv run python scripts/check_ai_lint.py
       - run: uv run python scripts/add_spdx.py --check
       # PRs also run the diff-mode CHANGELOG-touch check; pushes to
