@@ -182,3 +182,76 @@ These operational risks follow from existing contracts. No new issue was filed.
    completes. Resolve the bounded retry and cancellation contract in
    [#45](https://github.com/sediment-ai/sediment/issues/45). Test client
    behavior under repeated 503s before adding automatic retries.
+
+## Sustained measurements
+
+[Full sequence with 210 seconds of load](reliability/results/integration-210.json)
+at `ea4abe8` used `--profile integration --duration 210`. Across 53 cycles,
+884 submissions yielded 672 new calls and 212 duplicates. Offered rate was
+4.21/s and new call throughput was 3.20/s. Capture p50/p95/p99 were
+17/50/81 ms. All four probes overlapped delivery. No requests were refused
+during load. Four pending duplicates drained each cycle, with p95 of 65 ms.
+The immediate restart read took 274 ms and replay drained in 1.211 s.
+The clean restart read took 76 ms. Logical RTO was 1.295 s with a two-call,
+190 ms gap.
+
+| Measurement | Before | Held at 210 s | Released and vacuumed |
+| --- | ---: | ---: | ---: |
+| Session dead tuple estimate | 10 | 725 | 4 |
+| Session autovacuum count | 0 | 3 | 3 |
+| Index bytes | 606,208 | 1,081,344 | 1,081,344 |
+| TOAST with indexes, bytes | 450,560 | 3,719,168 | 3,719,168 |
+| WAL generated, bytes | 0 | 5,633,912 | 5,774,976 |
+| Harness RSS, bytes | 122,552,320 | 172,425,216 | 172,392,448 |
+
+[15-minute load-only run](reliability/results/integration-900.json) used
+`--profile integration --scenario load` against `c70a086` while this runner
+was under development. The recorded revision identifies the production
+baseline. This earlier harness used the same fixtures and four-second cycle,
+with aggregate replay checks. The 210-second run above includes the final
+per-entry SQLite receipt checks, alias ordinals, large Session comparison
+and subsequent faults. Both runs shared the machine with other tests.
+
+In 900.02 seconds, 225 cycles offered 3,636 gateway requests (4.04/s).
+2,736 were new (3.04/s) and 900 were duplicates. No refusals. The backlog
+reached four and drained every cycle. Peak pool use was six of eight.
+Reconciliation including the seed matched 2,748 calls, 5,268 aliases,
+227 Decisions and 225 Edit observations.
+
+| Operation | p50 ms | p95 ms | p99 ms | Delivery overlap seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Capture | 18 | 48 | 82 | — |
+| Single call | 19 | 32 | 56 | 4.39 |
+| Complete training Session | 39 | 67 | 115 | 7.37 |
+| Operational report | 519 | 1,149 | 1,799 | 61.14 |
+| DPO projection | 2,047 | 5,268 | 8,410 | 61.71 |
+| Burst drain | 18 | 66 | 75 | — |
+
+Queue depth recovered at this pace. Disk and memory did not plateau.
+During the held snapshot database size rose from 9,688,755 to 31,028,915
+bytes, indexes from 606,208 to 2,621,440 and TOAST from 450,560 to
+13,950,976. WAL generation reached 24,256,992 bytes. RSS rose from
+120,586,240 to 278,233,088 bytes including growing expected evidence.
+This measurement cannot isolate a service memory leak.
+
+The Session dead tuple estimate reached 2,961 despite 14 autovacuums.
+It fell to zero after release and maintenance. Index size stayed unchanged.
+A long Derivation can hold an old visibility horizon while Session upserts
+continue. Budget snapshot lifetime and monitor oldest xmin alongside dead
+tuples. Repeat with a matched short-snapshot control before tuning vacuum.
+
+## Pilot decision
+
+Keep the larger pilot gated. These measurements cover a small cohort with
+one writer. They establish neither [#91](https://github.com/sediment-ai/sediment/issues/91)'s
+240,000 full-content calls nor 2.5 million calls per working day.
+
+- For #521 and #523 repeat the same profiles, compare report and export tails
+  and run the separate 50,001-call capacity case. Preserve historical alias
+  ambiguity and Quarantine across cohort selection.
+- For #522 keep a single consistent snapshot, measure how long it stays open
+  and repeat staging, validation and publication faults under fixed budgets.
+- For #524 and #525 require atomic payload, metadata, Session and alias
+  recovery, byte-equivalent training output and restored reads. Compare WAL,
+  TOAST, indexes, vacuum pressure and restore time at identical fixture hashes.
+  Revisit physical storage only after measuring the query changes.
