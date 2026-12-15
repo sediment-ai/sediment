@@ -81,7 +81,9 @@ curl -sf -H "Authorization: Bearer <operator-token>" \
 Existing repo harnesses that already exercise this path (reuse their
 expectations; do not reinvent):
 
-- `cli/tests/test_e2e_quickstart.py` — server → login → install → OTLP → facts
+- `cli/tests/test_e2e_quickstart.py` — server → login → install → vendor OTLP (`/v1/logs`) → facts
+- `cli/tests/test_demo_verb.py` — gateway ingest, native decision receipts and replay counts
+- `cli/tests/test_attribution.py` — post-commit HTTP delivery and marker cleanup
 - `cli/tests/test_installed_wheel.py` — managed PostgreSQL server + login + demo
 - `scripts/smoke.py` — HTTP ingest doors against a running deployment
 
@@ -100,7 +102,7 @@ Capture, for every proof:
 | Action | Exact command(s) and exit code (transcript) |
 | HTTP | Request path, status, response body when relevant |
 | Resulting state | Follow-up user-facing read (`facts`, `/health`, reopen) |
-| Side effects | Fact counts, files under the verify `HOME`, git note content |
+| Side effects | Fact counts, files under the verify `HOME`, Session-to-commit observations and pending markers |
 
 Proof standards:
 

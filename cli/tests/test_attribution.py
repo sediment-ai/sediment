@@ -980,6 +980,29 @@ def test_zipapp_runs_hooks_outside_checkout(
     )
 
 
+def test_installed_hook_stamps_new_head_and_consumes_marker(
+    tmp_path: Path, cursor_decision_endpoint: str, monkeypatch
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+    installed = run_cli(["install", str(repo), "--no-agents"], cwd=repo)
+    assert installed.returncode == 0, installed.stderr
+    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", cursor_decision_endpoint)
+    mark(repo, session="verify-stamp")
+    assert marker_file(repo).exists()
+
+    git(repo, "commit", "--allow-empty", "-qm", "verify")
+
+    [(path, _, payload)] = _CursorDecisionCapture.requests
+    assert path == "/v1/events"
+    [event] = payload["events"]
+    assert event["kind"] == "session_commit_observation"
+    assert event["session_id"] == "verify-stamp"
+    assert event["repo"] == "acme/widget"
+    assert event["repository_id"] == "101"
+    assert event["commit_sha"] == git(repo, "rev-parse", "HEAD")
+    assert not marker_file(repo).exists()
+
+
 def test_install_creates_post_commit_hook_only(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "r")
     result = run_cli(["install", str(repo), "--no-agents"], cwd=repo)

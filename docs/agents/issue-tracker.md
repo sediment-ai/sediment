@@ -56,9 +56,11 @@ these checks before a maintainer enables it:
    integration (CI), review comments, and the contributor-visible failure path.
 3. A maintainer approves a reviewed pull request that changes this flag to `yes`.
 
-The [review contract](../../CONTRIBUTING.md#review-and-merging) defines the
-isolation required for automated review of untrusted code. Until that isolation
-exists, maintainers review external code without an agent on the host.
+Automated review of untrusted code requires a confined runner without access
+to host files or ambient credentials. Never send sensitive diffs to a model.
+Until that isolation exists, maintainers review external code without an agent
+on the host. [Maintainer approval](../../CONTRIBUTING.md#review-and-merging)
+remains required for every merge.
 
 When the flag is `yes`, `/triage` uses the `gh pr` equivalents. Triage lists
 restrict `authorAssociation` to `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, or `NONE`.
