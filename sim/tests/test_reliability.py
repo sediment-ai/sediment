@@ -90,6 +90,7 @@ def test_qualification_smoke(tmp_path):
     assert checks["backup-restore"]["missing_acknowledged"] == 2
     assert checks["database-restart"]["offline_http"] == 503
     assert checks["lost-ack"]["replays"] == ["gateway_duplicate"] * 4
+    assert checks["lost-ack"]["new_capture_same_provider"] == "gateway_duplicate"
     assert checks["expiry"]["expired_unacknowledged"] == 1
     assert min(checks["load"]["overlap_s"].values()) > 0
     assert all(

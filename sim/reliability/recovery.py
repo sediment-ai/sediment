@@ -186,7 +186,7 @@ def backup_restore(book, engine, cluster, r, args):
             require(r["missing_acknowledged"] == 2, "wrong cutoff")
             require(publish(prefix) == control, "restore artifact")
             with patch.object(app.state, "fact_store", prefix.store):
-                prefix.submit(intent(prefix, 1010), False)
+                prefix.replay_natural_key(intent(prefix, 1010))
                 resumed = intent(prefix, 1013)
                 prefix.submit(resumed)
                 lookup(prefix, resumed, True)

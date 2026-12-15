@@ -4,6 +4,8 @@
 
 ### Added
 
+- Check capture, replay and export recovery with the opt-in
+  [PostgreSQL reliability qualification](sim/reliability.md) (#528).
 - Measure synthetic agent capture, PostgreSQL growth and scoped export
   limits with the [capacity benchmark](sim/capacity.md) (#520).
 

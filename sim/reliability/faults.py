@@ -154,6 +154,12 @@ def database_restart(book, engine, cluster, r, args):
     book.receipts["gateway_stored"] += 1
     lookup(book, item, True)
     r["drain_s"] = time.monotonic() - start
+    book.check(engine)
+    cluster.stop()
+    start = time.monotonic()
+    cluster.start()
+    lookup(book, item, True)
+    r["clean_restart_read_s"] = time.monotonic() - start
 
 
 def disconnect(book, engine, cluster, r, args):
@@ -211,6 +217,7 @@ def lost_ack(book, engine, cluster, r, args):
     with ThreadPoolExecutor(4) as pool:
         r["replays"] = list(pool.map(duplicate, range(4)))
     r["recovery_s"] = time.monotonic() - start
+    r["new_capture_same_provider"] = book.replay_natural_key(item).reason
     while time.monotonic() - start < 6:
         if delivery.replay(queue)["attempted"]:
             break

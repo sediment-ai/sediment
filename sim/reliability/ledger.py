@@ -8,7 +8,9 @@ import sqlite3
 import threading
 from collections import Counter
 from contextlib import closing
+from dataclasses import replace
 from itertools import batched
+from uuid import UUID, uuid5
 
 from sediment_cli import delivery
 from sediment_core import ToolCallPart
@@ -88,6 +90,17 @@ class Ledger:
             "unexpected receipt " + result.reason,
         )
         return result
+
+    def replay_natural_key(self, item):
+        """Force the provider UNIQUE index to decide, independently of the primary key."""
+        fact, request = item
+        body = json.loads(request.body)
+        body["capture"]["id"] = str(
+            uuid5(UUID(body["capture"]["id"]), "second callback")
+        )
+        retry = json.dumps(body, sort_keys=True).encode()
+        self.digest.update(retry)
+        return self.submit((fact, replace(request, body=retry)), stored=False)
 
     def seed(self):
         for t, p in enumerate(payloads(0, 10)):
