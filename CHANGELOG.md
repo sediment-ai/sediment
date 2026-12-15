@@ -4,6 +4,10 @@
 
 ### Changed
 
+- [Training bundles](docs/exports/training-data.md#build-a-bundle) use
+  compressed private records and check offline staging capacity before
+  publication. The v5 files and training Policies stay unchanged (#522).
+
 - [Scoped training exports](docs/exports/training-data.md#build-a-bundle)
   select complete Sessions and historical witnesses. Rebuild older bundles
   from Facts for the v5 reader. Diagnostic counts cover evaluated evidence (#521).

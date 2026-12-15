@@ -466,3 +466,58 @@ def test_private_record_damage_fails_closed(tmp_path, damage):
             ):
                 read()
     assert not list(tmp_path.iterdir())
+
+
+def test_writer_preflights_reader_quota_including_manifest(tmp_path):
+    bundle = _bundle()
+    limits = implementation.BundleLimits(max_staging_bytes=1)
+    with pytest.raises(
+        implementation.BundleCapacityError, match="offline bundle staging"
+    ):
+        implementation.write_derived_bundle(bundle, tmp_path / "refused", limits=limits)
+    assert list(tmp_path.iterdir()) == []
+    source = implementation.write_derived_bundle(bundle, tmp_path / "source")
+    with implementation.open_derived_bundle(
+        source, temporary_parent=tmp_path
+    ) as opened:
+        exact = opened.inference_calls._owner._bytes
+    with pytest.raises(
+        implementation.BundleCapacityError, match="offline bundle staging"
+    ):
+        implementation.write_derived_bundle(
+            bundle,
+            tmp_path / "refused",
+            limits=replace(limits, max_staging_bytes=exact - 1),
+        )
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_compressed_append_recovers_after_partial_disk_write(tmp_path, monkeypatch):
+    import errno
+    from pathlib import Path
+
+    call = _session_capacity_bundle(raw_bytes=32768).inference_calls[0]
+    with implementation.BundleRecordStore(
+        private=True, temporary_parent=tmp_path
+    ) as stage:
+        records = stage.records("inference_calls")
+        records.append(call)
+        size = records.path.stat().st_size
+        original = Path.open
+
+        def fail(path, mode, *args, **kwargs):
+            if path == records.path and mode == "ab":
+                with original(path, mode) as handle:
+                    handle.write(b"partial")
+                raise OSError(errno.ENOSPC, "disk full")
+            return original(path, mode, *args, **kwargs)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(Path, "open", fail)
+            with pytest.raises(OSError) as error:
+                records.append(call)
+            assert error.value.errno == errno.ENOSPC
+        assert records.path.stat().st_size == stage._bytes == size
+        records.append(call)
+        assert tuple(records.seal()) == (call, call)
+    assert list(tmp_path.iterdir()) == []

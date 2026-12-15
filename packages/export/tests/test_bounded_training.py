@@ -348,3 +348,49 @@ def test_training_validation_failure_precedes_staging_and_projection(
         ):
             pytest.fail("invalid bundle exposed training rows")
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("objective", ["sft", "dpo"])
+def test_compressed_cross_session_projection_and_shared_budget(tmp_path, objective):
+    from sediment_export.bounded_training import project_training_bundle
+    from sediment_export.derived_bundle import (
+        BundleLimits,
+        open_derived_bundle,
+        write_derived_bundle,
+    )
+
+    bundle = _training_bundle(prompts=("z", "a", "b"), source_bytes=128 * 1024)
+    expected, skipped = _expected(bundle, objective)
+    limits = BundleLimits(max_staging_bytes=64 * 1024)
+    source = write_derived_bundle(bundle, tmp_path / "bundle", limits=limits)
+    with open_derived_bundle(
+        source, limits=limits, temporary_parent=tmp_path
+    ) as opened:
+        with project_training_bundle(
+            opened, objective=objective, limits=limits, temporary_parent=tmp_path
+        ) as result:
+            assert result.skipped == skipped
+            assert _wire(result.rows) == _wire(expected)
+            used = limits.max_staging_bytes - result.remaining_bytes
+        with pytest.raises(BundleCapacityError, match="staging"):
+            with project_training_bundle(
+                opened,
+                objective=objective,
+                limits=replace(limits, max_staging_bytes=used - 1),
+                temporary_parent=tmp_path,
+            ):
+                pytest.fail("training rows escaped a shared budget refusal")
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_dpo_reconstructs_keys_over_cache_allowance(tmp_path):
+    from sediment_export.bounded_training import project_training_bundle
+
+    prefix = "x" * (1024 * 1024)
+    bundle = _training_bundle(prompts=(prefix + "z", prefix + "a"))
+    expected, skipped = _expected(bundle, "dpo")
+    with project_training_bundle(
+        bundle, objective="dpo", temporary_parent=tmp_path
+    ) as projection:
+        assert _wire(projection.rows) == _wire(expected)
+        assert projection.skipped == skipped
