@@ -27,6 +27,14 @@ def save(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
+def unique_object(pairs):
+    # A later duplicate must never mask a nonempty row list or a bad count.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
 def wait_ready(client, server, credentials):
     deadline = time.monotonic() + 30
     while server.poll() is None and time.monotonic() < deadline:
@@ -35,11 +43,12 @@ def wait_ready(client, server, credentials):
         except httpx.HTTPError:
             time.sleep(0.2)
             continue
-        health = response.json()
+        health = response.json(object_pairs_hook=unique_object)
         if (
             response.status_code == 200
             and health["status"] == "ok"
-            and health["version"]
+            and isinstance(health["version"], str)
+            and health["version"].strip()
             and credentials.stat().st_mode & 0o777 == 0o600
         ):
             return
@@ -48,7 +57,7 @@ def wait_ready(client, server, credentials):
 
 
 def report_fields(output):
-    report = json.loads(output)
+    report = json.loads(output, object_pairs_hook=unique_object)
     skips = report["abandonment"]["derivation_skipped"]
     # Never persist unexpected model names or arbitrary strings from a failure.
     rows = report["rows"]
@@ -163,8 +172,12 @@ def post_decision(client, credentials, fixture, expected, log):
     print("POST /v1/events", response.status_code, file=log)
     if response.status_code != 200:
         raise ValueError("ingest failed")
-    ingest = response.json()
-    if ingest != expected:
+    ingest = response.json(object_pairs_hook=unique_object)
+    if (
+        ingest != expected
+        or type(ingest["stored"]) is not int
+        or type(ingest["duplicates"]) is not int
+    ):
         raise ValueError("unexpected ingest response")
     return ingest
 
@@ -187,7 +200,7 @@ def fact_counts(output, path):
     return facts
 
 
-def drive(home, bootstrap, evidence, manifest, comparison, log):
+def drive(home, bootstrap, evidence, manifest, comparison, log, fixture):
     org = manifest["org"]
     with logged_in_server(home, bootstrap, manifest, log) as (
         run,
@@ -196,8 +209,6 @@ def drive(home, bootstrap, evidence, manifest, comparison, log):
         operator_url,
     ):
         manifest["stage"] = "ingest"
-        fixture = (FIXTURES / f"{FEATURE}.json").read_bytes()
-        manifest["fixture_sha256"] = hashlib.sha256(fixture).hexdigest()
         ingest = post_decision(
             client, credentials, fixture, comparison["expected"]["ingest"], log
         )
@@ -239,8 +250,11 @@ def main(revision, port):
     }
     comparison = {"passed": False}
     try:
+        fixture = (FIXTURES / f"{FEATURE}.json").read_bytes()
+        manifest["fixture_sha256"] = hashlib.sha256(fixture).hexdigest()
         comparison["expected"] = json.loads(
-            (FIXTURES / f"{FEATURE}.expected.json").read_text()
+            (FIXTURES / f"{FEATURE}.expected.json").read_text(),
+            object_pairs_hook=unique_object,
         )
         with (
             tempfile.TemporaryDirectory(
@@ -257,7 +271,7 @@ def main(revision, port):
                 manifest["postgres_pid"] = int(
                     (home / "postgres/postmaster.pid").read_text().splitlines()[0]
                 )
-                drive(home, bootstrap, evidence, manifest, comparison, log)
+                drive(home, bootstrap, evidence, manifest, comparison, log, fixture)
                 manifest["stage"] = "cleanup"
         comparison["passed"] = True
         manifest.update(stage="complete", exit_code=0)

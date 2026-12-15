@@ -2,13 +2,16 @@
 """Run the verification entry point, including its failure and cleanup paths."""
 
 import hashlib
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
+import httpx
 import pytest
 
 SKILL = Path(__file__).resolve().parents[2] / ".skills/verify-sediment"
@@ -54,13 +57,38 @@ def run_proof(command, expected_exit):
 
 
 def test_model_report_history():
-    evidence, manifest, comparison = run_proof([SKILL / "bin/prove", FEATURE], 0)
+    command = [SKILL / "bin/prove", FEATURE]
+    first, previous, _ = run_proof(command, 0)
+    evidence, manifest, comparison = run_proof(command, 0)
+    assert first != evidence
+    assert previous["home"] != manifest["home"]
+    assert previous["org"] != manifest["org"]
+    assert (first / "assertions.json").read_bytes() == (
+        evidence / "assertions.json"
+    ).read_bytes()
+    assert (
+        manifest["revision"]
+        == subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=SKILL, text=True
+        ).strip()
+    )
     fixture = (SKILL / f"fixtures/{FEATURE}.json").read_bytes()
     assert manifest["fixture_sha256"] == hashlib.sha256(fixture).hexdigest()
     assert manifest["stage"] == "complete"
     assert comparison["passed"]
     actual = comparison["actual"]
     assert actual == comparison["expected"]
+    assert actual["ingest"] == json.loads(
+        (evidence / "ingest-response.json").read_text()
+    )
+    assert actual["facts"] == {
+        "developer_decisions": {"total": 1, "visible": 1},
+        "inference_calls": {"total": 0, "visible": 0},
+    }
+    log = (evidence / "commands.log").read_text()
+    report = f"sediment report model --org {manifest['org']} --json"
+    assert f"{report}\nexit 0" in log
+    assert f"{report} --since-days 1\nexit 0" in log
     assert actual["historical"]["abandonment"]["derivation_skipped"] == {
         "session_commit_unobserved": 1
     }
@@ -105,10 +133,47 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     assert comparison["actual"]["historical"]["abandonment"]["derivation_skipped"] == {}
 
 
-def test_setup_failure_cannot_pass(monkeypatch, capsys):
+@pytest.fixture
+def driver(monkeypatch):
     monkeypatch.syspath_prepend(str(SKILL / "bin"))
-    import model_report_history as driver
+    import model_report_history
 
+    return model_report_history
+
+
+def test_conflicting_rows_cannot_hide_a_model(driver):
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        driver.report_fields(
+            '{"rows":[{}],"rows":[],"abandonment":{"derivation_skipped":{}}}'
+        )
+
+
+def test_invalid_health_version_fails(driver, tmp_path):
+    credentials = tmp_path / "server.env"
+    credentials.touch(mode=0o600)
+    server = Mock()
+    server.poll.return_value = None
+    client = Mock()
+    client.get.return_value = httpx.Response(
+        200, json={"status": "ok", "version": True}
+    )
+    with pytest.raises(ValueError, match="unhealthy server"):
+        driver.wait_ready(client, server, credentials)
+
+
+def test_boolean_ingest_counts_cannot_pass(driver, tmp_path):
+    credentials = tmp_path / "server.env"
+    credentials.write_text("SEDIMENT_API_BEARER_TOKEN=canary")
+    client = Mock()
+    client.post.return_value = httpx.Response(
+        200, json={"stored": True, "duplicates": False, "skipped": {}}
+    )
+    expected = {"stored": 1, "duplicates": 0, "skipped": {}}
+    with pytest.raises(ValueError, match="unexpected ingest response"):
+        driver.post_decision(client, credentials, b"{}", expected, io.StringIO())
+
+
+def test_setup_failure_cannot_pass(driver, monkeypatch, capsys):
     def unavailable(home, password):
         raise RuntimeError("private setup diagnostic")
 
@@ -120,5 +185,7 @@ def test_setup_failure_cannot_pass(monkeypatch, capsys):
     manifest = json.loads((evidence / "manifest.json").read_text())
     assert manifest["exit_code"] == 1
     assert manifest["stage"] == "setup"
+    fixture = (SKILL / f"fixtures/{FEATURE}.json").read_bytes()
+    assert manifest["fixture_sha256"] == hashlib.sha256(fixture).hexdigest()
     assert not Path(manifest["home"]).exists()
     assert not json.loads((evidence / "assertions.json").read_text())["passed"]
