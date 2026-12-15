@@ -1,5 +1,8 @@
 # Simulation and capture checks
 
+For PostgreSQL storage, capture cost and scoped export measurements, see
+[the agent capacity benchmark](capacity.md) and [baseline](baseline.md).
+
 A synthetic development history, run through the real Sediment pipeline,
 with the expected answers written down in advance. It answers one
 question: does the pipeline produce the Attributions, pairs, and exports

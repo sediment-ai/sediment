@@ -1,0 +1,56 @@
+{
+  "cpus": 12,
+  "dirty": false,
+  "machine": "arm64",
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "profile": {
+    "calls": 50,
+    "ci_history": 0,
+    "developers": 5000,
+    "execute": false,
+    "groups": 1,
+    "history": 0,
+    "profile": "enterprise",
+    "seed": 520,
+    "sessions": 10,
+    "size": 2048,
+    "workers": 3
+  },
+  "projection": {
+    "disk_bytes": 4112069694991,
+    "history_memory_bytes": 2605823084,
+    "memory_bytes": 3161846892,
+    "scenarios": [
+      {
+        "disk": {
+          "database_and_restore": 376798426230,
+          "dump": 60673586066,
+          "metadata": 0,
+          "staging": 24872060,
+          "wal": 147557704919
+        },
+        "disk_bytes": 585054589273,
+        "reference": "5107ea94876b54d3523e591c2919f187d70c212f",
+        "seconds": 350546
+      },
+      {
+        "disk": {
+          "database_and_restore": 2267955200000,
+          "dump": 674579300000,
+          "metadata": 0,
+          "staging": 147461657,
+          "wal": 1169387733334
+        },
+        "disk_bytes": 4112069694991,
+        "reference": "5107ea94876b54d3523e591c2919f187d70c212f",
+        "seconds": 567365
+      }
+    ],
+    "seconds": 567365
+  },
+  "python": "3.12.16",
+  "ram_bytes": 25769803776,
+  "revision": "d27fd3b3bdb181a09c981824d12bb286990a66b2",
+  "schema_version": 2,
+  "status": "plan_only"
+}
