@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Replay sanitized Actions metadata from the first attempt of run 49516040655."""
+"""Replay sanitized Actions metadata from original CI attempts."""
 
 import json
 from pathlib import Path
@@ -10,9 +10,10 @@ from scripts import ci_recovery as recovery
 
 
 @pytest.fixture
-def sample():
+def sample(request):
+    run_id = getattr(request, "param", 49516040655)
     return json.loads(
-        (Path(__file__).parent / "fixtures/ci_49516040655.json").read_text()
+        (Path(__file__).parent / f"fixtures/ci_{run_id}.json").read_text()
     )
 
 
@@ -22,8 +23,8 @@ def test_acquisition(sample, label):
     if label.endswith("intel"):
         jobs[1]["name"], jobs[3]["name"] = jobs[3]["name"], jobs[1]["name"]
         jobs[1]["labels"] = [label]
-        sample["annotations"].pop()
-    assert recovery.classify(**sample).job == 152442835212
+        sample["annotations"]["152442835212"].pop()
+    assert recovery.classify(**sample).jobs == (152442835212,)
 
 
 @pytest.mark.parametrize(
@@ -45,7 +46,7 @@ def test_acquisition(sample, label):
 )
 def test_ineligible_run(sample, change):
     sample["run"].update(change)
-    assert recovery.classify(**sample).job is None
+    assert recovery.classify(**sample).jobs == ()
 
 
 @pytest.mark.parametrize(
@@ -77,14 +78,14 @@ def test_ineligible_run(sample, change):
 )
 def test_ineligible_jobs(sample, index, change):
     sample["jobs"]["jobs"][index].update(change)
-    assert recovery.classify(**sample).job is None
+    assert recovery.classify(**sample).jobs == ()
 
 
 @pytest.mark.parametrize(
     "case", ["missing", "queue", "user", "mixed", "warning", "substring", "truncated"]
 )
 def test_ambiguous(sample, case):
-    evidence = sample["annotations"]
+    evidence = sample["annotations"]["152442835212"]
     user = dict(evidence[0], message="Cancelled by a user")
     if case == "missing":
         evidence.clear()
@@ -100,53 +101,59 @@ def test_ambiguous(sample, case):
         evidence[0]["message"] += " (cancelled)"
     else:
         sample["jobs"]["total_count"] += 1
-    assert recovery.classify(**sample).job is None
+    assert recovery.classify(**sample).jobs == ()
 
 
 @pytest.fixture
 def responses(sample):
     run = sample["run"]
     return {
-        "/actions/runs/49516040655/attempts/1/jobs?per_page=100": sample["jobs"],
-        "/check-runs/152442835212/annotations?per_page=100": sample["annotations"],
-        "/actions/workflows/ci-recovery.yml/runs": {
+        f"/actions/runs/{run['id']}/attempts/1/jobs?per_page=100": sample["jobs"],
+        **{
+            f"/check-runs/{job}/annotations?per_page=100": values
+            for job, values in sample["annotations"].items()
+        },
+        "/actions/workflows/ci-recovery.yml/runs?per_page=100": {
             "total_count": 2,
             "workflow_runs": [
                 {
-                    "display_title": "Recover CI 49516040655",
+                    "display_title": f"Recover CI {run['id']}",
                     "run_number": n,
                     "id": 100 + n,
                 }
                 for n in (2, 1)
             ],
         },
-        "/actions/runs/49516040655": run.copy(),
+        f"/actions/runs/{run['id']}": run.copy(),
         "/git/ref/heads/main": {"object": {"sha": run["head_sha"]}},
     }
 
 
-def test_simultaneous_events(sample, responses):
+@pytest.mark.parametrize("isolated", [False, True])
+def test_simultaneous_events(sample, responses, isolated):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
     barrier = Barrier(2)
     posts = []
 
-    def api(path, method="GET"):
-        if method == "POST":
-            posts.append(path)
-            return None
-        if path.startswith("/actions/workflows/"):
-            barrier.wait(timeout=5)
-            path = path.split("?")[0]
-        return responses[path]
+    def delivery(index):
+        def api(path, method="GET"):
+            if method == "POST":
+                posts.append(path)
+                return None
+            if path.startswith("/actions/workflows/"):
+                barrier.wait(timeout=5)
+                if isolated:
+                    row = responses[path]["workflow_runs"][1 - index]
+                    return {"total_count": 1, "workflow_runs": [row]}
+            return responses[path]
+
+        recovery.recover(sample["run"], 101 + index, reports[index], api)
 
     reports = [[], []]
     with ThreadPoolExecutor(2) as workers:
-        futures = [
-            workers.submit(recovery.recover, sample["run"], 101 + i, report, api)
-            for i, report in enumerate(reports)
-        ]
+        futures = [workers.submit(delivery, i) for i in range(2)]
         for future in futures:
             future.result()
     assert posts == ["/actions/jobs/152442835212/rerun"]
@@ -172,13 +179,11 @@ def test_recheck(sample, responses, change):
     if "main" in change:
         responses["/git/ref/heads/main"]["object"]["sha"] = change["main"]
     elif "total_count" in change:
-        responses["/actions/workflows/ci-recovery.yml/runs"].update(change)
+        responses["/actions/workflows/ci-recovery.yml/runs?per_page=100"].update(change)
     else:
         responses["/actions/runs/49516040655"].update(change)
     report = []
-    recovery.recover(
-        sample["run"], 101, report, lambda path: responses[path.split("?created")[0]]
-    )
+    recovery.recover(sample["run"], 101, report, lambda path: responses[path])
     assert "Skip" in report[-1]
 
 
@@ -189,7 +194,7 @@ def test_lost_response(sample, responses):
         if method == "POST":
             posts.append(path)
             raise TimeoutError
-        return responses[path.split("?created")[0]]
+        return responses[path]
 
     report = []
     with pytest.raises(TimeoutError):
@@ -248,7 +253,7 @@ def test_workflow_entrypoint(sample, responses, tmp_path, monkeypatch, status):
     def response():
         method, path = connection.request.call_args.args
         assert path.startswith(recovery.API)
-        route = path.removeprefix(recovery.API).split("?created")[0]
+        route = path.removeprefix(recovery.API)
         data = responses[route] if method == "GET" else {}
         stream = BytesIO(json.dumps(data).encode())
         stream.status = 200 if method == "GET" else status
@@ -268,3 +273,72 @@ def test_workflow_entrypoint(sample, responses, tmp_path, monkeypatch, status):
     assert recovery.ACQUISITION in report
     assert "Attempting one rerun of job 152442835212" in report
     assert ("accepted" in report) == (status == 201)
+
+
+@pytest.mark.parametrize("sample", [49386183767], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    ["both", "missing", "user", "failure", "started", "prior", "stale", "denied"],
+)
+def test_two_cancellations(sample, responses, case):
+    jobs = sample["jobs"]["jobs"]
+    evidence = sample["annotations"]
+    assert recovery.classify(**sample).jobs == (152000597138, 152000597257)
+    if case == "missing":
+        evidence["152000597138"].clear()
+    elif case == "user":
+        evidence["152000597257"][0]["message"] = "Cancelled by user"
+    elif case == "failure":
+        next(j for j in jobs if j["name"] == "suite")["conclusion"] = "failure"
+    elif case == "started":
+        next(j for j in jobs if j["id"] == 152000597257)["steps"] = [
+            {"conclusion": "success"}
+        ]
+    elif case == "prior":
+        responses["/actions/runs/49386183767"]["run_attempt"] = 2
+    elif case == "stale":
+        responses["/git/ref/heads/main"]["object"]["sha"] = "0" * 40
+
+    posts = []
+
+    def api(path, method="GET"):
+        if method == "POST":
+            posts.append(path)
+            if case == "denied":
+                raise RuntimeError("403")
+            return None
+        return responses[path]
+
+    report = []
+    if case == "denied":
+        with pytest.raises(RuntimeError, match="403"):
+            recovery.recover(sample["run"], 101, report, api)
+    else:
+        recovery.recover(sample["run"], 101, report, api)
+    if case in ("both", "denied"):
+        assert posts == ["/actions/runs/49386183767/rerun-failed-jobs"]
+        assert all(f"/job/{job}" in " ".join(report) for job in evidence)
+    else:
+        assert posts == []
+        assert "Skip" in report[-1]
+
+
+@pytest.mark.parametrize(
+    ("previous", "eligible"),
+    [
+        ("", False),
+        ("2026-12-15", False),
+        ("2026-12-15T10:12:49Z", True),
+        ("2026-12-15T10:12:50Z", False),
+        ("2026-12-15T10:12:51Z", False),
+    ],
+)
+def test_history_gap_before_previous_run(sample, responses, previous, eligible):
+    current, other = responses["/actions/workflows/ci-recovery.yml/runs?per_page=100"][
+        "workflow_runs"
+    ]
+    current["run_number"] = 105
+    other.update(run_number=104, display_title="Recover CI 123", created_at=previous)
+    assert (
+        recovery.first_delivery(sample["run"], 102, responses.__getitem__) is eligible
+    )

@@ -233,17 +233,20 @@ labels, milestones and issue closure under the [tracker rules](docs/agents/issue
 ### Native macOS runner recovery
 
 For a failed main push, open **Native CI recovery** in Actions and follow
-the original run link in its summary. If the required `test` gate passed
-and only one native macOS job was cancelled before assignment,
-`scripts/ci_recovery.py::classify` requires GitHub's explicit hosted
-acquisition failure. A queue notice alone is insufficient.
+the original run link in its summary. Recovery requires a passing `test`
+gate. For each cancelled native macOS job, `scripts/ci_recovery.py::classify`
+requires an empty step list, no assigned runner and GitHub's explicit
+hosted acquisition failure. A queue notice alone is insufficient. Any
+other failure or gap in the relevant recovery history stops the request.
 
-For the first natural recovery, compare the linked job's annotations and
+For the first natural recovery, compare each linked job's annotations and
 empty step list with the summary. Verify that main still pointed to the
-original commit when recovery ran. Confirm that attempt 2 ran only that
-job, retained the passing gate and reported the actual result. Check that
-no second automatic request followed. If recovery skips or the request
-fails, inspect the original failure and attempt history before acting.
+original commit when recovery ran. For one cancellation, expect a single
+job request. For two, expect one failed-jobs request. Check that attempt 2
+ran exactly the listed jobs, retained the passing gate and reported the
+actual results. Confirm no second request followed. If GitHub rejects the
+request or omits a cancelled job, inspect the attempt history before
+taking manual action.
 
 ## License and Contributor License Agreement
 

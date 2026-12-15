@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Recover a single unassigned native job from the original CI attempt."""
+"""Recover unassigned native jobs from the original CI attempt."""
 
 import json
 import os
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from http.client import HTTPSConnection
 from pathlib import Path
-from urllib.parse import urlencode
 
 REPO = "sediment-ai/sediment"
 API = f"/repos/{REPO}"
@@ -24,7 +24,7 @@ NATIVE = {
 @dataclass(frozen=True)
 class Decision:
     reason: str
-    job: int | None = None
+    jobs: tuple[int, ...] = ()
 
 
 def trusted(run):
@@ -44,7 +44,7 @@ def trusted(run):
     )
 
 
-def candidate(run, jobs):
+def candidates(run, jobs):
     if not trusted(run):
         return Decision("Outside trusted first-attempt CI failures")
     rows = jobs["jobs"]
@@ -86,36 +86,45 @@ def candidate(run, jobs):
             cancelled.append(row)
         elif result != "success" and (name, result) != ("pytest", "skipped"):
             return Decision("Other unsuccessful job")
-    if (
-        not {"preflight", "suite", "compose-and-rehearsal", "test"} <= names
-        or len(cancelled) != 1
-    ):
-        return Decision("Missing test gate or cancellation count differs from one")
-    row = cancelled[0]
-    job = row["id"]
-    if (
-        row["name"] not in NATIVE
-        or row.get("labels") != NATIVE[row["name"]]
-        or row.get("steps") != []
-        or row.get("runner_id") != 0
-        or row.get("runner_name") != ""
-        or row.get("check_run_url") != f"https://api.github.com{API}/check-runs/{job}"
-    ):
-        return Decision("Cancellation is not an unassigned native macOS job")
-    return Decision("Passed test gate and unassigned native macOS job", job)
+    if not {"suite", "compose-and-rehearsal", "test"} <= names:
+        return Decision("Missing test gate or dependency")
+    if not cancelled:
+        return Decision("No cancelled jobs")
+    for row in cancelled:
+        job = row["id"]
+        if (
+            row["name"] not in NATIVE
+            or row.get("labels") != NATIVE[row["name"]]
+            or row.get("steps") != []
+            or row.get("runner_id") != 0
+            or row.get("runner_name") != ""
+            or row.get("check_run_url")
+            != f"https://api.github.com{API}/check-runs/{job}"
+        ):
+            return Decision("Cancellation is not an unassigned native macOS job")
+    return Decision(
+        "Passed test gate and unassigned native macOS jobs",
+        tuple(sorted(row["id"] for row in cancelled)),
+    )
 
 
 def classify(run, jobs, annotations):
-    target = candidate(run, jobs)
-    if target.job is None:
+    target = candidates(run, jobs)
+    if not target.jobs:
         return target
-    evidence = sorted(
-        (a["path"], a["annotation_level"], a["message"]) for a in annotations
-    )
     failure = (".github", "failure", ACQUISITION)
-    if evidence not in ([failure], [failure, (".github", "notice", QUEUE)]):
-        return Decision("Missing or conflicting hosted acquisition evidence")
-    return Decision(f"{target.reason}. Confirmed failure — {ACQUISITION}", target.job)
+    for job in target.jobs:
+        evidence = sorted(
+            (a["path"], a["annotation_level"], a["message"])
+            for a in annotations.get(str(job), [])
+        )
+        if evidence not in ([failure], [failure, (".github", "notice", QUEUE)]):
+            return Decision(
+                f"Missing or conflicting hosted acquisition evidence for {job}"
+            )
+    return Decision(
+        f"Passed test gate. All listed jobs report — {ACQUISITION}", target.jobs
+    )
 
 
 def request(path, method="GET"):
@@ -141,19 +150,36 @@ def request(path, method="GET"):
 
 
 def first_delivery(run, recovery_id, api):
-    # Concurrency serializes deliveries but cannot cover a lost POST response.
-    # Elect the earliest recovery run even if CI still reports attempt one.
-    query = urlencode({"created": ">=" + run["created_at"], "per_page": 100})
-    page = api("/actions/workflows/ci-recovery.yml/runs?" + query)
+    # A stale list can omit an earlier delivery even when total_count agrees.
+    # Walk consecutive workflow run numbers back to a run before CI started.
+    page = api("/actions/workflows/ci-recovery.yml/runs?per_page=100")
     rows = page["workflow_runs"]
-    if len(rows) != page["total_count"]:
+    by_number = {row["run_number"]: row for row in rows}
+    if len(by_number) != len(rows) or len(rows) != min(page["total_count"], 100):
         return False
-    matching = {
-        row["run_number"]: row["id"]
-        for row in rows
-        if row["display_title"] == f"Recover CI {run['id']}"
-    }
-    return bool(matching) and matching[min(matching)] == recovery_id
+    current = [row for row in rows if row["id"] == recovery_id]
+    title = f"Recover CI {run['id']}"
+    if len(current) != 1 or current[0]["display_title"] != title:
+        return False
+    number = current[0]["run_number"]
+    if type(number) is not int or number < 1:
+        return False
+    started = datetime.fromisoformat(run["created_at"])
+    for previous in range(number - 1, 0, -1):
+        row = by_number.get(previous)
+        if not row or row["display_title"] == title:
+            return False
+        if not re.fullmatch(r"Recover CI [0-9]+", row["display_title"]):
+            return False
+        try:
+            created = datetime.fromisoformat(row["created_at"])
+        except (TypeError, ValueError):
+            return False
+        if not created.tzinfo or not started.tzinfo:
+            return False
+        if created < started:
+            return True
+    return True
 
 
 def recover(run, recovery_id, report, api=request):
@@ -166,14 +192,16 @@ def recover(run, recovery_id, report, api=request):
         f"[CI {run['id']}, attempt 1]({link}/attempts/1) at `{run['head_sha']}`"
     )
     jobs = api(path + "/attempts/1/jobs?per_page=100")
-    target = candidate(run, jobs)
-    if target.job is None:
+    target = candidates(run, jobs)
+    if not target.jobs:
         report.append("Skip — " + target.reason)
         return
-    job = target.job
-    report.append(f"[Cancelled job {job}]({link}/job/{job})")
-    outcome = classify(run, jobs, api(f"/check-runs/{job}/annotations?per_page=100"))
-    if outcome.job is None:
+    annotations = {}
+    for job in target.jobs:
+        report.append(f"[Cancelled job {job}]({link}/job/{job})")
+        annotations[str(job)] = api(f"/check-runs/{job}/annotations?per_page=100")
+    outcome = classify(run, jobs, annotations)
+    if not outcome.jobs:
         report.append("Skip — " + outcome.reason)
         return
     report.append("Eligible — " + outcome.reason)
@@ -191,8 +219,13 @@ def recover(run, recovery_id, report, api=request):
     if api("/git/ref/heads/main")["object"]["sha"] != run["head_sha"]:
         report.append("Skip — main moved.")
         return
-    report.append(f"Attempting one rerun of job {job}.")
-    api(f"/actions/jobs/{job}/rerun", "POST")
+    if len(outcome.jobs) == 1:
+        report.append(f"Attempting one rerun of job {outcome.jobs[0]}.")
+        api(f"/actions/jobs/{outcome.jobs[0]}/rerun", "POST")
+    else:
+        # Both native legs are leaves. Two job POSTs would race the attempt change.
+        report.append("Requesting failed jobs only for both verified cancellations.")
+        api(path + "/rerun-failed-jobs", "POST")
     report.append("GitHub accepted the request (201). Check attempt 2 for the result.")
 
 
