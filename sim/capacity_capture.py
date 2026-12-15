@@ -64,7 +64,8 @@ def expected(payload, session, turn):
 
 def observe(request, *, env):
     started = time.perf_counter()
-    receipt = delivery.deliver(request, env=env)
+    with current.get()[3].delivery():
+        receipt = delivery.deliver(request, env=env)
     current.get()[2].append((receipt, time.perf_counter() - started))
     return receipt
 
@@ -132,9 +133,9 @@ def gateway(store, url):
                 handler.close_delivery()
 
 
-async def send(handler, payload, session, turn):
+async def send(handler, payload, session, turn, clock):
     receipts = []
-    current.set((capture_id(payload), instant(session, turn), receipts))
+    current.set((capture_id(payload), instant(session, turn), receipts, clock))
     started = time.perf_counter()
     await handler.async_log_success_event(
         {"standard_logging_object": payload}, None, None, None

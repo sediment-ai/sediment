@@ -25,7 +25,7 @@ from sqlalchemy.engine import make_url
 from scripts.release_rehearsal import scratch_database
 
 from .capacity_capture import ORG
-from .capacity_workload import instant, proposal
+from .capacity_workload import group_turns, instant, proposal
 from .gen_repo import _Repo
 
 MIB = 1024**2
@@ -67,56 +67,77 @@ def sizes(engine):
         )
 
 
-def codec(records, metrics, name, target=0):
-    """Cut after the first complete record reaching the compressed target."""
-    compressor = zstd.ZstdCompressor(level=3)
-    decoder = zstd.ZstdDecompressor()
-    frame = None
-    for i, data in enumerate(records):
+class Codec:
+    """Verify each frame incrementally without retaining the Session."""
+
+    def __init__(self, metrics, target):
+        self.metrics = metrics
+        self.target = target
+        self.compressor = zstd.ZstdCompressor(level=3)
+        self.decoder = zstd.ZstdDecompressor()
+        self.frame = None
+
+    def append(self, data, last):
         start = time.thread_time_ns()
-        if frame is None:
-            frame = compressor.compressobj()
-            parts = []
-            size = 0
-            first = i
-        part = frame.compress(data)
-        parts.append(part)
-        size += len(part)
-        done = size >= target or i == len(records) - 1
+        if self.frame is None:
+            self.frame = self.compressor.compressobj()
+            self.size = 0
+            self.original = hashlib.sha256()
+            self.restored = hashlib.sha256()
+            self.reader = self.decoder.decompressobj()
+        packed = self.frame.compress(data)
+        self.size += len(packed)
+        done = last or self.size >= self.target
         if done:
-            parts.append(frame.flush())
-            packed = b"".join(parts)
-            frame = None
-        metrics[name]["encode_ns"] += time.thread_time_ns() - start
-        if done:
+            packed += self.frame.flush()
+            self.frame = None
+        self.metrics["encode_ns"] += time.thread_time_ns() - start
+        self.original.update(data)
+        start = time.thread_time_ns()
+        # Feed small chunks so highly compressible frames cannot expand
+        # into a whole Session in a single decompress call.
+        for offset in range(0, len(packed), 1024):
+            chunk = self.reader.decompress(packed[offset : offset + 1024])
+            self.metrics["decode_ns"] += time.thread_time_ns() - start
+            self.restored.update(chunk)
             start = time.thread_time_ns()
-            restored = decoder.decompress(
-                packed, max_output_size=sum(map(len, records[first : i + 1]))
-            )
-            metrics[name]["decode_ns"] += time.thread_time_ns() - start
-            if restored != b"".join(records[first : i + 1]):
+        self.metrics["bytes"] += len(packed)
+        if done:
+            if not self.reader.eof or self.original.digest() != self.restored.digest():
                 raise ValueError("codec mismatch")
-            metrics[name].update(bytes=len(packed), frames=1)
+            self.metrics["frames"] += 1
 
 
-def measure_session(conn, sid, report, group):
+def measure_session(conn, sid, report, group, calls):
     metrics = report["controls"][group]
-    records = []
-    for row in conn.exec_driver_sql(
+    fields_codec = Codec(metrics["fields"], 0)
+    codecs = [
+        Codec(metrics[name], target)
+        for name, target in (
+            ("call", 0),
+            ("1MiB", MIB),
+            ("4MiB", 4 * MIB),
+            ("16MiB", 16 * MIB),
+            ("session", float("inf")),
+        )
+    ]
+    rows = conn.exec_driver_sql(
         "SELECT input_messages,output_messages,raw FROM inference_calls WHERE session_id=%s AND org_id=%s ORDER BY observed_at,inference_call_id",
         (sid, ORG),
-    ):
+    )
+    count = 0
+    for count, row in enumerate(rows, 1):
         fields = [value.encode() for value in row]
         for key, data in zip(FIELDS, fields, strict=True):
             report["logical"][key] += len(data)
             metrics["logical"][key] += len(data)
             report["distribution"][key][len(data)] += 1
-        codec(fields, metrics, "fields")
-        records.append(b"".join(fields))
-    codec(records, metrics, "call")
-    for size in (1, 4, 16):
-        codec(records, metrics, f"{size}MiB", size * MIB)
-    codec(records, metrics, "session", float("inf"))
+            fields_codec.append(data, True)
+        record = b"".join(fields)
+        for codec in codecs:
+            codec.append(record, count == calls)
+    if count != calls:
+        raise ValueError("codec population mismatch")
 
 
 def fingerprint(engine):
@@ -173,8 +194,8 @@ def backup(admin, url, engine, root):
     )
 
 
-def decisions(first):
-    for turn in range(2):
+def decisions(first, groups):
+    for turn in group_turns(groups):
         yield DeveloperDecision(
             decision_id=f"choice-{turn}",
             org_id=ORG,
@@ -182,7 +203,7 @@ def decisions(first):
             user_id=first.user_id,
             agent_harness="claude-code",
             file_path=f"task_{turn}.py",
-            accepted=bool(turn),
+            accepted=bool(turn % 2),
             explicit=True,
             interaction_mode="agent",
             call_id=f"capacity/history/call-0-{turn}",
@@ -209,12 +230,12 @@ def ci_history(count):
         )
 
 
-def training_fixture(store, first, root):
+def training_fixture(store, first, root, groups):
     path = root / "source"
     path.mkdir()
     repo = _Repo(path, random.Random(520))
     repo.git("init", "-q", "-b", "main")
-    for turn in range(2):
+    for turn in group_turns(groups):
         repo.write(f"task_{turn}.py", proposal(turn))
     head = repo.commit("synthetic proposals")
     common = dict(
@@ -245,6 +266,6 @@ def training_fixture(store, first, root):
         )
     )
     MirrorManager(str(root / "mirrors")).ensure(push)
-    if not all(store.store_decisions(list(decisions(first)))):
+    if not all(store.store_decisions(list(decisions(first, groups)))):
         raise ValueError("decision mismatch")
     return head

@@ -16,24 +16,36 @@ FIXTURE = (
 ).read_bytes()
 # developers, sessions per developer, turns, additional metadata calls
 PROFILES = {
-    "smoke": (3, 2, 10, 0),
+    "smoke": (2, 3, 10, 0),
+    "groups": (2, 3, 38, 0),
     "pilot": (100, 24, 100, 0),
     "enterprise": (5000, 10, 50, 0),
-    "regression": (3, 2, 10, 50001),
+    "regression": (2, 3, 10, 50001),
 }
 
 
 def instant(session, turn):
-    return START + timedelta(seconds=turn, days=0 if session == 0 else -1)
+    return START + timedelta(
+        seconds=turn + int(session in (2, 3)), days=0 if session == 0 else -1
+    )
 
 
-def payloads(session, calls, seed=520, *, developers=3, size=2048):
+def group_turns(groups):
+    return [0, 1, *range(8, 8 + 2 * (groups - 1))]
+
+
+def payloads(
+    session, calls, seed=520, *, developers=2, size=2048, per_developer=3, groups=1
+):
     """Yield independent SLOs in capture order, with stable natural keys."""
     agent = session % 3
     sid = f"capacity/history/session-{session:06d}"
     if agent != 0:
         sid = str(uuid5(NAMESPACE_URL, sid))
-    user = f"capacity/developer-{session % developers:04d}"
+    # Rotate contiguous owner ranges so Session zero stays independent.
+    owner = ((session - 1) // per_developer + 1) % developers
+    user = f"capacity/developer-{owner:04d}"
+    proposals = group_turns(groups) if session == 0 else []
     rng = random.Random(f"{seed}/{session}")
     source = [f"def task_{i}(x): return x + {i}\n" for i in range(256)]
     history = [
@@ -46,16 +58,17 @@ def payloads(session, calls, seed=520, *, developers=3, size=2048):
         },
         {"role": "user", "content": "Repair task_0, then check adjacent tasks."},
     ]
-    if session % 6 in (2, 3):
+    if session in (2, 3) and per_developer >= 3:
         # Two independent branches inherit the parent's first read.
-        parent = payloads(0, 3, seed, developers=developers, size=size)
-        next(parent)
+        parent = payloads(
+            1, 2, seed, developers=developers, size=size, per_developer=per_developer
+        )
         next(parent)
         history = next(parent)["messages"]
         history.append(
             {
                 "role": "user",
-                "content": f"Parallel review branch {session} of capacity/history/session-000000",
+                "content": f"Parallel review branch {session} of {history[2]['tool_calls'][0]['id']}",
             }
         )
     for turn in range(calls):
@@ -84,7 +97,7 @@ def payloads(session, calls, seed=520, *, developers=3, size=2048):
             "content": f"Check task_{turn} before proceeding.",
             "tool_calls": [tool],
         }
-        if session == 0 and turn < 2:
+        if turn in proposals:
             answer["content"] = proposal(turn)
         payload = json.loads(FIXTURE)
         payload["id"] = payload["response"]["id"] = "chatcmpl-" + key
@@ -130,7 +143,7 @@ def payloads(session, calls, seed=520, *, developers=3, size=2048):
             yield payload
             continue  # retry with identical messages and a fresh call ID
         yield payload
-        if session == 0 and turn == 0:
+        if turn in proposals and turn % 2 == 0:
             continue  # rejected proposal, regenerate against identical input
         index = turn % 128
         if turn % 3 == 1:
@@ -155,6 +168,15 @@ def payloads(session, calls, seed=520, *, developers=3, size=2048):
 
 def proposal(turn):
     name, field = ("invoice", "balance") if turn == 0 else ("shipment", "weight")
+    if turn >= 8:
+        # Distinct lexical witnesses give each changed file one exact source.
+        name, field = f"region{turn}", f"amount{turn}"
+        return (
+            "\n".join(
+                f"{name}_entry_{i} = {field}_value_{i} + {turn}" for i in range(12)
+            )
+            + "\n"
+        )
     return f"""def validate_{name}({field}, minimum, maximum):
     if {field} < minimum:
         raise ValueError('invalid {name} {field}')
