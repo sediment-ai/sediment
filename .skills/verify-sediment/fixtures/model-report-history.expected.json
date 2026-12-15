@@ -1,0 +1,15 @@
+{
+  "ingest": {"stored": 1, "duplicates": 0, "skipped": {}},
+  "facts": {
+    "developer_decisions": {"total": 1, "visible": 1},
+    "inference_calls": {"total": 0, "visible": 0}
+  },
+  "historical": {
+    "rows": [],
+    "abandonment": {"derivation_skipped": {"session_commit_unobserved": 1}}
+  },
+  "windowed": {
+    "rows": [],
+    "abandonment": {"derivation_skipped": {}}
+  }
+}

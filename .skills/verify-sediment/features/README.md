@@ -55,3 +55,4 @@ handles, required state, commands, and observable proof.
 - [Demo ingest](./demo-ingest.md) — plant synthetic Facts and confirm counts.
 - [Install capture](./install-capture.md) — wire a scratch repo and run doctor.
 - [Facts](./facts.md) — read Fact counts for the logged-in org.
+- [Model report history](./model-report-history.md) — compare a decision-only Session across history and a one-day window.

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+source "$(cd "$(dirname "$0")" && pwd)/common.sh"
+
+if [[ $# != 1 || "$1" != model-report-history ]]; then
+  echo "usage: $0 model-report-history" >&2
+  exit 2
+fi
+
+_verify_clean_env
+cd "$REPO_ROOT"
+revision="$(git rev-parse HEAD)"
+port="$(_verify_free_port)"
+exec uv run --locked python "$VERIFY_BIN/model_report_history.py" "$revision" "$port"
