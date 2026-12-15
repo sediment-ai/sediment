@@ -47,6 +47,19 @@ CLOUD_SDK_ROOTS: frozenset[str] = frozenset({"boto3", "botocore", "google", "azu
 
 DERIVE_WALL_CLOCK_EXCLUDED: frozenset[str] = frozenset({"mirror.py", "gc.py"})
 
+_CLOCK_CALLS = frozenset(
+    {
+        "time.time",
+        "time.time_ns",
+        "time.monotonic",
+        "time.monotonic_ns",
+        "datetime.date.today",
+        "datetime.datetime.today",
+        "datetime.datetime.now",
+        "datetime.datetime.utcnow",
+    }
+)
+
 TYPE_ADAPTER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
         ("packages/core/sediment_core/evidence.py", "_class_adapter"),
@@ -167,29 +180,83 @@ def _dynamic_import_target(node: ast.Call, aliases: _ImportAliases) -> str | Non
     return None
 
 
-def _is_wall_clock_call(node: ast.Call, aliases: _ImportAliases) -> bool:
-    func = node.func
-    if isinstance(func, ast.Name):
-        return aliases.symbols.get(func.id) in {
-            ("time", "time"),
-            ("time", "monotonic"),
-        }
-    if not isinstance(func, ast.Attribute):
+def _is_wall_clock_call(node: ast.Call, bindings: dict[str, str | None]) -> bool:
+    target = node.func
+    attrs = []
+    while isinstance(target, ast.Attribute):
+        attrs.append(target.attr)
+        target = target.value
+    if not isinstance(target, ast.Name):
         return False
-    if func.attr in {"now", "utcnow"}:
-        if isinstance(func.value, ast.Name):
-            return func.value.id == "datetime" or aliases.symbols.get(
-                func.value.id
-            ) == ("datetime", "datetime")
-        if (
-            isinstance(func.value, ast.Attribute)
-            and func.value.attr == "datetime"
-            and isinstance(func.value.value, ast.Name)
-        ):
-            return aliases.modules.get(func.value.value.id) == "datetime"
-    if func.attr in {"time", "monotonic"} and isinstance(func.value, ast.Name):
-        return func.value.id == "time" or aliases.modules.get(func.value.id) == "time"
-    return False
+    if target.id not in bindings:
+        # Preserve the original bare-name checks for unresolved references.
+        return ".".join([target.id, *reversed(attrs)]) in {
+            "datetime.now",
+            "datetime.utcnow",
+            "time.time",
+            "time.monotonic",
+        }
+    binding = bindings[target.id]
+    return binding is not None and ".".join([binding, *reversed(attrs)]) in _CLOCK_CALLS
+
+
+class _ClockVisitor(ast.NodeVisitor):
+    """Resolve clock imports within a single lexical scope."""
+
+    def __init__(self, bindings: dict[str, str | None]) -> None:
+        self.bindings = bindings.copy()
+        self.lines: list[int] = []
+        self.functions: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda] = []
+
+    def scan(self, body: list[ast.stmt] | ast.expr) -> list[int]:
+        if isinstance(body, ast.expr):
+            self.visit(body)
+        else:
+            for statement in body:
+                self.visit(statement)
+        # Functions can reference imports later in the enclosing body.
+        for function in self.functions:
+            child = _ClockVisitor(self.bindings)
+            for arg in ast.iter_child_nodes(function.args):
+                if isinstance(arg, ast.arg):
+                    child.bindings[arg.arg] = None
+            self.lines.extend(child.scan(function.body))
+        return self.lines
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            local, module = _alias_module(alias)
+            self.bindings[local] = module
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            self.bindings[alias.asname or alias.name] = (
+                f"{node.module}.{alias.name}" if not node.level else None
+            )
+
+    def visit_FunctionDef(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
+    ) -> None:
+        # Defaults, annotations and decorators execute in the enclosing scope.
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, ast.stmt) and child is not node.body:
+                self.visit(child)
+        self.functions.append(node)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+    visit_Lambda = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        # Methods close over the enclosing function or module, not the class.
+        outer = self.bindings
+        self.bindings = outer.copy()
+        self.generic_visit(node)
+        self.bindings = outer
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _is_wall_clock_call(node, self.bindings):
+            self.lines.append(node.lineno)
+        self.generic_visit(node)
 
 
 def _is_type_adapter_call(node: ast.Call, aliases: _ImportAliases) -> bool:
@@ -279,14 +346,10 @@ def _check_ast_rules(
     is_derive = rel_path.startswith("packages/derive/sediment_derive/") and (
         Path(rel_path).name not in DERIVE_WALL_CLOCK_EXCLUDED
     )
-    for node in ast.walk(tree):
-        if (
-            is_derive
-            and isinstance(node, ast.Call)
-            and _is_wall_clock_call(node, resolved)
-        ):
+    if is_derive and isinstance(tree, ast.Module):
+        for line in sorted(_ClockVisitor({}).scan(tree.body)):
             violations.append(
-                f"FAIL {rel_path}:{node.lineno}: wall-clock call in pure derivation module"
+                f"FAIL {rel_path}:{line}: wall-clock call in pure derivation module"
             )
     violations.extend(_type_adapter_violations(rel_path, tree, resolved))
     return violations

@@ -8,6 +8,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "check_ai_lint.py"
 _SPEC = importlib.util.spec_from_file_location("check_ai_lint", _SCRIPT_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
@@ -107,34 +109,149 @@ def test_submodule_alias_is_not_the_package_root() -> None:
     assert violations == []
 
 
-def test_wall_clock_banned_in_pure_derive_including_aliases() -> None:
-    direct = _check(
-        "packages/derive/sediment_derive/attribution.py",
-        "from datetime import datetime\ndef f():\n    return datetime.now()\n",
-    )
-    aliased_cls = _check(
-        "packages/derive/sediment_derive/attribution.py",
-        "from datetime import datetime as dt\ndef f():\n    return dt.now()\n",
-    )
-    aliased_mod = _check(
-        "packages/derive/sediment_derive/attribution.py",
-        "import datetime as dt\ndef f():\n    return dt.datetime.now()\n",
-    )
-    aliased_time = _check(
-        "packages/derive/sediment_derive/attribution.py",
-        "import time as t\ndef f():\n    return t.time()\n",
-    )
-    aliased_fn = _check(
-        "packages/derive/sediment_derive/attribution.py",
-        "from time import time as clock\ndef f():\n    return clock()\n",
-    )
-    excluded = _check(
+@pytest.mark.parametrize(
+    ("module", "symbol", "suffix"),
+    [
+        ("datetime", "date", ".today"),
+        ("datetime", "datetime", ".today"),
+        ("datetime", "datetime", ".now"),
+        ("datetime", "datetime", ".utcnow"),
+        ("time", "time", ""),
+        ("time", "time_ns", ""),
+        ("time", "monotonic", ""),
+        ("time", "monotonic_ns", ""),
+    ],
+)
+@pytest.mark.parametrize(
+    ("statement", "target"),
+    [
+        ("import {module}", "{module}.{symbol}"),
+        ("import {module} as mod", "mod.{symbol}"),
+        ("from {module} import {symbol}", "{symbol}"),
+        ("from {module} import {symbol} as alias", "alias"),
+    ],
+)
+def test_wall_clock_diagnostic(
+    module: str, symbol: str, suffix: str, statement: str, target: str
+) -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    statement = statement.format(module=module, symbol=symbol)
+    target = target.format(module=module, symbol=symbol)
+    source = f"{statement}\ndef f():\n    return {target}{suffix}()\n"
+    assert _check(path, source) == [
+        f"FAIL {path}:3: wall-clock call in pure derivation module"
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/derive/sediment_derive/mirror.py",
         "packages/derive/sediment_derive/gc.py",
-        "import time\ndef f():\n    return time.time()\n",
+        "packages/capture/sediment_capture/otlp.py",
+    ],
+)
+def test_wall_clock_allowed_outside_pure_derivations(path: str) -> None:
+    found = _check(
+        path,
+        "import datetime as dt, time\n"
+        "dt.date.today(), dt.datetime.today(), time.time(), time.time_ns(), time.monotonic_ns()\n",
     )
-    for found in (direct, aliased_cls, aliased_mod, aliased_time, aliased_fn):
-        assert len(found) == 1 and "wall-clock" in found[0]
-    assert excluded == []
+    assert found == []
+
+
+def test_unrelated_clock_methods_allowed_in_pure_derivations() -> None:
+    found = _check(
+        "packages/derive/sediment_derive/attribution.py",
+        "import calendar as cal\n"
+        "from other import date, datetime, time, time_ns, monotonic_ns\n"
+        "date.today(), datetime.today(), cal.date.today(), cal.datetime.today()\n"
+        "time.time_ns(), time.monotonic_ns(), time_ns(), monotonic_ns()\n"
+        "def f(obj):\n"
+        "    return obj.today(), obj.time_ns(), obj.monotonic_ns()\n",
+    )
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("clock_import", "other_import", "call"),
+    [
+        ("import time as t", "import other as t", "t.time_ns()"),
+        ("from time import monotonic_ns as tick", "from other import tick", "tick()"),
+        ("from datetime import date as D", "from other import D", "D.today()"),
+    ],
+)
+def test_clock_aliases_are_local_to_each_function(
+    clock_import: str, other_import: str, call: str
+) -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    for first, second, line in [
+        (clock_import, other_import, 3),
+        (other_import, clock_import, 6),
+    ]:
+        source = (
+            f"def f():\n    {first}\n    return {call}\n"
+            f"def g():\n    {second}\n    return {call}\n"
+        )
+        assert _check(path, source) == [
+            f"FAIL {path}:{line}: wall-clock call in pure derivation module"
+        ]
+
+
+def test_parameters_shadow_clocks_only_in_their_body() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = (
+        "from datetime import date\n"
+        "from time import time_ns as tick\n"
+        "import time as t\n"
+        "def render(date=date.today()):\n"
+        "    return date.today()\n"
+        "async def read(*, t):\n"
+        "    return t.monotonic_ns()\n"
+        "callback = lambda tick: tick()\n"
+        "def real():\n"
+        "    return date.today(), tick(), t.monotonic_ns()\n"
+    )
+    assert _check(path, source) == [
+        f"FAIL {path}:{line}: wall-clock call in pure derivation module"
+        for line in (4, 10, 10, 10)
+    ]
+
+
+def test_nested_function_inherits_enclosing_clock_import() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = (
+        "def outer():\n"
+        "    import time as t\n"
+        "    def inner(): return t.time_ns()\n"
+        "    def unrelated(t): return t.time_ns()\n"
+        "    return inner, unrelated\n"
+    )
+    assert _check(path, source) == [
+        f"FAIL {path}:3: wall-clock call in pure derivation module"
+    ]
+
+
+def test_class_imports_do_not_leak_into_methods() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = (
+        "class Example:\n"
+        "    import other as t\n"
+        "    value = t.time_ns()\n"
+        "    def read(self): return t.time_ns()\n"
+        "import time as t\n"
+    )
+    assert _check(path, source) == [
+        f"FAIL {path}:4: wall-clock call in pure derivation module"
+    ]
+
+
+def test_clock_reimport_does_not_hide_earlier_calls() -> None:
+    path = "packages/derive/sediment_derive/attribution.py"
+    source = "import time as t\nt.time_ns()\nfrom other import t\nt.time_ns()\n"
+    assert _check(path, source) == [
+        f"FAIL {path}:2: wall-clock call in pure derivation module"
+    ]
 
 
 def test_any_counting_catches_aliases_and_attribute_access() -> None:
