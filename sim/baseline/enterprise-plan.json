@@ -1,0 +1,28 @@
+{
+  "cpus": 12,
+  "dirty": false,
+  "machine": "arm64",
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "profile": {
+    "calls": 50,
+    "ci_history": 0,
+    "developers": 5000,
+    "execute": false,
+    "history": 0,
+    "profile": "enterprise",
+    "seed": 520,
+    "sessions": 10,
+    "size": 2048,
+    "workers": 3
+  },
+  "projection": {
+    "disk_bytes": 9569280000000,
+    "memory_bytes": 1386899456,
+    "seconds_at_50_calls_s": 50000.0
+  },
+  "python": "3.12.16",
+  "ram_bytes": 25769803776,
+  "revision": "429a30607610bfac8f74670d6baaffc4bdb3a422",
+  "schema_version": 1,
+  "status": "plan_only"
+}

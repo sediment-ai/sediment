@@ -4,6 +4,9 @@
 
 ### Added
 
+- Measure synthetic agent capture, PostgreSQL growth and scoped export
+  limits with the [capacity benchmark](sim/capacity.md) (#520).
+
 - Retry unassigned native macOS CI jobs once on main when GitHub confirms
   hosted runner acquisition failed and the required test gate passed (#510).
 - CI preflight now checks Python types in selected Derivation modules (#511).
