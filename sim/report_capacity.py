@@ -141,6 +141,9 @@ def measure(engine, run):
             metrics["ms"] = round(1000 * (time.perf_counter() - start), 2)
     finally:
         event.remove(engine, "after_cursor_execute", record)
+    metrics["fetches"] = stats.counts["fetches"]
+    if "sha256" in metrics and not metrics["fetches"]:
+        raise ValueError("missing server cursor measurements")
     metrics["rows"] = stats.counts["rows"]
     del stats.counts
     plans = []
@@ -190,6 +193,7 @@ def main():
         ):
             upgrade_database(url)
             engine = create_engine(url)
+            instrument(engine, {})
             try:
                 with engine.connect() as conn:
                     if (
@@ -199,7 +203,6 @@ def main():
                     ):
                         raise ValueError("Use PostgreSQL 17")
                 store = FactStore(engine)
-                instrument(engine, {})
                 populate(store, Path(path), collision=name == "collision")
                 grow(engine, name, args.count)
                 for report, run in reports(store, Path(path)).items():

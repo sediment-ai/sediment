@@ -54,3 +54,84 @@ selected sources and source Push proofs preserve repository identity across
 renames. Distinct witness populations still have a 50,000 limit.
 
 ## Measurements
+
+PostgreSQL 17.12 on macOS arm64, Python 3.12. Each cell shows the original
+then the scoped implementation. Each time is one observation with canonical
+payload serialization. SQLAlchemy statements include snapshot setup. Result
+rows include server cursor batches. Examined rows estimate base table visits
+from actual rows plus filtered and rechecked rows times loops, excluding
+bitmap index nodes. PostgreSQL rounds loop averages. This omits index entries
+and intermediate joins. Plans replay reads with EXPLAIN ANALYZE after timing
+against the unchanged database. Peak RSS samples the Python process every
+5 ms and at boundaries, includes retained allocations from previous cases
+and excludes PostgreSQL and Git.
+
+### Original regression
+
+The [#527 measurements](baseline.md) are unchanged. Local reruns of
+`uv run python -m sim.capacity --profile regression --output before.json`
+and the same command with `after.json` both verified. The after run shared
+the machine with tests on a separate cluster. Other workloads on this
+host can affect timing. Neither experiment establishes a latency trend.
+
+| Calls | Statements | Returned | ms | Sampled peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 10 | 28 → 28 | 49 → 50 | 86.63 → 80.64 | 131.2 → 115.7 |
+| 50,061 | 28 → 28 | 99 → 100 | 98.01 → 84.68 | 147.9 → 107.4 |
+
+The independent driver below uses a shorter call cohort, a later evidence
+cutoff and an explicit CI retry. Its control cost increased by 6.70 ms for
+model and 2.75 ms for lifecycle in this run. The model now makes two more
+statements when CI is present. Treat these as single samples. The combined
+PostgreSQL regression also exercises the alias collision at scale.
+
+### Model report
+
+| History | Statements | Returned | Examined | ms | Peak MiB | Payload |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| control | 29 → 31 | 55 → 56 | 131 → 137 | 74.78 → 81.48 | 98.2 → 98.7 | identical |
+| collision | 29 → 31 | 55 → 56 | 135 → 141 | 73.77 → 81.02 | 101.7 → 102.2 | identical |
+| decisions | 29 → 31 | 55 → 56 | 131 → 137 | 72.83 → 77.19 | 119.9 → 106.6 | identical |
+| edits | 29 → 31 | 55 → 56 | 131 → 137 | 94.79 → 75.23 | 120.0 → 107.6 | identical |
+| push | 3 → 31 | 50002 → 57 | 50001 → 50138 | 553.71 → 264.01 | 135.5 → 105.8 | refused → control |
+| notes | 5 → 31 | 50002 → 56 | 50001 → 50138 | 628.41 → 348.18 | 139.5 → 105.8 | refused → control |
+| ci | 4 → 31 | 50002 → 57 | 50001 → 100139 | 609.18 → 370.96 | 135.4 → 104.6 | refused → control |
+| repos | 4 → 31 | 50002 → 156 | 50001 → 100139 | 579.18 → 304.0 | 137.5 → 107.7 | refused → control |
+
+### Lifecycle report
+
+| History | Statements | Returned | Examined | ms | Peak MiB | Payload |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| control | 27 → 27 | 40 → 38 | 107 → 110 | 41.36 → 44.11 | 98.9 → 99.5 | identical |
+| collision | 27 → 27 | 41 → 39 | 111 → 114 | 39.95 → 41.26 | 102.0 → 102.5 | identical |
+| decisions | 27 → 27 | 40 → 38 | 107 → 110 | 40.71 → 41.87 | 120.0 → 106.9 | identical |
+| edits | 27 → 27 | 40 → 38 | 107 → 110 | 41.81 → 39.65 | 120.0 → 107.6 | identical |
+| push | 3 → 27 | 50002 → 39 | 50001 → 50111 | 570.47 → 193.19 | 134.5 → 105.8 | refused → control |
+| notes | 5 → 27 | 50002 → 38 | 50001 → 50111 | 644.36 → 335.71 | 138.8 → 105.8 | refused → control |
+| ci | 4 → 27 | 50002 → 39 | 50001 → 50109 | 575.23 → 201.14 | 135.1 → 105.0 | refused → control |
+| repos | 4 → 27 | 50002 → 138 | 50001 → 50109 | 571.07 → 154.8 | 136.0 → 107.7 | refused → control |
+
+Compare [all EXPLAIN ANALYZE plans and SHA-256 digests](report-plans.json.gz).
+For example, run
+`gzip -dc sim/report-plans.json.gz | jq '."ci-model".after.plans'`.
+The driver hashes sorted JSON including coverage, skips, Provenance and
+denominators. Every successful original payload matches its replacement.
+Every previous refusal was a repository identity overflow. Each replacement
+matches the original ten-call control. Collision results match their separate
+original control, which declines the ambiguous decision.
+
+### Remaining work
+
+- The Session index removes a second sequential scan of 50,001 unrelated
+  observations. Compact repository witnesses still visit eligible history
+  to establish names, competing claims and source Push availability. The
+  repository case transfers one additional witness per distinct identity.
+  Profile this query next, especially the observation-to-Push join. Preserve
+  all competing claims when evaluating narrower witness queries.
+- Global CI loss counts still require work proportional to history. The
+  model groups runs and then qualified commits. Lifecycle only needs the
+  count of CI sources without a slug. Keep SQL and the pure resolver under
+  differential tests when changing CI run identity or verdict selection.
+- A genuinely large selected Session, attribution window, PR population or
+  witness set can still hit the existing limits. Preserve explicit refusals.
+  Measure full-history operators separately before changing their contracts.
