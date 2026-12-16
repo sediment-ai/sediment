@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import create_engine
 from sediment_core import (
+    OperationalReportLimitExceeded,
     AgentHarness,
     CIOutcome,
     CIProvider,
@@ -196,3 +198,83 @@ def test_disjoint_scoring_windows_include_endpoints_and_skip_history(
     add_unrelated_history(postgres_engine, "acme", T0 - timedelta(days=45))
     calls = postgres_store.read_training_candidates("acme", [(early, early), (T0, T0)])
     assert [c.inference_call_id for c in calls] == ["first", "last"]
+
+
+def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
+    """Insert alias-free calls inside one scoped instant."""
+    with engine.begin() as connection:
+        if one_session:
+            connection.exec_driver_sql(
+                """INSERT INTO sessions
+                   (org_id,session_id,first_observed_at,last_observed_at)
+                   VALUES (%s,'only',%s,%s)""",
+                (org_id, at, at),
+            )
+            connection.exec_driver_sql(
+                """INSERT INTO inference_calls
+                   (schema_version,inference_call_id,org_id,session_id,gateway_provider,
+                    observed_at,call_alias_count,input_messages,output_messages,raw)
+                   SELECT 1,'call-'||i,%s,'only','litellm',%s,0,'[]','[]','{}'
+                   FROM generate_series(1,%s) i""",
+                (org_id, at, count),
+            )
+            return
+        connection.exec_driver_sql(
+            """INSERT INTO sessions
+               (org_id,session_id,first_observed_at,last_observed_at)
+               SELECT %s,'sess-'||i,%s,%s FROM generate_series(1,%s) i""",
+            (org_id, at, at, count),
+        )
+        connection.exec_driver_sql(
+            """INSERT INTO inference_calls
+               (schema_version,inference_call_id,org_id,session_id,gateway_provider,
+                observed_at,call_alias_count,input_messages,output_messages,raw)
+               SELECT 1,'call-'||i,%s,'sess-'||i,'litellm',%s,0,'[]','[]','{}'
+               FROM generate_series(1,%s) i""",
+            (org_id, at, count),
+        )
+
+
+def test_scoped_export_accepts_30001_one_call_sessions(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sediment_export.derived_bundle import DerivationScope
+
+    _seed_scoped_calls(postgres_engine, "acme", T0, 30_001, one_session=False)
+    bundle = build_derived_bundle(
+        postgres_store,
+        MirrorManager(tmp_path / "mirrors"),
+        "acme",
+        scope=DerivationScope(since=T0, until=T0 + timedelta(seconds=1)),
+    )
+    assert len(bundle.inference_calls) == 30_001
+    assert len({call.session_id for call in bundle.inference_calls}) == 30_001
+    assert len(bundle.rollouts) == 30_001
+
+
+def test_scoped_export_over_50000_calls_uses_the_call_budget(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sediment_export.derived_bundle import DerivationScope
+
+    _seed_scoped_calls(postgres_engine, "acme", T0, 50_001, one_session=True)
+    with pytest.raises(
+        OperationalReportLimitExceeded, match="Inference call cohort exceeds 50000"
+    ):
+        build_derived_bundle(
+            postgres_store,
+            MirrorManager(tmp_path / "mirrors"),
+            "acme",
+            scope=DerivationScope(since=T0, until=T0 + timedelta(seconds=1)),
+        )
+
+
+def test_session_filter_names_itself_at_the_call_budget(postgres_store):
+    from sediment_core.store import INFERENCE_REPORT_ROW_LIMIT
+
+    session_ids = {f"sess-{index}" for index in range(INFERENCE_REPORT_ROW_LIMIT + 1)}
+    with pytest.raises(OperationalReportLimitExceeded) as caught:
+        postgres_store.read_inference_call_summaries("acme", session_ids=session_ids)
+    message = str(caught.value)
+    assert message == "Inference call session filter exceeds 50000 IDs"
+    assert "identity" not in message

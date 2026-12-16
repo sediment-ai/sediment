@@ -1851,7 +1851,13 @@ class _FactReadMixin:
                 selected_ids = _validated_identity_filter(inference_call_ids)
                 conditions.append(inference_calls.c.inference_call_id.in_(selected_ids))
             if session_ids is not None:
-                selected_sessions = _validated_identity_filter(session_ids)
+                # One column per id, same budget as a call cohort. The 30,000
+                # composite-key helper is for alias and repository lookups.
+                selected_sessions = _validated_single_column_ids(
+                    session_ids,
+                    limit=INFERENCE_REPORT_ROW_LIMIT,
+                    label="Inference call session filter",
+                )
                 conditions.append(inference_calls.c.session_id.in_(selected_sessions))
             if observed_between is not None:
                 lower, upper = observed_between
@@ -3428,10 +3434,19 @@ def _inference_call_from_row(row: Mapping) -> InferenceCall:
 
 
 def _validated_identity_filter(identifiers: set[str]) -> tuple[str, ...]:
-    if len(identifiers) > COMPOSITE_FILTER_KEY_LIMIT:
-        raise OperationalReportLimitExceeded(
-            f"Inference call identity filter exceeds {COMPOSITE_FILTER_KEY_LIMIT} keys"
-        )
+    return _validated_single_column_ids(
+        identifiers,
+        limit=COMPOSITE_FILTER_KEY_LIMIT,
+        label="Inference call identity filter",
+        unit="keys",
+    )
+
+
+def _validated_single_column_ids(
+    identifiers: set[str], *, limit: int, label: str, unit: str = "IDs"
+) -> tuple[str, ...]:
+    if len(identifiers) > limit:
+        raise OperationalReportLimitExceeded(f"{label} exceeds {limit} {unit}")
     return tuple(sorted({_EVIDENCE_ID.validate_python(value) for value in identifiers}))
 
 

@@ -8,6 +8,11 @@
   select complete Sessions and historical witnesses. Rebuild older bundles
   from Facts for the v5 reader. Diagnostic counts cover evaluated evidence (#521).
 
+### Fixed
+
+- Scoped training selection allows 50,000 Sessions. Session ids use that
+  call budget instead of the 30,000 composite-key limit (#521).
+
 ### Added
 
 - Measure synthetic agent capture, PostgreSQL growth and scoped export
