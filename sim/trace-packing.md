@@ -1,12 +1,14 @@
 # Session-local payload blocks
 
 **Decision for #525 — retain PostgreSQL TEXT (A).** Keep ADR 0012, Alembic
-0017, FactStore and the runtime grants unchanged. The 4 MiB experiment
-with separate outputs (G) saves 78.5% after ordinary vacuum on growing
-histories. It also adds 44 fetches to one Session read, raises lifecycle
-WAL by 25.7% over its ingest and makes small calls materially larger.
-A single damaged frame can take out 69 calls on the long fixture.
-No deployment retention or recovery target here requires that trade.
+0017, FactStore and the runtime grants unchanged. The [checkpoint follow-up](packing-checkpoints.md)
+removes two objections to 4 MiB G. Batching cuts 44 block queries to four
+and a 2 KiB cutoff reduces the small-call penalty to 4.5%. G still
+decodes 145 MB for a 72 MB Session and a single damaged frame can
+affect 69 calls on the long fixture. Delayed packing more than doubled
+WAL under sustained capture even with a separate recent table. The
+25.7% increase below describes immediate packing only. No measured
+retention or recovery target requires that trade.
 
 Use the [#524 gates](inference-storage.md#decision-criteria) and require
 50% net savings on growing histories for relocation, material savings
@@ -150,8 +152,8 @@ paced overlap check, not a throughput ceiling.
 
 A here uses the archived [#524 profiles](inference-storage.md). Independent
 content still repeats within calls. G gains only 0.033 MB after vacuum
-against D's 2.114 MB on that profile. The small regression alone fails
-the gate. An adaptive cutoff would add another representation to qualify.
+against D's 2.114 MB on that profile. Packing every small call fails
+the gate. The follow-up keeps these calls on the existing TEXT path.
 
 ## Selective reads
 

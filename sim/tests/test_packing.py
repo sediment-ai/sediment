@@ -204,17 +204,16 @@ def validate_probe(trial, layout, path, expected):
         )
 
 
-def test_qualification_archive():
+def archive(name):
     import gzip
     from pathlib import Path
 
-    data = json.loads(
-        gzip.decompress(
-            (
-                Path(__file__).parents[1] / "inference-storage/packing.json.gz"
-            ).read_bytes()
-        )
-    )
+    path = Path(__file__).parents[1] / "inference-storage" / f"{name}.json.gz"
+    return json.loads(gzip.decompress(path.read_bytes()))
+
+
+def test_qualification_archive():
+    data = archive("packing")
     paced = data["paced"]
     assert paced["calls"] == 1260 and len(paced["backlog"]) == 120
     assert paced["suffix"] == 0
@@ -360,3 +359,64 @@ def test_split_batch_and_publication(postgres_database_factory, tmp_path):
             store.read_session_inference_calls(first.org_id, first.session_id)
     finally:
         engine.dispose()
+
+
+def test_review_archive():
+    review = archive("packing-review")
+    assert review["small2048/result.json"]["packed"] == 0
+    assert review["large2048/result.json"]["packed"] == 300
+    for run in range(1, 4):
+        reference = review[f"probe-{run}-A.json"]
+        for mode, queries in (("G", 44), ("B", 4)):
+            trial = review[f"probe-{run}-{mode}.json"]
+            assert trial["sha"] == reference["sha"]
+            assert trial["random"]["sha"] == reference["random"]["sha"]
+            assert trial["body_statements"] == queries
+            assert trial["counts"]["blocks"] == 44
+            assert trial["fetches"] == reference["fetches"] == 51
+    old, new = (review["v5.json"][k] for k in ("0", "16"))
+    assert old["data"] == new["data"]
+    assert old["counts"]["queries"] == 123
+    assert new["counts"]["queries"] == 43
+
+
+def test_sustained_archive():
+    data = archive("packing-checkpoints")
+    recovery = data["recovery"]
+    assert recovery["sha256"] == archive("packing")["screen"]["smoke"]["sha256"]
+    assert recovery["mixed_restore"] == recovery["restarted"] == 60
+    assert recovery["resumed"] == 40 and recovery["disk"] == "53400"
+    for stage in ("locked", "verified", "located"):
+        assert recovery[stage] == "57P01"
+    for period in ("8", "12"):
+        trials = data[period]
+        for mode in ("text", "inline", "separate", "early"):
+            trial = trials[mode]
+            assert trial["mode"] == mode
+            assert (
+                trial["sha256"]
+                == "597c11995d6f59e4a964722aa98d6507e4a2709a8dcf499583d06892314116d9"
+            )
+            cycles = trial["cycles"]
+            packed = mode != "text"
+            assert len(cycles) == 8
+            assert ("recent" in trial["inventory"]) == (mode in ("separate", "early"))
+            assert all(c["pending"] == (50 if packed else None) for c in cycles)
+            assert trial["final"]["pending"] == (0 if packed else None)
+            for c in [*cycles, trial["final"]]:
+                assert 0 <= c["images"] <= c["wal"]
+            for c in cycles[1:]:
+                assert c["checkpoint_s"] > 0
+                read = c["read"]
+                assert read["records"] == 50 and read["logical"] == 72492655
+                assert read["queries"] == (7 if packed else 3)
+                if packed:
+                    assert c["pack_commits"] > 0
+                    assert read["frames_fetched"] == read["blocks"] == 44
+                    assert read["decompressed"] == 145209158
+                    assert read["peak_page"] <= 8 * 1024**2
+            if period == "12":
+                assert trial["period"] == 12
+                for path in ("metadata", "output"):
+                    assert not trial["idle"][path]["counts"].get("blocks")
+                assert trial["idle"]["full"]["counts"]["records"] == 100
