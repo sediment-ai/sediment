@@ -6,7 +6,7 @@ import random
 import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from threading import Event, Lock
 
 from sim.reliability.cluster import require
 
@@ -25,7 +25,7 @@ def distribution(values):
 
 
 def arrivals(a):
-    rng = random.Random(a.seed)
+    rng = random.Random(f"retry/{a.seed}")
     for i in range(a.duration * a.rate):
         t = i / a.rate
         yield t, i, False
@@ -33,7 +33,8 @@ def arrivals(a):
             yield t, i, True
 
 
-def schedule(a, send, epoch):
+def schedule(a, send, epoch, cancel=None):
+    cancel = cancel or Event()
     events = []
     pending = deque()
     lock = Lock()
@@ -45,6 +46,8 @@ def schedule(a, send, epoch):
             pending.popleft()
             running += 1
             peak = max(peak, running)
+        if cancel.is_set():
+            return
         start = time.monotonic() - epoch
         result = send(index)
         end = time.monotonic() - epoch
@@ -56,8 +59,8 @@ def schedule(a, send, epoch):
     with ThreadPoolExecutor(min(a.writers, a.inflight)) as pool:
         for due, index, retry in arrivals(a):
             delay = epoch + due - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
+            if cancel.wait(max(0, delay)):
+                break
             futures = deque(f for f in futures if not done(f))
             with lock:
                 if (
@@ -105,9 +108,68 @@ def summarize(events, duration):
 
 
 def validate(r):
+    if any(r.get(flag) for flag in ("limit_exceeded", "monitor_failed", "error")):
+        return False
     a = r["manifest"]
     n = a["duration"] * a["rate"]
     o = r["outcomes"]
+    if "version" in r:
+        require(r["version"] in (1, 2) and r["calls"] == n, "wrong workload")
+        for k in ("before", "after"):
+            d = r[k]
+            require(
+                all(
+                    type(d[field]) is int and d[field] >= 0
+                    for field in (
+                        "heap_and_forks",
+                        "indexes",
+                        "toast_with_indexes",
+                        "wal",
+                    )
+                )
+                and d["total"]
+                == d["heap_and_forks"] + d["indexes"] + d["toast_with_indexes"],
+                "invalid storage sample",
+            )
+        require(
+            r["peak_tree_bytes"] <= r["limits"]["tree_bytes"]
+            and r["peak_tree_rss"] <= r["limits"]["rss_bytes"],
+            "resource limit",
+        )
+        if a.get("recovery"):
+            require(
+                r.get("reverified") == r["verified"]
+                and r.get("backup", {}).get("verified") is True
+                and r["backup"]["bytes"] > 0,
+                "unverified recovery",
+            )
+        if a.get("interrupt"):
+            fault = r["outage"]
+            require(
+                fault["pending"]
+                == sum(fault["receipts"].values())
+                == o.get("retryable_http", 0) + o.get("transport_failure", 0),
+                "replay discrepancy",
+            )
+        if r.get("backlog"):
+            require(
+                r["backlog"][-1]["pending"] == r["pending_at_end"],
+                "backlog discrepancy",
+            )
+        if r["version"] == 2:
+            require(
+                r["window_end_s"] >= a["duration"] and len(r["samples"]) == 19,
+                "incomplete measurement",
+            )
+            require(
+                len(r["backlog"]) == 20 and r["scheduled"] == r["planned_attempts"],
+                "incomplete schedule",
+            )
+            require(
+                r["peak_active"] <= min(a["writers"], a["inflight"])
+                and r["peak_queue"] <= a["queue"],
+                "concurrency discrepancy",
+            )
     require(
         sum(o.values()) == r["scheduled"] == n + r["retries"], "arrival discrepancy"
     )
@@ -173,24 +235,55 @@ def validate(r):
                 "invalid distribution",
             )
     if a["mode"] in ("reads", "mixed"):
-        if not all(name in r for name in ("point", "summary", "report")):
-            return False
+        for name in (
+            "point",
+            "summary",
+            "session",
+            "report",
+            "inventory",
+            "context",
+            "dossier",
+        ):
+            if name not in r or not r[name]["ms"]["n"]:
+                return False
+            require(
+                0 <= r[name]["overlapping_ack_ms"]["n"] <= r["verified"],
+                "invalid overlap",
+            )
         if (
             not r["report"]["overlapping_ack_ms"]["n"]
             or r["point"]["ms"]["p95"] >= 250
             or r["summary"]["ms"]["p95"] >= 100
         ):
             return False
-        if a["mode"] == "mixed" and (
-            "export" not in r or not r["export"]["overlapping_ack_ms"]["n"]
-        ):
-            return False
+        if a["mode"] == "mixed":
+            if "export" not in r or not r["export"]["overlapping_ack_ms"]["n"]:
+                return False
+            selected = a["weekly"] * a["turns"] if a["weeks"] else 10
+            require(
+                r["selected"] == selected and r.get("release_cycles") == 1,
+                "missing cohort or release",
+            )
+            require(
+                r["training"]["dpo"]["rows"] == 1
+                and r["training"]["sft"]["rows"] == int(not a["weeks"]),
+                "training row mismatch",
+            )
+            if r["version"] == 2:
+                require(
+                    r.get("visibility_checked") and r["training"] == r["reopened"],
+                    "unverified training",
+                )
+
     return (
-        r["verified"] == n
+        r.get("status", "PASS") == "PASS"
+        and r["verified"] == n
         and r["ack_ms"]["n"] == r["scheduled"]
         and r["ack_ms"]["p95"] < 250
         and r["ack_ms"]["p99"] < 1000
-        and r["drain_s"] < 1
+        and 0 <= r["drain_s"] < 1
+        and throughput["new"] >= 0.99 * a["rate"]
+        and throughput["completed"] >= 0.99 * throughput["scheduled"]
     )
 
 

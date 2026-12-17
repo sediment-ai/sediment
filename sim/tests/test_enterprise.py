@@ -149,7 +149,9 @@ def test_published_screen_accounting():
         if r["manifest"]["mode"] in ("transport", "driver"):
             assert r["status"] == "INCONCLUSIVE"
         else:
-            assert validate(r) == (r["status"] == "PASS"), path.name
+            assert validate({**r, "status": "PASS"}) == (r["status"] == "PASS"), (
+                path.name
+            )
     reference = json.loads((results / "archive.json").read_text())
     rows = list(project(reference))
     assert len(rows) == 18
@@ -158,3 +160,150 @@ def test_published_screen_accounting():
     )
     assert standard["calls"] == 2500000
     assert standard["daily_bytes"]["total"] == 74316505747
+
+
+def published(name):
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "enterprise"
+        / "results"
+        / (name + ".json")
+    )
+    return json.loads(path.read_text())
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("status", "FAIL"),
+        ("status", "INCONCLUSIVE"),
+        ("error", "TimeoutError"),
+        ("monitor_failed", True),
+        ("limit_exceeded", True),
+        ("reverified", 0),
+        ("backup", {"verified": False, "bytes": 100}),
+    ],
+)
+def test_aborted_recovery_cannot_be_projected(field, value):
+    from sim.enterprise.projections import project
+
+    r = published("archive")
+    r[field] = value
+    with pytest.raises(InvariantError):
+        list(project(r))
+
+
+def test_resource_corruption():
+    from sim.enterprise.projections import project
+
+    r = published("target")
+    r["after"]["wal"] = r["before"]["wal"] - 1
+    with pytest.raises(InvariantError):
+        list(project(r))
+    r = published("target")
+    r["after"]["total"] = 0
+    with pytest.raises(InvariantError):
+        validate(r)
+    r = published("target")
+    r["peak_tree_bytes"] = r["limits"]["tree_bytes"] + 1
+    with pytest.raises(InvariantError):
+        validate(r)
+
+
+def test_mixed_requires_training_visibility_and_overlap():
+    r = published("target")
+    r["training"]["sft"]["rows"] = 0
+    with pytest.raises(InvariantError):
+        validate(r)
+    r = published("weekly")
+    r["selected"] -= 1
+    with pytest.raises(InvariantError):
+        validate(r)
+    r = published("target")
+    r["release_cycles"] = 0
+    with pytest.raises(InvariantError):
+        validate(r)
+    r = published("target")
+    r["export"]["overlapping_ack_ms"]["n"] = 0
+    assert not validate(r)
+
+
+def test_drain_cannot_hide_rate_shortfall():
+    # All latencies 150 ms, but at least 14 receipts arrive after the deadline.
+    events = [
+        (i / 100, i, False, i / 100, i / 100 + 0.15, "gateway_stored")
+        for i in range(100)
+    ]
+    r = summarize(events, 1)
+    r.update(manifest=dict(duration=1, rate=100, mode="capture"), verified=100)
+    assert r["ack_ms"]["p99"] < 250 and r["drain_s"] < 1
+    assert not validate(r)
+
+
+def test_disk_budget_still_applies_with_free_host_space(tmp_path):
+    from sim.enterprise.__main__ import check_spool
+
+    (tmp_path / "requests").write_bytes(b"x" * 100)
+    r = dict(
+        limits={"tree_bytes": 500},
+        manifest={"recovery": False},
+        reserve=0,
+        weekly_copy_bytes=50,
+    )
+    check_spool(tmp_path, 100, r)
+    r["manifest"]["recovery"] = True
+    with pytest.raises(InvariantError):
+        check_spool(tmp_path, 100, r)
+
+
+def test_cancel_discards_queued_work():
+    from threading import Event
+
+    cancel = Event()
+
+    def send(i):
+        cancel.set()
+        return "gateway_stored"
+
+    a = SimpleNamespace(
+        duration=1, rate=30, writers=1, inflight=1, queue=30, retry=0, seed=1
+    )
+    events, _, _ = schedule(a, send, time.monotonic() - 2, cancel)
+    assert len(events) == 1
+
+
+def test_review_digests_and_boundary_sample():
+    r = published("review-mixed")
+    r["reopened"]["sft"]["sha256"] = "0" * 64
+    with pytest.raises(InvariantError):
+        validate(r)
+    r = published("review-retained")
+    r["visibility_checked"] = False
+    with pytest.raises(InvariantError):
+        validate(r)
+    r = published("review-restart")
+    r["window_end_s"] = 0
+    with pytest.raises(InvariantError):
+        validate(r)
+
+
+def test_projection_files_are_reproducible():
+    from pathlib import Path
+    from sim.enterprise.projections import project
+
+    base = Path(__file__).resolve().parents[1] / "enterprise"
+    for name in ("projections.json", "target-projections.json"):
+        stored = json.loads((base / name).read_text())
+        reference = json.loads((base / "results" / stored["source"]).read_text())
+        expected = list(
+            project(
+                reference,
+                stored["hours"],
+                stored["days"],
+                stored["burst"],
+                stored["wal_hours"],
+            )
+        )
+        assert json.loads(json.dumps(expected)) == stored["rows"]

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 from collections import defaultdict
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -38,7 +39,7 @@ def plan(a):
     retained = (
         capacity_plan(
             SimpleNamespace(
-                history=a.metadata,
+                history=0,
                 ci_history=0,
                 developers=a.weekly,
                 sessions=a.weeks,
@@ -50,20 +51,36 @@ def plan(a):
         if historical
         else {}
     )
+    # Size the entire selected week independently of the retained DB.
+    # Allow one uncompressed destination and a second copy for working files.
+    weekly_bytes = (
+        (a.weekly * a.turns if historical else 10) * unit * 2
+        if a.mode == "mixed"
+        else 0
+    )
+    attempts = sum(1 for _ in arrivals(a))
     return dict(
-        version=1,
+        version=2,
+        planned_attempts=attempts,
+        weekly_copy_bytes=weekly_bytes,
         history_plan=retained,
         manifest=vars(a),
         calls=n,
-        scheduled=sum(1 for _ in arrivals(a)),
+        scheduled=attempts,
         disk_bytes=512 * 1024**2
-        + n * unit * 4
+        + n * unit * (6 if a.recovery else 4)
+        + 2 * weekly_bytes
         + max(historical * unit * 4, retained.get("disk_bytes", 0))
         + a.metadata * 8192,
         memory_bytes=GIB
         + retained.get("memory_bytes", 0)
         + historical * 500
-        + n * 3000
+        + attempts * 3000
+        + (
+            0
+            if a.mode not in ("reads", "mixed")
+            else (1 + a.duration * 1000 // a.read_ms) * 2048
+        )
         + min(a.sessions, n) * unit * 2
         + min(a.writers, a.inflight) * unit * 8,
         reserve=2 * GIB,
@@ -84,6 +101,7 @@ def prepare(a, book, file, r):
     streams = {}
     sizes = defaultdict(list)
     records = []
+    users = set()
     for i in range(r["calls"]):
         lane = int(a.sessions * rng.random() ** 1.6)
         if lane not in streams:
@@ -108,6 +126,7 @@ def prepare(a, book, file, r):
         if t + 1 == length:
             del streams[lane]
         fact, request = book.prepare(s, t, p)
+        users.add(fact.user_id)
         key = fact.inference_call_id
         book.calls.pop(key)
         records.append((file.tell(), len(request.body), key, s, t))
@@ -119,6 +138,7 @@ def prepare(a, book, file, r):
             )
     file.flush()
     r["bytes"] = {k: distribution(v) for k, v in sizes.items()}
+    r["owners_generated"] = len(users)
     r["sessions_used"] = len({e[3] for e in records})
     r["sha256"] = book.digest.hexdigest()
     return records
@@ -184,6 +204,23 @@ def verify(book, engine, events, records, body, a, replayed=()):
     return len(saved)
 
 
+def check_spool(root, size, r):
+    used = 0
+    for p in root.rglob("*"):
+        try:
+            if not p.is_symlink() and p.is_file():
+                used += p.stat().st_size
+        except FileNotFoundError:
+            continue
+    copies = 5 if r["manifest"]["recovery"] else 3
+    remaining = copies * size + 2 * r["weekly_copy_bytes"]
+    require(
+        used + remaining <= r["limits"]["tree_bytes"]
+        and remaining <= shutil.disk_usage(root).free - r["reserve"],
+        "spool preflight",
+    )
+
+
 def run(a, r):
     with ExitStack() as stack:
         root = stack.enter_context(workspace())
@@ -226,10 +263,7 @@ def run(a, r):
         read = controls(a, book, r)
         file = stack.enter_context((root / "requests").open("w+b"))
         records = prepare(a, book, file, r)
-        require(
-            file.tell() * 4 < shutil.disk_usage(root).free - r["reserve"],
-            "spool preflight",
-        )
+        check_spool(root, file.tell(), r)
 
         def body(i):
             offset, length, *_ = records[i]
@@ -293,28 +327,52 @@ def run(a, r):
         epoch = time.monotonic() + 0.05
 
         def monitor():
-            while not stop.wait(max(1, a.duration / 20)):
-                r.setdefault("samples", []).append((time.monotonic() - epoch, snap()))
+            # Use absolute sample deadlines and keep a distinct boundary
+            # snapshot even if an in-progress export outlives the arrivals.
+            for j in range(1, 21):
+                deadline = epoch + j * a.duration / 20
+                if stop.wait(max(0, deadline - time.monotonic())):
+                    return
+                sample = snap()
+                at = time.monotonic() - epoch
+                if j == 20:
+                    r["window_end"] = sample
+                    r["window_end_s"] = at
+                else:
+                    r.setdefault("samples", []).append((at, sample))
 
+        # Keep expensive reads on the main thread so the watchdog can
+        # interrupt an in-progress export. Cancel queued sends on unwind.
         with ThreadPoolExecutor(3) as pool:
             if a.interrupt:
                 held.close()
                 fault = pool.submit(outage.interrupt, epoch, a.duration / 3)
             watcher = pool.submit(monitor)
-            reader = pool.submit(read, stop, intervals, epoch)
+            load = pool.submit(schedule, a, send, epoch, stop)
             try:
-                events, peak, depth = schedule(a, send, epoch)
+                read(stop, intervals, epoch)
+                events, peak, depth = load.result()
+                watcher.result()
             finally:
                 stop.set()
             if a.interrupt:
                 r["outage"] = fault.result()
                 r["outage"].update(outage.drain(events, epoch))
-            reader.result()
-            watcher.result()
+        r["measurement_s"] = time.monotonic() - epoch
+        time.sleep(1.1)
+        r["after"] = snap()
+        held.close()
         r["backlog"] = list(backlog(events, a.duration))
         r.update(summarize(events, a.duration), peak_active=peak, peak_queue=depth)
         for label in sorted({e[0] for e in intervals}):
             spans = [(s, t) for k, s, t in intervals if k == label]
+            ends = [end for _, end in spans]
+
+            def overlaps(start, end, ends=ends, spans=spans):
+                # One serial reader. Find the first span ending after start.
+                i = bisect_right(ends, start)
+                return i < len(spans) and spans[i][0] < end
+
             r[label] = dict(
                 ms=distribution((t - s) * 1000 for s, t in spans),
                 overlapping_ack_ms=distribution(
@@ -322,12 +380,10 @@ def run(a, r):
                     for d, _, _, s, t, v in events
                     if s is not None
                     and v == "gateway_stored"
-                    and any(s < end and t > start for start, end in spans)
+                    and overlaps(s, min(t, a.duration))
+                    and s < a.duration
                 ),
             )
-        time.sleep(1.1)
-        r["after"] = snap()
-        held.close()
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
             c.exec_driver_sql("vacuum analyze sessions")
         r["vacuum"] = snap()
@@ -358,6 +414,7 @@ def run(a, r):
             r["restart_duplicate_s"] = time.monotonic() - start
             r["reverified"] = verify(book, engine, events, records, body, a)
             r["backup"] = backup(cluster.url, cluster.url, engine, root)
+        r.pop("status", None)
         r["status"] = (
             "INCONCLUSIVE"
             if a.mode in ("driver", "transport")
@@ -446,7 +503,9 @@ def main():
         except (Exception, KeyboardInterrupt) as exc:
             r.update(
                 status="INCONCLUSIVE"
-                if r.get("limit_exceeded") or "preflight" in str(exc)
+                if r.get("limit_exceeded")
+                or r.get("monitor_failed")
+                or "preflight" in str(exc)
                 else "FAIL",
                 error=type(exc).__name__,
             )

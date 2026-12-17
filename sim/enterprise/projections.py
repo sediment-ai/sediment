@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 from . import validate
@@ -11,15 +12,27 @@ from sim.reliability.cluster import require
 
 def project(r, hours=8, days=22, burst=10, wal_hours=1):
     require(
-        0 < hours <= 24 and 0 < days <= 30 and burst >= 1 and wal_hours >= 0,
+        0 < hours <= 24
+        and 0 < days <= 30
+        and math.isfinite(burst)
+        and burst >= 1
+        and math.isfinite(wal_hours)
+        and wal_hours >= 0,
         "invalid planning assumptions",
     )
-    require(validate(r), "need a passing reference")
+    require(
+        r.get("version") in (1, 2) and r.get("status") == "PASS" and validate(r),
+        "need a passing reference",
+    )
     n = r["verified"]
     units = {
         key: (r["after"][key] - r["before"][key]) / n
         for key in ("total", "indexes", "wal", "toast_with_indexes")
     }
+    require(
+        units["total"] > 0 and units["wal"] > 0 and min(units.values()) >= 0,
+        "invalid growth",
+    )
     units.update({key: v["total"] / n for key, v in r["bytes"].items()})
     if "backup" in r:
         units["archive_with_seed"] = r["backup"]["bytes"] / n

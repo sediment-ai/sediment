@@ -92,11 +92,11 @@ def controls(a, book, r):
         ):
             return [key for key, _ in rows]
 
-    def report():
+    def report(ids=selected):
         result = generate_operational_model_report(
             store, mirrors, ORG, OperationalReportScope(START, END, END)
         )
-        check(sorted(f.inference_call_id for f in result.completions), sorted(selected))
+        check(sorted(f.inference_call_id for f in result.completions), sorted(ids))
         return result.result, result.attributed_completions
 
     def project(bundle):
@@ -129,6 +129,7 @@ def controls(a, book, r):
                     sum(p.stat().st_size for p in stage.rglob("*") if p.is_file()),
                 )
         require(results["dpo"]["rows"] == 1, "missing DPO")
+        require(results["sft"]["rows"] == int(not a.weeks), "unexpected SFT count")
         return results
 
     def export():
@@ -146,8 +147,37 @@ def controls(a, book, r):
                     p.stat().st_size for p in dest.rglob("*") if p.is_file()
                 )
             with db.open_derived_bundle(dest, temporary_parent=stage) as opened:
-                check(project(opened), result)
+                r["reopened"] = project(opened)
+                check(r["reopened"], result)
             return result
+
+    if a.mode == "mixed":
+        # The reliability keyless control predates this selection. Hide a
+        # selected non-proposal call too, so an unfiltered read must fail.
+        victim = next(
+            f
+            for f in book.calls.values()
+            if f.inference_call_id in selected and f.observed_at == week_time(0, 8)
+        )
+        key = victim.inference_call_id
+        revision = store.quarantine_revision(ORG)
+        store.quarantine_fact(ORG, "inference_calls", key, reason="weekly control")
+        visible = selected - {key}
+        report(visible)
+        with db.build_derived_bundle_context(
+            store,
+            mirrors,
+            ORG,
+            scope=db.DerivationScope(since=START, until=END),
+            temporary_parent=stage,
+        ) as restricted:
+            check(
+                sorted(f.inference_call_id for f in restricted.inference_calls),
+                sorted(visible),
+            )
+        store.release_fact(ORG, "inference_calls", key, reason="weekly control")
+        check(store.quarantine_revision(ORG), revision + 2)
+        r["visibility_checked"] = True
 
     if a.mode in ("reads", "mixed"):
         baseline = report()
@@ -175,7 +205,8 @@ def controls(a, book, r):
         first = book.first
         next_export = epoch
         stop.wait(max(0, epoch - time.monotonic()))
-        while not stop.is_set():
+        deadline = epoch + a.duration
+        while not stop.is_set() and time.monotonic() < deadline:
             timed(
                 "point",
                 lambda: store.read_inference_calls(
@@ -210,29 +241,20 @@ def controls(a, book, r):
             if a.mode == "mixed" and time.monotonic() >= next_export:
                 timed("export", export, r["training"])
                 next_export = time.monotonic() + a.export_ms / 1000
-            # Revision is part of report and training provenance. Exercise the
-            # visibility transition after the final fixed-revision comparison.
-            if (
-                a.mode == "mixed"
-                and time.monotonic() + a.read_ms / 1000 >= epoch + a.duration
-            ):
-                store.release_fact(
-                    ORG, "inference_calls", book.hidden, reason="control"
-                )
-                check(
-                    store.read_inference_calls(ORG, inference_call_ids={book.hidden}),
-                    [book.calls[book.hidden]],
-                )
-                store.quarantine_fact(
-                    ORG, "inference_calls", book.hidden, reason="control"
-                )
-                check(
-                    store.read_inference_calls(ORG, inference_call_ids={book.hidden}),
-                    [],
-                )
-                check(store.quarantine_revision(ORG), inventory.quarantine_revision + 2)
-                r["release_cycles"] = 1
-                break
-            stop.wait(a.read_ms / 1000)
+            stop.wait(min(a.read_ms / 1000, max(0, deadline - time.monotonic())))
+        # Keep revision-sensitive comparisons within one audit revision.
+        if a.mode == "mixed":
+            store.release_fact(ORG, "inference_calls", book.hidden, reason="control")
+            check(
+                store.read_inference_calls(ORG, inference_call_ids={book.hidden}),
+                [book.calls[book.hidden]],
+            )
+            store.quarantine_fact(ORG, "inference_calls", book.hidden, reason="control")
+            check(
+                store.read_inference_calls(ORG, inference_call_ids={book.hidden}),
+                [],
+            )
+            check(store.quarantine_revision(ORG), inventory.quarantine_revision + 2)
+            r["release_cycles"] = 1
 
     return read
