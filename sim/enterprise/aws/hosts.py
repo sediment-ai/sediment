@@ -8,6 +8,17 @@ from .guard import REGION, check
 
 
 def manifest(session, plan, job):
+    check(
+        plan.get("drill") is False and not job.get("drill"), "drill has no host access"
+    )
+    if plan["workload"] in ("day", "qualification"):
+        check(
+            plan.get("strategy") == "publication"
+            and job.get("workload") == plan["workload"]
+            and job.get("revision") == plan["revision"]
+            and plan["pools"] == [2, 3, 2],
+            "missing publication reservation",
+        )
     cf = session.client("cloudformation")
     arn = job["stack"]
     check(
@@ -182,6 +193,14 @@ def accept(raw, plan):
         and all(raw["manifest"].get(k) == v for k, v in expected.items()),
         "unexpected benchmark",
     )
+    check(
+        raw["checkout_peak"] == sum(w["checkout_peak"] for w in raw["workers"].values())
+        and all(w["checkout_peak"] > 0 for w in raw["workers"].values())
+        and raw["api_peak_sampled"] == raw["api_peak"]
+        and raw["sft_control"]["rows"] > 0
+        and (raw["manifest"]["weeks"] or raw["sft_control"] == raw["training"]["sft"]),
+        "incomplete worker or training evidence",
+    )
     check(validate(raw), "unverified result")
 
 
@@ -190,6 +209,7 @@ def drive(session, plan, job, config, evidence, monitor):
     import subprocess
     from .report import public
 
+    monitor()
     m, ids, secret = manifest(session, plan, job)
 
     def ssh(role, command):
@@ -217,6 +237,7 @@ def drive(session, plan, job, config, evidence, monitor):
     shared = dict(
         manifest=m, token=secrets.token_hex(32), runtime=secrets.token_hex(32)
     )
+    monitor()
     admin = json.loads(
         session.client("secretsmanager").get_secret_value(SecretId=secret)[
             "SecretString"

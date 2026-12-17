@@ -27,8 +27,13 @@ def main():
     data = json.load(sys.stdin)
     m = data["manifest"]
     workers, size, overflow = m["pools"]
-    target(
-        SimpleNamespace(
+    if m.get("cohort") is not None:
+        from sim.enterprise.day import options
+
+        check(m["cohort"] in ("day", "qualification"), "unsupported remote cohort")
+        config = options(m["cohort"])
+    else:
+        config = SimpleNamespace(
             cohort=m.get("cohort"),
             workers=workers,
             pool_size=size,
@@ -39,10 +44,8 @@ def main():
             recovery=False,
             duration=1,
             setup=120,
-        ),
-        m,
-        time.time(),
-    )
+        )
+    target(config, m, time.time())
     check(
         any(
             a.address == m[role]
@@ -100,6 +103,13 @@ def main():
             ],
         )
     check(role == "generator", "wrong role")
+    check(
+        not any(
+            (CONFIG / name).exists()
+            for name in ("manifest.json", "token", "sediment_migrator", "observer")
+        ),
+        "generator already provisioned",
+    )
     from sediment_core.postgres_roles import provision_database
 
     admin = url("provisioner", data["admin"])

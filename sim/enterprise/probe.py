@@ -3,6 +3,7 @@
 
 import os
 import signal
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -11,15 +12,35 @@ from sqlalchemy.pool import QueuePool
 
 pid = os.getpid()
 log = Path(f"worker-{pid}")
+peak_path = Path(f"checkout-peak-{pid}")
 connect = QueuePool.connect
+_active = 0
+_peak = 0
+_lock = threading.Lock()
 
 
 def measured(pool):
+    """Time every pool checkout and retain the in-process concurrent peak."""
+    global _active, _peak
     start = time.monotonic_ns()
     connection = connect(pool)
     elapsed = time.monotonic_ns() - start
     with log.open("a") as stream:
         print(elapsed, file=stream)
+    with _lock:
+        _active += 1
+        if _active > _peak:
+            _peak = _active
+            peak_path.write_text(str(_peak))
+    close = connection.close
+
+    def release():
+        global _active
+        with _lock:
+            _active = max(0, _active - 1)
+        return close()
+
+    connection.close = release  # type: ignore[method-assign]
     return connection
 
 

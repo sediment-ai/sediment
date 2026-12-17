@@ -143,7 +143,13 @@ def observe(root, r, sample):
         for key in ("cpu_s", "rss")
     }
     used = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
-    for name, value in (("tree_bytes", used), ("tree_rss", sample["driver"]["rss"])):
+    for name, value in (
+        ("tree_bytes", used),
+        (
+            "tree_rss",
+            sample["driver"]["rss"] + sample.get("coordinator", {}).get("rss", 0),
+        ),
+    ):
         key = "peak_" + name
         r[key] = max(r.get(key, 0), value)
         require(value <= r["limits"][name], "generator limit")

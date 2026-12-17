@@ -67,6 +67,47 @@ one acknowledged request, recheck the ledger and dump and restore a
 quiescent database. The separate reliability suite covers in-flight
 failure, durable enqueue, expiry and a moving snapshot cutoff.
 
+## Five-minute isolated repeats
+
+Run sequentially with fresh output files. Check preflight without
+`--execute` first. The sender, reader, Uvicorn and PostgreSQL run in
+separate processes on one host. The sender opens the prepared spool
+read-only and signals readiness before the shared monotonic start.
+`--isolated` adds 256 MiB and 1 KiB per attempt to the memory plan for
+the interpreter and transfer of event data. The watchdog covers the
+whole tree. The interruption probe uses in-process replay state and
+cannot use this option.
+
+```sh
+for mode in mixed transport capture; do
+  for seed in 539 540 541; do
+    uv run python -m sim.enterprise --isolated --mode "$mode" --duration 300 \
+      --rate 86 --seed "$seed" --writers 8 --disk-gib 13 --setup 900 \
+      --execute --output "$mode-86-$seed.json"
+    if [ "$mode" != mixed ]; then break; fi
+  done
+done
+uv run python -m sim.enterprise.repeats transport-86-539.json mixed-86-*.json
+```
+
+The series check requires at least three passing mixed trials with
+distinct seeds and request digests, matching settings and revision,
+and a five-minute stub run matching one digest. All scheduled calls
+must succeed without retries. The stub must finish at least 99% within
+the window and drain in under one second. Its storage verdict stays
+INCONCLUSIVE. To screen for accumulating work, compare ten 15-second
+samples per half. Require median pending in the second half within one
+call above the first half or lower, median waiting zero in the second
+half and no waiting at the deadline. Inspect peaks and RSS separately.
+These samples can miss stalls between boundaries.
+
+`scheduler_lag_ms` measures from due time to scheduler wakeup for every
+arrival, including drops. `lag_ms` runs through dispatch for admitted
+work. `response_ms` includes spool access, request preparation, local
+HTTP and response handling. Compare the stub to the same seed through
+the API and then add mixed reads. Subtracting percentiles cannot
+identify the cost of a particular stage.
+
 ## What is measured
 
 The CLI uses a single production Uvicorn process with lifespan, restricted
@@ -100,15 +141,20 @@ in memory until aggregation. The CLI caps new calls at 500,000 and copies
 at one per call. Prompts stay on private disk, with one growing history
 per active lane during setup. Only aggregates survive cleanup.
 
-Rates count operations before the scheduled window ends. Outcomes and
-latencies include drain. The new rate counts stored receipts received by
-the deadline. The ledger separately verifies actual persistence after
-drain. Lag includes scheduler and queue delay. Response time includes
-local read, preparation and HTTP. Acknowledgment latency starts at the
-intended arrival and excludes failures and drops. The sender groups
-timeouts with other transport failures. Backlog samples reconstruct
+Rates count operations before the scheduled window ends. Outcomes include
+drain. The new rate counts stored receipts received by the deadline. The
+ledger separately verifies actual persistence after drain. Lag includes
+scheduler and queue delay. Response time includes local read, preparation
+and HTTP. Acknowledgment latency starts at the intended arrival and
+excludes failures, drops and cancellations. `ack_ms` covers every
+acknowledgment including drain; `window_ack_ms` covers only receipts that
+finish inside the scheduled window and is the screening latency set.
+Screening also requires `ack_ms.maximum` below 1 s so a small post-window
+catastrophe cannot pass while in-window percentiles stay flat. The sender
+groups timeouts with other transport failures. Backlog samples reconstruct
 admitted outstanding requests, including late dispatch. Peak queue counts
 submitted tasks waiting for a worker. Percentiles use nearest rank.
+Cancelled queued dispatch records an explicit `cancelled` outcome.
 
 One independent reader runs the fixed control sequence, then waits 500 ms
 by default. It measures point, summary, Session, inventory, dossier,
@@ -116,16 +162,23 @@ context source and scoped model report via the production libraries and
 an independent administrative pool in the driver process. Mixed adds
 online DPO and SFT projection, bundle publication, offline reopening and
 reprojection on the first cycle and after at least five seconds since
-the preceding export finished. These are local reads. They bypass API
-worker admission and retrieval grants. Overlap counts stored requests
-whose dispatch-to-response interval intersects the operation inside
-the scheduled window. Version 2 runs the reader on the main thread
-so an interrupt reaches a live export and cancels pending dispatch.
-A cycle can finish after the deadline. The original keyless point
-visibility check runs after the window. During setup the reader also
-quarantines a selected call, verifies exact restricted report and
-bundle membership, releases it and verifies the complete selection.
-These are separate from timed comparisons at a fixed revision.
+the preceding export finished. **These are DB-direct background reads**:
+they use in-process FactStore and export libraries against the private
+cluster. They bypass the API worker, HTTP admission and retrieval grants.
+Capture-versus-mixed latency deltas therefore measure PostgreSQL and
+driver-side interference, not API-path retrieval load. An API-path read
+lane remains an open gap. Overlap counts stored requests whose
+dispatch-to-response interval intersects the operation inside the
+scheduled window. Version 2 runs the reader on the main thread so an
+interrupt reaches a live export and cancels pending dispatch. A cycle can
+finish after the deadline. The original keyless point visibility check
+runs after the window. During setup the reader also quarantines a
+selected call, verifies exact restricted report and bundle membership,
+releases it and verifies the complete selection. Mixed setup always
+records a positive seed-cohort SFT control before weekly CI is attached.
+Weekly scoped exports may still yield zero SFT rows; screening requires
+the separate positive control. These are separate from timed comparisons
+at a fixed revision.
 
 The weekly fixture uses direct historical inserts. The seed Session starts
 at the inclusive lower bound and extends to the declared turn count.
@@ -139,22 +192,29 @@ controls. Git identities can vary across runs.
 
 ## Interpretation
 
-A screening PASS requires all new keys, no drops or unacknowledged
-attempts, exact stored content, p95 below 250 ms, p99 below 1 s and drain
+A screening PASS requires all new keys, no drops, cancellations or
+unacknowledged attempts, exact stored content, in-window acknowledgment
+p95 below 250 ms and p99 below 1 s (`window_ack_ms`, falling back to
+`ack_ms` on older records), full-run `ack_ms.maximum` below 1 s, and drain
 below 1 s. Version 2 also requires at least 99% of scheduled attempts
 to complete and 99% of offered new calls to return stored receipts
 inside the declared window. This screening tolerance allows a small
-boundary effect. It cannot prove queue stability. Reads require report overlap, point p95 below 250 ms and
+boundary effect. It cannot prove queue stability. The maximum bound
+closes the case where a ≤1% post-window tail never moves nearest-rank
+p95/p99. Reads require report overlap, point p95 below 250 ms and
 summary p95 below 100 ms. Mixed also requires export overlap, exact
-online and reopened training digests and the seeded row counts. The
-ten-call seed yields one DPO and one SFT row. The weekly fixture yields
-one DPO and zero SFT rows with its two CI attempts. Inspect
-status even when the process exits normally. FAIL includes missed latency
-or throughput criteria. A failed invariant raises. Driver controls and
-resource-aborted runs are INCONCLUSIVE. Plans are UNTESTED. Treat fewer
-than 1,000 samples as weak p99 evidence. For sustained claims additionally
-require a flat backlog, steady memory and independent repeats. Investigate
-mixed p95 changes above 20%. These are investigation targets.
+online and reopened training digests, one DPO row, a positive SFT
+control, and for weekly scope zero SFT rows in the selected cohort.
+The ten-call seed yields one DPO and one SFT row. The weekly fixture
+yields one DPO and zero SFT rows with its two CI attempts; screening
+still requires the seed SFT control measured before those attempts.
+Inspect status even when the process exits normally. FAIL includes
+missed latency or throughput criteria. A failed invariant raises. Driver
+controls and resource-aborted runs are INCONCLUSIVE. Plans are UNTESTED.
+Treat fewer than 1,000 samples as weak p99 evidence. For sustained claims
+additionally require a flat backlog, steady memory and independent
+repeats. Investigate mixed p95 changes above 20%. These are investigation
+targets.
 
 Version 2 schedules 19 intermediate resource samples at fixed offsets
 and records the actual finish time of the deadline sample in
@@ -167,7 +227,8 @@ per-call planning. The physical delta covers public tables, indexes and TOAST. W
 LSN distance and includes background work. Cumulative PostgreSQL statistics
 can lag. CPU seconds cover sampled live processes and miss exited backends.
 Summed RSS can count shared pages repeatedly. Driver CPU includes the
-reader. ClientRead is an idle backend wait. Sampled connections and locks
+reader unless isolated. In isolated runs the coordinator includes the
+reader, sampling and any stub server. ClientRead is an idle backend wait. Sampled connections and locks
 cannot establish pool checkout delay. Working bytes sample projection
 files while live. They are a lower bound on temporary peak space.
 
@@ -227,17 +288,17 @@ uv run python -m sim.enterprise --duration 2 --rate 300 --writers 1 --queue 4 --
 
 ## Disposable AWS rehearsal
 
-Offline draft for #543. Based on #540 at `67d2df059e683983b934206bf11202dfa067659f`
-and #542 at `053a25666ce3be09e0cccae9463eaea008b9e41f`. Reconcile after
-merge. No AWS measurement, RDS qualification or engineer ceiling follows
-from this rehearsal.
+Offline draft for #543. Integrated #540 at `c7e2e69` and #542 at
+`23cd1acc14d6d04a9469288c81a3d99214e59889`. No AWS measurement, RDS
+qualification or engineer ceiling follows from this rehearsal.
 
-Open #540 has advanced to `1d97dc1aabb9501a9200e04ff4337b127fbb7e74`.
-Rebase after #542 incorporates it. Reconcile the isolated sender, scheduler
-wake samples, cancellation ledger, latency windows, retained SFT control
-and repeat tooling. Repeat the regression and qualification checks on
-the reviewed revision. This branch measures generation and dispatch lag
-together in one generator interpreter on a host separate from the API.
+The publication sender runs in a separate interpreter from the reader on
+the generator host. The sender records scheduler wake delay for every
+attempt in SQLite. It passes a digest and concurrency peaks back to the
+reader, which verifies the committed ledger. Review both process samples,
+in-window and drained latency, worker shares and dual-engine checkout
+peaks. The sum of worker peaks can exceed simultaneous use. Nonweekly
+SFT controls and exports use the same Quarantine revision.
 
 ### Offline commands
 
@@ -409,10 +470,14 @@ HTTP. Retain PostgreSQL TEXT, TOAST, UNIQUE and all existing Policies.
 The payload hash covers length-prefixed new bodies in schedule order.
 Resend every thousandth body starting at index zero at its original due
 time. Require exactly one store per key, 2,500 duplicates and 2,502,500
-attempts. No replacement for drops. Controls stay outside these counts.
+attempts. The fixed cadence concentrates all 2,500 retries on 50 of the
+5,000 synthetic engineers, 50 retries each. Report this sampling bias
+with any results. It limits conclusions about retry fairness and contention.
+No replacement for drops. Controls stay outside these counts.
 
 Eight writers share 16 in-flight slots and 64 queue positions. Cap each
-body at 512 KiB and the generator address space at 4 GiB. Use a 32 MiB
+body at 512 KiB and each generator process address space at 4 GiB. Require
+combined sampled RSS within 4 GiB. Use a 32 MiB
 SQLite cache and a 4 GiB main file limit for identities, redacted hashes
 and receipts. Disk sorts compute exact quantiles. Keep /tmp on encrypted
 EBS with an 8 GiB workspace quota, 2 GiB free reserve and room for

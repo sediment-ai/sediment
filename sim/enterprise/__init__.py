@@ -33,7 +33,7 @@ def arrivals(a):
             yield t, i, True
 
 
-def schedule(a, send, epoch, cancel=None, stream=None):
+def schedule(a, send, epoch, cancel=None, *, wake_ms=None, stream=None):
     cancel = cancel or Event()
     events = [] if stream is None else stream
     pending = deque()
@@ -47,10 +47,9 @@ def schedule(a, send, epoch, cancel=None, stream=None):
             running += 1
             peak = max(peak, running)
         if cancel.is_set():
-            if stream is not None:
-                with lock:
-                    running -= 1
-                    events.append((due, index, retry, None, None, "cancelled"))
+            with lock:
+                running -= 1
+                events.append((due, index, retry, None, None, "cancelled"))
             return
         start = time.monotonic() - epoch
         result = send(index)
@@ -65,6 +64,10 @@ def schedule(a, send, epoch, cancel=None, stream=None):
             delay = epoch + due - time.monotonic()
             if cancel.wait(max(0, delay)):
                 break
+            if stream is not None:
+                index = (*index, max(0, time.monotonic() - epoch - due) * 1000)
+            if wake_ms is not None:
+                wake_ms.append(max(0, time.monotonic() - epoch - due) * 1000)
             futures = deque(f for f in futures if not done(f))
             with lock:
                 if (
@@ -91,6 +94,7 @@ def done(future):
 def summarize(events, duration):
     started = [e for e in events if e[3] is not None]
     ack = [e for e in started if e[-1] in ("gateway_stored", "gateway_duplicate")]
+    window_ack = [e for e in ack if e[4] < duration]
     rates = dict(
         scheduled=len(events),
         started=sum(e[3] < duration for e in started),
@@ -105,7 +109,9 @@ def summarize(events, duration):
         per_s={k: v / duration for k, v in rates.items()},
         lag_ms=distribution((s - t) * 1000 for t, _, _, s, _, _ in started),
         response_ms=distribution((e[4] - e[3]) * 1000 for e in started),
+        # Full-run acks include drain; window_ack_ms is the screening latency set.
         ack_ms=distribution((e[4] - e[0]) * 1000 for e in ack),
+        window_ack_ms=distribution((e[4] - e[0]) * 1000 for e in window_ack),
         drain_s=max([0] + [e[4] - duration for e in started]),
         pending_at_end=sum(e[4] >= duration for e in started),
     )
@@ -193,7 +199,8 @@ def validate(r):
     require(
         r["verified"] == o.get("gateway_stored", 0) + replayed, "storage discrepancy"
     )
-    attempts = r["scheduled"] - o.get("drop", 0)
+    rejected = o.get("drop", 0) + o.get("cancelled", 0)
+    attempts = r["scheduled"] - rejected
     require(
         all(type(v) is int and v >= 0 for v in o.values())
         and attempts == r["response_ms"]["n"] == r["lag_ms"]["n"]
@@ -217,12 +224,6 @@ def validate(r):
         require(
             window["n"] == r["ack_ms"]["n"] - r["pending_at_end"], "window receipts"
         )
-        if not window["n"] or not (
-            0 <= window["p95"] < 250
-            and window["p95"] <= window["p99"] < 1000
-            and r["ack_ms"]["maximum"] < 1000
-        ):
-            return False
     if "workers" in a:
         check_workers(r)
     throughput = r["per_s"]
@@ -242,13 +243,30 @@ def validate(r):
         and abs(
             throughput["completed"] * a["duration"]
             + r["pending_at_end"]
-            + o.get("drop", 0)
+            + rejected
             - r["scheduled"]
         )
         < 1e-6,
         "rate discrepancy",
     )
-    for name in ("ack_ms", "response_ms", "lag_ms"):
+    # Published v1 records omit window_ack_ms; fall back to full-run ack_ms there.
+    window = r["window_ack_ms"] if "window_ack_ms" in r else r["ack_ms"]
+    if "window_ack_ms" in r:
+        require(
+            0 <= r["ack_ms"]["n"] - window["n"] <= r["pending_at_end"],
+            "window receipt discrepancy",
+        )
+    timings = ["ack_ms", "response_ms", "lag_ms"]
+    if a.get("isolated"):
+        require(r["scheduler_lag_ms"]["n"] == r["scheduled"], "missing arrivals")
+        timings.append("scheduler_lag_ms")
+        for role in ("coordinator", "driver", "api"):
+            require(
+                r["window_end"][role]["rss"] > 0
+                and r["window_end"][role]["cpu_s"] >= r["before"][role]["cpu_s"],
+                "missing process",
+            )
+    for name in timings:
         d = r[name]
         if d["n"]:
             q = [d[k] for k in ("p10", "p50", "p90", "p95", "p99", "maximum")]
@@ -259,6 +277,15 @@ def validate(r):
                 and math.isclose(d["total"], d["mean"] * d["n"]),
                 "invalid distribution",
             )
+    if "window_ack_ms" in r and window["n"]:
+        q = [window[k] for k in ("p10", "p50", "p90", "p95", "p99", "maximum")]
+        require(
+            all(math.isfinite(v) for v in q)
+            and q == sorted(q)
+            and q[0] >= 0
+            and math.isclose(window["total"], window["mean"] * window["n"]),
+            "invalid window distribution",
+        )
     if a["mode"] in ("reads", "mixed"):
         for name in (
             "point",
@@ -295,11 +322,16 @@ def validate(r):
                 r["selected"] == selected and r.get("release_cycles") == 1,
                 "missing cohort or release",
             )
-            require(
-                r["training"]["dpo"]["rows"] == 1
-                and r["training"]["sft"]["rows"] == int(not a["weeks"]),
-                "training row mismatch",
-            )
+            require(r["training"]["dpo"]["rows"] == 1, "missing DPO")
+            # Weekly scope is allowed to yield zero SFT rows, but only when a
+            # separate positive SFT control was measured against the seed cohort.
+            if a["weeks"]:
+                require(r["training"]["sft"]["rows"] == 0, "weekly SFT must stay empty")
+                control = r.get("sft_control") or {}
+                if control.get("rows", 0) < 1 or not control.get("sha256"):
+                    return False
+            else:
+                require(r["training"]["sft"]["rows"] >= 1, "missing positive SFT")
             if r["version"] == 2:
                 require(
                     r.get("visibility_checked") and r["training"] == r["reopened"],
@@ -310,8 +342,11 @@ def validate(r):
         r.get("status", "PASS") == "PASS"
         and r["verified"] == n
         and r["ack_ms"]["n"] == r["scheduled"]
-        and r["ack_ms"]["p95"] < 250
-        and r["ack_ms"]["p99"] < 1000
+        and window["n"] > 0
+        and window["p95"] < 250
+        and window["p99"] < 1000
+        # Bound the full-run tail so a ≤1% post-window catastrophe cannot PASS.
+        and r["ack_ms"]["maximum"] < 1000
         and 0 <= r["drain_s"] < 1
         and throughput["new"] >= 0.99 * a["rate"]
         and throughput["completed"] >= 0.99 * throughput["scheduled"]
@@ -339,9 +374,11 @@ def check_workers(r):
     if a["mode"] in ("transport", "driver"):
         return
     rows = r["workers"]
-    ceiling = (a["pool_size"] + a["overflow"]) * (
-        2 if r.get("environment") == "private-rds" else 1
-    )
+    # Each child owns a request engine and a query/mirror engine with the same
+    # pool settings, so the combined ceiling is twice the capture budget.
+    per_engine = a["pool_size"] + a["overflow"]
+    combined = 2 * a["workers"] * per_engine
+    per_process = 2 * per_engine
     if "samples" in r:
         samples = [
             r["idle"],
@@ -364,10 +401,11 @@ def check_workers(r):
             == rows.keys() - set(r["killed"]),
             "unexpected live workers",
         )
-    require(
-        0 < r["api_peak"] <= a["workers"] * ceiling,
-        "API connection budget",
-    )
+    require(0 < r["api_peak"] <= combined, "API connection budget")
+    if "checkout_peak" in r:
+        # In-process checkout peaks catch short spikes; sampled api_peak also
+        # counts idle pooled backends, so the two series are not ordered.
+        require(0 <= r["checkout_peak"] <= combined, "checkout peak budget")
     require(
         r["dispatched"]
         == r["scheduled"] - r["outcomes"].get("drop", 0)
@@ -377,7 +415,8 @@ def check_workers(r):
     require(
         len(rows) == a["workers"] + int(a["kill_worker"])
         and all(
-            0 < row["connections"] <= ceiling
+            0 < row["connections"] <= per_process
+            and ("checkout_peak" not in row or 0 <= row["checkout_peak"] <= per_process)
             and row["responses"]
             and row["checkout_ms"]["n"]
             and row["cpu_s"] > 0
@@ -395,3 +434,11 @@ def check_workers(r):
         == r["ack_ms"]["n"] + r.get("outage", {}).get("pending", 0) + len(r["killed"]),
         "worker receipt ledger",
     )
+    # Surface skew for operators; never fail historical screens on imbalance.
+    if "worker_share" in r:
+        share = r["worker_share"]
+        require(
+            0 <= share["minimum"] <= share["maximum"] <= 1
+            and abs(share["maximum"] - share["minimum"] - share["skew"]) < 1e-9,
+            "invalid worker share",
+        )

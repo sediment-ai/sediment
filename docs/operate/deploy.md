@@ -91,7 +91,11 @@ docker compose logs postgres migrate api
 
 ### Opt in to multiple API processes
 
-The image starts Uvicorn with one worker by default. For an ingestion
+The image pins Uvicorn `--workers 1` by default. Treat two workers with
+pool size 3 and overflow 2 as an **opt-in staging** candidate only until
+the sustained 87/s × 900 s and 174/s × 300 s gates in
+[worker experiments](../../sim/enterprise/workers.md) pass. Keep the
+single-process 5+5 default for production until then. For an ingestion
 deployment with two workers, put this in a Compose override file such as
 `workers.yaml` and apply it after the normal migration has succeeded.
 
@@ -116,27 +120,32 @@ work safely. Both take the same settings at startup. Pool size defaults
 to 5 and must be positive. Overflow defaults to 5 and may be zero.
 Checkout times out after 30 seconds. Neither setting affects migrations
 or single-connection clients. The managed `sediment server` CLI starts one
-worker and provisions the local database once.
+worker and provisions the local database once. Startup logs
+`api_connection_ceiling per_process=…` as `2 × (pool size + overflow)`.
 
 Budget **replicas × workers × 2 × (pool size + overflow)** simultaneous
 connections. The example allows ten for requests and ten more for background
-work per replica. One default process also allows twenty. Include old and
-new replicas during rollout, reserved PostgreSQL slots, setup, monitoring,
-exports, backups and other clients. Compose sets `max_connections=40`.
-Two example replicas would consume all forty slots before those allowances.
-Each process validates its own configuration. Operators must check the
-deployment total before scaling.
+work per replica. One default process also allows twenty. **Unsafe without
+shrinking pools:** `--workers 2` at the 5+5 default is forty connections
+per replica and exhausts Compose `max_connections=40` before migrate,
+monitor, exports, backups or rollout overlap. Always set pool env when
+raising workers. Include old and new replicas during rollout and other
+clients. Two example replicas at 3+2 would also consume all forty slots
+before those allowances. Each process validates its own configuration.
+Operators must check the deployment total before scaling.
 
 Each process admits two shared query slots (including retrieval), two
 mirror threads and a mirror queue of sixteen. Apply any deployment-wide
 limit at ingress. Push coalescing is process-local. Duplicate webhook
-deliveries can schedule repeated Git work across processes. Keep a single
-mirror writer per repository and route webhooks accordingly, or retain
-one worker. No periodic job starts per worker.
+deliveries can schedule repeated Git work across processes. For
+multi-worker deployments that refresh mirrors, sticky-route forge
+webhooks so one process owns each repository, or keep a single worker
+while mirrors are enabled. No periodic job starts per worker.
 
-Check every worker's startup log, readiness, connection use and sender
-backlog. A single healthy response can mask an unhealthy child. To roll
-back, drain traffic, omit the override and run
+`/health` is liveness only: with multiple workers any one healthy child
+can answer, so a single 200 does not prove every child is ready. Check
+every worker's startup log, readiness, connection use and sender
+backlog. To roll back, drain traffic, omit the override and run
 `docker compose -f docker-compose.yml up -d --no-deps --force-recreate --wait api`.
 Check health and replay pending deliveries. No schema downgrade is needed.
 See the [worker experiments](../../sim/enterprise/workers.md) for limits.

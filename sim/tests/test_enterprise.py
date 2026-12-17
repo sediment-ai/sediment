@@ -139,6 +139,13 @@ def test_parallel_writers():
     assert peak == 2 and len(events) == 2
 
 
+# Predate the positive weekly SFT control. Historical status stays PASS; revised
+# screening rejects them until re-run with sft_control.
+REVISED_SFT_SCREENING_FAIL = frozenset(
+    {"weekly.json", "history.json", "review-retained.json"}
+)
+
+
 def test_published_screen_accounting():
     from pathlib import Path
     from sim.enterprise.projections import project
@@ -148,6 +155,9 @@ def test_published_screen_accounting():
         r = json.loads(path.read_text())
         if r["manifest"]["mode"] in ("transport", "driver"):
             assert r["status"] == "INCONCLUSIVE"
+        elif path.name in REVISED_SFT_SCREENING_FAIL:
+            assert r["status"] == "PASS"
+            assert validate({**r, "status": "PASS"}) is False, path.name
         else:
             assert validate({**r, "status": "PASS"}) == (r["status"] == "PASS"), (
                 path.name
@@ -228,6 +238,10 @@ def test_mixed_requires_training_visibility_and_overlap():
     r = published("target")
     r["export"]["overlapping_ack_ms"]["n"] = 0
     assert not validate(r)
+    r = published("weekly")
+    assert validate({**r, "status": "PASS"}) is False
+    r["sft_control"] = dict(rows=1, sha256="a" * 64)
+    assert validate({**r, "status": "PASS"})
 
 
 def test_drain_cannot_hide_rate_shortfall():
@@ -240,6 +254,32 @@ def test_drain_cannot_hide_rate_shortfall():
     r.update(manifest=dict(duration=1, rate=100, mode="capture"), verified=100)
     assert r["ack_ms"]["p99"] < 250 and r["drain_s"] < 1
     assert not validate(r)
+
+
+def test_post_window_tail_cannot_hide_from_screening():
+    # 99% finish in-window at 1 ms; 1% finish at duration+0.5 with 100.5 s ack.
+    duration = 100
+    rate = 100
+    n = duration * rate
+    late = 100
+    events = [
+        (i / rate, i, False, i / rate, i / rate + 0.001, "gateway_stored")
+        for i in range(late, n)
+    ]
+    events.extend(
+        (i / rate, i, False, duration - 0.01, duration + 0.5, "gateway_stored")
+        for i in range(late)
+    )
+    r = summarize(events, duration)
+    r.update(
+        manifest=dict(duration=duration, rate=rate, mode="capture"),
+        verified=n,
+    )
+    assert r["per_s"]["new"] >= 0.99 * rate
+    assert r["window_ack_ms"]["p95"] < 250 and r["window_ack_ms"]["p99"] < 1000
+    assert r["ack_ms"]["maximum"] == pytest.approx(100_500.0)
+    assert r["drain_s"] < 1
+    assert validate({**r, "status": "PASS"}) is False
 
 
 def test_disk_budget_still_applies_with_free_host_space(tmp_path):
@@ -262,16 +302,25 @@ def test_cancel_discards_queued_work():
     from threading import Event
 
     cancel = Event()
+    started = Event()
 
     def send(i):
+        started.set()
+        # Hold the only worker so later arrivals queue, then cancel them.
+        time.sleep(0.05)
         cancel.set()
         return "gateway_stored"
 
     a = SimpleNamespace(
         duration=1, rate=30, writers=1, inflight=1, queue=30, retry=0, seed=1
     )
-    events, _, _ = schedule(a, send, time.monotonic() - 2, cancel)
-    assert len(events) == 1
+    events, peak, _ = schedule(a, send, time.monotonic() - 2, cancel)
+    assert started.is_set()
+    outcomes = [e[-1] for e in events]
+    assert outcomes.count("gateway_stored") == 1
+    assert outcomes.count("cancelled") >= 1
+    assert peak == 1
+    assert all(e[3] is None for e in events if e[-1] == "cancelled")
 
 
 def test_review_digests_and_boundary_sample():
@@ -280,6 +329,7 @@ def test_review_digests_and_boundary_sample():
     with pytest.raises(InvariantError):
         validate(r)
     r = published("review-retained")
+    r["sft_control"] = dict(rows=1, sha256="a" * 64)
     r["visibility_checked"] = False
     with pytest.raises(InvariantError):
         validate(r)
@@ -324,18 +374,25 @@ def test_worker_negative_controls():
         ack_ms={"n": 6},
         refused=0,
         outcomes={"gateway_stored": 6},
+        # Combined dual-engine ceiling is 2 × workers × (pool + overflow) = 8.
         api_peak=4,
+        checkout_peak=6,
+        worker_share=dict(minimum=0.5, maximum=0.5, skew=0.0),
     )
     check_workers(r)
+    # A peak above the old 1× capture budget but within 2× must still pass.
+    check_workers(r | dict(api_peak=7, checkout_peak=7))
     for change in (
-        dict(api_peak=5),
+        dict(api_peak=9),
+        dict(checkout_peak=9),
         dict(dispatched=5),
         dict(killed=["1"]),
         dict(workers={"1": row}),
+        dict(worker_share=dict(minimum=0.2, maximum=0.9, skew=0.5)),
     ):
         with pytest.raises(InvariantError):
             check_workers(r | change)
-    for change in (dict(responses=0), dict(responses=2), dict(connections=3)):
+    for change in (dict(responses=0), dict(responses=2), dict(connections=5)):
         r["workers"]["2"] = row | change
         with pytest.raises(InvariantError):
             check_workers(r)
@@ -379,3 +436,52 @@ def test_replay_requires_a_replacement_and_a_matching_duplicate():
     r["after"]["clients"].pop(next(iter(set(r["workers"]) - set(r["killed"]))))
     with pytest.raises(InvariantError, match="unattributed API connections"):
         validate(r)
+
+
+def test_isolated_scheduler_counts_dropped_attempts():
+    a = SimpleNamespace(
+        duration=1, rate=20, writers=1, inflight=1, queue=1, retry=1, seed=539
+    )
+    lag = []
+    events, _, _ = schedule(
+        a, lambda i: time.sleep(0.01), time.monotonic() - 2, wake_ms=lag
+    )
+    assert any(v == "drop" for *_, v in events)
+    assert len(lag) == len(events) == 40
+    assert min(lag) >= 1000
+
+
+def test_isolated_trial_requires_complete_process_samples():
+    trial = published("mixed-86-539")
+    trial["scheduler_lag_ms"]["n"] -= 1
+    with pytest.raises(InvariantError, match="missing arrivals"):
+        validate(trial)
+    trial = published("mixed-86-539")
+    trial["window_end"]["driver"]["rss"] = 0
+    with pytest.raises(InvariantError, match="missing process"):
+        validate(trial)
+
+
+def test_repeated_mixed_qualification():
+    from sim.enterprise.repeats import check_series
+
+    control = published("transport-86-539")
+    trials = [published(f"mixed-86-{seed}") for seed in (539, 540, 541)]
+    result = check_series(control, trials)
+    assert result == dict(offered=86, trials=3, minimum_new_per_s=25796 / 300)
+    capture = published("capture-86-539")
+    assert validate(capture) and capture["sha256"] == control["sha256"]
+    assert capture["manifest"] == dict(control["manifest"], mode="capture")
+    with pytest.raises(InvariantError, match="three mixed"):
+        check_series(control, trials[:2])
+    with pytest.raises(InvariantError, match="duplicate trial"):
+        check_series(control, [trials[0]] * 3)
+    with pytest.raises(InvariantError, match="different control"):
+        check_series(dict(control, sha256="0" * 64), trials)
+    with pytest.raises(InvariantError, match="invalid transport"):
+        check_series(dict(control, outcomes={"drop": 25800}), trials)
+    with pytest.raises(InvariantError, match="failed mixed"):
+        check_series(control, [*trials[:2], dict(trials[2], status="FAIL")])
+    trials[2]["backlog"][-1]["waiting"] = 1
+    with pytest.raises(InvariantError, match="persistent backlog"):
+        check_series(control, trials)

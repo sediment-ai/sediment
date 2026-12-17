@@ -101,6 +101,16 @@ async def lifespan(application: FastAPI):
         application.state.database_target = sanitized_database_target(database_url)
         workers = WorkerSupervisor()
         application.state.workers = workers
+        ceiling = 2 * (settings.api_pool_size + settings.api_max_overflow)
+        logger.info(
+            "api_connection_ceiling per_process=%d engines=2 pool_size=%d "
+            "max_overflow=%d; budget replicas×workers×%d against PostgreSQL "
+            "max_connections, and keep headroom for migrate, monitor and rollout",
+            ceiling,
+            settings.api_pool_size,
+            settings.api_max_overflow,
+            ceiling,
+        )
         yield
     except (DatabaseOperationError, DatabaseURLValidationError):
         raise
@@ -243,7 +253,11 @@ app.openapi = _custom_openapi
 @app.get(
     "/health",
     summary="Liveness and version.",
-    description=('`{"status": "ok", "version": "<api version>"}`.'),
+    description=(
+        '`{"status": "ok", "version": "<api version>"}`. Liveness only: with '
+        "multiple Uvicorn workers any one healthy child can answer, so this "
+        "does not prove every worker process is ready."
+    ),
 )
 async def health() -> dict:
     return {"status": "ok", "version": app.version}

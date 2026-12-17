@@ -20,13 +20,28 @@
 - Scoped training selection allows 50,000 Sessions. Session ids use that
   call budget instead of the 30,000 composite-key limit (#521).
 
+- [Enterprise screening](sim/enterprise.md) bounds post-window acknowledgment
+  tails, records cancelled dispatch, requires a positive seed SFT control for
+  weekly mixed runs, and labels DB-direct background reads (#539).
+
+- Multi-worker qualification budgets the dual-engine connection ceiling,
+  records in-process checkout peaks, and documents sticky webhook routing
+  for mirrors (#541).
+
 ### Added
 
 - Plan a [publication campaign](sim/enterprise.md#publication-campaign)
   offline and rehearse bounded capture and reconciliation locally (#543).
 
+- Opt-in [multi-worker API pools](docs/operate/deploy.md#opt-in-to-multiple-api-processes)
+  with `--kill-worker` fault injection, per-process connection ceiling logs,
+  and a Compose-safe 3+2 staging example. Defaults stay single-process 5+5
+  (`--workers 1` pinned in the image and managed CLI) (#541).
+
 - Measure scheduled capture, concurrent reads, weekly exports and recovery
-  with the opt-in [PostgreSQL qualification runner](sim/enterprise.md) (#539).
+  with the opt-in [PostgreSQL qualification runner](sim/enterprise.md).
+  Run the sender separately with `--isolated` and check repeated
+  five-minute trials against an HTTP control (#539).
 
 - Measure Session-local compression, batched reads, recovery and
   sustained capture across checkpoints with the

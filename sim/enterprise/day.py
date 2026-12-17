@@ -53,6 +53,7 @@ COHORTS = {
 
 
 def proof(shape):
+    retry_owners = set()
     counts = bytearray(shape.engineers * shape.daily)
     digest = hashlib.sha256()
     for index, (i, due, s, user, t, _) in enumerate(shape.schedule()):
@@ -65,11 +66,14 @@ def proof(shape):
             and ((s - 1) // shape.daily + 1) % shape.engineers == user,
             "schedule drift",
         )
+        if i % 1000 == 0:
+            retry_owners.add(user)
         counts[offset] += 1
         digest.update(struct.pack(">IdIII", i, due, s, user, t))
     require(counts.count(shape.turns) == len(counts), "incomplete sessions")
     return dict(
         calls=sum(counts),
+        retry_owners=len(retry_owners),
         sessions_used=len(counts),
         owners_generated=shape.engineers,
         schedule_sha256=digest.hexdigest(),
@@ -87,17 +91,22 @@ def fingerprint(f):
 class Stream:
     """Single serialized event writer. Keep only the active histories and queued bodies."""
 
-    def __init__(self, root, book, shape):
+    def __init__(self, root, book, shape, *, completed=None):
         self.shape = shape
         self.book = book
         self.db = db = sqlite3.connect(root / "events.db", check_same_thread=False)
+        self.completed = completed
         db.executescript("""
         pragma cache_size=-32768;
         pragma page_size=4096;
         pragma max_page_count=1048576;
         pragma temp_store=FILE;
+        """)
+        if completed is not None:
+            return
+        db.executescript("""
         create table event(i integer, retry integer, due real, start real, finish real,
-          reason text, key text, hash blob, bytes integer, primary key(i,retry),unique(key,retry)) without rowid;
+          reason text, key text, hash blob, bytes integer,wake real, primary key(i,retry),unique(key,retry)) without rowid;
         create table cohort(session integer primary key,sid text unique,owner text);
         """)
         self.written = self.wire_bytes = 0
@@ -140,12 +149,12 @@ class Stream:
 
     def append(self, event):
         due, item, retry, start, end, reason = event
-        i, key, body, h, s, t, sid, user = item
+        i, key, body, h, s, t, sid, user, wake = item
         if not t and not retry:
             self.db.execute("insert into cohort values(?,?,?)", (s, sid, user))
         self.db.execute(
-            "insert into event values(?,?,?,?,?,?,?,?,?)",
-            (i, retry, due, start, end, reason, key, h, len(body)),
+            "insert into event values(?,?,?,?,?,?,?,?,?,?)",
+            (i, retry, due, start, end, reason, key, h, len(body), wake),
         )
         self.written += 1
         self.wire_bytes += len(body)
@@ -224,7 +233,12 @@ class Stream:
             pending_at_end=pending,
             drain_s=drain,
             backlog=backlog,
-            sha256=self.digest.hexdigest(),
+            sha256=self.completed
+            if self.completed is not None
+            else self.digest.hexdigest(),
+            scheduler_lag_ms=self.distribution(
+                v for (v,) in self.db.execute("select wake from event")
+            ),
             wire_bytes=self.db.execute("select sum(bytes) from event").fetchone()[0],
             lag_ms=self.distribution(
                 (s - d) * 1000 for d, _, _, s, _, _ in self if s is not None
@@ -357,6 +371,7 @@ def options(name):
     local = name == "scaled"
     vars(a).update(
         cohort=name,
+        isolated=True,
         workers=2,
         pool_size=3,
         overflow=2,

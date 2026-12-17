@@ -57,7 +57,12 @@ if __name__ == "__main__":
     for file in Path().glob("worker-*"):
         pid = file.name.split("-")[1]
         if offsets is not None:
-            result.setdefault("workers", {})[pid] = aggregate(file, offsets.get(pid, 0))
+            peak = int(Path(f"checkout-peak-{pid}").read_text())
+            if peak <= 0:
+                raise ValueError("missing checkout peak")
+            result.setdefault("workers", {})[pid] = dict(
+                aggregate(file, offsets.get(pid, 0)), checkout_peak=peak
+            )
         elif "final" in sys.argv:
             result.setdefault("logs", {})[pid] = file.read_text()
         else:

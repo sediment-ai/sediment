@@ -13,7 +13,7 @@ def numbers(row, keys):
 def public(report):
     out = numbers(
         report,
-        "scheduled verified dispatched refused transport_failures retries drain_s api_peak pending_at_end peak_queue calls planned_attempts owners_generated sessions_used last_due_s verification_s measurement_s wire_bytes peak_tree_bytes peak_tree_rss peak_active overlapping_retries",
+        "scheduled verified dispatched refused transport_failures retries drain_s api_peak pending_at_end peak_queue calls planned_attempts owners_generated sessions_used last_due_s verification_s measurement_s wire_bytes peak_tree_bytes peak_tree_rss peak_active overlapping_retries retry_owners checkout_peak api_peak_sampled",
     )
     for name, pattern in dict(
         status="PASS|FAIL|INCONCLUSIVE|UNTESTED",
@@ -25,6 +25,8 @@ def public(report):
             out[name] = report[name]
     for name, keys in dict(
         manifest="workers pool_size overflow seed duration writers sessions rate turns size inflight queue retry weekly weeks engineers daily read_ms export_ms",
+        worker_share="minimum maximum skew",
+        scheduler_lag_ms="n p50 p95 p99 maximum",
         lag_ms="n p50 p95 p99 maximum",
         response_ms="n p50 p95 p99 maximum",
         window_ack_ms="n p50 p95 p99 maximum",
@@ -37,6 +39,8 @@ def public(report):
         value = report.get("manifest", {}).get(key)
         if value in ("day", "qualification", "scaled", "mixed", "capture", "reads"):
             out["manifest"][key] = value
+    if type(report.get("manifest", {}).get("isolated")) is bool:
+        out["manifest"]["isolated"] = report["manifest"]["isolated"]
     out["environment"] = (
         "private-rds" if report.get("environment") == "private-rds" else "local"
     )
@@ -64,6 +68,7 @@ def public(report):
             key: numbers(report.get(name, {}).get(key, {}), "n p50 p95 p99 maximum")
             for key in ("ms", "overlapping_ack_ms")
         }
+    out["sft_control"] = numbers(report.get("sft_control", {}), "rows")
     for name in ("training", "reopened"):
         out[name] = {
             key: numbers(report.get(name, {}).get(key, {}), "rows")
@@ -74,7 +79,7 @@ def public(report):
     ]
     out["workers"] = [
         dict(
-            numbers(row, "connections responses cpu_s rss"),
+            numbers(row, "connections responses cpu_s rss checkout_peak"),
             checkout_ms=numbers(row.get("checkout_ms", {}), "n p50 p95 p99 maximum"),
         )
         for row in report.get("workers", {}).values()
@@ -85,7 +90,7 @@ def public(report):
             sample,
             "wal heap_and_forks indexes total toast_with_indexes database connections api_connections other_connections",
         )
-        for host in ("driver", "api", "pg"):
+        for host in ("driver", "coordinator", "api", "pg"):
             out[name][host] = numbers(sample.get(host, {}), "rss cpu_s") or None
     return out
 

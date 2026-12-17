@@ -23,6 +23,7 @@ PRICES = dict(as_of=NOW, region=REGION, rates=RATES)
 def test_entire_schedule():
     assert proof(DAY) == dict(
         calls=2500000,
+        retry_owners=50,
         sessions_used=50000,
         owners_generated=5000,
         planned_attempts=2502500,
@@ -40,6 +41,7 @@ def test_stream_equivalent(tmp_path, monkeypatch):
     stream = Stream(tmp_path, book, Cohort(2, 2, 2, 1, 3))
     with closing(stream.db):
         for due, item, retry in stream.arrivals():
+            item = (*item, 1.0)
             i = item[0]
             start = due + 0.06
             outcome = "gateway_duplicate" if retry else "gateway_stored"
@@ -365,3 +367,133 @@ def test_review_binds_sanitized_file():
             ),
         )
     assert not job.get("reviewed")
+
+
+def test_provision_requires_workload_reservation():
+    from unittest.mock import Mock
+    from sim.enterprise.aws.hosts import manifest
+
+    session = Mock()
+    for p in (plan("drill"), plan("qualification"), plan("day")):
+        with pytest.raises(ValueError):
+            manifest(session, p, {})
+    session.client.assert_not_called()
+
+
+def test_isolated_sender_rejects_false_receipt(monkeypatch):
+    from sim.enterprise import sender
+
+    monkeypatch.setattr(sender.delivery, "prepare_request", lambda *args: None)
+    receipt = SimpleNamespace(
+        status="failed", reason="gateway_stored", fact_id="expected", stored=True
+    )
+    monkeypatch.setattr(sender.delivery, "send_once", lambda *args, **kwargs: receipt)
+    a = options("qualification")
+    assert a.isolated
+    with pytest.raises(InvariantError, match="invalid receipt"):
+        sender.deliver(a, {"SEDIMENT_INGEST_URL": "fixture"}, b"", "expected", 1)
+
+
+def test_qualification_validation():
+    """Synthetic counters only. Exercise the remote acceptance boundary offline."""
+    from sim.enterprise.day import COHORTS
+    from sim.enterprise import distribution
+
+    p = plan("qualification")
+    r = proof(COHORTS["qualification"])
+    n = r["planned_attempts"]
+    worker = dict(connections=1, checkout_peak=1, cpu_s=1, rss=1, checkout_ms={"n": 1})
+    sample = dict(
+        heap_and_forks=1,
+        indexes=1,
+        toast_with_indexes=1,
+        total=3,
+        wal=1,
+        clients={"1": 1, "2": 1},
+        api_connections=2,
+        driver=dict(cpu_s=1, rss=1),
+        coordinator=dict(cpu_s=1, rss=1),
+        api=dict(cpu_s=1, rss=1),
+    )
+    training = dict(dpo={"rows": 1}, sft={"rows": 1, "sha256": "a" * 64})
+    ms = dict(distribution([1]), n=n, total=n)
+    r.update(
+        manifest=vars(options("qualification")),
+        environment="private-rds",
+        version=2,
+        status="PASS",
+        revision=p["revision"],
+        sha256="c" * 64,
+        wire_bytes=100,
+        verification_s=100,
+        measurement_s=900,
+        window_end_s=900,
+        scheduled=n,
+        dispatched=n,
+        verified=r["calls"],
+        retries=79,
+        refused=0,
+        killed=[],
+        pending_at_end=0,
+        drain_s=0,
+        outcomes=dict(gateway_stored=r["calls"], gateway_duplicate=79),
+        peak_active=2,
+        peak_queue=1,
+        before=sample,
+        after=sample,
+        idle=sample,
+        vacuum=sample,
+        window_end=sample,
+        samples=[(i, sample) for i in range(1, 20)],
+        backlog=[dict(pending=0, waiting=0)] * 20,
+        peak_tree_rss=1,
+        peak_tree_bytes=1,
+        limits=dict(tree_bytes=2, rss_bytes=2),
+        workers={
+            "1": dict(worker, responses=n // 2),
+            "2": dict(worker, responses=n - n // 2),
+        },
+        checkout_peak=2,
+        api_peak=2,
+        api_peak_sampled=2,
+        per_s=dict(
+            new=87,
+            started=n / 900,
+            completed=n / 900,
+            scheduled=n / 900,
+            acknowledged=n / 900,
+        ),
+        selected=10,
+        release_cycles=1,
+        visibility_checked=True,
+        training=training,
+        reopened=training,
+        sft_control=training["sft"],
+        ack_ms=ms,
+        lag_ms=ms,
+        response_ms=ms,
+        window_ack_ms=ms,
+        scheduler_lag_ms=ms,
+    )
+    for key in (
+        "point",
+        "session",
+        "report",
+        "summary",
+        "context",
+        "dossier",
+        "inventory",
+        "export",
+    ):
+        r[key] = dict(ms=distribution([1]), overlapping_ack_ms=distribution([1]))
+    accept(r, p)
+    for patch in (
+        dict(manifest=dict(r["manifest"], isolated=False)),
+        dict(checkout_peak=1),
+        dict(sft_control={"rows": 1}),
+        dict(scheduler_lag_ms=dict(ms, n=n - 1)),
+        dict(retry_owners=0),
+        dict(window_end=dict(sample, coordinator=dict(cpu_s=1, rss=0))),
+    ):
+        with pytest.raises((ValueError, InvariantError)):
+            accept(r | patch, p)

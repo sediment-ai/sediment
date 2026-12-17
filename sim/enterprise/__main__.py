@@ -16,7 +16,6 @@ from threading import Event
 from unittest.mock import patch
 
 import psutil
-from sediment_cli import delivery
 from sediment_core import FactStore, ToolCallPart
 from sqlalchemy import create_engine
 
@@ -27,7 +26,8 @@ from sim.reliability.cluster import private_cluster, require, workspace
 from sim.reliability.ledger import Ledger, reconcile
 from . import backlog, arrivals, distribution, schedule, summarize, validate
 from .outage import Outage
-from .runtime import transport, server, snapshot, worker_stats
+from .runtime import server, snapshot, transport, worker_stats
+from .sender import deliver, isolated_sender
 
 GIB = 1024**3
 
@@ -282,14 +282,9 @@ def run(a, r, remote=False):
 
         read = controls(a, book, r)
         stream = None
+        records = None
         if hasattr(a, "cohort"):
-            from .day import Stream, COHORTS
-
-            stream = Stream(root, book, COHORTS[a.cohort])
-            stack.callback(stream.db.close)
-
-            def body(i):
-                return i[2]
+            require(a.isolated, "cohort requires isolated sender")
         else:
             file = stack.enter_context((root / "requests").open("w+b"))
             records = prepare(a, book, file, r)
@@ -310,26 +305,13 @@ def run(a, r, remote=False):
         outage = Outage(book, cluster)
 
         def send(i):
-            request = delivery.prepare_request("gateway", destination, body(i))
-            if a.mode == "driver":
-                return "prepared"
-            res = delivery.send_once(request, env=sender_env)
-            if a.mode == "transport":
-                return "transported" if res.fact_id == "stub" else res.reason
-            if stream and res.reason in ("gateway_stored", "gateway_duplicate"):
-                require(res.status == "acknowledged", "invalid receipt")
-            if res.status == "acknowledged":
-                require(
-                    res.fact_id == (i[1] if stream else records[i][2])
-                    and res.stored == (res.reason == "gateway_stored"),
-                    "incorrect receipt",
-                )
-            if (a.interrupt or a.kill_worker) and res.reason in (
-                "retryable_http",
-                "transport_failure",
-            ):
-                outage.enqueue(i, records[i][2], request)
-            return res.reason
+            return deliver(a, sender_env, body(i), records[i][2], i, outage)
+
+        driver = None
+        if a.isolated:
+            channel, driver = stack.enter_context(
+                isolated_sender(a, root / "requests", records, destination)
+            )
 
         with engine.connect() as c:
             lsn = c.exec_driver_sql("select pg_current_wal_insert_lsn()").scalar()
@@ -347,10 +329,10 @@ def run(a, r, remote=False):
         def snap():
             with outage.lock:
                 current = psutil.Process(cluster.process.pid) if a.interrupt else pg
-                sample = snapshot(observer, lsn, api, current)
+                sample = snapshot(observer, lsn, api, current, driver)
                 if remote:
                     observe(root, r, sample)
-                    if stream:
+                    if hasattr(a, "cohort"):
                         require(
                             sample["database"] + sample["wal"] <= 384 * GIB,
                             "database envelope",
@@ -397,21 +379,40 @@ def run(a, r, remote=False):
                 held.close()
                 fault = pool.submit(outage.interrupt, epoch, a.duration / 3)
             watcher = pool.submit(monitor)
-            load = pool.submit(schedule, a, send, epoch, stop, stream)
-            if stream:
+            if a.isolated:
+                channel.send(epoch)
+                load = pool.submit(channel.recv)
+            else:
+                load = pool.submit(schedule, a, send, epoch, stop)
 
-                def cancel_failed(future):
-                    if future.exception() is not None:
-                        stop.set()
+            def cancel_failed(future):
+                if future.exception() is not None:
+                    stop.set()
+                    if future is watcher and a.isolated and not load.done():
+                        driver.kill()
 
-                watcher.add_done_callback(cancel_failed)
-                load.add_done_callback(cancel_failed)
+            watcher.add_done_callback(cancel_failed)
+            load.add_done_callback(cancel_failed)
             try:
                 read(stop, intervals, epoch)
-                events, peak, depth = load.result()
+                if watcher.done():
+                    watcher.result()
+                if hasattr(a, "cohort"):
+                    from .day import Stream, COHORTS
+
+                    digest, peak, depth = load.result()
+                    stream = Stream(root, book, COHORTS[a.cohort], completed=digest)
+                    stack.callback(stream.db.close)
+                    events = stream
+                elif a.isolated:
+                    (events, peak, depth), r["scheduler_lag_ms"] = load.result()
+                else:
+                    events, peak, depth = load.result()
                 watcher.result()
             finally:
                 stop.set()
+                if a.isolated and not load.done() and driver.is_running():
+                    driver.kill()
             if a.interrupt:
                 r["outage"] = fault.result()
             if a.kill_worker:
@@ -452,14 +453,15 @@ def run(a, r, remote=False):
                 ),
             )
         rows = None
-        if remote and stream:
-            rows = telemetry(offsets=baseline["offsets"])["workers"]
-            require(rows.keys() == baseline["processes"].keys(), "worker changed")
-        elif remote:
-            from .remote import measured_logs
-
-            for pid, log in measured_logs(baseline, telemetry(True)).items():
-                (root / f"worker-{pid}").write_text(log)
+        if remote:
+            final = telemetry(offsets=baseline["offsets"])
+            rows = final["workers"]
+            require(
+                rows.keys()
+                == baseline["processes"].keys()
+                == final["processes"].keys(),
+                "worker changed",
+            )
         else:
             with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
                 c.exec_driver_sql("vacuum analyze sessions")
@@ -568,6 +570,7 @@ def parser():
         default="capture",
     )
     p.add_argument("--kill-worker", action="store_true")
+    p.add_argument("--isolated", action="store_true")
     p.add_argument("--interrupt", action="store_true")
     p.add_argument("--recovery", action="store_true")
     p.add_argument("--held", action="store_true")
@@ -598,6 +601,7 @@ def main():
             or (
                 a.workers >= 2
                 and not a.interrupt
+                and not a.isolated
                 and not a.recovery
                 and not a.retry
                 and a.mode in ("capture", "mixed")
@@ -617,6 +621,7 @@ def main():
                 and a.rate <= 100
             )
         )
+        and not (a.isolated and a.interrupt)
         and a.writers <= 64
         and a.inflight <= 128
         and a.queue <= 4096
