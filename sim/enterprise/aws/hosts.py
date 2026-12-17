@@ -177,6 +177,8 @@ def accept(raw, plan):
             mode="mixed",
             seed=539,
             writers=8,
+            read_ms=500,
+            export_ms=5000,
             weeks=24 if retention else 0,
             weekly=100,
             turns=100 if retention else 50,
@@ -229,7 +231,8 @@ def drive(session, plan, job, config, evidence, monitor):
     for role in ("Generator", "API"):
         revision = subprocess.check_output(
             ssh(
-                role, "cd /opt/sediment && git diff --quiet HEAD && git rev-parse HEAD"
+                role,
+                "cd /opt/sediment && /opt/sediment/.venv/bin/python -I sim/enterprise/aws/revision.py",
             ),
             timeout=15,
         )

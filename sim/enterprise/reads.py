@@ -76,6 +76,45 @@ def check(actual, control):
     require(actual == control, "semantic control mismatch")
 
 
+def background(a, stop, epoch, report, batch, export):
+    """One serial reader, two absolute clocks. Never replay expired slots."""
+    periods = {"reads": a.read_ms}
+    if a.mode == "mixed":
+        periods["exports"] = a.export_ms
+    counts = report["background"] = {
+        k: dict(
+            scheduled=(a.duration * 1000 + ms - 1) // ms,
+            completed=0,
+            missed=0,
+            attempted=0,
+        )
+        for k, ms in periods.items()
+    }
+    indices = dict.fromkeys(periods, 0)
+    while not stop.is_set():
+        slots = [
+            (i * periods[k], k)
+            for k, i in indices.items()
+            if i < counts[k]["scheduled"]
+        ]
+        if not slots:
+            break
+        due, k = min(slots)
+        if stop.wait(max(0, epoch + due / 1000 - time.monotonic())):
+            break
+        indices[k] += 1
+        expires = epoch + min(a.duration, (due + periods[k]) / 1000)
+        if time.monotonic() >= expires:
+            continue
+        counts[k]["attempted"] += 1
+        (batch if k == "reads" else export)()
+        if time.monotonic() <= expires:
+            counts[k]["completed"] += 1
+    for row in counts.values():
+        row["missed"] = row["scheduled"] - row["completed"]
+    stop.wait(max(0, epoch + a.duration - time.monotonic()))
+
+
 def controls(a, book, r):
     store = book.store
     root = book.root
@@ -237,10 +276,8 @@ def controls(a, book, r):
             intervals.append((label, start - epoch, time.monotonic() - epoch))
 
         first = book.first
-        next_export = epoch
-        stop.wait(max(0, epoch - time.monotonic()))
-        deadline = epoch + a.duration
-        while not stop.is_set() and time.monotonic() < deadline:
+
+        def batch():
             timed(
                 "point",
                 lambda: store.read_inference_calls(
@@ -272,10 +309,10 @@ def controls(a, book, r):
             )
             timed("context", context, context_keys)
             timed("report", report, baseline)
-            if a.mode == "mixed" and time.monotonic() >= next_export:
-                timed("export", export, r["training"])
-                next_export = time.monotonic() + a.export_ms / 1000
-            stop.wait(min(a.read_ms / 1000, max(0, deadline - time.monotonic())))
+
+        background(
+            a, stop, epoch, r, batch, lambda: timed("export", export, r["training"])
+        )
         # Keep revision-sensitive comparisons within one audit revision.
         if a.mode == "mixed":
             store.release_fact(ORG, "inference_calls", book.hidden, reason="control")

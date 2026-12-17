@@ -55,3 +55,80 @@ def drill_proof(job, audit, pulse, trail, plan, actor):
         and e["userIdentity"]["sessionContext"]["sessionIssuer"]["arn"] == actor,
         "unverified deletion actor",
     )
+
+
+def reconcile_deleted(cf, job, audit, plan, now):
+    """Recover only a failed create observed through its unique, deleted ARN."""
+    arn = audit["stack"]
+    run = plan["Run"]
+    account = plan["account"]
+    check(
+        job["stack"] is None
+        and not job.get("receipt")
+        and job["stop"]
+        and job.get("inventory") == "absent"
+        and clean(audit)
+        and audit["status"] == "DELETE_COMPLETE"
+        and audit["ownership"] == job["ownership"]
+        and plan.get("reconcile_deleted") == arn
+        and not plan.get("independent_review")
+        and now < plan["approved_until"] <= now + 3600
+        and arn.startswith(
+            f"arn:aws:cloudformation:{REGION}:{account}:stack/sed543-{run}/"
+        ),
+        "unapproved partial creation",
+    )
+    stack = cf.describe_stacks(StackName=arn)["Stacks"][0]
+    tags = {row["Key"]: row["Value"] for row in stack["Tags"]}
+    check(
+        stack["StackId"] == arn
+        and stack["StackStatus"] == "DELETE_COMPLETE"
+        and stack["RoleARN"]
+        in (
+            f"arn:aws:iam::{account}:role/sed543-stack",
+            f"arn:aws:iam::{account}:role/sed543-rescue-stack",
+        )
+        and all(
+            tags.get(k) == v
+            for k, v in dict(
+                Ownership=job["ownership"],
+                Run=run,
+                Campaign=plan["campaign"],
+                Expiry=str(job["deadline"]),
+            ).items()
+        ),
+        "unowned deleted stack",
+    )
+    events = [
+        e
+        for page in cf.get_paginator("describe_stack_events").paginate(StackName=arn)
+        for e in page["StackEvents"]
+        if e["StackId"] == arn
+        and e["ResourceType"] == "AWS::CloudFormation::Stack"
+        and e.get("PhysicalResourceId") == arn
+    ]
+    created = [
+        e
+        for e in events
+        if e["ResourceStatus"] == "CREATE_IN_PROGRESS"
+        and e.get("ClientRequestToken") == job["ownership"]
+    ]
+    deleted = [e for e in events if e["ResourceStatus"] == "DELETE_COMPLETE"]
+    check(
+        len(created) == len(deleted) == 1
+        and not any(e["ResourceStatus"] == "CREATE_COMPLETE" for e in events)
+        and job["start"]
+        <= created[0]["Timestamp"].timestamp()
+        <= deleted[0]["Timestamp"].timestamp()
+        <= audit["scans"][0]["at"]
+        <= now,
+        "missing failed creation history",
+    )
+    job.update(
+        stack=arn,
+        inventory="DELETE_COMPLETE",
+        cleared=max(job["cleared"], audit["scans"][0]["at"]),
+        reconciled_failure=True,
+        creation_event=created[0]["EventId"],
+        deletion_event=deleted[0]["EventId"],
+    )

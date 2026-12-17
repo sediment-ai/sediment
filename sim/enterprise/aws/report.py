@@ -68,6 +68,13 @@ def public(report):
             key: numbers(report.get(name, {}).get(key, {}), "n p50 p95 p99 maximum")
             for key in ("ms", "overlapping_ack_ms")
         }
+    out["background"] = {
+        key: numbers(
+            report.get("background", {}).get(key, {}),
+            "scheduled attempted completed missed",
+        )
+        for key in ("reads", "exports")
+    }
     out["sft_control"] = numbers(report.get("sft_control", {}), "rows")
     for name in ("training", "reopened"):
         out[name] = {

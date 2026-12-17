@@ -155,6 +155,19 @@ Resources:
               ArnNotEquals: {'aws:PrincipalArn': {Ref: Reviewer}}
           - Effect: Deny
             Principal: '*'
+            Action: [s3:DeleteObject, s3:DeleteObjectVersion]
+            Resource: {Fn::Sub: '${Journal.Arn}/sed543/ledger.json'}
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: {Fn::Sub: '${Journal.Arn}/sed543/ledger.json'}
+            Condition:
+              ArnNotEquals:
+                'aws:PrincipalArn':
+                  - {Fn::Sub: 'arn:aws:iam::${Account}:role/sed543-controller'}
+                  - {Fn::GetAtt: [WatchRole, Arn]}
+          - Effect: Deny
+            Principal: '*'
             Action: s3:PutObject
             Resource: {Fn::Sub: '${Journal.Arn}/sed543/ledger.json'}
             Condition:

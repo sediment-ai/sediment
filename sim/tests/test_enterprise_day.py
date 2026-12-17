@@ -326,6 +326,8 @@ def test_preflight_uses_admission(capsys):
     p = dict(
         plan("drill"),
         scope="drill-only",
+        provider_review=True,
+        image_review=True,
         prior=0,
         overhead=100,
         Image="fixture",
@@ -486,6 +488,22 @@ def test_qualification_validation():
         "export",
     ):
         r[key] = dict(ms=distribution([1]), overlapping_ack_ms=distribution([1]))
+    r["background"] = {}
+    for k, count in (("reads", 180), ("exports", 30)):
+        r["background"][k] = dict(
+            scheduled=count, attempted=count, completed=count, missed=0
+        )
+    for key in (
+        "point",
+        "session",
+        "report",
+        "summary",
+        "context",
+        "dossier",
+        "inventory",
+        "export",
+    ):
+        r[key]["ms"] = distribution([1] * (30 if key == "export" else 180))
     accept(r, p)
     for patch in (
         dict(manifest=dict(r["manifest"], isolated=False)),
@@ -497,3 +515,47 @@ def test_qualification_validation():
     ):
         with pytest.raises((ValueError, InvariantError)):
             accept(r | patch, p)
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_absolute_background_cycles(monkeypatch, slow):
+    from sim.enterprise import reads, validate_background
+
+    now = [0.0]
+    starts = []
+    a = options("qualification")
+    r = dict(manifest=vars(a))
+    monkeypatch.setattr(reads, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def wait(delay):
+        now[0] += delay
+
+    def batch():
+        starts.append(now[0])
+        now[0] += 6 if slow else 0.2
+
+    stop = SimpleNamespace(is_set=lambda: False, wait=wait)
+    reads.background(a, stop, 0, r, batch, lambda: wait(0.1))
+    for k in (
+        "point",
+        "summary",
+        "session",
+        "inventory",
+        "dossier",
+        "context",
+        "report",
+        "export",
+    ):
+        r[k] = dict(
+            ms=dict(
+                n=r["background"]["exports" if k == "export" else "reads"]["attempted"]
+            )
+        )
+    assert r["background"]["reads"]["scheduled"] == 180
+    assert r["background"]["exports"]["scheduled"] == 30
+    assert validate_background(r) is not slow
+    if not slow:
+        assert starts[1:3] == [5, 10]
+        r["background"]["exports"]["completed"] -= 1
+        with pytest.raises(InvariantError):
+            validate_background(r)

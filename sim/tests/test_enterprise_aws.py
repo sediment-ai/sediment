@@ -27,7 +27,7 @@ def scenario():
     book = dict(
         account=ACCOUNT,
         campaign=CAMPAIGN,
-        image="fixture",
+        image="ami-" + "1" * 17,
         digest=digest,
         active=None,
         overhead=100,
@@ -52,7 +52,7 @@ def scenario():
         pools=[2, 3, 2],
         drill=True,
         Scratch=32,
-        Image="fixture",
+        Image="ami-" + "1" * 17,
         digest=digest,
         PrimaryZone="eu-west-2a",
         SecondaryZone="eu-west-2b",
@@ -429,7 +429,13 @@ def test_matrix_has_eight_sustained_trials_and_blocks_day(scenario):
     assert report["totals"]["day"] == 3500 and not report["full_matrix_allowed"]
     with pytest.raises(ValueError, match="day blocked"):
         reserve(book, plan | dict(phase="day", seconds=28800), NOW)
-    plan.update(overhead=100, prior=0, scope="drill-only")
+    plan.update(
+        overhead=100,
+        prior=0,
+        scope="drill-only",
+        provider_review=True,
+        image_review=True,
+    )
     preflight(plan, NOW)
     with pytest.raises(ValueError, match="infeasible"):
         preflight(plan | dict(scope="full"), NOW)
@@ -649,7 +655,14 @@ def test_mock_launch_client_loss_settle_and_retire(recovery, monkeypatch, before
     r.rows.clear()
     r.book.update(active=None, runs={})
     watch = f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/watch-{CAMPAIGN}/fixture"
-    r.plan.update(watch=watch, scope="drill-only", prior=0, overhead=100)
+    r.plan.update(
+        watch=watch,
+        scope="drill-only",
+        prior=0,
+        overhead=100,
+        provider_review=True,
+        image_review=True,
+    )
     approval = r.plan.copy()
     cf = r.cf
     session = r.session
@@ -678,15 +691,34 @@ def test_mock_launch_client_loss_settle_and_retire(recovery, monkeypatch, before
     ).items():
         monkeypatch.setenv(key, value)
     cf.get_caller_identity.return_value = dict(
-        Account=ACCOUNT, Arn=f"arn:aws:sts::{ACCOUNT}:assumed-role/operator/user"
+        Account=ACCOUNT,
+        Arn=f"arn:aws:sts::{ACCOUNT}:assumed-role/sed543-controller/runner",
     )
     cf.get_bucket_versioning.return_value = {"Status": "Enabled"}
     cf.describe_stack_resource.return_value = dict(
         StackResourceDetail=dict(PhysicalResourceId="primary")
     )
+    from sim.enterprise.aws.iam import policies
+
+    roles = policies(approval)
+    cf.get_role_policy.side_effect = lambda RoleName, PolicyName: {
+        "PolicyDocument": roles[
+            {
+                "sed543-controller": "controller",
+                "sed543-stack": "service",
+                "sed543-rescue-stack": "rescue",
+            }[RoleName]
+        ]
+    }
     cf.get_object.side_effect = lambda Key, **kwargs: dict(
         ETag="version",
-        Body=BytesIO(json.dumps(r.book if Key == guard.KEY else approval).encode()),
+        Body=BytesIO(
+            hashlib.sha256(json.dumps(approval, sort_keys=True).encode())
+            .hexdigest()
+            .encode()
+            if "/requests/" in Key
+            else json.dumps(r.book if Key == guard.KEY else approval).encode()
+        ),
     )
     cf.put_object.side_effect = lambda Body, **kwargs: r.book.update(json.loads(Body))
     clock = [NOW]
@@ -910,3 +942,224 @@ def test_reduced_uses_phase_admission_and_failure_charges(scenario):
         assert job["charge"] == 780 and job["phase"] == "sustained"
     with pytest.raises(ValueError, match="budget"):
         reserve(book, plan | dict(phase="sustained", seconds=3600), NOW + 3602)
+
+
+def test_launcher_cannot_mutate_or_create(scenario):
+    from sim.enterprise.aws.iam import policies
+    from sim.enterprise.aws.control import controller_identity
+    from datetime import datetime
+
+    _, plan = scenario
+    roles = policies(plan)
+    (submit,) = roles["launcher"]["Statement"]
+    assert submit["Action"] == ["s3:PutObject"]
+    assert submit["Resource"].endswith(f"/requests/{CAMPAIGN}/{RUN}")
+    assert submit["Condition"]["StringEquals"] == {"s3:if-none-match": "*"}
+    assert "sed543-runner-" + CAMPAIGN in json.dumps(roles["controller_trust"])
+    for name in ("launcher", "reviewer", "root"):
+        with pytest.raises(ValueError):
+            controller_identity(
+                ACCOUNT, f"arn:aws:sts::{ACCOUNT}:assumed-role/{name}/user"
+            )
+    grants = [
+        r
+        for r in roles["controller"]["Statement"]
+        if "cloudformation:CreateStack" in r["Action"]
+    ]
+    assert len(grants) == 2
+    for rule in grants:
+        op = "DateLessThan" if rule["Effect"] == "Allow" else "DateGreaterThanEquals"
+        assert (
+            datetime.fromisoformat(rule["Condition"][op]["aws:CurrentTime"]).timestamp()
+            == plan["approved_until"]
+        )
+    protection = render()["Resources"]["Protection"]["Properties"]["PolicyDocument"][
+        "Statement"
+    ]
+    assert any(
+        r["Effect"] == "Deny"
+        and "sed543-controller" in json.dumps(r)
+        and "WatchRole" in json.dumps(r)
+        for r in protection
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation", ["grant", "request", "provider_review", "image_review"]
+)
+def test_creation_rejects_unbound_authority(scenario, mutation):
+    from io import BytesIO
+    from sim.enterprise.aws.iam import policies
+    from sim.enterprise.aws.control import creation_grant, submission
+
+    _, plan = scenario
+    plan.update(provider_review=True, image_review=True)
+    if mutation.endswith("review"):
+        plan[mutation] = False
+    session = Mock()
+    roles = policies(plan)
+    if mutation == "grant":
+        roles["controller"]["Statement"].pop()
+    session.client.return_value.get_role_policy.side_effect = (
+        lambda RoleName, PolicyName: {
+            "PolicyDocument": roles[
+                {
+                    "sed543-controller": "controller",
+                    "sed543-stack": "service",
+                    "sed543-rescue-stack": "rescue",
+                }[RoleName]
+            ]
+        }
+    )
+    s3 = Mock()
+    s3.get_object.return_value = dict(
+        Body=BytesIO(b"invalid" if mutation == "request" else submission(plan).encode())
+    )
+    with pytest.raises(ValueError):
+        creation_grant(session, s3, "bucket", plan)
+
+
+def test_late_create_reopens_clean_audit(recovery):
+    from sim.enterprise.aws.rescue import clean
+
+    r = recovery
+
+    class Missing(Exception):
+        response = {
+            "Error": {"Code": "ValidationError", "Message": "Stack does not exist"}
+        }
+
+    r.cf.exceptions.ClientError = Missing
+    r.cf.describe_stacks.side_effect = Missing()
+    r.secondary(r.clock + 61)
+    assert clean(r.secondary(r.clock + 121))
+    r.cf.describe_stacks.side_effect = None
+    r.stack["StackStatus"] = "CREATE_IN_PROGRESS"
+    audit = r.secondary(r.clock + 181)
+    assert not clean(audit) and audit["stack"] == r.arn
+    r.cf.delete_stack.assert_called_once_with(
+        StackName=r.arn, RoleARN=f"arn:aws:iam::{ACCOUNT}:role/sed543-rescue-stack"
+    )
+    r.stack["StackStatus"] = "DELETE_COMPLETE"
+    assert not clean(r.secondary(r.clock + 241))
+    assert clean(r.secondary(r.clock + 301))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "foreign",
+        "missing",
+        "wrong_token",
+        "qualify",
+        "other_arn",
+        "completed",
+    ],
+)
+def test_partial_creation_requires_reviewed_deleted_arn(recovery, case):
+    from datetime import UTC, datetime
+    from sim.enterprise.aws.proof import reconcile_deleted
+
+    r = recovery
+    r.job.update(stack=None, inventory="absent", stop=True, cleared=r.clock)
+    r.stack["StackStatus"] = "DELETE_COMPLETE"
+    r.secondary(r.clock + 60)
+    audit = r.secondary(r.clock + 120)
+    plan = dict(r.plan, reconcile_deleted=r.arn, approved_until=r.clock + 300)
+    plan.pop("independent_review")
+    events = [
+        dict(
+            StackId=r.arn,
+            PhysicalResourceId=r.arn,
+            ResourceType="AWS::CloudFormation::Stack",
+            ResourceStatus=status,
+            ClientRequestToken=r.job["ownership"],
+            EventId=status,
+            Timestamp=datetime.fromtimestamp(NOW + seconds, UTC),
+        )
+        for status, seconds in (("CREATE_IN_PROGRESS", 10), ("DELETE_COMPLETE", 60))
+    ]
+    if case == "foreign":
+        r.stack["Tags"][0]["Value"] = "foreign"
+    if case == "missing":
+        events.pop()
+    if case == "wrong_token":
+        events[0]["ClientRequestToken"] = "foreign"
+    if case == "qualify":
+        plan.update(independent_review=True)
+    if case == "other_arn":
+        plan["reconcile_deleted"] += "x"
+    if case == "completed":
+        events.append(dict(events[0], ResourceStatus="CREATE_COMPLETE"))
+    r.cf.get_paginator.return_value.paginate.return_value = [dict(StackEvents=events)]
+    if case != "success":
+        with pytest.raises(ValueError):
+            reconcile_deleted(r.cf, r.job, audit, plan, r.clock + 130)
+        assert r.job["stack"] is None
+        return
+    reconcile_deleted(r.cf, r.job, audit, plan, r.clock + 130)
+    settle(r.book, RUN, CLEAN, 0, r.clock + 130)
+    assert r.job["reconciled_failure"] and r.job["charge"] >= 440
+    assert not r.book.get("drill_passed") and not r.job.get("reviewed")
+
+
+def test_policy_output_private_and_bounded(scenario, tmp_path, capsys):
+    from sim.enterprise.aws.iam import write_private
+
+    _, plan = scenario
+    output = tmp_path / "policy.json"
+    write_private(dict(plan, password="do-not-print", token="do-not-print"), output)
+    assert capsys.readouterr() == ("", "")
+    assert "do-not-print" not in output.read_text()
+    assert output.stat().st_mode & 0o077 == 0
+    with pytest.raises(FileExistsError):
+        write_private(plan, output)
+    rules = json.loads(output.read_text())["service"]["Statement"]
+    assert any("ec2:DescribeAvailabilityZones" in r["Action"] for r in rules)
+    runs = [r for r in rules if "ec2:RunInstances" in r["Action"]]
+    assert all(r["Resource"] != "*" for r in runs)
+    for resource in (
+        "network-interface",
+        "instance",
+        "volume",
+        "subnet",
+        "security-group",
+        "image",
+    ):
+        assert any(resource + "/" in str(r["Resource"]) for r in runs)
+    (volume,) = [r for r in runs if "volume/*" in r["Resource"]]
+    assert volume["Condition"]["NumericEquals"]["ec2:VolumeSize"] == [32]
+    (instance,) = [r for r in runs if "instance/*" in r["Resource"]]
+    assert set(instance["Condition"]["StringEquals"]["ec2:InstanceType"]) == {
+        "m7i.large",
+        "c7i.large",
+    }
+
+
+def test_git_trust_scoped_to_one_checkout(tmp_path):
+    import subprocess
+    from sim.enterprise.aws.revision import checked_head
+
+    root = tmp_path / "image"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+    )
+    assert len(checked_head(root)) == 40
+    (root / "extra").touch()
+    with pytest.raises(ValueError, match="dirty"):
+        checked_head(root)

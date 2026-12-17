@@ -117,6 +117,43 @@ def summarize(events, duration):
     )
 
 
+def validate_background(r):
+    a = r["manifest"]
+    for key, period, labels in (
+        (
+            "reads",
+            "read_ms",
+            (
+                "point",
+                "summary",
+                "session",
+                "inventory",
+                "dossier",
+                "context",
+                "report",
+            ),
+        ),
+        ("exports", "export_ms", ("export",)),
+    ):
+        if key == "exports" and a["mode"] != "mixed":
+            continue
+        row = r.get("background", {}).get(key, {})
+        count = (a["duration"] * 1000 + a[period] - 1) // a[period]
+        require(
+            all(
+                type(row.get(field)) is int
+                for field in ("scheduled", "attempted", "completed", "missed")
+            )
+            and row["scheduled"] == count == row["completed"] + row["missed"]
+            and 0 <= row["completed"] <= row["attempted"] <= count
+            and all(r[label]["ms"]["n"] == row["attempted"] for label in labels),
+            "background ledger",
+        )
+        if row["missed"]:
+            return False
+    return True
+
+
 def validate(r):
     if any(r.get(flag) for flag in ("limit_exceeded", "monitor_failed", "error")):
         return False
@@ -287,6 +324,12 @@ def validate(r):
             "invalid window distribution",
         )
     if a["mode"] in ("reads", "mixed"):
+        if (
+            "background" in r
+            or a.get("cohort")
+            or r.get("environment") == "private-rds"
+        ) and not validate_background(r):
+            return False
         for name in (
             "point",
             "summary",

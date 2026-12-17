@@ -488,7 +488,12 @@ and checkouts. The private generator reads 32 Facts at a time in one
 repeatable snapshot after drain. Check redacted content, natural keys,
 Session membership, owners, aliases, Quarantine and physical row count.
 Keep mixed reads every five seconds and training replay every 30 seconds
-against the ten-call control week. Require the overlap checks below,
+against the ten-call control week. Both clocks start at the measurement
+epoch. Require 5,760 read batches and 960 exports for the day, 180 and
+30 for qualification. Each batch must finish within its assigned period
+and before the window closes. Skip expired slots without catching up.
+Record scheduled, attempted, completed and missed counts separately.
+Any missed cycle fails the screen. Require the overlap checks below,
 in-window p95 below 250 ms and full-run maximum below one second.
 
 The 78,300-call qualification uses 783 engineers × two Sessions × 50
@@ -523,16 +528,21 @@ roles. Verify quotas, both zones, default PostgreSQL 17 parameters, private
 SSM access and price coverage. Reject unknown costs. The following are
 account prerequisites, outside the workload root.
 
-- Provide a CloudFormation service role named `sed543-stack` trusted only
-  by CloudFormation in this account. Scope to the workload resource types,
-  region and campaign tags where supported, passing only the session role
-  to EC2. Review managed secret and service-linked role permissions.
-  Deny updates to existing stacks. Separate bootstrap privileges. Restrict
-  launch to the single conditional ledger key, bucket version reads,
-  [inventory reads](enterprise/aws/audit.py), create/describe/delete on
-  sed543-* stacks, pass of the service role, SSM SSH on owned hosts and
-  secret read on the owned database. Deny ledger deletion, unconditional
-  overwrite and versioning changes.
+- Use an existing locked machine runner. Pin the controller source,
+  dependencies, commands, SSH config and evidence directory independently
+  of the submission. Give its dedicated `sed543-runner-$CAMPAIGN` role
+  permission to assume only `sed543-controller`. Install controller_trust
+  on the latter. Exclude human assumption, interactive access, arbitrary
+  job input, untrusted branches, workflow overrides and role passing.
+  Require automatic short-lived session refresh for the full run.
+  If no such runner exists or its costs are unknown, stop.
+- Give the launcher only the rendered launcher policy. Use it as the
+  permissions boundary too. The only submission is one conditional write
+  of the approved plan digest to a per-run key. The controller checks it
+  against the independent reviewer's immutable launch object. The launcher
+  gets no controller session, ledger, lease, stack or SSH permissions.
+  The journal bucket denies ledger writes outside the controller and
+  primary watchdog. Reject additional policies or administrator access.
 - Provide a reviewed shared x86_64 image with encrypted /dev/sda1 up to
   32 GiB, current SSM Agent, SSH, curl, Git, PostgreSQL 17 clients and a
   root-owned clean /opt/sediment checkout at the approved revision with
@@ -540,6 +550,12 @@ account prerequisites, outside the workload root.
   Pin them through a trusted private channel. Use an unprivileged user
   with private primary group and sudo limited to the exact generator
   provisioning command in [hosts.py](enterprise/aws/hosts.py).
+  Before approval, run `cd /opt/sediment` followed by
+  `.venv/bin/python -I sim/enterprise/aws/revision.py` as the benchmark
+  user on both image copies. Check the exact reviewed SHA and clean tree.
+  This is the same check used before secret handoff and in the generator.
+  It resets Git trust and adds only the fixed root-owned path in protected
+  command configuration. Never enable wildcard safe.directory.
 - Prepare root-owned /run/sed543 on tmpfs with verified regional RDS CA
   in ca.pem and empty user-owned probe and result directories. On the
   generator supply ssh_config alias api for the private API address in
@@ -552,10 +568,10 @@ account prerequisites, outside the workload root.
 
 The primary rule invokes the journal watchdog every minute. A separate
 Scheduler target invokes a second Lambda with a separate role, DynamoDB
-records and no journal read. The launcher registers a lease with account,
+records and no journal read. The controller registers a lease with account,
 campaign, run, random ownership token and absolute deadline. Both scheduled
 jobs must attest to an absent target before creation. Both must pin the
-returned stack ARN before bootstrap. The launcher checks both during load.
+returned stack ARN before bootstrap. The controller checks both during load.
 Each watchdog verifies role, ARN and ownership tags before deletion.
 The secondary uses the dedicated deletion role `sed543-rescue-stack` after
 150 seconds without primary pulses, on cancellation or by absolute expiry.
@@ -566,7 +582,7 @@ cannot establish cleanup.
 The recovery worker records inventory counts in DynamoDB after deletion.
 It repeats scans until two complete zero inventories at least 60 seconds
 apart. A nonzero scan resets the sequence. It never deletes a loose resource
-by name. Resolve unknown leftovers with the account owner. The launcher
+by name. Resolve unknown leftovers with the account owner. The controller
 requires the same lease set as the ledger and clean prior audits. A crash
 between ledger reservation and lease registration requires manual review.
 Preserve both records. Do not clear a reservation to bypass reconciliation.
@@ -576,7 +592,7 @@ or loss of both stores can still require manual intervention.
 Review [per-run IAM proposals](enterprise/aws/iam.py) and both [watchdog
 roles](enterprise/aws/watch.yaml) before preparing the account. Render
 policies locally with the command below. Use separate launcher, reviewer,
-settlement, retirement and stack roles. Only the reviewer can write
+machine controller, bootstrap and stack roles. Only the reviewer can write
 approval objects. Do not grant measurement-only permissions for the drill.
 The reviewer must have a separate principal and separate credentials.
 The IAM proposals require verification of service-specific resource tags,
@@ -586,6 +602,44 @@ conditions to make an unverified plan run. A separately approved bootstrap
 administrator owns the control stack and the permissions for retiring
 its IAM, schedules, Lambda, alarm and SNS resources. The retirement policy
 alone cannot grant those resource permissions.
+
+#### Permission verification before bootstrap
+
+**Deployment remains blocked.** These are offline policy candidates.
+Under separate authorization, have an independent administrator validate
+the actual provider authorization context for each row, including implicit
+dependent actions, tag propagation, role trust and explicit denials. Test
+both deletion roles separately. Preserve private authorization traces.
+An offline rendering or successful template lint cannot close this gate.
+
+| Resource | Required authorization and negative control |
+|---|---|
+| Journal and approvals | Conditional controller initialization once, later ETag writes, watchdog updates, reviewer-only approval creation. Deny launcher overwrite and approval substitution. |
+| Requests and leases | Conditional launcher digest write until expiry, controller read and lease insert, separate pulse and audit prefixes. Deny duplicate submission and cross-run writes. |
+| Workload stack | Controller DescribeStacks, stack resources and events, exact stack CreateStack with campaign/run tags, service PassRole and UTC cutoff. Deny late creation, update and any other stack. |
+| Zone parameters and VPC | DescribeAvailabilityZones, DNS attributes, two subnets, service endpoints, group membership, ingress and egress, create-time tags. Check endpoint service discovery and deletion. |
+| EC2 instances | RunInstances on the exact AMI, two selected instance types, tagged subnet and group, launch ENI, encrypted gp3 volumes of 32 or Scratch GiB, required IMDSv2, session profile pass. Deny other images, types, sizes and public networking. |
+| RDS | Named database, subnet group, default PostgreSQL 17 parameter and option groups, encrypted single-AZ storage, approved class, managed password delegation and service-linked role. Check RDS-mediated secret creation, tagging and deletion. |
+| SSH and telemetry | Add measurement_only to the machine controller only after the drill. Check session document, tagged hosts, database-bound secret read and SSM channels. |
+| Service and rescue cleanup | Confirm ownership before both deletion paths. Test instance termination, endpoint, group, subnet, VPC, database, managed credential and subnet group removal, including partial builds. Rescue must lack creation permissions. |
+
+Install the generated controller, service and rescue documents as the
+inline policy named `campaign` on `sed543-controller`, `sed543-stack`
+and `sed543-rescue-stack` respectively. Apply the CloudFormation trust
+document to both stack roles. Check the effective permissions including
+any other grants before signing. The controller reads all three documents
+and requires an exact match before reservation. The immutable controller
+and pinned template enforce the resource count. IAM bounds types and
+sizes separately. IAM alone cannot enforce count or total provider spend.
+Treat compromise of the runner or administration plane as a stop condition.
+
+The launch grant includes an explicit IAM time denial at approved_until,
+at most 900 seconds from admission. Creation permissions in the stack
+role expire 1,800 seconds later. Keep cleanup grants intact. Do not
+replace a run's policies before reconciliation. Independent scans start
+after the creation cutoff. Settlement waits past the workload deadline.
+Recovery keeps checking expired leases until retirement and invalidates
+old scans when a late stack appears.
 
 ### Offline preflight before bootstrap
 
@@ -605,9 +659,18 @@ RUN=$(openssl rand -hex 8)
 DIGEST=$(shasum -a 256 sim/enterprise/aws/workload.json | cut -d' ' -f1)
 P="$PRIVATE/$RUN.json"
 jq -n --arg account "$ACCOUNT" --arg campaign "$CAMPAIGN" --arg Run "$RUN" --arg Image "$IMAGE" --arg digest "$DIGEST" --arg revision "$(git rev-parse HEAD)" --argjson overhead "$OVERHEAD_CENTS" --slurpfile prices "$PRIVATE/prices.json" '{$account,$campaign,$Run,$Image,$digest,$revision,$overhead,prior:0,scope:"drill-only",prices:$prices[0],region:"eu-west-2",PrimaryZone:"eu-west-2a",SecondaryZone:"eu-west-2b",Profile:"smoke",Scratch:32,phase:"smoke",seconds:2700,drill:true,pools:[2,3,2],target:"disposable",approval:("launch-"+$Run),approved_until:((now|floor)+900)}' >"$P"
-uv run python -m sim.enterprise.aws.iam <"$P" >"$PRIVATE/policies.json"
+uv run --offline python -m sim.enterprise.aws.iam "$PRIVATE/policies.json" <"$P"
+uv run --offline python -m sim.enterprise.aws.bootstrap >"$PRIVATE/watch.json"
+```
+
+Policy rendering creates a new private file. After verifying the actual
+permissions and image, have the reviewer include boolean provider_review
+and image_review equal to true. Only then run preflight. Refresh a stale
+proposal and regenerate its policies before approval. Include the selected
+strategy before preflight.
+
+```sh
 uv run python -m sim.enterprise.aws.control preflight --approved "$P"
-uv run python -m sim.enterprise.aws.bootstrap >"$PRIVATE/watch.json"
 ```
 
 Preflight only admits a drill proposal. It cannot verify the authenticity
@@ -631,6 +694,12 @@ export AWS_REGION=eu-west-2 AWS_DEFAULT_REGION=eu-west-2
 test "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT" || exit 1
 WATCH=$(aws cloudformation create-stack --stack-name "watch-$CAMPAIGN" --capabilities CAPABILITY_NAMED_IAM --template-body "file://$PRIVATE/watch.json" --parameters "ParameterKey=Campaign,ParameterValue=$CAMPAIGN" "ParameterKey=Account,ParameterValue=$ACCOUNT" "ParameterKey=Reviewer,ParameterValue=$REVIEWER" "ParameterKey=Email,ParameterValue=$EMAIL" --query StackId --output text)
 aws cloudformation wait stack-create-complete --stack-name "$WATCH"
+```
+
+On the protected runner, use the controller role with initialize only
+for this one journal creation. Remove initialize immediately afterward.
+
+```sh
 jq -n --arg account "$ACCOUNT" --arg campaign "$CAMPAIGN" --arg image "$IMAGE" --arg digest "$DIGEST" --argjson overhead "$OVERHEAD_CENTS" '{$account,$campaign,$image,$digest,$overhead,active:null,runs:{},alerts:[]}' >"$PRIVATE/initial.json"
 aws s3api put-object --bucket "sed543-$ACCOUNT" --key sed543/ledger.json --body "$PRIVATE/initial.json" --if-none-match '*' --server-side-encryption AES256
 jq --arg watch "$WATCH" '. + {$watch}' "$P" >"$PRIVATE/launch.json"
@@ -648,7 +717,17 @@ object and rejects the reviewer as operator.
 aws s3api put-object --bucket "sed543-$ACCOUNT" --key "sed543/approvals/$CAMPAIGN/$RUN/$ACTION.json" --body "$P" --if-none-match '*' --server-side-encryption AES256
 ```
 
-Under the launcher role run the following in a dedicated terminal.
+For each launch, generate the digest offline from the exact approved
+launch file. Give the launcher only the digest and destination.
+
+```sh
+uv run --offline python -m sim.enterprise.aws.control submission --approved "$P" >"$PRIVATE/request"
+aws s3api put-object --bucket "sed543-$ACCOUNT" --key "sed543/requests/$CAMPAIGN/$RUN" --body "$PRIVATE/request" --if-none-match '*' --server-side-encryption AES256
+```
+
+Run all following control commands only as fixed jobs on the protected
+runner. Use the approved file from the reviewer. Do not interpret
+submission content as a command, file path or controller argument.
 
 ```sh
 python -m sim.enterprise.aws.control inventory --approved "$P"
@@ -690,13 +769,13 @@ jq --slurpfile ledger "$PRIVATE/ledger.json" --slurpfile meta "$PRIVATE/meta.jso
   .Run as $r | $ledger[0].runs[$r] as $j |
   . + {repair_etag:$meta[0].ETag,approved_until:((now|floor)+900),
        lease:{id:("lease-"+$r),account:.account,campaign:.campaign,
-              ownership:$j.ownership,start:$j.start,deadline:$j.deadline}}
+              ownership:$j.ownership,start:$j.start,deadline:$j.deadline,create_until:$j.create_until}}
 ' "$P" >"$PRIVATE/repair.json"
 P="$PRIVATE/repair.json"
 ```
 
 Have the distinct reviewer upload the exact file under ACTION=repair as
-above. With the restricted repair policy, run
+above. On the protected runner, run
 `python -m sim.enterprise.aws.control repair --approved "$P"`.
 The sole write conditionally inserts the original lease if missing. It
 cannot launch, extend time, alter the journal or qualify a drill. Wait for
@@ -705,6 +784,16 @@ separate settlement approval for the failed attempt without drill sign-off.
 Keep its full charge. Follow the normal retirement procedure.
 
 ### Recovery and settlement
+
+If only recovery pinned the stack before automatic deletion, preserve
+the original audit and stack events. For the failed attempt only, add
+reconcile_deleted equal to the exact private ARN and a fresh approved_until
+to the independent settlement file. Omit independent_review. Require
+matching tags, role, stack, original creation token, CREATE_IN_PROGRESS
+and DELETE_COMPLETE events, no CREATE_COMPLETE, and two clean scans.
+The controller records both event IDs and charges through at least the
+first clean scan. This cannot qualify a drill or other predecessor.
+Missing events or conflicting ownership require manual investigation.
 
 The generator depends on the API and database so deletion starts with
 the load source. The watchdog retries by immutable stack ARN after

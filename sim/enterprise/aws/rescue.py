@@ -55,8 +55,6 @@ def reconcile(session, table, lease, now, notify, account, campaign):
     key = "audit-" + run
     previous = read(table, key)
     check(not previous or previous["ownership"] == lease["ownership"], "foreign audit")
-    if clean(previous):
-        return
     pulse = read(table, "pulse-" + run)
     if pulse:
         check(pulse["ownership"] == lease["ownership"], "foreign pulse")
@@ -84,6 +82,8 @@ def reconcile(session, table, lease, now, notify, account, campaign):
             or "does not exist" not in err["Message"]
         ):
             raise
+        if clean(previous):
+            return
         audit["status"] = "absent"
     else:
         arn = stack["StackId"]
@@ -109,9 +109,26 @@ def reconcile(session, table, lease, now, notify, account, campaign):
             "foreign recovery target",
         )
         status = stack["StackStatus"]
+        if (
+            clean(previous)
+            and status == "DELETE_COMPLETE"
+            and previous.get("stack") == arn
+        ):
+            return
+        if previous.get("stack") != arn:
+            audit.pop("scans", None)
         audit.update(stack=arn, status=status)
         if status != "DELETE_COMPLETE":
             audit.pop("scans", None)
+        if clean(previous):
+            # Invalidate the old scans before a fallible delete or inventory.
+            table.put_item(
+                Item=audit,
+                ConditionExpression="#at = :old",
+                ExpressionAttributeNames={"#at": "at"},
+                ExpressionAttributeValues={":old": previous["at"]},
+            )
+            previous = dict(audit)
         # Give an accepted primary request time to become visible. Never
         # defer beyond the immutable deadline, even with a recorded receipt.
         receipt = pulse.get("receipt") or {}
@@ -133,9 +150,13 @@ def reconcile(session, table, lease, now, notify, account, campaign):
             audit["fallback"] = dict(
                 at=now, request=response["ResponseMetadata"]["RequestId"]
             )
-    if stop and (
-        audit["status"] == "DELETE_COMPLETE"
-        or (audit["status"] == "absent" and now > deadline)
+    if (
+        stop
+        and now >= lease.get("create_until", lease["start"])
+        and (
+            audit["status"] == "DELETE_COMPLETE"
+            or (audit["status"] == "absent" and now > deadline)
+        )
     ):
         counts = inventory(session)
         audit["leftovers"] = counts

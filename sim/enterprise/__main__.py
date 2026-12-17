@@ -640,9 +640,15 @@ def main():
 
 def execute_run(a, r, remote, path, execute):
     if execute:
-        r["revision"] = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], text=True
-        ).strip()
+        from .aws.revision import revision
+
+        r["revision"] = (
+            revision()
+            if remote
+            else subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], text=True
+            ).strip()
+        )
         try:
             run(a, r, remote)
         except (Exception, KeyboardInterrupt) as exc:

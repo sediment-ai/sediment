@@ -7,10 +7,11 @@ import re
 import json
 from pathlib import Path
 import time
+import sys
 from .hosts import drive
 from . import publication
 from .matrix import forecast, reduced
-from .proof import drill_proof
+from .proof import drill_proof, reconcile_deleted
 from .rescue import read, require_clear, clean
 
 from .audit import inventory, settle, complete
@@ -91,6 +92,53 @@ def approved(s3, bucket, plan, action):
     )
 
 
+def submission(plan):
+    return hashlib.sha256(
+        json.dumps(plan, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def creation_grant(session, s3, bucket, plan):
+    """Verify the exact installed per-run grant. IAM checks time at request processing."""
+    from .iam import policies
+
+    iam = session.client("iam")
+    expected = policies(plan)
+    for role, key in (
+        ("sed543-controller", "controller"),
+        ("sed543-stack", "service"),
+        ("sed543-rescue-stack", "rescue"),
+    ):
+        document = iam.get_role_policy(RoleName=role, PolicyName="campaign")[
+            "PolicyDocument"
+        ]
+        check(
+            document == expected[key], "unverified expiring grant or execution envelope"
+        )
+    request = s3.get_object(
+        Bucket=bucket,
+        Key=f"sed543/requests/{plan['campaign']}/{plan['Run']}",
+        ExpectedBucketOwner=plan["account"],
+    )
+    check(
+        request["Body"].read(65) == submission(plan).encode(),
+        "submission mismatch",
+    )
+    check(
+        plan.get("provider_review") is True and plan.get("image_review") is True,
+        "deployment prerequisites unverified",
+    )
+
+
+def controller_identity(account, arn):
+    check(
+        re.fullmatch(
+            rf"arn:aws:sts::{account}:assumed-role/sed543-controller/[^/]+", arn
+        ),
+        "trusted controller required",
+    )
+
+
 def abort(s3, bucket, cf, account, campaign, run):
     for attempt in range(4):
         book, etag = load(s3, bucket)
@@ -163,6 +211,7 @@ def lease(book):
         ownership=job["ownership"],
         start=job["start"],
         deadline=job["deadline"],
+        create_until=job.get("create_until", job["start"]),
     )
 
 
@@ -216,6 +265,7 @@ def operate(action, plan, config, evidence):
     principal = session.client("sts").get_caller_identity()
     account = principal["Account"]
     check(account == plan["account"] and plan["region"] == REGION, "unexpected account")
+    controller_identity(account, principal["Arn"])
     bucket = "sed543-" + account
     s3 = session.client("s3")
     check(
@@ -270,7 +320,14 @@ def operate(action, plan, config, evidence):
             job = book["runs"][run]
             audit = read(table, "audit-" + run)
             check(
+                job["create_until"] < min(job["deadline"], int(time.time())),
+                "creation authority outstanding",
+            )
+            if job["stack"] is None and audit.get("stack"):
+                reconcile_deleted(cf, job, audit, plan, int(time.time()))
+            check(
                 clean(audit)
+                and audit["scans"][0]["at"] >= job["create_until"]
                 and audit.get("ownership") == job["ownership"]
                 and audit.get("stack") == job["stack"],
                 "missing independent inventories",
@@ -359,7 +416,15 @@ def operate(action, plan, config, evidence):
                 plan["scope"] == "drill-only" and plan["seconds"] == 2700,
                 "invalid drill",
             )
+        creation_grant(session, s3, bucket, plan)
+        now = int(time.time())
+        validate(plan, book, account, now)
+        check(
+            plan["approved_until"] <= now + min(900, plan["seconds"] - 120),
+            "creation grant too long",
+        )
         job = reserve(book, plan, now)
+        job["create_until"] = plan["approved_until"]
         ownership = job["ownership"]
         job["drill"] = plan.get("drill") is True
         job["digest"] = plan["digest"]
@@ -407,6 +472,10 @@ def operate(action, plan, config, evidence):
                 Campaign=book["campaign"],
                 Run=run,
                 Expiry=str(job["deadline"]),
+            )
+            check(
+                time.time() < job["create_until"] == plan["approved_until"],
+                "expired creation",
             )
             created = cf.create_stack(
                 StackName="sed543-" + run,
@@ -503,6 +572,10 @@ def quotes(prices):
 def preflight(plan, now):
     prices = plan["prices"]
     quotes(prices)
+    check(
+        plan.get("provider_review") is True and plan.get("image_review") is True,
+        "deployment prerequisites unverified",
+    )
     report = forecast(prices, now, plan["overhead"], plan["prior"])
     if plan.get("strategy") == "publication":
         report = publication.forecast(prices, now, plan["overhead"])
@@ -518,7 +591,10 @@ def preflight(plan, now):
         overhead=plan["overhead"],
     )
     check(
-        plan["drill"] is True and plan["phase"] == "smoke" and plan["seconds"] == 2700,
+        plan["drill"] is True
+        and plan["phase"] == "smoke"
+        and plan["seconds"] == 2700
+        and plan["approved_until"] <= now + 900,
         "only the drill is eligible",
     )
     book.update(
@@ -537,6 +613,7 @@ def main():
         choices=[
             "demo",
             "preflight",
+            "submission",
             "launch",
             "status",
             "abort",
@@ -576,6 +653,9 @@ def main():
             args.approved and not args.approved.stat().st_mode & 0o077,
             "private approval required",
         )
+        if args.action == "submission":
+            sys.stdout.write(submission(json.loads(args.approved.read_text())))
+            return
         if args.action == "preflight":
             plan = json.loads(args.approved.read_text())
             preflight(plan, int(time.time()))
