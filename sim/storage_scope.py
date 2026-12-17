@@ -33,6 +33,7 @@ from .capacity_capture import ORG
 from .capacity_storage import FIELDS, history, training_fixture
 from .capacity_workload import START
 from .inference_storage import LAYOUTS, configure, decode, fixture, supports_lz4
+from .packing import STREAMS, Reader, expression
 from .report_capacity import reports
 
 
@@ -82,6 +83,8 @@ def adapt(engine, layout, counts, compressed=None):
             )
             for i, f in positions.items():
                 expr = f"int4send(inference_calls.{f}_bytes) || inference_calls.{f}"
+                if layout in STREAMS:
+                    expr = expression(layout, f)
                 if combined:
                     expr = (
                         f"{header} || {body}" if i == min(positions) else "null::bytea"
@@ -120,6 +123,10 @@ def adapt(engine, layout, counts, compressed=None):
             if [names[i] for i in indices] != fields:
                 raise ValueError("unexpected result columns")
 
+            reader = (
+                Reader(cur.connection, layout, counts) if layout in STREAMS else None
+            )
+
             def convert(row):
                 values = list(row)
                 items = [row[i] for i in indices]
@@ -132,8 +139,15 @@ def adapt(engine, layout, counts, compressed=None):
                         *(int.from_bytes(x[:4]) for x in items),
                         *(x[4:] for x in items),
                     ]
-                data = decode(layout, fields, items)
-                if compressed is not None:
+                data = (
+                    [
+                        reader.field(f, item)
+                        for f, item in zip(fields, items, strict=True)
+                    ]
+                    if reader
+                    else decode(layout, fields, items)
+                )
+                if compressed is not None and not reader:
                     if layout in ("pglz", "lz4"):
                         flags = compressed[row[names.index("inference_call_id")]]
                         for field, value in zip(fields, data, strict=True):
