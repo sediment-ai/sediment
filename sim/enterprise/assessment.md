@@ -1,0 +1,283 @@
+# Operating envelope on one Mac, 17 December 2026
+
+Production revision `3344a78c442a6af35b4f4cd128c9a06b37fb68ef`.
+
+**87 new calls/s passed a five-minute mixed run.** No engineer population is qualified. Treat 5,000 engineers as a sizing
+hypothesis. The first observed overload was a growing queue in front of
+a busy single API process. Further increasing writer count is unlikely
+to help this deployment. Keep PostgreSQL TEXT and native TOAST for now.
+
+## Deployment
+
+Apple M4 Pro, 12 logical CPUs, 24 GiB RAM, Darwin 25.5 arm64, APFS,
+approximately 16 GiB free on the internal volume. Python 3.12.16, PostgreSQL
+17.12, schema 0017_session_commit_lookup. One Uvicorn worker, 5 pooled
+connections plus 5 overflow, 30 s checkout timeout, 25 MiB API body limit
+and 8 MiB sender limit. The [archive control](results/archive.json) records
+the effective disposable settings including 32 MiB shared buffers, 128 MiB
+max WAL size, pglz, autovacuum, fsync and synchronous commit. These are
+the reliability harness settings. Production hardware and defaults may differ.
+
+Over the one-second idle interval following warmup, API CPU increased by
+0.00046 s and live PostgreSQL CPU by 0.0063 s. RSS started near 113 MB
+and 79 MB respectively. The host was shared. Some screens overlapped
+other local setup or verification. This limits fine comparisons.
+See the [method and pass criteria](../enterprise.md) and [raw aggregate
+records](results). Early sweep files predate the additional backlog,
+relation and settings samples and post-load alias checks. Their planning
+estimates were more conservative. Replay the declared parameters using
+the current preflight.
+
+## Five-minute mixed checkpoint
+
+[26,100 scheduled arrivals](results/target.json) produced 26,100 new
+receipts inside the window. All redacted Facts and their aliases and
+Session owners reconciled. No duplicate, refusal, drop or ending backlog.
+Scheduled p50/p95/p99 were **11.3/40.1/115.7 ms**. The maximum was 354 ms.
+Dispatch lag p95 was 4.9 ms. Eight writers were simultaneously active at
+peak. The queue peaked at 21 and outstanding work at 15-second boundaries
+ranged from zero to three. Six lanes generated 689 Sessions over the run.
+HTTP bodies averaged 54,961 bytes with p99 157,501 and maximum 230,520.
+
+There were 491 read cycles. Point, metadata, Session and model report p95
+were 2.5, 1.2, 5.0 and 75.2 ms. All 55 exports of the ten-call control
+reproduced one DPO pair and one SFT row. Export p95 was 212 ms. Across
+1,032 overlapping captures p95 was 48.5 ms and p99 301 ms. Investigate
+that tail with repeated matched runs before attributing it to exports.
+
+API CPU grew by 188.7 seconds, driver plus reader by 49.0 and live
+PostgreSQL processes by 14.1. Sampled API RSS leveled near 136 MB.
+Driver RSS went from 130 to 137 MB and summed PostgreSQL RSS from 234
+to 452 MB. Peak tree RSS was 825 MB. The database memory plateau needs
+a longer run. Sampled connections ranged from six to eight, with zero
+blocked at those instants. Scratch peaked at 2.45 GB.
+
+Public relations grew by 852.53 MB including 809.56 MB TOAST and 16.55 MB
+non-TOAST indexes. Alias relations grew 13.10 MB and Sessions 0.21 MB.
+WAL increased 935.79 MB (3.12 MB/s, 35.85 kB/call, 1.36 MB/generated
+Session), with 14 requested checkpoints and 9,017 additional full-page
+images reported. Session statistics advanced by 688 inserts and 25,368
+updates including 25,323 HOT. Three autovacuums and five autoanalyzes
+ran. Estimated dead tuples peaked at 234 in samples and ended at 67 before
+explicit vacuum. PostgreSQL statistics lag the independent ledger.
+
+This is one bounded duration. The 5,000-engineer average-rate hypothesis
+cleared this screen, while burst and retention requirements remain open.
+
+## Capture screens
+
+![Throughput plateaus near 130 receipts per second while p95 rises above 600 ms at 150 offered.](screen.svg)
+
+Five seconds per point, eight writer slots. Rates are per second inside
+the window. Stored counts include drain. Latencies in ms include scheduled
+waiting. Each point starts with empty histories so slower runs also have
+shorter prompts. Small samples give weak tails.
+
+| Offered | New/s | Stored | Dropped | p50 | p95 | p99 | Result |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | 1 | 5 | 0 | 17.7 | 23.5 | 23.5 | PASS |
+| 5 | 5 | 25 | 0 | 16.3 | 22.2 | 24.2 | PASS |
+| 10 | 10 | 50 | 0 | 16.5 | 23.9 | 27.8 | PASS |
+| 20 | 20 | 100 | 0 | 13.3 | 22.7 | 31.5 | PASS |
+| 40 | 40 | 200 | 0 | 12.7 | 19.1 | 20.3 | PASS |
+| 60 | 60 | 300 | 0 | 11.2 | 18.3 | 27.3 | PASS |
+| 87 | 87 | 435 | 0 | 9.9 | 25.1 | 35.3 | PASS |
+| 100 | 100 | 500 | 0 | 10.1 | 42.0 | 66.7 | PASS |
+| 150 | 128 | 712 | 38 | 389 | 635 | 657 | FAIL |
+| 200 | 129.2 | 716 | 284 | 529 | 674 | 688 | FAIL |
+
+A finer five-second sweep with the same eight writer slots repeated
+120 and 130/s twice during post-run verification. Both 120/s screens
+passed at p95 192 and 171 ms, with up to 19 queued. Both 130/s screens
+failed at p95 289 and 397 ms, with up to 46 queued. No drops occurred
+in those four runs. This narrows the short latency boundary only.
+
+At 87/s, configured writers 1, 2, 4, 8, 16, 32 and 64 reached actual peaks
+of 1, 2, 4, 4, 16, 4 and 7 respectively. Corresponding p95 values were
+34, 26, 26, 25, **507**, 26 and 38 ms. The 16-writer run failed latency
+and sampled transaction and tuple waits. It drained all 435 calls.
+The outlier prevents any claim that 87/s is reliably safe at every
+concurrency. Only 16 simultaneous requests were demonstrated in this series.
+
+The [single-lane control](results/one.json) reached p95 147 ms versus
+25 ms for six lanes at 87/s. Its mean body was also larger (61 versus
+51 kB), so this cannot isolate row contention.
+
+The [HTTP stub](results/transport.json) handled 870/870 through the
+installed sender in one second, p95 dispatch lag 0.27 ms. At 150 and
+200/s against Sediment, all eight slots and all 64 queue places filled.
+API CPU rose by 5.99 and 6.43 CPU seconds respectively including drain.
+The plateau near 130/s and CPU use near one core implicate API work.
+This does not isolate normalization, Basic redaction, serialization,
+authentication, the GIL or SQL waits. No evidence establishes disk or
+WAL saturation. Profile the API and compare two workers with the same
+aggregate pool budget before changing storage or Session writes.
+
+## Matched content and interference
+
+The ten-second 87/s comparison used identical 870 intents. HTTP body
+mean was 50,912 bytes, p10/p50/p90/p95/p99/max were
+12,713/46,496/97,270/108,185/119,488/127,702. Mean normalized input,
+output and raw were 44,761, 247 and 50,046 bytes. Raw overlaps input.
+The [capture control](results/comparecapture.json) includes all byte totals.
+
+| Traffic | Stored | New/s | p50 ms | p95 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| Capture | 870 | 86.9 | 9.9 | 26.4 | 39.5 |
+| With reads | 870 | 86.9 | 10.2 | 29.1 | 46.6 |
+| With reads and exports | 870 | 86.9 | 10.8 | 34.0 | 52.8 |
+
+Mixed p95 was 29% higher. The two exports averaged 203 ms. The 37
+overlapping captures had p95 23.6 ms, so export interference alone
+does not explain that change. The mixed run overlapped setup of a
+separate history fixture. Repeat on an idle host. Early control attempts
+incorrectly held Quarantine provenance constant across release and
+re-quarantine. Final runs compare at a fixed revision and check both
+revision increments separately.
+
+At 512 nominal tool bytes p95 fell to 10.7 ms and growth to 11.7 kB/call.
+At 20,480 nominal bytes, 300 calls averaged 369 kB on the wire and
+213 kB physical. Even 30/s failed with 22.9/s inside the window and
+2.84 s p95. All 300 eventually arrived. These are different payload
+populations from the storage layout experiments.
+
+## Maintenance and recovery
+
+The [held snapshot](results/held.json) lasted 11.19 s. With 870 new calls,
+estimated dead Session tuples reached 769 versus 51 with short reads.
+Reported update deltas were 778 in each and HOT deltas were 745 versus
+778. These counters lag actual writes. After release and explicit VACUUM
+ANALYZE both estimates were zero. Reusable space does not imply a smaller
+file. Keep transactions short. No Session redesign follows from this pair.
+
+| Burst | Seconds | Attempts | Stored | Duplicates | Dropped | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| 174/s | 5 | 870 | 731 | 0 | 139 | FAIL |
+| 435/s | 2 | 870 | 371 | 0 | 499 | FAIL |
+| 870/s + retries | 1 | 956 | 214 | 13 | 729 | FAIL |
+
+Drops occurred at admission to the driver. These experiments did not
+queue the excess in SQLite. The last case drained admitted requests in
+537 ms. After immediate PostgreSQL shutdown the first direct read succeeded
+at 130 ms and the first duplicate HTTP receipt at 139 ms including stop.
+All 214 new keys reverified. A separate 870-call control reverified all
+870 and dumped 13.03 MB in 0.74 s, restored in 0.78 s. The quiescent
+fingerprint covers calls, Sessions, aliases, Decisions, Pushes and commit
+observations. It excludes separate Git storage and other tables.
+
+An [in-flight PostgreSQL restart](results/outage.json) at 40/s over
+ten seconds intentionally failed direct availability. Of 400 intents,
+377 succeeded immediately and 23 returned retryable HTTP. A read
+succeeded 645 ms after stopping, including a 500 ms forced outage.
+The driver explicitly enqueued 926,888 bytes and held them until the
+window ended. All 23 were absent before replay and stored on retry.
+Drain took 173 ms including the pre-replay lookup. All 400 reconciled.
+That is a bounded retry result for this injected outage only.
+
+The [reliability smoke](recovery.json) passed eleven scenarios. Its pinned
+backup restored 94 calls and excluded two later acknowledgments. Disk
+exhaustion was untested. These small recovery probes establish neither
+host-loss coverage nor an RPO or RTO at sustained load.
+
+## Weekly pilot
+
+[Four weeks](results/weekly.json) of five complete 100-call Sessions
+each produced an exact 500-call final cohort over 1,500 unrelated calls.
+The report took 159 ms. Building, projecting, publishing, reopening and
+reprojecting took 22.8 s. 192 of 200 new calls overlapped it. Capture
+p95 was 51.5 ms. Sampled staging was 20.03 MB and destination 160.61 MB.
+One DPO pair and zero SFT rows matched offline. The ten-call mixed control
+produced one of each. The weekly result gives no positive SFT coverage.
+
+The 100-Session weekly selection over 240,000 full calls is UNTESTED.
+The combined plan needs 418.52 GB before reserve, roughly 401 GB beyond
+local free space. Provision a dedicated host with at least 514 GiB free
+for the documented 512 GiB budget and reserve, 32 GiB RAM as a starting
+budget, PostgreSQL 17 and separate CPU capacity for load generation.
+These are experiment budgets. Production sizing requires hardware-specific
+measurement. Test actual export limits unchanged, including offline
+validation, cross-window identity and authorization controls.
+
+## Resource model
+
+The [five-minute reference](target-projections.json) gives **16.33 MB per
+standard engineer-day** (32,664 bytes/call). At 5,000 engineers that
+projects to 81.66 GB/day, 1.80/5.39/21.86 TB over 30/90/365 days,
+89.64 GB/day WAL and 11.20 GB of WAL for one active hour. Regenerate
+with `uv run python -m sim.enterprise.projections sim/enterprise/results/target.json`.
+The shorter archive reference below includes an actual backup and
+illustrates sensitivity to the sampled histories.
+
+Regenerate [the 18 archive scenarios](projections.json) with
+`uv run python -m sim.enterprise.projections sim/enterprise/results/archive.json`.
+These are PROJECTED. Average demand divides daily calls by 28,800 seconds.
+A burst is ten times that average. Multiply daily bytes by 22 working days
+per 30 calendar days. The following matrix holds content cost fixed at
+the archive control, about 29,727 physical bytes per call including
+indexes. It prices the traffic assumption in bytes only.
+
+| Engineers | Standard calls/day | Average/s | 10×/s | Light GB/day | Standard GB/day | Heavy GB/day | Standard TB/365 days |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 50,000 | 1.74 | 17.4 | 0.30 | 1.49 | 5.95 | 0.40 |
+| 500 | 250,000 | 8.68 | 86.8 | 1.49 | 7.43 | 29.73 | 1.99 |
+| 1,000 | 500,000 | 17.36 | 173.6 | 2.97 | 14.86 | 59.45 | 3.98 |
+| 2,500 | 1,250,000 | 43.40 | 434.0 | 7.43 | 37.16 | 148.63 | 9.95 |
+| 5,000 | 2,500,000 | 86.81 | 868.1 | 14.86 | 74.32 | 297.27 | 19.89 |
+| 10,000 | 5,000,000 | 173.61 | 1,736.1 | 29.73 | 148.63 | 594.53 | 39.78 |
+
+Light assumes 5 × 20 calls, standard 10 × 50 and heavy 20 × 100. These
+multipliers vary volume alone. At 500 calls/day the small, representative
+and large screens imply 5.9, 14.9 and 106.5 MB per engineer. Longer
+Sessions repeat earlier tool results more often. Compaction reduces
+prefix length, while high entropy weakens TOAST savings. This fixture
+does not establish the customer's mix of those effects.
+
+For 5,000 standard users the same projection yields 127 GB HTTP/day,
+1.51 GB/day of non-TOAST indexes included in 74.32 GB/day storage,
+76.27 GB/day cumulative WAL and 37.44 GB/day equivalent logical archive
+including seed overhead. One hour of average WAL is 9.53 GB. Size retained
+WAL separately for checkpoints, replication and outages. At 90 days allow
+4.90 TB live plus a second such population for restore, archive space,
+WAL, maintenance and separate staging and destination volumes. Do not
+scale the short restore timings into recovery promises.
+
+## Decisions and next tests
+
+1. Separate capture and load generation on dedicated hardware. Repeat
+   around 100–150/s at matched call counts, varying replicas and limiting
+   total pool connections. Capture pool wait, request CPU breakdown,
+   device latency and actual API retrieval worker refusals. The smallest
+   useful intervention to test is a second API worker. First rule out
+   same-Session contention with matched single and many-lane controls.
+2. Budget direct senders for admission failure. Test bounded sender
+   persistence during synchronized bursts and replay under concurrent
+   restart. Separate unknown commits from client overload. Avoid long
+   snapshots and monitor oldest xmin and dead tuples.
+3. Reprice retention with customer-approved synthetic distributions.
+   The archive control attributes 24.40 of 25.86 MB growth to TOAST
+   including its indexes. [Field compression](../inference-storage.md)
+   saved roughly 45% on a different large fixture. Revisit only against
+   a specific retention constraint. [Packing](../trace-packing.md)
+   saved roughly 79% there but [increased WAL](../packing-checkpoints.md)
+   about 2.33× in one configuration. Neither result demonstrates a
+   better sustained tradeoff here. Defer #526 until local retention,
+   backup or recovery constraints survive a measured deployment test.
+
+## Known gaps
+
+- The full eight-hour day, 15-minute and one-hour runs at 87/s are
+  UNTESTED. The latter two require roughly 37.7 and 149.3 GB under
+  this preflight before reserve. Keep the 87/s plan, set duration to
+  900 or 3600 and allow 40 or 160 GiB scratch respectively, plus
+  reserve. Increase setup to 7200 seconds and RSS allowance to 8 GiB.
+- Hardware-isolated repeats, historical unscoped reports, replay through
+  an API process replacement, autonomous client retry storms, controlled
+  pool exhaustion during open-loop capture, same-Session versus many-owner
+  contention and a full authorization matrix remain open.
+- Query transfer bytes, exact worker admission and pool waits, full
+  autovacuum durations and physical disk I/O attribution need further
+  instrumentation. No sustained CPU or RAM scaling law is established.
+- The seeded histories model interleaving and compaction. They do not
+  calibrate real developer activity or all cross-window identity collisions.
+  Repository evidence is sparse. No private prompts or customer data
+  were used.
