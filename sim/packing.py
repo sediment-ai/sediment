@@ -60,6 +60,8 @@ def setup(engine):
         sql = conn.exec_driver_sql
         if not sql("show server_version").scalar().startswith("17."):
             raise ValueError("requires PostgreSQL 17")
+        if sql("select exists(select from inference_calls)").scalar():
+            raise ValueError("requires empty scratch database")
         sql("""create table bodies(id bigint generated always as identity primary key,
             decoded integer not null, stored integer not null, body bytea not null,
             check(stored=octet_length(body)))""")
@@ -76,10 +78,6 @@ def setup(engine):
         sql(
             "create trigger lengths before insert on inference_calls for each row execute function count_bytes()"
         )
-        sql(
-            "update inference_calls set "
-            + ",".join(f"{f}_bytes=octet_length({f})" for f in FIELDS)
-        )
         for f in FIELDS:
             sql(f"alter table inference_calls alter {f}_bytes set not null")
 
@@ -90,10 +88,14 @@ def batch(conn, layout, target=4 * MIB, hook=lambda stage: None):
         raise ValueError("invalid target")
     sql = conn.exec_driver_sql
     streams = STREAMS[layout]
-    rows = sql("""select org_id,session_id,inference_call_id,input_messages_bytes,
-        output_messages_bytes,raw_bytes from inference_calls where bid is null and input_messages_bytes::bigint + raw_bytes + output_messages_bytes <= 67108782
+    maximum = LIMIT - HEADER.size - ENTRY.size
+    rows = sql(
+        """select org_id,session_id,inference_call_id,input_messages_bytes,
+        output_messages_bytes,raw_bytes from inference_calls where bid is null and input_messages_bytes::bigint + raw_bytes + output_messages_bytes <= %s
         order by org_id,session_id,observed_at,inference_call_id
-        limit 256 for update skip locked""").all()
+        limit 256 for update skip locked""",
+        (maximum,),
+    ).all()
     if not rows:
         return 0
     owner = tuple(rows[0][:2])
@@ -108,10 +110,11 @@ def batch(conn, layout, target=4 * MIB, hook=lambda stage: None):
         keys.append(key)
         size += n
     hook("locked")
+    output_column = "output_messages" if layout == "F" else "''::text"
     source = {
         key: [v.encode() for v in fields]
         for key, *fields in sql(
-            "select inference_call_id,input_messages,output_messages,raw from inference_calls where inference_call_id=any(%s)",
+            f"select inference_call_id,input_messages,{output_column},raw from inference_calls where inference_call_id=any(%s)",
             (keys,),
             execution_options={"storage_digest": True},
         )
@@ -182,6 +185,8 @@ class Reader:
             return item
         if item[0] == 0:
             return item[1:]
+        if item[0] != 1:
+            raise ValueError(ERROR)
         org, sid, key, bid, slot, n = json.loads(item[1:])
         stream = next(s for s in STREAMS[self.layout] if "ior"[FIELDS.index(f)] in s)
         tag = (org, sid, stream, bid)
@@ -193,7 +198,7 @@ class Reader:
             if type(bid) is not int:
                 raise ValueError(ERROR)
             result = self.connection.pgconn.exec_params(
-                b"select decoded,stored,body from bodies where id=$1",
+                b"select decoded,stored,body from bodies where id=$1 and stored between 1 and 68157440 and decoded between 1 and 67108864",
                 [str(bid).encode()],
                 result_format=1,
             )

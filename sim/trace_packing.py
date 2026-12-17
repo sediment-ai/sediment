@@ -58,7 +58,7 @@ def state(engine, conn, base):
     )
 
 
-def contention(engine, layout, profile):
+def contention(engine, layout, writer):
     counts = Counter()
     adapt(engine, layout, counts)
     store = FactStore(engine)
@@ -70,7 +70,7 @@ def contention(engine, layout, profile):
         for fact in history(100000):
             if stop.is_set():
                 return
-            if not store.store_inference_call(fact):
+            if not writer.store_inference_call(fact):
                 raise ValueError("writer conflict")
             commits.append(time.perf_counter())
             ready.set()
@@ -104,7 +104,7 @@ def contention(engine, layout, profile):
                     if not calls:
                         raise ValueError("lost call")
                     for call in calls:
-                        sha.update(call.inference_call_id.encode())
+                        sha.update(call.model_dump_json().encode())
                 end = time.perf_counter()
                 result[path] = dict(
                     latency(samples),
@@ -138,7 +138,8 @@ def measure(admin, url, engine, profile, layout, target, root):
             )
 
         start = lsn()
-        setup(engine)
+        if layout != "pglz":
+            setup(engine)
         report["setup_wal"] = delta(start)
         start = lsn()
         times = []
@@ -154,6 +155,14 @@ def measure(admin, url, engine, profile, layout, target, root):
             wal=delta(start),
         )
         report["recent"] = state(engine, conn, base)
+        if layout == "pglz":
+            report["sha256"] = digest(conn, "pglz")
+            reader = create_engine(url, hide_parameters=True)
+            try:
+                report["busy"] = contention(reader, layout, store)
+            finally:
+                reader.dispose()
+            return report
         with engine.connect().execution_options(
             isolation_level="REPEATABLE READ"
         ) as old:
@@ -167,7 +176,9 @@ def measure(admin, url, engine, profile, layout, target, root):
                 pack_wal=delta(start),
                 sha256=expected,
             )
+            start = lsn()
             sql("vacuum analyze inference_calls")
+            report["pinned_vacuum_wal"] = delta(start)
             report["pinned"] = state(engine, conn, base)
             if digest(old, "pglz") != expected:
                 raise ValueError("old snapshot mismatch")
@@ -206,7 +217,11 @@ def measure(admin, url, engine, profile, layout, target, root):
             if restored.store_inference_call(fact):
                 raise ValueError("replay")
             if profile in ("large", "smoke"):
-                report["busy"] = contention(other, layout, profile)
+                reader = create_engine(target_url, hide_parameters=True)
+                try:
+                    report["busy"] = contention(reader, layout, restored)
+                finally:
+                    reader.dispose()
         finally:
             other.dispose()
     report["rss"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -216,7 +231,7 @@ def measure(admin, url, engine, profile, layout, target, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
-    parser.add_argument("layout", choices=STREAMS)
+    parser.add_argument("layout", choices=(*STREAMS, "pglz"))
     parser.add_argument("output", type=Path)
     parser.add_argument(
         "--kib", type=int, choices=(256, 1024, 4096, 16384), default=4096
