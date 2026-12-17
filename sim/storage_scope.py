@@ -35,7 +35,7 @@ from .inference_storage import LAYOUTS, configure, decode, fixture
 from .report_capacity import reports
 
 
-def adapt(engine, layout, counts):
+def adapt(engine, layout, counts, compressed=None):
     """Only handle direct columns and octet_length in this fixture's projections."""
 
     @event.listens_for(engine, "before_cursor_execute", retval=True)
@@ -93,6 +93,18 @@ def adapt(engine, layout, counts):
                         *(x[4:] for x in items),
                     ]
                 data = decode(layout, fields, items)
+                if compressed is not None:
+                    if layout in ("pglz", "lz4"):
+                        flags = compressed[row[names.index("inference_call_id")]]
+                        counts["decompressed"] += sum(
+                            len(x)
+                            for f, x in zip(fields, data, strict=True)
+                            if flags[f]
+                        )
+                    else:
+                        counts["decompressed"] += sum(map(len, data)) + (
+                            12 if combined else 0
+                        )
                 counts["logical"] += sum(map(len, data))
                 counts["returned"] += sum(len(row[i] or b"") for i in indices)
                 counts["records"] += 1
