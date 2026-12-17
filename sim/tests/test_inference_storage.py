@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Physical experiments use private databases because they change the schema."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sediment_core import FactStore
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
+
+from sim.storage_scope import adapt
 
 from sim.inference_storage import (
     FIELDS,
@@ -63,6 +67,32 @@ def test_physical_receipts(postgres_database_factory, layout):
                 False,
                 True,
             ]
+        assert not store.store_inference_call(
+            first.model_copy(update={"inference_call_id": "other"})
+        )
+        adapt(engine, layout, Counter())
+        key = (first.org_id, "inference_calls", first.inference_call_id)
+        assert store.read_inference_calls("different") == []
+        assert store.read_inference_calls(first.org_id) == [first]
+        store.quarantine_fact(*key, reason="storage test")
+        assert not store.store_inference_call(first)
+        assert store.read_inference_calls(first.org_id) == []
+        store.release_fact(*key, reason="storage test")
+        assert store.read_inference_calls(first.org_id) == [first]
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "alter table inference_call_aliases add constraint fail_insert check (false) not valid"
+            )
+        with pytest.raises(IntegrityError):
+            store.store_inference_call(
+                first.model_copy(
+                    update={
+                        "inference_call_id": "rollback",
+                        "model_call_id": "rollback",
+                        "session_id": "rollback",
+                    }
+                )
+            )
         with engine.begin() as conn:
             assert conn.exec_driver_sql("select count(*) from sessions").scalar() == 1
             assert (
