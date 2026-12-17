@@ -107,7 +107,7 @@ def configure(engine, layout):
     install_writer(engine, layout)
 
 
-def install_writer(engine, layout):
+def install_writer(engine, layout, *, recent_range=None):
     if layout in ("pglz", "lz4"):
         return
     combined = layout in ("whole", "split")
@@ -128,7 +128,18 @@ def install_writer(engine, layout):
             .on_conflict_do_nothing()
             .returning(physical.c.inference_call_id)
         )
-        if layout == "split":
+        if recent_range is not None:
+            minimum, maximum = recent_range
+            i, o, r = data
+            values.update(
+                output_messages=o.decode(), input_messages=i.decode(), raw=r.decode()
+            )
+            if len(i) + len(r) >= minimum and len(i) + len(o) + len(r) <= maximum:
+                values.update(input_messages=None, raw=None)
+                statement = statement.execution_options(
+                    recent_record=(values["inference_call_id"], i.decode(), r.decode())
+                )
+        elif layout == "split":
             statement = statement.execution_options(
                 body_record=(values["inference_call_id"], pack(join_fields(data)))
             )
@@ -140,6 +151,9 @@ def install_writer(engine, layout):
 
     @event.listens_for(engine, "after_execute")
     def separate(conn, stmt, multi, params, opts, result):
+        recent = stmt.get_execution_options().get("recent_record")
+        if recent and result.rowcount:
+            conn.exec_driver_sql("insert into recent values (%s,%s,%s)", recent)
         record = stmt.get_execution_options().get("body_record")
         if record and result.rowcount:
             conn.exec_driver_sql("insert into bodies values (%s,%b)", record)
@@ -179,7 +193,7 @@ def inventory(conn):
     result = {}
     for name in (
         conn.exec_driver_sql(
-            "select tablename from pg_tables where schemaname='public' and tablename in ('inference_calls','inference_call_aliases','sessions','bodies')"
+            "select tablename from pg_tables where schemaname='public' and tablename in ('inference_calls','inference_call_aliases','sessions','bodies','recent')"
         )
         .scalars()
         .all()

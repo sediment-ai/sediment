@@ -22,6 +22,10 @@
 
 ### Added
 
+- Measure Session-local compression, batched reads, recovery and
+  sustained capture across checkpoints with the
+  [PostgreSQL packing experiment](sim/trace-packing.md) (#525).
+
 - Compare PostgreSQL payload layouts and scoped read costs with the
   [Inference call storage benchmark](sim/inference-storage.md) (#524).
 

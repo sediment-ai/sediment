@@ -46,6 +46,7 @@ from .inference_storage import (
     latency,
     supports_lz4,
 )
+from .packing import STREAMS, drain, setup
 from .report_capacity import reports
 from .storage_scope import adapt, unrelated
 
@@ -59,7 +60,7 @@ def disk_bytes(pid):
 
 
 @contextmanager
-def server(root, source=None):
+def server(root, source=None, *, keep_wal=False):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         data = Path(tmp) / "pg"
         if source is None:
@@ -89,7 +90,8 @@ def server(root, source=None):
                 "-l",
                 Path(tmp) / "log",
                 "-o",
-                f"-k {tmp} -c listen_addresses='' -c timezone=UTC -c autovacuum=off -c max_parallel_workers_per_gather=0",
+                f"-k {tmp} -c listen_addresses='' -c timezone=UTC -c autovacuum=off -c max_parallel_workers_per_gather=0"
+                + (" -c wal_keep_size=256MB" if keep_wal else ""),
                 "start",
             ],
             check=True,
@@ -427,7 +429,8 @@ def contention(engine, layout, calls, root):
         k=128,
     )
     store = FactStore(engine)
-    install_writer(engine, layout)
+    if layout not in STREAMS:
+        install_writer(engine, layout)
     adapt(engine, layout, Counter())
     stop = Event()
     ready = Event()
@@ -500,13 +503,18 @@ def measure(layout, large):
         with server(root) as (engine, _):
             if layout == "lz4" and not supports_lz4(engine):
                 return None
-            configure(engine, layout)
+            if layout in STREAMS:
+                setup(engine)
+            else:
+                configure(engine, layout)
             store = FactStore(engine)
             calls = list(islice(fixture("large"), 100) if large else fixture("smoke"))
             for call in calls:
                 if not store.store_inference_call(call):
                     raise ValueError("duplicate fixture")
             training_fixture(store, calls[0], root, 1)
+            if layout in STREAMS:
+                drain(engine, layout)
             unrelated(engine, store, layout)
             target = calls[49 if large else 9]
             sid = calls[-1].session_id
@@ -558,12 +566,14 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--large", action="store_true")
     parser.add_argument("--rotation", type=int, choices=range(len(LAYOUTS)), default=0)
+    parser.add_argument("--packing", action="store_true")
     args = parser.parse_args()
     if platform.system() != "Darwin":
         parser.error("requires macOS and APFS")
     results = {}
     stress = {}
-    order = LAYOUTS[args.rotation :] + LAYOUTS[: args.rotation]
+    layouts = ("G", "F", "H", "pglz") if args.packing else LAYOUTS
+    order = layouts[args.rotation :] + layouts[: args.rotation]
     for layout in order:
         run = measure(layout, args.large)
         if run is None:

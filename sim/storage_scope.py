@@ -33,10 +33,11 @@ from .capacity_capture import ORG
 from .capacity_storage import FIELDS, history, training_fixture
 from .capacity_workload import START
 from .inference_storage import LAYOUTS, configure, decode, fixture, supports_lz4
+from .packing import STREAMS, Reader, drain, expression, setup
 from .report_capacity import reports
 
 
-def adapt(engine, layout, counts, compressed=None):
+def adapt(engine, layout, counts, compressed=None, *, recent=False, batched=False):
     """Transform typed SQLAlchemy projections, audit independent libpq origins."""
     combined = layout in ("whole", "split")
     native = layout in ("pglz", "lz4")
@@ -45,7 +46,7 @@ def adapt(engine, layout, counts, compressed=None):
             (oid, num): name
             for oid, num, name in conn.exec_driver_sql("""
         select attrelid,attnum,attname from pg_attribute
-        where attrelid in ('inference_calls'::regclass,to_regclass('bodies'))
+        where attrelid in ('inference_calls'::regclass,to_regclass('bodies'),to_regclass('recent'))
           and not attisdropped and attname in ('input_messages','output_messages','raw','body')""")
         }
 
@@ -82,6 +83,8 @@ def adapt(engine, layout, counts, compressed=None):
             )
             for i, f in positions.items():
                 expr = f"int4send(inference_calls.{f}_bytes) || inference_calls.{f}"
+                if layout in STREAMS:
+                    expr = expression(layout, f, recent=recent, batched=batched)
                 if combined:
                     expr = (
                         f"{header} || {body}" if i == min(positions) else "null::bytea"
@@ -120,6 +123,10 @@ def adapt(engine, layout, counts, compressed=None):
             if [names[i] for i in indices] != fields:
                 raise ValueError("unexpected result columns")
 
+            reader = (
+                Reader(cur.connection, layout, counts) if layout in STREAMS else None
+            )
+
             def convert(row):
                 values = list(row)
                 items = [row[i] for i in indices]
@@ -132,8 +139,15 @@ def adapt(engine, layout, counts, compressed=None):
                         *(int.from_bytes(x[:4]) for x in items),
                         *(x[4:] for x in items),
                     ]
-                data = decode(layout, fields, items)
-                if compressed is not None:
+                data = (
+                    [
+                        reader.field(f, item)
+                        for f, item in zip(fields, items, strict=True)
+                    ]
+                    if reader
+                    else decode(layout, fields, items)
+                )
+                if compressed is not None and not reader:
                     if layout in ("pglz", "lz4"):
                         flags = compressed[row[names.index("inference_call_id")]]
                         for field, value in zip(fields, data, strict=True):
@@ -184,7 +198,10 @@ def unrelated(engine, store, layout):
 
 
 def run(engine, layout, root, large):
-    configure(engine, layout)
+    if layout in STREAMS:
+        setup(engine)
+    else:
+        configure(engine, layout)
     store = FactStore(engine)
     calls = list(islice(fixture("large"), 50) if large else fixture("smoke"))
     for call in calls:
@@ -192,6 +209,8 @@ def run(engine, layout, root, large):
             raise ValueError("unexpected conflict")
     first = calls[0]
     training_fixture(store, first, root, 1)
+    if layout in STREAMS:
+        drain(engine, layout)
     unrelated(engine, store, layout)
     counts = Counter()
     adapt(engine, layout, counts)
@@ -253,9 +272,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--large", action="store_true")
+    parser.add_argument("--packing", action="store_true")
     args = parser.parse_args()
     results = {}
-    for layout in LAYOUTS:
+    for layout in ("pglz", *STREAMS) if args.packing else LAYOUTS:
         with (
             scratch_database(os.environ["SEDIMENT_TEST_DATABASE_URL"]) as url,
             tempfile.TemporaryDirectory() as tmp,
