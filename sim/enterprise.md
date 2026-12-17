@@ -88,6 +88,10 @@ share an owner. This is skewed interleaving with idle gaps. It does not
 simulate 5,000 active users or a measured customer traffic distribution.
 The count of distinct generated Sessions includes dropped work.
 
+Version 2 records distinct generated owners separately from the configured
+owner namespace. It seeds retries independently of lane selection. Version 1
+used the same random seed for both. Keep those burst results separate.
+
 The monotonic schedule is i/rate. Retry probability adds a simultaneous
 copy with the same key. Either can win. A bounded queue rejects excess
 arrivals explicitly. Worker count is capped by inflight. Each event keeps
@@ -114,9 +118,14 @@ online DPO and SFT projection, bundle publication, offline reopening and
 reprojection on the first cycle and after at least five seconds since
 the preceding export finished. These are local reads. They bypass API
 worker admission and retrieval grants. Overlap counts stored requests
-whose dispatch-to-response interval intersects the operation. The
-visibility check runs at the end of the mixed window so audit revisions
-stay fixed throughout report and training comparisons.
+whose dispatch-to-response interval intersects the operation inside
+the scheduled window. Version 2 runs the reader on the main thread
+so an interrupt reaches a live export and cancels pending dispatch.
+A cycle can finish after the deadline. The original keyless point
+visibility check runs after the window. During setup the reader also
+quarantines a selected call, verifies exact restricted report and
+bundle membership, releases it and verifies the complete selection.
+These are separate from timed comparisons at a fixed revision.
 
 The weekly fixture uses direct historical inserts. The seed Session starts
 at the inclusive lower bound and extends to the declared turn count.
@@ -132,8 +141,14 @@ controls. Git identities can vary across runs.
 
 A screening PASS requires all new keys, no drops or unacknowledged
 attempts, exact stored content, p95 below 250 ms, p99 below 1 s and drain
-below 1 s. Reads require report overlap, point p95 below 250 ms and
-summary p95 below 100 ms. Mixed also requires export overlap. Inspect
+below 1 s. Version 2 also requires at least 99% of scheduled attempts
+to complete and 99% of offered new calls to return stored receipts
+inside the declared window. This screening tolerance allows a small
+boundary effect. It cannot prove queue stability. Reads require report overlap, point p95 below 250 ms and
+summary p95 below 100 ms. Mixed also requires export overlap, exact
+online and reopened training digests and the seeded row counts. The
+ten-call seed yields one DPO and one SFT row. The weekly fixture yields
+one DPO and zero SFT rows with its two CI attempts. Inspect
 status even when the process exits normally. FAIL includes missed latency
 or throughput criteria. A failed invariant raises. Driver controls and
 resource-aborted runs are INCONCLUSIVE. Plans are UNTESTED. Treat fewer
@@ -141,7 +156,14 @@ than 1,000 samples as weak p99 evidence. For sustained claims additionally
 require a flat backlog, steady memory and independent repeats. Investigate
 mixed p95 changes above 20%. These are investigation targets.
 
-The physical delta covers public tables, indexes and TOAST. WAL is insert
+Version 2 schedules 19 intermediate resource samples at fixed offsets
+and records the actual finish time of the deadline sample in
+`window_end_s`. Snapshots combine multiple queries and process reads.
+They are approximate. `after` also includes drain, unfinished read work,
+any replay and a 1.1 s statistics wait. The original measurements also
+include driver summary computation there. Use monotonic receipt events
+for window throughput. Use post-drain WAL and physical deltas for
+per-call planning. The physical delta covers public tables, indexes and TOAST. WAL is insert
 LSN distance and includes background work. Cumulative PostgreSQL statistics
 can lag. CPU seconds cover sampled live processes and miss exited backends.
 Summed RSS can count shared pages repeatedly. Driver CPU includes the
@@ -168,12 +190,37 @@ local stored or duplicate receipts and cleared bodies against that boundary.
 A direct availability FAIL is expected even if every intent ultimately
 reconciles. PostgreSQL CPU totals reset across this restart.
 
-The retained-history plan uses the larger of the existing capacity
-estimate and four times nominal per-call bytes. For new traffic the
-allowance is 512 MiB fixed plus four times the greater of the operator
-estimate (100,000 bytes by default) and 16 KiB plus nominal size times
-turn cap, per new call. It covers the spool, database, WAL and temporary
-copies as a planning allowance. Inspect partial runs before scaling.
-The CLI checks actual spool size against remaining headroom. The memory
-budget includes a base GiB, a per-intent allowance, active histories,
-workers and the retained estimate. Neither model is a worst-case bound.
+## Planning allowances
+
+For one nominal call use the greater of the operator estimate (100,000
+bytes by default) and 16 KiB plus nominal tool size times turn cap.
+Version 2 adds the following disk allowances.
+
+- A 512 MiB base and four nominal copies per new call, or six during
+  recovery for the archive and second population.
+- The larger of the historical capacity plan and four copies per retained
+  call, plus 8 KiB per unrelated metadata call. Metadata is counted once.
+- In mixed mode two copies of the selected week for working and published
+  files, each at twice nominal call size. This supplements the historical
+  estimate, which models staging for only one Session. It deliberately
+  leaves overlap with other allowances.
+
+After spooling, the runner checks both host free space and the remaining
+scratch budget using the observed body total for future copies. The
+memory plan includes one GiB base, the retained estimate, active
+histories and workers, estimated schedule entries including retries,
+and the maximum number of read cycles at the requested delay. These
+are planning margins. The one-second monitor can miss transient peaks.
+
+## Review controls
+
+The `review-*.json` records use version 2. Reproduce the short checks
+with these arguments and a fresh output path for each.
+
+```sh
+uv run python -m sim.enterprise --mode mixed --duration 6 --rate 40 --writers 8 --execute
+uv run python -m sim.enterprise --mode mixed --duration 4 --weeks 2 --weekly 2 --turns 10 --rate 20 --execute
+uv run python -m sim.enterprise --duration 3 --rate 20 --recovery --execute
+uv run python -m sim.enterprise --duration 6 --rate 20 --interrupt --execute
+uv run python -m sim.enterprise --duration 2 --rate 300 --writers 1 --queue 4 --retry 0.2 --execute
+```

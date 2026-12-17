@@ -3,9 +3,39 @@
 Production revision `3344a78c442a6af35b4f4cd128c9a06b37fb68ef`.
 
 **87 new calls/s passed a five-minute mixed run.** No engineer population is qualified. Treat 5,000 engineers as a sizing
-hypothesis. The first observed overload was a growing queue in front of
-a busy single API process. Further increasing writer count is unlikely
-to help this deployment. Keep PostgreSQL TEXT and native TOAST for now.
+hypothesis. The first observed limit was the bounded sender queue in front of
+one busy API process. The runs do not identify which part of request
+processing caused the backlog. Keep PostgreSQL TEXT and native TOAST for now.
+
+## Adversarial review of the original results
+
+The original version 1 records are preserved. Rechecking the published
+counters under the stricter deadline threshold left the pass/fail split
+unchanged. A stored aggregate cannot establish missing per-event details.
+The five-minute fixture generated **630 distinct owners**, reconstructed
+from its seed and lane sequence. The 5,000 setting specifies the range of
+owner identifiers. Only six histories could advance concurrently.
+In particular, this did not measure a workday for 5,000 engineers.
+
+The original projection code could accept a failed recovery with valid
+capture totals. The revised checks require a completed PASS, consistent
+storage components, positive total growth and WAL, and recovery evidence
+when requested. Both published projection tables regenerate exactly.
+The original out-of-window Quarantine control proved point visibility
+only. The new test hides an eligible call inside the week as well.
+
+| Version 2 check | Observed outcome |
+|---|---|
+| [Six-second mixed](results/review-mixed.json) | 240/240 new calls, six generated owners, 21 ms p95 |
+| [Two weeks](results/review-retained.json) | 20 of 40 historical calls selected, all 80 new calls stored |
+| [Restart and restore](results/review-restart.json) | 60/60 reverified with a matching backup fingerprint |
+| [In-flight interruption](results/review-interrupted.json) | Direct FAIL, 107 stored and 13 replayed, 120 verified |
+| [Deliberate overload](results/review-overloaded.json) | FAIL, 453 drops, 268 stored and three duplicates despite 59 ms acknowledged p95 |
+
+The last control shows why successful-request latency alone is misleading.
+The version 2 smoke files identify the checkout before the review edits
+were committed. The reviewed runner is in `c142e6e`. See the
+[changed method and commands](../enterprise.md#review-controls).
 
 ## Deployment
 
@@ -45,7 +75,8 @@ reproduced one DPO pair and one SFT row. Export p95 was 212 ms. Across
 1,032 overlapping captures p95 was 48.5 ms and p99 301 ms. Investigate
 that tail with repeated matched runs before attributing it to exports.
 
-API CPU grew by 188.7 seconds, driver plus reader by 49.0 and live
+The version 1 resource interval includes drain, aggregation and a
+statistics delay. API CPU grew by 188.7 seconds, driver plus reader by 49.0 and live
 PostgreSQL processes by 14.1. Sampled API RSS leveled near 136 MB.
 Driver RSS went from 130 to 137 MB and summed PostgreSQL RSS from 234
 to 452 MB. Peak tree RSS was 825 MB. The database memory plateau needs
@@ -117,7 +148,9 @@ The [HTTP stub](results/transport.json) handled 870/870 through the
 installed sender in one second, p95 dispatch lag 0.27 ms. At 150 and
 200/s against Sediment, all eight slots and all 64 queue places filled.
 API CPU rose by 5.99 and 6.43 CPU seconds respectively including drain.
-The plateau near 130/s and CPU use near one core implicate API work.
+The observed throughput near 130/s and CPU near one core make the API
+a bottleneck candidate. The HTTP stub used a different concurrency and
+duration, so it does not isolate the client under sustained pressure.
 This does not isolate normalization, Basic redaction, serialization,
 authentication, the GIL or SQL waits. No evidence establishes disk or
 WAL saturation. Profile the API and compare two workers with the same
@@ -209,7 +242,7 @@ regression passed with 50,001 unrelated metadata calls and 60 full
 calls. Older million-call evidence remains metadata-only.
 
 The 100-Session weekly selection over 240,000 full calls is UNTESTED.
-The combined plan needs 418.52 GB before reserve, roughly 401 GB beyond
+The revised combined plan needs 427.37 GB before reserve, roughly 410 GB beyond
 local free space. Provision a dedicated host with at least 514 GiB free
 for the documented 512 GiB budget and reserve, 32 GiB RAM as a starting
 budget, PostgreSQL 17 and separate CPU capacity for load generation.
@@ -254,7 +287,7 @@ does not establish the customer's mix of those effects.
 For 5,000 standard users the same projection yields 127 GB HTTP/day,
 1.51 GB/day of non-TOAST indexes included in 74.32 GB/day storage,
 76.27 GB/day cumulative WAL and 37.44 GB/day equivalent logical archive
-including seed overhead. One hour of average WAL is 9.53 GB. Size retained
+including seed overhead. This archive factor is specific to that small control. One hour of average WAL is 9.53 GB. Size retained
 WAL separately for checkpoints, replication and outages. At 90 days allow
 4.90 TB live plus a second such population for restore, archive space,
 WAL, maintenance and separate staging and destination volumes. Do not
@@ -265,8 +298,8 @@ scale the short restore timings into recovery promises.
 1. Separate capture and load generation on dedicated hardware. Repeat
    around 100–150/s at matched call counts, varying replicas and limiting
    total pool connections. Capture pool wait, request CPU breakdown,
-   device latency and actual API retrieval worker refusals. The smallest
-   useful intervention to test is a second API worker. First rule out
+   device latency and actual API retrieval worker refusals. A second API worker is a
+   diagnostic experiment. Its benefit has not been established. First rule out
    same-Session contention with matched single and many-lane controls.
 2. Budget direct senders for admission failure. Test bounded sender
    persistence during synchronized bursts and replay under concurrent
@@ -307,10 +340,10 @@ scale the short restore timings into recovery promises.
 | Scope | Classification | Boundary |
 |---|---|---|
 | 1–100/s capture screens, two 120/s screens | GREEN | Five seconds each, small samples at lower rates |
-| 87/s mixed | GREEN | Five minutes and a one-minute repeat, six lanes, ten-call selection |
+| 87/s mixed | GREEN for the timed windows | Five minutes and a one-minute repeat, six lanes, ten-call selection |
 | 87/s at 16 writer slots | RED | One latency failure, variable active count |
 | 130–200/s capture, 2× to 10× bursts, 30/s large | RED | Latency or admission failure |
 | 100, 500, 1,000 and 2,500 engineers | AMBER | Average rates appear feasible, day and bursts unqualified |
 | 5,000 engineers | AMBER average, RED burst | Average demonstrated for minutes only, burst failed |
-| 10,000 engineers | RED for this traffic model | 174/s screen dropped arrivals |
+| 10,000 engineers | AMBER population, RED rate screen | 174/s for five seconds dropped arrivals |
 | 24-week weekly export | AMBER | Three Sessions/week passed, 100 untested |
