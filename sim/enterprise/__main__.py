@@ -16,7 +16,6 @@ from threading import Event
 from unittest.mock import patch
 
 import psutil
-from sediment_cli import delivery
 from sediment_core import FactStore, ToolCallPart
 from sqlalchemy import create_engine
 
@@ -27,6 +26,7 @@ from sim.reliability.cluster import private_cluster, require, workspace
 from sim.reliability.ledger import Ledger, reconcile
 from . import backlog, arrivals, distribution, schedule, summarize, validate
 from .outage import Outage
+from .sender import deliver, isolated_sender
 from .runtime import transport, server, snapshot
 
 GIB = 1024**3
@@ -76,6 +76,7 @@ def plan(a):
         + retained.get("memory_bytes", 0)
         + historical * 500
         + attempts * 3000
+        + (256 * 1024**2 + attempts * 1024 if a.isolated else 0)
         + (
             0
             if a.mode not in ("reads", "mixed")
@@ -280,21 +281,13 @@ def run(a, r):
         outage = Outage(book, cluster)
 
         def send(i):
-            request = delivery.prepare_request("gateway", destination, body(i))
-            if a.mode == "driver":
-                return "prepared"
-            res = delivery.send_once(request, env=sender_env)
-            if a.mode == "transport":
-                return "transported" if res.fact_id == "stub" else res.reason
-            if res.status == "acknowledged":
-                require(
-                    res.fact_id == records[i][2]
-                    and res.stored == (res.reason == "gateway_stored"),
-                    "incorrect receipt",
-                )
-            if a.interrupt and res.reason in ("retryable_http", "transport_failure"):
-                outage.enqueue(i, records[i][2], request)
-            return res.reason
+            return deliver(a, sender_env, body(i), records[i][2], i, outage)
+
+        driver = None
+        if a.isolated:
+            channel, driver = stack.enter_context(
+                isolated_sender(a, root / "requests", records, destination)
+            )
 
         with engine.connect() as c:
             lsn = c.exec_driver_sql("select pg_current_wal_insert_lsn()").scalar()
@@ -312,7 +305,7 @@ def run(a, r):
         def snap():
             with outage.lock:
                 current = psutil.Process(cluster.process.pid) if a.interrupt else pg
-                return snapshot(engine, lsn, api, current)
+                return snapshot(engine, lsn, api, current, driver)
 
         r["idle"] = snap()
         time.sleep(1)
@@ -348,10 +341,16 @@ def run(a, r):
                 held.close()
                 fault = pool.submit(outage.interrupt, epoch, a.duration / 3)
             watcher = pool.submit(monitor)
-            load = pool.submit(schedule, a, send, epoch, stop)
+            if a.isolated:
+                channel.send(epoch)
+            else:
+                load = pool.submit(schedule, a, send, epoch, stop)
             try:
                 read(stop, intervals, epoch)
-                events, peak, depth = load.result()
+                if a.isolated:
+                    (events, peak, depth), r["scheduler_lag_ms"] = channel.recv()
+                else:
+                    events, peak, depth = load.result()
                 watcher.result()
             finally:
                 stop.set()
@@ -454,6 +453,7 @@ def main():
         choices=["transport", "capture", "driver", "reads", "mixed"],
         default="capture",
     )
+    p.add_argument("--isolated", action="store_true")
     p.add_argument("--interrupt", action="store_true")
     p.add_argument("--recovery", action="store_true")
     p.add_argument("--held", action="store_true")
@@ -483,6 +483,7 @@ def main():
                 and a.rate <= 100
             )
         )
+        and not (a.isolated and a.interrupt)
         and a.writers <= 64
         and a.inflight <= 128
         and a.queue <= 4096

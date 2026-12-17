@@ -33,7 +33,7 @@ def arrivals(a):
             yield t, i, True
 
 
-def schedule(a, send, epoch, cancel=None):
+def schedule(a, send, epoch, cancel=None, *, wake_ms=None):
     cancel = cancel or Event()
     events = []
     pending = deque()
@@ -61,6 +61,8 @@ def schedule(a, send, epoch, cancel=None):
             delay = epoch + due - time.monotonic()
             if cancel.wait(max(0, delay)):
                 break
+            if wake_ms is not None:
+                wake_ms.append(max(0, time.monotonic() - epoch - due) * 1000)
             futures = deque(f for f in futures if not done(f))
             with lock:
                 if (
@@ -223,7 +225,17 @@ def validate(r):
         < 1e-6,
         "rate discrepancy",
     )
-    for name in ("ack_ms", "response_ms", "lag_ms"):
+    timings = ["ack_ms", "response_ms", "lag_ms"]
+    if a.get("isolated"):
+        require(r["scheduler_lag_ms"]["n"] == r["scheduled"], "missing arrivals")
+        timings.append("scheduler_lag_ms")
+        for role in ("coordinator", "driver", "api"):
+            require(
+                r["window_end"][role]["rss"] > 0
+                and r["window_end"][role]["cpu_s"] >= r["before"][role]["cpu_s"],
+                "missing process",
+            )
+    for name in timings:
         d = r[name]
         if d["n"]:
             q = [d[k] for k in ("p10", "p50", "p90", "p95", "p99", "maximum")]

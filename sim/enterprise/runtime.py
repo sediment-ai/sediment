@@ -84,7 +84,7 @@ def server(root, url):
                     proc.wait()
 
 
-def snapshot(engine, lsn, api, pg):
+def snapshot(engine, lsn, api, pg, driver=None):
     r = sample(engine, lsn)
     with engine.connect() as c:
         sql = c.exec_driver_sql
@@ -108,7 +108,8 @@ def snapshot(engine, lsn, api, pg):
             ).all()
         )
     for name, processes in [
-        ("driver", [psutil.Process()]),
+        ("driver", [driver or psutil.Process()]),
+        *([("coordinator", [psutil.Process()])] if driver else []),
         ("api", [api]),
         ("pg", [pg, *pg.children()]),
     ]:
