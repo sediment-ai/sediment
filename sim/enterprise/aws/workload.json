@@ -1,0 +1,347 @@
+{
+  "Parameters": {
+    "PrimaryZone": {
+      "Type": "AWS::EC2::AvailabilityZone::Name"
+    },
+    "SecondaryZone": {
+      "Type": "AWS::EC2::AvailabilityZone::Name"
+    },
+    "Run": {
+      "Type": "String",
+      "AllowedPattern": "[a-f0-9]{16}"
+    },
+    "Image": {
+      "Type": "AWS::EC2::Image::Id"
+    },
+    "Profile": {
+      "Type": "String",
+      "AllowedValues": [
+        "smoke",
+        "campaign"
+      ]
+    },
+    "Scratch": {
+      "Type": "Number",
+      "AllowedValues": [
+        32,
+        128,
+        512
+      ]
+    }
+  },
+  "Mappings": {
+    "Sizes": {
+      "smoke": {
+        "DB": "db.m7g.large",
+        "API": "m7i.large",
+        "Generator": "c7i.large"
+      },
+      "campaign": {
+        "DB": "db.m7g.xlarge",
+        "API": "m7i.2xlarge",
+        "Generator": "c7i.xlarge"
+      }
+    }
+  },
+  "Resources": {
+    "Network": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.78.0.0/16",
+        "EnableDnsHostnames": true,
+        "EnableDnsSupport": true
+      }
+    },
+    "Primary": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "CidrBlock": "10.78.1.0/24",
+        "AvailabilityZone": {
+          "Ref": "PrimaryZone"
+        },
+        "MapPublicIpOnLaunch": false
+      }
+    },
+    "Secondary": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "CidrBlock": "10.78.2.0/24",
+        "AvailabilityZone": {
+          "Ref": "SecondaryZone"
+        },
+        "MapPublicIpOnLaunch": false
+      }
+    },
+    "Hosts": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Private clients",
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 22,
+            "ToPort": 22,
+            "CidrIp": "10.78.1.11/32"
+          }
+        ],
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5432,
+            "ToPort": 5432,
+            "CidrIp": "10.78.1.0/24"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "10.78.1.0/24"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 22,
+            "ToPort": 22,
+            "CidrIp": "10.78.1.0/24"
+          }
+        ]
+      }
+    },
+    "Services": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Private services",
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5432,
+            "ToPort": 5432,
+            "SourceSecurityGroupId": {
+              "Ref": "Hosts"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "SourceSecurityGroupId": {
+              "Ref": "Hosts"
+            }
+          }
+        ]
+      }
+    },
+    "ssm": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "ServiceName": "com.amazonaws.eu-west-2.ssm",
+        "VpcEndpointType": "Interface",
+        "PrivateDnsEnabled": true,
+        "SecurityGroupIds": [
+          {
+            "Ref": "Services"
+          }
+        ],
+        "SubnetIds": [
+          {
+            "Ref": "Primary"
+          }
+        ]
+      }
+    },
+    "ssmmessages": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "ServiceName": "com.amazonaws.eu-west-2.ssmmessages",
+        "VpcEndpointType": "Interface",
+        "PrivateDnsEnabled": true,
+        "SecurityGroupIds": [
+          {
+            "Ref": "Services"
+          }
+        ],
+        "SubnetIds": [
+          {
+            "Ref": "Primary"
+          }
+        ]
+      }
+    },
+    "Subnets": {
+      "Type": "AWS::RDS::DBSubnetGroup",
+      "Properties": {
+        "DBSubnetGroupDescription": "Disposable",
+        "SubnetIds": [
+          {
+            "Ref": "Primary"
+          },
+          {
+            "Ref": "Secondary"
+          }
+        ]
+      }
+    },
+    "Database": {
+      "Type": "AWS::RDS::DBInstance",
+      "Properties": {
+        "DBInstanceIdentifier": {
+          "Fn::Join": [
+            "-",
+            [
+              "sed543",
+              {
+                "Ref": "Run"
+              }
+            ]
+          ]
+        },
+        "DBName": "sediment",
+        "DBSubnetGroupName": {
+          "Ref": "Subnets"
+        },
+        "DBInstanceClass": {
+          "Fn::FindInMap": [
+            "Sizes",
+            {
+              "Ref": "Profile"
+            },
+            "DB"
+          ]
+        },
+        "Engine": "postgres",
+        "EngineVersion": "17",
+        "DBParameterGroupName": "default.postgres17",
+        "MasterUsername": "provisioner",
+        "ManageMasterUserPassword": true,
+        "StorageEncrypted": true,
+        "StorageType": "gp3",
+        "AllocatedStorage": {
+          "Ref": "Scratch"
+        },
+        "DeleteAutomatedBackups": true,
+        "BackupRetentionPeriod": 0,
+        "MultiAZ": false,
+        "AvailabilityZone": {
+          "Ref": "PrimaryZone"
+        },
+        "PubliclyAccessible": false,
+        "VPCSecurityGroups": [
+          {
+            "Ref": "Services"
+          }
+        ]
+      },
+      "DeletionPolicy": "Delete",
+      "UpdateReplacePolicy": "Delete"
+    },
+    "API": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "Image"
+        },
+        "InstanceType": {
+          "Fn::FindInMap": [
+            "Sizes",
+            {
+              "Ref": "Profile"
+            },
+            "API"
+          ]
+        },
+        "IamInstanceProfile": "sed543-session-only",
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 1
+        },
+        "PrivateIpAddress": "10.78.1.10",
+        "SubnetId": {
+          "Ref": "Primary"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "Hosts"
+          }
+        ],
+        "PropagateTagsToVolumeOnCreation": true,
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {
+              "Encrypted": true,
+              "VolumeType": "gp3",
+              "VolumeSize": 32,
+              "DeleteOnTermination": true
+            }
+          }
+        ]
+      }
+    },
+    "Generator": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "Image"
+        },
+        "InstanceType": {
+          "Fn::FindInMap": [
+            "Sizes",
+            {
+              "Ref": "Profile"
+            },
+            "Generator"
+          ]
+        },
+        "IamInstanceProfile": "sed543-session-only",
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 1
+        },
+        "PrivateIpAddress": "10.78.1.11",
+        "SubnetId": {
+          "Ref": "Primary"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "Hosts"
+          }
+        ],
+        "PropagateTagsToVolumeOnCreation": true,
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {
+              "Encrypted": true,
+              "VolumeType": "gp3",
+              "VolumeSize": {
+                "Ref": "Scratch"
+              },
+              "DeleteOnTermination": true
+            }
+          }
+        ]
+      },
+      "DependsOn": [
+        "API",
+        "Database"
+      ]
+    }
+  }
+}

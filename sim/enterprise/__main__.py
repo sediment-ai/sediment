@@ -222,7 +222,7 @@ def check_spool(root, size, r):
     )
 
 
-def run(a, r):
+def run(a, r, remote=False):
     with ExitStack() as stack:
         root = stack.enter_context(workspace())
         r.update(
@@ -244,23 +244,32 @@ def run(a, r):
                 clear=True,
             )
         )
-        cluster = stack.enter_context(
-            private_cluster(
-                root,
-                a.duration + a.setup,
-                r,
-                tree_bytes=a.disk_gib * GIB,
-                rss_bytes=a.memory_gib * GIB,
+        if remote:
+            from .remote import connect, observe, telemetry
+
+            cluster = api = None
+            url, monitor_url = connect(a, r)
+        else:
+            cluster = stack.enter_context(
+                private_cluster(
+                    root,
+                    a.duration + a.setup,
+                    r,
+                    tree_bytes=a.disk_gib * GIB,
+                    rss_bytes=a.memory_gib * GIB,
+                )
             )
-        )
-        api = stack.enter_context(server(root, cluster.url, a))
+            api = stack.enter_context(server(root, cluster.url, a))
+            url = monitor_url = cluster.url
         engine = create_engine(
-            cluster.url,
+            url,
+            **({"pool_size": 5, "max_overflow": 0} if remote else {}),
             pool_pre_ping=a.interrupt,
             connect_args={"application_name": "controls"},
         )
         observer = create_engine(
-            cluster.url,
+            monitor_url,
+            **({"pool_size": 2, "max_overflow": 0} if remote else {}),
             pool_pre_ping=a.interrupt,
             connect_args={"application_name": "monitor"},
         )
@@ -321,12 +330,15 @@ def run(a, r):
             r["schema"] = c.exec_driver_sql(
                 "select version_num from alembic_version"
             ).scalar()
-        pg = psutil.Process(cluster.process.pid)
+        pg = None if remote else psutil.Process(cluster.process.pid)
 
         def snap():
             with outage.lock:
                 current = psutil.Process(cluster.process.pid) if a.interrupt else pg
-                return snapshot(observer, lsn, api, current)
+                sample = snapshot(observer, lsn, api, current)
+                if remote:
+                    observe(root, r, sample)
+                return sample
 
         r["idle"] = snap()
         time.sleep(1)
@@ -338,6 +350,8 @@ def run(a, r):
         r["before"] = snap()
         stop = Event()
         intervals = []
+        if remote:
+            baseline = telemetry()["acks"]
         (root / "measuring").touch()
         epoch = time.monotonic() + 0.05
 
@@ -405,8 +419,20 @@ def run(a, r):
                     and s < a.duration
                 ),
             )
-        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.exec_driver_sql("vacuum analyze sessions")
+        if remote:
+            for pid, log in telemetry(True)["logs"].items():
+                require(pid.isdecimal(), "invalid worker")
+                lines = log.splitlines()
+                require(lines.count("ack") >= baseline.get(pid, 0), "worker reset")
+                (root / f"worker-{pid}").write_text(
+                    "\n".join(
+                        [x for x in lines if x != "ack"]
+                        + ["ack"] * (lines.count("ack") - baseline.get(pid, 0))
+                    )
+                )
+        else:
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+                c.exec_driver_sql("vacuum analyze sessions")
         r["vacuum"] = snap()
         worker_stats(root, r)
         r["dispatched"] = sum(e[3] is not None for e in events)
@@ -511,7 +537,9 @@ def main():
     p.add_argument("--retry", type=float, default=0.0)
     p.add_argument("--execute", action="store_true")
     p.add_argument("--output")
+    p.add_argument("--private-generator", action="store_true")
     a = p.parse_args()
+    remote = vars(a).pop("private_generator")
     path = vars(a).pop("output")
     execute = vars(a).pop("execute")
     if path and (Path(path).exists() or Path(path).is_symlink()):
@@ -557,13 +585,15 @@ def main():
     ):
         p.error("invalid workload")
     r = plan(a)
+    if remote:
+        r["environment"] = "private-rds"
     r["status"] = "UNTESTED"
     if execute:
         r["revision"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True
         ).strip()
         try:
-            run(a, r)
+            run(a, r, remote)
         except (Exception, KeyboardInterrupt) as exc:
             r.update(
                 status="INCONCLUSIVE"

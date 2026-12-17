@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+Parameters:
+  Campaign: {Type: String, AllowedPattern: '[a-f0-9]{16}'}
+  Account: {Type: String, AllowedPattern: '[0-9]{12}'}
+  Email: {Type: String}
+Rules:
+  Location:
+    Assertions:
+      - Assert: {Fn::Equals: [{Ref: 'AWS::Region'}, eu-west-2]}
+      - Assert: {Fn::Equals: [{Ref: 'AWS::AccountId'}, {Ref: Account}]}
+Resources:
+  Journal:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: {Fn::Sub: 'sed543-${Account}'}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  Alerts:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - {Protocol: email, Endpoint: {Ref: Email}}
+  WatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RunCleanup
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: {Fn::Sub: '${Journal.Arn}/sed543/ledger.json'}
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: {Ref: Alerts}
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: {Fn::Sub: 'arn:aws:cloudformation:eu-west-2:${Account}:stack/sed543-*/*'}
+              - Effect: Allow
+                Action: cloudformation:DeleteStack
+                Resource: {Fn::Sub: 'arn:aws:cloudformation:eu-west-2:${Account}:stack/sed543-*/*'}
+                Condition:
+                  StringEquals:
+                    'aws:ResourceTag/Campaign': {Ref: Campaign}
+  Watch:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 45
+      Role: {Fn::GetAtt: [WatchRole, Arn]}
+      Environment:
+        Variables:
+          ACCOUNT: {Ref: Account}
+          CAMPAIGN: {Ref: Campaign}
+          BUCKET: {Ref: Journal}
+          TOPIC: {Ref: Alerts}
+      Code: {ZipFile: REPLACE}
+  Clock:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: Tick
+          Arn: {Fn::GetAtt: [Watch, Arn]}
+  Permit:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: {Ref: Watch}
+      Principal: events.amazonaws.com
+      SourceArn: {Fn::GetAtt: [Clock, Arn]}
+  Errors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - {Name: FunctionName, Value: {Ref: Watch}}
+      ComparisonOperator: GreaterThanThreshold
+      Statistic: Sum
+      Threshold: 0
+      Period: 60
+      EvaluationPeriods: 1
+      TreatMissingData: breaching
+      AlarmActions: [{Ref: Alerts}]
+  SessionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Channels
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Resource: '*'
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Condition:
+                  StringEquals: {'aws:RequestedRegion': eu-west-2}
+  SessionProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: sed543-session-only
+      Roles: [{Ref: SessionRole}]

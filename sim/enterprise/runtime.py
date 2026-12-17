@@ -145,8 +145,14 @@ def snapshot(engine, lsn, api, pg):
     r["processes"] = {}
     for name, processes in [
         ("driver", [psutil.Process()]),
-        ("api", [api, *api.children(recursive=True)]),
-        ("pg", [pg, *pg.children()]),
+        *(
+            (
+                ("api", [api, *api.children(recursive=True)]),
+                ("pg", [pg, *pg.children()]),
+            )
+            if api is not None
+            else ()
+        ),
     ]:
         cpu = rss = 0
         for p in processes:
