@@ -6,6 +6,21 @@ Use this as the next staging candidate. Keep the default unchanged.
 Neither sustained gate ran. These results do not establish an engineer
 count. Retain PostgreSQL TEXT and native TOAST and leave #526 deferred.
 
+## Five-minute comparison
+
+[Two workers at 87/s for 300 seconds](workers/five.json) passed once on
+`c197b86`. The fixture digest matches [the single-worker repeat](assessment.md#five-minute-mixed-rerun)
+that dropped 23 calls. All 26,100 new receipts arrived in-window and
+reconciled without drops, refusals or duplicates. Scheduled p95 was
+22.8 ms and p99 was 30.5 ms. The queue peaked at two and sampled outstanding
+work ranged from zero to one, with no final backlog or drain. Workers
+handled 6,909 and 19,191 requests, with five sampled connections at peak.
+Across 488 read cycles and 55 exports, 558, 585, 3,360 and 1,017 new
+calls overlapped point, Session, report and export work respectively.
+DPO and SFT each produced one matching row per export after reopening.
+Host load varied and the distribution was uneven. Repeat before relying
+on this result.
+
 ## Measured results
 
 Rows one/two alternate one worker at 5+5 and two at 3+2 for five seconds
@@ -158,6 +173,7 @@ two() {
   shift
   screen "$name" --workers 2 --pool-size 3 --overflow 2 --disk-gib 5 "$@"
 }
+screen five --mode mixed --rate 87 --duration 300 --workers 2 --pool-size 3 --overflow 2 --disk-gib 13 --setup 900
 screen control --rate 87 --duration 10 --disk-gib 5
 for i in a b; do
   capture one$i
