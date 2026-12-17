@@ -156,7 +156,8 @@ def measure(admin, url, engine, profile, layout, target, root):
         )
         report["recent"] = state(engine, conn, base)
         if layout == "pglz":
-            report["sha256"] = digest(conn, "pglz")
+            with engine.connect() as source:
+                report["sha256"] = digest(source, "pglz")
             reader = create_engine(url, hide_parameters=True)
             try:
                 report["busy"] = contention(reader, layout, store)

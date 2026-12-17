@@ -33,7 +33,7 @@ from .capacity_capture import ORG
 from .capacity_storage import FIELDS, history, training_fixture
 from .capacity_workload import START
 from .inference_storage import LAYOUTS, configure, decode, fixture, supports_lz4
-from .packing import STREAMS, Reader, expression
+from .packing import STREAMS, Reader, drain, expression, setup
 from .report_capacity import reports
 
 
@@ -198,7 +198,10 @@ def unrelated(engine, store, layout):
 
 
 def run(engine, layout, root, large):
-    configure(engine, layout)
+    if layout in STREAMS:
+        setup(engine)
+    else:
+        configure(engine, layout)
     store = FactStore(engine)
     calls = list(islice(fixture("large"), 50) if large else fixture("smoke"))
     for call in calls:
@@ -206,6 +209,8 @@ def run(engine, layout, root, large):
             raise ValueError("unexpected conflict")
     first = calls[0]
     training_fixture(store, first, root, 1)
+    if layout in STREAMS:
+        drain(engine, layout)
     unrelated(engine, store, layout)
     counts = Counter()
     adapt(engine, layout, counts)
@@ -267,9 +272,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--large", action="store_true")
+    parser.add_argument("--packing", action="store_true")
     args = parser.parse_args()
     results = {}
-    for layout in LAYOUTS:
+    for layout in ("pglz", *STREAMS) if args.packing else LAYOUTS:
         with (
             scratch_database(os.environ["SEDIMENT_TEST_DATABASE_URL"]) as url,
             tempfile.TemporaryDirectory() as tmp,
