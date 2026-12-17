@@ -289,24 +289,33 @@ def test_redelivery_keeps_retained_aliases_and_concurrent_writers_are_atomic(
     )
 
 
+@pytest.mark.parametrize("failed_batch", [1, 2])
 def test_alias_write_failure_rolls_back_parent_and_session(
-    postgres_store, postgres_engine
+    postgres_store, postgres_engine, failed_batch
 ):
-    def fail(connection, cursor, statement, parameters, context, executemany):
-        if statement.startswith("INSERT INTO inference_call_aliases"):
-            raise RuntimeError("injected alias write failure")
+    batches = 0
 
+    def fail(connection, cursor, statement, parameters, context, executemany):
+        nonlocal batches
+        if statement.startswith("INSERT INTO inference_call_aliases"):
+            assert not executemany
+            batches += 1
+            if batches == failed_batch:
+                raise RuntimeError("injected alias write failure")
+
+    # The provider ID brings the total to 1,001, crossing the batch boundary.
+    fact = call("rolled-back", [str(n) for n in range(1000)])
     event.listen(postgres_engine, "before_cursor_execute", fail)
     try:
         with pytest.raises(RuntimeError, match="injected"):
-            postgres_store.store_inference_call(call("rolled-back", ["tool"]))
+            postgres_store.store_inference_call(fact)
     finally:
         event.remove(postgres_engine, "before_cursor_execute", fail)
     assert not postgres_store.read_inference_calls("acme")
     assert not postgres_store.read_sessions("acme")
     with postgres_engine.connect() as connection:
         assert not connection.execute(select(inference_call_aliases)).all()
-    assert postgres_store.store_inference_call(call("rolled-back", ["tool"]))
+    assert postgres_store.store_inference_call(fact)
 
 
 def test_parent_deletion_cascades_physical_aliases(postgres_store, postgres_engine):
@@ -443,3 +452,62 @@ def test_witness_query_uses_native_alias_index_on_unrelated_history(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, parameters
         ).scalar_one()
     assert "ix_inference_call_aliases_lookup" in json.dumps(plan)
+
+
+def test_alias_batches_preserve_exact_ids_and_global_ordinals(
+    postgres_store, postgres_engine
+):
+    aliases = [f"tool-{n}" for n in range(1001)]
+    aliases.extend(['"quoted"', "a,b", "NULL", "{key}", r"a\b", "λ🚀", "tool-1"])
+    fact = call("batch", aliases, model_call_id="tool-2")
+    assert postgres_store.store_inference_call(fact)
+    assert not postgres_store.store_inference_call(fact)
+    expected = sorted(set(aliases))
+    cols = inference_call_aliases.c
+    with postgres_engine.connect() as connection:
+        rows = connection.execute(
+            select(cols.ordinal, cols.call_id)
+            .where(cols.inference_call_id == "batch")
+            .order_by(cols.ordinal)
+        ).all()
+    assert rows == list(enumerate(expected))
+    statements = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    with postgres_store.read_snapshot() as snapshot:
+        event.listen(postgres_engine, "before_cursor_execute", capture)
+        try:
+            for identifiers in (expected[:1], expected):
+                [owner] = snapshot.read_inference_call_identity_witnesses(
+                    "acme", call_ids=set(identifiers), observed_through=BOUNDARY
+                )
+                assert owner.inference_call_id == "batch"
+                assert owner.call_ids == tuple(identifiers)
+        finally:
+            event.remove(postgres_engine, "before_cursor_execute", capture)
+    assert len(statements) == 2
+    assert statements[0] == statements[1]
+
+
+def test_summary_filters_intersect_at_both_limits(postgres_store):
+    for identity, session in (
+        ("hit", "a"),
+        ("wrong-session", "b"),
+        ("wrong-call", "a"),
+    ):
+        postgres_store.store_inference_call(call(identity, session_id=session))
+    ids = {"hit", "wrong-session"} | {f"i-{i}" for i in range(29_998)}
+    sessions = {"a"} | {f"s-{i}" for i in range(49_999)}
+    rows = postgres_store.read_inference_call_summaries(
+        "acme", inference_call_ids=ids, session_ids=sessions
+    )
+    assert [row.inference_call_id for row in rows] == ["hit"]
+    assert not postgres_store.read_inference_call_summaries(
+        "acme", inference_call_ids=ids, session_ids=set()
+    )
+    with pytest.raises(OperationalReportLimitExceeded):
+        postgres_store.read_inference_call_summaries(
+            "acme", session_ids=sessions | {"b"}
+        )

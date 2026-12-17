@@ -1328,7 +1328,9 @@ def test_commit_query_omits_inference_histories_and_unrelated_decisions(
         and "inference_calls.output_messages" not in statement
     ]
     assert summary_reads
-    assert all("inference_calls.inference_call_id IN" in sql for sql in summary_reads)
+    assert all(
+        "inference_calls.inference_call_id = ANY" in sql for sql in summary_reads
+    )
     witness_reads = [
         statement for statement in statements if "inference_call_aliases" in statement
     ]

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- [Inference call reads](docs/architecture.md#facts) can combine 30,000 Fact
+  IDs with 50,000 Session IDs without exceeding PostgreSQL's parameter limit.
+  Alias lookups and inserts also use array parameters (#551).
+
 ## 1.1.0 — 2026-12-17
 
 ### Training bundle upgrade
