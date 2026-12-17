@@ -2,7 +2,7 @@
 
 This is an opt-in extension of the [capacity fixture](capacity.md) and
 [reliability runner](reliability.md). See the [measurements](enterprise/results)
-and [assessment](enterprise/assessment.md). It makes no production changes.
+and [assessment](enterprise/assessment.md). See the [multi-worker qualification](enterprise/workers.md) for the API pool settings and revised instrumentation.
 
 ## Run on an isolated host
 

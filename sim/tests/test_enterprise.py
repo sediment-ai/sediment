@@ -339,3 +339,43 @@ def test_worker_negative_controls():
         r["workers"]["2"] = row | change
         with pytest.raises(InvariantError):
             check_workers(r)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--workers", "0"],
+        ["--workers", "9"],
+        ["--pool-size", "0"],
+        ["--overflow", "-1"],
+        ["--kill-worker"],
+        ["--workers", "4", "--pool-size", "11"],
+    ],
+)
+def test_refuse_invalid_worker_plan(options):
+    result = subprocess.run(
+        [sys.executable, "-m", "sim.enterprise", *options], capture_output=True
+    )
+    assert result.returncode == 2 and b"invalid workload" in result.stderr
+
+
+def test_replay_requires_a_replacement_and_a_matching_duplicate():
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "enterprise"
+        / "workers"
+        / "mixedkill.json"
+    )
+    r = json.loads(path.read_text())
+    assert not validate(r)
+    assert r["verified"] == r["calls"] == 400 and r["training"] == r["reopened"]
+    assert r["outage"]["committed_before_replay"] == 1
+    r["outage"]["committed_before_replay"] = 0
+    with pytest.raises(InvariantError, match="ambiguous commit"):
+        validate(r)
+    r = json.loads(path.read_text())
+    r["after"]["clients"].pop(next(iter(set(r["workers"]) - set(r["killed"]))))
+    with pytest.raises(InvariantError, match="unattributed API connections"):
+        validate(r)
