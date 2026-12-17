@@ -139,6 +139,13 @@ def test_parallel_writers():
     assert peak == 2 and len(events) == 2
 
 
+# Predate the positive weekly SFT control. Historical status stays PASS; revised
+# screening rejects them until re-run with sft_control.
+REVISED_SFT_SCREENING_FAIL = frozenset(
+    {"weekly.json", "history.json", "review-retained.json"}
+)
+
+
 def test_published_screen_accounting():
     from pathlib import Path
     from sim.enterprise.projections import project
@@ -148,6 +155,9 @@ def test_published_screen_accounting():
         r = json.loads(path.read_text())
         if r["manifest"]["mode"] in ("transport", "driver"):
             assert r["status"] == "INCONCLUSIVE"
+        elif path.name in REVISED_SFT_SCREENING_FAIL:
+            assert r["status"] == "PASS"
+            assert validate({**r, "status": "PASS"}) is False, path.name
         else:
             assert validate({**r, "status": "PASS"}) == (r["status"] == "PASS"), (
                 path.name
@@ -228,6 +238,10 @@ def test_mixed_requires_training_visibility_and_overlap():
     r = published("target")
     r["export"]["overlapping_ack_ms"]["n"] = 0
     assert not validate(r)
+    r = published("weekly")
+    assert validate({**r, "status": "PASS"}) is False
+    r["sft_control"] = dict(rows=1, sha256="a" * 64)
+    assert validate({**r, "status": "PASS"})
 
 
 def test_drain_cannot_hide_rate_shortfall():
@@ -240,6 +254,32 @@ def test_drain_cannot_hide_rate_shortfall():
     r.update(manifest=dict(duration=1, rate=100, mode="capture"), verified=100)
     assert r["ack_ms"]["p99"] < 250 and r["drain_s"] < 1
     assert not validate(r)
+
+
+def test_post_window_tail_cannot_hide_from_screening():
+    # 99% finish in-window at 1 ms; 1% finish at duration+0.5 with 100.5 s ack.
+    duration = 100
+    rate = 100
+    n = duration * rate
+    late = 100
+    events = [
+        (i / rate, i, False, i / rate, i / rate + 0.001, "gateway_stored")
+        for i in range(late, n)
+    ]
+    events.extend(
+        (i / rate, i, False, duration - 0.01, duration + 0.5, "gateway_stored")
+        for i in range(late)
+    )
+    r = summarize(events, duration)
+    r.update(
+        manifest=dict(duration=duration, rate=rate, mode="capture"),
+        verified=n,
+    )
+    assert r["per_s"]["new"] >= 0.99 * rate
+    assert r["window_ack_ms"]["p95"] < 250 and r["window_ack_ms"]["p99"] < 1000
+    assert r["ack_ms"]["maximum"] == pytest.approx(100_500.0)
+    assert r["drain_s"] < 1
+    assert validate({**r, "status": "PASS"}) is False
 
 
 def test_disk_budget_still_applies_with_free_host_space(tmp_path):
@@ -262,16 +302,25 @@ def test_cancel_discards_queued_work():
     from threading import Event
 
     cancel = Event()
+    started = Event()
 
     def send(i):
+        started.set()
+        # Hold the only worker so later arrivals queue, then cancel them.
+        time.sleep(0.05)
         cancel.set()
         return "gateway_stored"
 
     a = SimpleNamespace(
         duration=1, rate=30, writers=1, inflight=1, queue=30, retry=0, seed=1
     )
-    events, _, _ = schedule(a, send, time.monotonic() - 2, cancel)
-    assert len(events) == 1
+    events, peak, _ = schedule(a, send, time.monotonic() - 2, cancel)
+    assert started.is_set()
+    outcomes = [e[-1] for e in events]
+    assert outcomes.count("gateway_stored") == 1
+    assert outcomes.count("cancelled") >= 1
+    assert peak == 1
+    assert all(e[3] is None for e in events if e[-1] == "cancelled")
 
 
 def test_review_digests_and_boundary_sample():
@@ -280,6 +329,7 @@ def test_review_digests_and_boundary_sample():
     with pytest.raises(InvariantError):
         validate(r)
     r = published("review-retained")
+    r["sft_control"] = dict(rows=1, sha256="a" * 64)
     r["visibility_checked"] = False
     with pytest.raises(InvariantError):
         validate(r)

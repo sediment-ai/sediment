@@ -93,6 +93,7 @@ storage components, positive total growth and WAL, and recovery evidence
 when requested. Both published projection tables regenerate exactly.
 The original out-of-window Quarantine control proved point visibility
 only. The new test hides an eligible call inside the week as well.
+Mixed reads and exports remain DB-direct driver background load.
 
 | Version 2 check | Observed outcome |
 |---|---|
@@ -180,11 +181,15 @@ peak. The queue peaked at 21 and outstanding work at 15-second boundaries
 ranged from zero to three. Six lanes generated 689 Sessions over the run.
 HTTP bodies averaged 54,961 bytes with p99 157,501 and maximum 230,520.
 
-There were 491 read cycles. Point, metadata, Session and model report p95
-were 2.5, 1.2, 5.0 and 75.2 ms. All 55 exports of the ten-call control
-reproduced one DPO pair and one SFT row. Export p95 was 212 ms. Across
-1,032 overlapping captures p95 was 48.5 ms and p99 301 ms. Investigate
-that tail with repeated matched runs before attributing it to exports.
+There were 491 read cycles. Those reads and exports are DB-direct
+background load in the driver process (in-process FactStore and export
+libraries), not requests through the API worker. Point, metadata, Session
+and model report p95 were 2.5, 1.2, 5.0 and 75.2 ms. All 55 exports of
+the ten-call control reproduced one DPO pair and one SFT row. Export p95
+was 212 ms. Across 1,032 overlapping captures p95 was 48.5 ms and p99
+301 ms. Investigate that tail with repeated matched runs before
+attributing it to exports. Do not read mixed latency deltas as
+API-path retrieval cost.
 
 The version 1 resource interval includes drain, aggregation and a
 statistics delay. API CPU grew by 188.7 seconds, driver plus reader by 49.0 and live
@@ -275,10 +280,11 @@ The [capture control](results/comparecapture.json) includes all byte totals.
 | Traffic | Stored | New/s | p50 ms | p95 ms | p99 ms |
 |---|---:|---:|---:|---:|---:|
 | Capture | 870 | 86.9 | 9.9 | 26.4 | 39.5 |
-| With reads | 870 | 86.9 | 10.2 | 29.1 | 46.6 |
-| With reads and exports | 870 | 86.9 | 10.8 | 34.0 | 52.8 |
+| With DB-direct reads | 870 | 86.9 | 10.2 | 29.1 | 46.6 |
+| With DB-direct reads and exports | 870 | 86.9 | 10.8 | 34.0 | 52.8 |
 
-Mixed p95 was 29% higher. The two exports averaged 203 ms. The 37
+Mixed p95 was 29% higher under DB-direct background load in the driver
+(not API-worker retrieval). The two exports averaged 203 ms. The 37
 overlapping captures had p95 23.6 ms, so export interference alone
 does not explain that change. The mixed run overlapped setup of a
 separate history fixture. Repeat on an idle host. Early control attempts
@@ -337,26 +343,38 @@ each produced an exact 500-call final cohort over 1,500 unrelated calls.
 The report took 159 ms. Building, projecting, publishing, reopening and
 reprojecting took 22.8 s. 192 of 200 new calls overlapped it. Capture
 p95 was 51.5 ms. Sampled staging was 20.03 MB and destination 160.61 MB.
-One DPO pair and zero SFT rows matched offline. The ten-call mixed control
-produced one of each. The weekly result gives no positive SFT coverage.
+One DPO pair and zero scoped SFT rows matched offline. The ten-call mixed
+control produced one of each. The weekly result gives no scoped SFT
+coverage; revised screening requires a separate seed-cohort positive SFT
+control measured before weekly CI. These published weekly records lack
+that field.
 
 The [24-week reduced control](results/history.json) selected exactly
 300 of 7,200 full calls (three Sessions per week). The report took
 141 ms, bundle cycle 15.47 s, staging sample 15.85 MB and destination
-105.61 MB. One DPO pair and zero SFT rows reopened exactly. 192 of
+105.61 MB. One DPO pair and zero scoped SFT rows reopened exactly. 192 of
 200 arrivals overlapped export. This run overlapped local suite work,
-so treat its timings as descriptive only. Separately the scoped
-regression passed with 50,001 unrelated metadata calls and 60 full
+so treat its timings as descriptive only. Reads and exports here are
+also DB-direct background load, not API-worker traffic. Separately the
+scoped regression passed with 50,001 unrelated metadata calls and 60 full
 calls. Older million-call evidence remains metadata-only.
 
 The 100-Session weekly selection over 240,000 full calls is UNTESTED.
-The revised combined plan needs 427.37 GB before reserve, roughly 410 GB beyond
-local free space. Provision a dedicated host with at least 514 GiB free
-for the documented 512 GiB budget and reserve, 32 GiB RAM as a starting
-budget, PostgreSQL 17 and separate CPU capacity for load generation.
-These are experiment budgets. Production sizing requires hardware-specific
-measurement. Test actual export limits unchanged, including offline
-validation, cross-window identity and authorization controls.
+The revised combined plan is **427.37 GB** decimal (`disk_bytes`), about
+**398 GiB** of planned scratch plus the **2 GiB** watchdog reserve; the
+documented operator flag is still `--disk-gib 512`, which needs at least
+**514 GiB** free on the host. That is roughly 410 GB beyond local free
+space. Provision a dedicated host accordingly, with 32 GiB RAM as a
+starting budget, PostgreSQL 17 and separate CPU capacity for load
+generation. These are experiment budgets. Production sizing requires
+hardware-specific measurement. Test actual export limits unchanged,
+including offline validation, cross-window identity and authorization
+controls.
+
+Published `weekly.json`, `history.json` and `review-retained.json` still
+carry historical PASS labels for retained-week selection and DPO, but
+they predate the required seed-cohort positive SFT control. Under the
+revised mixed screening they no longer validate as PASS until re-run.
 
 ## Resource model
 
@@ -445,14 +463,18 @@ scale the short restore timings into recovery promises.
 
 ## Readiness
 
+AMBER applies only to short screens. Sustained admission and engineer
+populations remain RED or UNTESTED. No row below qualifies an engineer
+ceiling.
+
 | Scope | Classification | Boundary |
 |---|---|---|
 | 1–100/s capture screens, two 120/s screens | GREEN | Five seconds each, small samples at lower rates |
-| 86/s isolated mixed | GREEN for five minutes | Three passes, six lanes, ten-call exports |
-| 87/s mixed | AMBER overall, RED repeat | One five-minute pass and one five-minute admission failure |
+| 86/s isolated mixed | GREEN for five minutes only | Three passes, six lanes, ten-call exports; not a sustained day rating |
+| 87/s mixed five-minute runs | RED | One pass and one admission failure; not a sustained rating |
 | 87/s at 16 writer slots | RED | One latency failure, variable active count |
 | 130–200/s capture, 2× to 10× bursts, 30/s large | RED | Latency or admission failure |
-| 100, 500, 1,000 and 2,500 engineers | AMBER | Average rates appear feasible, day and bursts unqualified |
-| 5,000 engineers | AMBER average, RED burst | Average-rate repeat lost arrivals, burst failed |
-| 10,000 engineers | AMBER population, RED rate screen | 174/s for five seconds dropped arrivals |
-| 24-week weekly export | AMBER | Three Sessions/week passed, 100 untested |
+| 100–2,500 engineer populations | UNTESTED | Short screens only; no sustained day or burst qualification |
+| 5,000 engineers (modeled 87/s average and 10× burst) | RED | Average-rate repeat lost arrivals; burst failed |
+| 10,000 engineers | RED | 174/s for five seconds dropped arrivals; population untested |
+| 24-week weekly export | RED / UNTESTED | Three Sessions/week descriptive; 100-Session path untested; published retained PASS records lack positive SFT control under revised screening |

@@ -77,12 +77,38 @@ def check(actual, control):
 
 
 def controls(a, book, r):
-    selected = retained(a, book)
     store = book.store
     root = book.root
     mirrors = MirrorManager(str(root / "mirrors"))
     stage = root / "stage"
     stage.mkdir(mode=0o700)
+
+    def sft_control():
+        """Positive SFT rows from the seed cohort before weekly CI is attached."""
+        digest = hashlib.sha256()
+        with db.build_derived_bundle_context(
+            store,
+            mirrors,
+            ORG,
+            scope=db.DerivationScope(since=START, until=END),
+            temporary_parent=stage,
+        ) as bundle:
+            with project_training_bundle(
+                bundle, objective="sft", temporary_parent=stage
+            ) as projected:
+                require(len(projected.rows) >= 1, "missing positive SFT control")
+                for row in projected.rows:
+                    digest.update(
+                        db.canonical_json_bytes([row.split, row.body]) + b"\n"
+                    )
+                return dict(rows=len(projected.rows), sha256=digest.hexdigest())
+
+    # Measure a positive SFT control against seed Facts alone. Weekly history and
+    # CI attempts are attached afterward and may yield zero scoped SFT rows.
+    if a.mode == "mixed":
+        r["sft_control"] = sft_control()
+
+    selected = retained(a, book)
     r["selected"] = len(selected)
 
     def context():
@@ -129,7 +155,11 @@ def controls(a, book, r):
                     sum(p.stat().st_size for p in stage.rglob("*") if p.is_file()),
                 )
         require(results["dpo"]["rows"] == 1, "missing DPO")
-        require(results["sft"]["rows"] == int(not a.weeks), "unexpected SFT count")
+        if a.weeks:
+            require(results["sft"]["rows"] == 0, "weekly SFT must stay empty")
+        else:
+            require(results["sft"]["rows"] >= 1, "missing positive SFT")
+            check(results["sft"], r["sft_control"])
         return results
 
     def export():

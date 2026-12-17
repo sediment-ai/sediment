@@ -141,15 +141,20 @@ in memory until aggregation. The CLI caps new calls at 500,000 and copies
 at one per call. Prompts stay on private disk, with one growing history
 per active lane during setup. Only aggregates survive cleanup.
 
-Rates count operations before the scheduled window ends. Outcomes and
-latencies include drain. The new rate counts stored receipts received by
-the deadline. The ledger separately verifies actual persistence after
-drain. Lag includes scheduler and queue delay. Response time includes
-local read, preparation and HTTP. Acknowledgment latency starts at the
-intended arrival and excludes failures and drops. The sender groups
-timeouts with other transport failures. Backlog samples reconstruct
+Rates count operations before the scheduled window ends. Outcomes include
+drain. The new rate counts stored receipts received by the deadline. The
+ledger separately verifies actual persistence after drain. Lag includes
+scheduler and queue delay. Response time includes local read, preparation
+and HTTP. Acknowledgment latency starts at the intended arrival and
+excludes failures, drops and cancellations. `ack_ms` covers every
+acknowledgment including drain; `window_ack_ms` covers only receipts that
+finish inside the scheduled window and is the screening latency set.
+Screening also requires `ack_ms.maximum` below 1 s so a small post-window
+catastrophe cannot pass while in-window percentiles stay flat. The sender
+groups timeouts with other transport failures. Backlog samples reconstruct
 admitted outstanding requests, including late dispatch. Peak queue counts
 submitted tasks waiting for a worker. Percentiles use nearest rank.
+Cancelled queued dispatch records an explicit `cancelled` outcome.
 
 One independent reader runs the fixed control sequence, then waits 500 ms
 by default. It measures point, summary, Session, inventory, dossier,
@@ -157,16 +162,23 @@ context source and scoped model report via the production libraries and
 an independent administrative pool in the driver process. Mixed adds
 online DPO and SFT projection, bundle publication, offline reopening and
 reprojection on the first cycle and after at least five seconds since
-the preceding export finished. These are local reads. They bypass API
-worker admission and retrieval grants. Overlap counts stored requests
-whose dispatch-to-response interval intersects the operation inside
-the scheduled window. Version 2 runs the reader on the main thread
-so an interrupt reaches a live export and cancels pending dispatch.
-A cycle can finish after the deadline. The original keyless point
-visibility check runs after the window. During setup the reader also
-quarantines a selected call, verifies exact restricted report and
-bundle membership, releases it and verifies the complete selection.
-These are separate from timed comparisons at a fixed revision.
+the preceding export finished. **These are DB-direct background reads**:
+they use in-process FactStore and export libraries against the private
+cluster. They bypass the API worker, HTTP admission and retrieval grants.
+Capture-versus-mixed latency deltas therefore measure PostgreSQL and
+driver-side interference, not API-path retrieval load. An API-path read
+lane remains an open gap. Overlap counts stored requests whose
+dispatch-to-response interval intersects the operation inside the
+scheduled window. Version 2 runs the reader on the main thread so an
+interrupt reaches a live export and cancels pending dispatch. A cycle can
+finish after the deadline. The original keyless point visibility check
+runs after the window. During setup the reader also quarantines a
+selected call, verifies exact restricted report and bundle membership,
+releases it and verifies the complete selection. Mixed setup always
+records a positive seed-cohort SFT control before weekly CI is attached.
+Weekly scoped exports may still yield zero SFT rows; screening requires
+the separate positive control. These are separate from timed comparisons
+at a fixed revision.
 
 The weekly fixture uses direct historical inserts. The seed Session starts
 at the inclusive lower bound and extends to the declared turn count.
@@ -180,22 +192,29 @@ controls. Git identities can vary across runs.
 
 ## Interpretation
 
-A screening PASS requires all new keys, no drops or unacknowledged
-attempts, exact stored content, p95 below 250 ms, p99 below 1 s and drain
+A screening PASS requires all new keys, no drops, cancellations or
+unacknowledged attempts, exact stored content, in-window acknowledgment
+p95 below 250 ms and p99 below 1 s (`window_ack_ms`, falling back to
+`ack_ms` on older records), full-run `ack_ms.maximum` below 1 s, and drain
 below 1 s. Version 2 also requires at least 99% of scheduled attempts
 to complete and 99% of offered new calls to return stored receipts
 inside the declared window. This screening tolerance allows a small
-boundary effect. It cannot prove queue stability. Reads require report overlap, point p95 below 250 ms and
+boundary effect. It cannot prove queue stability. The maximum bound
+closes the case where a ≤1% post-window tail never moves nearest-rank
+p95/p99. Reads require report overlap, point p95 below 250 ms and
 summary p95 below 100 ms. Mixed also requires export overlap, exact
-online and reopened training digests and the seeded row counts. The
-ten-call seed yields one DPO and one SFT row. The weekly fixture yields
-one DPO and zero SFT rows with its two CI attempts. Inspect
-status even when the process exits normally. FAIL includes missed latency
-or throughput criteria. A failed invariant raises. Driver controls and
-resource-aborted runs are INCONCLUSIVE. Plans are UNTESTED. Treat fewer
-than 1,000 samples as weak p99 evidence. For sustained claims additionally
-require a flat backlog, steady memory and independent repeats. Investigate
-mixed p95 changes above 20%. These are investigation targets.
+online and reopened training digests, one DPO row, a positive SFT
+control, and for weekly scope zero SFT rows in the selected cohort.
+The ten-call seed yields one DPO and one SFT row. The weekly fixture
+yields one DPO and zero SFT rows with its two CI attempts; screening
+still requires the seed SFT control measured before those attempts.
+Inspect status even when the process exits normally. FAIL includes
+missed latency or throughput criteria. A failed invariant raises. Driver
+controls and resource-aborted runs are INCONCLUSIVE. Plans are UNTESTED.
+Treat fewer than 1,000 samples as weak p99 evidence. For sustained claims
+additionally require a flat backlog, steady memory and independent
+repeats. Investigate mixed p95 changes above 20%. These are investigation
+targets.
 
 Version 2 schedules 19 intermediate resource samples at fixed offsets
 and records the actual finish time of the deadline sample in

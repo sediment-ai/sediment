@@ -20,6 +20,10 @@
 - Scoped training selection allows 50,000 Sessions. Session ids use that
   call budget instead of the 30,000 composite-key limit (#521).
 
+- [Enterprise screening](sim/enterprise.md) bounds post-window acknowledgment
+  tails, records cancelled dispatch, requires a positive seed SFT control for
+  weekly mixed runs, and labels DB-direct background reads (#539).
+
 ### Added
 
 - Measure scheduled capture, concurrent reads, weekly exports and recovery
