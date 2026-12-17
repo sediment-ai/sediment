@@ -23,6 +23,8 @@ def deliver(a, env, body, key, index, outage=None):
             "stub receipt",
         )
         return "transported"
+    if res.reason in ("gateway_stored", "gateway_duplicate"):
+        require(res.status == "acknowledged", "invalid receipt")
     if res.status == "acknowledged":
         require(
             res.fact_id == key and res.stored == (res.reason == "gateway_stored"),
@@ -38,6 +40,24 @@ def deliver(a, env, body, key, index, outage=None):
 
 def worker(channel, a, path, records, destination):
     env = dict(os.environ, SEDIMENT_INGEST_URL=destination)
+    if hasattr(a, "cohort"):
+        from .day import COHORTS, Stream
+        from sim.reliability.ledger import Ledger
+        from contextlib import closing
+
+        root = path.parent
+        stream = Stream(root, Ledger(None, root), COHORTS[a.cohort])
+        with channel, closing(stream.db):
+
+            def send_item(item):
+                return deliver(a, env, item[2], item[1], item[0])
+
+            channel.send("ready")
+            _, peak, depth = schedule(a, send_item, channel.recv(), stream=stream)
+            stream.db.commit()
+            channel.send((stream.digest.hexdigest(), peak, depth))
+            channel.recv()
+        return
     with channel, path.open("rb") as spool:
 
         def send(i):

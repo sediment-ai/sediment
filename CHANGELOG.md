@@ -30,6 +30,9 @@
 
 ### Added
 
+- Plan a [publication campaign](sim/enterprise.md#publication-campaign)
+  offline and rehearse bounded capture and reconciliation locally (#543).
+
 - Opt-in [multi-worker API pools](docs/operate/deploy.md#opt-in-to-multiple-api-processes)
   with `--kill-worker` fault injection, per-process connection ceiling logs,
   and a Compose-safe 3+2 staging example. Defaults stay single-process 5+5

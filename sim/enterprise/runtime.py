@@ -146,8 +146,14 @@ def snapshot(engine, lsn, api, pg, driver=None):
     for name, processes in [
         ("driver", [driver or psutil.Process()]),
         *([("coordinator", [psutil.Process()])] if driver else []),
-        ("api", [api, *api.children(recursive=True)]),
-        ("pg", [pg, *pg.children()]),
+        *(
+            (
+                ("api", [api, *api.children(recursive=True)]),
+                ("pg", [pg, *pg.children()]),
+            )
+            if api is not None
+            else ()
+        ),
     ]:
         cpu = rss = 0
         for p in processes:
@@ -190,10 +196,11 @@ def transport():
             thread.join()
 
 
-def worker_stats(root, r):
+def worker_stats(root, r, rows=None):
     from . import distribution
 
-    rows = {}
+    if rows is None:
+        rows = {}
     for path in root.glob("worker-*"):
         pid = path.name.split("-")[1]
         lines = path.read_text().splitlines()

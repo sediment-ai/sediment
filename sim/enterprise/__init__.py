@@ -33,9 +33,9 @@ def arrivals(a):
             yield t, i, True
 
 
-def schedule(a, send, epoch, cancel=None, *, wake_ms=None):
+def schedule(a, send, epoch, cancel=None, *, wake_ms=None, stream=None):
     cancel = cancel or Event()
-    events = []
+    events = [] if stream is None else stream
     pending = deque()
     lock = Lock()
     running = peak = depth = 0
@@ -60,10 +60,12 @@ def schedule(a, send, epoch, cancel=None, *, wake_ms=None):
 
     futures = deque()
     with ThreadPoolExecutor(min(a.writers, a.inflight)) as pool:
-        for due, index, retry in arrivals(a):
+        for due, index, retry in arrivals(a) if stream is None else stream.arrivals():
             delay = epoch + due - time.monotonic()
             if cancel.wait(max(0, delay)):
                 break
+            if stream is not None:
+                index = (*index, max(0, time.monotonic() - epoch - due) * 1000)
             if wake_ms is not None:
                 wake_ms.append(max(0, time.monotonic() - epoch - due) * 1000)
             futures = deque(f for f in futures if not done(f))
@@ -79,7 +81,7 @@ def schedule(a, send, epoch, cancel=None, *, wake_ms=None):
             futures.append(pool.submit(dispatch, index, due, retry))
         for f in futures:
             f.result()
-    return sorted(events), peak, depth
+    return (sorted(events) if stream is None else stream), peak, depth
 
 
 def done(future):
@@ -113,6 +115,43 @@ def summarize(events, duration):
         drain_s=max([0] + [e[4] - duration for e in started]),
         pending_at_end=sum(e[4] >= duration for e in started),
     )
+
+
+def validate_background(r):
+    a = r["manifest"]
+    for key, period, labels in (
+        (
+            "reads",
+            "read_ms",
+            (
+                "point",
+                "summary",
+                "session",
+                "inventory",
+                "dossier",
+                "context",
+                "report",
+            ),
+        ),
+        ("exports", "export_ms", ("export",)),
+    ):
+        if key == "exports" and a["mode"] != "mixed":
+            continue
+        row = r.get("background", {}).get(key, {})
+        count = (a["duration"] * 1000 + a[period] - 1) // a[period]
+        require(
+            all(
+                type(row.get(field)) is int
+                for field in ("scheduled", "attempted", "completed", "missed")
+            )
+            and row["scheduled"] == count == row["completed"] + row["missed"]
+            and 0 <= row["completed"] <= row["attempted"] <= count
+            and all(r[label]["ms"]["n"] == row["attempted"] for label in labels),
+            "background ledger",
+        )
+        if row["missed"]:
+            return False
+    return True
 
 
 def validate(r):
@@ -217,6 +256,11 @@ def validate(r):
             ),
             "payload discrepancy",
         )
+    if a.get("cohort"):
+        window = r["window_ack_ms"]
+        require(
+            window["n"] == r["ack_ms"]["n"] - r["pending_at_end"], "window receipts"
+        )
     if "workers" in a:
         check_workers(r)
     throughput = r["per_s"]
@@ -280,6 +324,12 @@ def validate(r):
             "invalid window distribution",
         )
     if a["mode"] in ("reads", "mixed"):
+        if (
+            "background" in r
+            or a.get("cohort")
+            or r.get("environment") == "private-rds"
+        ) and not validate_background(r):
+            return False
         for name in (
             "point",
             "summary",

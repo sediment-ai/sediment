@@ -222,7 +222,7 @@ def check_spool(root, size, r):
     )
 
 
-def run(a, r):
+def run(a, r, remote=False):
     with ExitStack() as stack:
         root = stack.enter_context(workspace())
         r.update(
@@ -244,23 +244,32 @@ def run(a, r):
                 clear=True,
             )
         )
-        cluster = stack.enter_context(
-            private_cluster(
-                root,
-                a.duration + a.setup,
-                r,
-                tree_bytes=a.disk_gib * GIB,
-                rss_bytes=a.memory_gib * GIB,
+        if remote:
+            from .remote import connect, observe, telemetry
+
+            cluster = api = None
+            url, monitor_url = connect(a, r)
+        else:
+            cluster = stack.enter_context(
+                private_cluster(
+                    root,
+                    a.duration + a.setup,
+                    r,
+                    tree_bytes=a.disk_gib * GIB,
+                    rss_bytes=a.memory_gib * GIB,
+                )
             )
-        )
-        api = stack.enter_context(server(root, cluster.url, a))
+            api = stack.enter_context(server(root, cluster.url, a))
+            url = monitor_url = cluster.url
         engine = create_engine(
-            cluster.url,
+            url,
+            **({"pool_size": 5, "max_overflow": 0} if remote else {}),
             pool_pre_ping=a.interrupt,
             connect_args={"application_name": "controls"},
         )
         observer = create_engine(
-            cluster.url,
+            monitor_url,
+            **({"pool_size": 2, "max_overflow": 0} if remote else {}),
             pool_pre_ping=a.interrupt,
             connect_args={"application_name": "monitor"},
         )
@@ -272,13 +281,18 @@ def run(a, r):
         from .reads import controls
 
         read = controls(a, book, r)
-        file = stack.enter_context((root / "requests").open("w+b"))
-        records = prepare(a, book, file, r)
-        check_spool(root, file.tell(), r)
+        stream = None
+        records = None
+        if hasattr(a, "cohort"):
+            require(a.isolated, "cohort requires isolated sender")
+        else:
+            file = stack.enter_context((root / "requests").open("w+b"))
+            records = prepare(a, book, file, r)
+            check_spool(root, file.tell(), r)
 
-        def body(i):
-            offset, length, *_ = records[i]
-            return os.pread(file.fileno(), length, offset)
+            def body(i):
+                offset, length, *_ = records[i]
+                return os.pread(file.fileno(), length, offset)
 
         destination = (
             stack.enter_context(transport())
@@ -310,12 +324,20 @@ def run(a, r):
             r["schema"] = c.exec_driver_sql(
                 "select version_num from alembic_version"
             ).scalar()
-        pg = psutil.Process(cluster.process.pid)
+        pg = None if remote else psutil.Process(cluster.process.pid)
 
         def snap():
             with outage.lock:
                 current = psutil.Process(cluster.process.pid) if a.interrupt else pg
-                return snapshot(observer, lsn, api, current, driver)
+                sample = snapshot(observer, lsn, api, current, driver)
+                if remote:
+                    observe(root, r, sample)
+                    if hasattr(a, "cohort"):
+                        require(
+                            sample["database"] + sample["wal"] <= 384 * GIB,
+                            "database envelope",
+                        )
+                return sample
 
         r["idle"] = snap()
         time.sleep(1)
@@ -327,6 +349,9 @@ def run(a, r):
         r["before"] = snap()
         stop = Event()
         intervals = []
+        if remote:
+            baseline = telemetry()
+            require(len(baseline["processes"]) == a.workers, "missing API workers")
         (root / "measuring").touch()
         epoch = time.monotonic() + 0.05
 
@@ -356,17 +381,38 @@ def run(a, r):
             watcher = pool.submit(monitor)
             if a.isolated:
                 channel.send(epoch)
+                load = pool.submit(channel.recv)
             else:
                 load = pool.submit(schedule, a, send, epoch, stop)
+
+            def cancel_failed(future):
+                if future.exception() is not None:
+                    stop.set()
+                    if future is watcher and a.isolated and not load.done():
+                        driver.kill()
+
+            watcher.add_done_callback(cancel_failed)
+            load.add_done_callback(cancel_failed)
             try:
                 read(stop, intervals, epoch)
-                if a.isolated:
-                    (events, peak, depth), r["scheduler_lag_ms"] = channel.recv()
+                if watcher.done():
+                    watcher.result()
+                if hasattr(a, "cohort"):
+                    from .day import Stream, COHORTS
+
+                    digest, peak, depth = load.result()
+                    stream = Stream(root, book, COHORTS[a.cohort], completed=digest)
+                    stack.callback(stream.db.close)
+                    events = stream
+                elif a.isolated:
+                    (events, peak, depth), r["scheduler_lag_ms"] = load.result()
                 else:
                     events, peak, depth = load.result()
                 watcher.result()
             finally:
                 stop.set()
+                if a.isolated and not load.done() and driver.is_running():
+                    driver.kill()
             if a.interrupt:
                 r["outage"] = fault.result()
             if a.kill_worker:
@@ -378,8 +424,14 @@ def run(a, r):
         time.sleep(1.1)
         r["after"] = snap()
         held.close()
-        r["backlog"] = list(backlog(events, a.duration))
-        r.update(summarize(events, a.duration), peak_active=peak, peak_queue=depth)
+        verification_start = time.monotonic()
+        if stream:
+            r.update(stream.summarize())
+        else:
+            r["backlog"] = list(backlog(events, a.duration))
+            r.update(summarize(events, a.duration))
+        r.update(peak_active=peak, peak_queue=depth)
+        overlap_distribution = stream.distribution if stream else distribution
         for label in sorted({e[0] for e in intervals}):
             spans = [(s, t) for k, s, t in intervals if k == label]
             ends = [end for _, end in spans]
@@ -391,7 +443,7 @@ def run(a, r):
 
             r[label] = dict(
                 ms=distribution((t - s) * 1000 for s, t in spans),
-                overlapping_ack_ms=distribution(
+                overlapping_ack_ms=overlap_distribution(
                     (t - d) * 1000
                     for d, _, _, s, t, v in events
                     if s is not None
@@ -400,10 +452,21 @@ def run(a, r):
                     and s < a.duration
                 ),
             )
-        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.exec_driver_sql("vacuum analyze sessions")
+        rows = None
+        if remote:
+            final = telemetry(offsets=baseline["offsets"])
+            rows = final["workers"]
+            require(
+                rows.keys()
+                == baseline["processes"].keys()
+                == final["processes"].keys(),
+                "worker changed",
+            )
+        else:
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+                c.exec_driver_sql("vacuum analyze sessions")
         r["vacuum"] = snap()
-        worker_stats(root, r)
+        worker_stats(root, r, rows)
         r["dispatched"] = sum(e[3] is not None for e in events)
         r["transport_failures"] = r["outcomes"].get("transport_failure", 0)
         r["refused"] = sum(
@@ -429,7 +492,14 @@ def run(a, r):
             elif previous and previous[0] == index:
                 _, left, right = previous
                 r["overlapping_retries"] += int(start < right and left < end)
-        r["verified"] = verify(book, engine, events, records, body, a, outage.pending)
+        r["verified"] = (
+            stream.verify()
+            if stream
+            else verify(book, engine, events, records, body, a, outage.pending)
+        )
+        r["verification_s"] = time.monotonic() - verification_start
+        if remote:
+            snap()
         if a.interrupt:
             r["outage"]["post_read_stored"] = sum(
                 s is not None and s > r["outage"]["read_s"] and v == "gateway_stored"
@@ -466,7 +536,7 @@ def run(a, r):
         )
 
 
-def main():
+def parser():
     p = argparse.ArgumentParser()
     for name, value in dict(
         workers=1,
@@ -507,7 +577,14 @@ def main():
     p.add_argument("--retry", type=float, default=0.0)
     p.add_argument("--execute", action="store_true")
     p.add_argument("--output")
+    p.add_argument("--private-generator", action="store_true")
+    return p
+
+
+def main():
+    p = parser()
     a = p.parse_args()
+    remote = vars(a).pop("private_generator")
     path = vars(a).pop("output")
     execute = vars(a).pop("execute")
     if path and (Path(path).exists() or Path(path).is_symlink()):
@@ -555,13 +632,25 @@ def main():
     ):
         p.error("invalid workload")
     r = plan(a)
+    if remote:
+        r["environment"] = "private-rds"
     r["status"] = "UNTESTED"
+    execute_run(a, r, remote, path, execute)
+
+
+def execute_run(a, r, remote, path, execute):
     if execute:
-        r["revision"] = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], text=True
-        ).strip()
+        from .aws.revision import revision
+
+        r["revision"] = (
+            revision()
+            if remote
+            else subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], text=True
+            ).strip()
+        )
         try:
-            run(a, r)
+            run(a, r, remote)
         except (Exception, KeyboardInterrupt) as exc:
             r.update(
                 status="INCONCLUSIVE"
