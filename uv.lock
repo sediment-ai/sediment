@@ -975,6 +975,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "sediment-core" },
     { name = "sediment-derive" },
+    { name = "zstandard" },
 ]
 
 [package.metadata]
@@ -983,6 +984,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "sediment-core", editable = "packages/core" },
     { name = "sediment-derive", editable = "packages/derive" },
+    { name = "zstandard", specifier = ">=0.26.0" },
 ]
 
 [[package]]

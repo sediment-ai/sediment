@@ -509,6 +509,7 @@ class BundleRecordStore(RecordStore):
             validation_error=BundleValidationError,
             temporary_parent=temporary_parent,
             _prefix=_prefix,
+            compress=private,
         )
 
     def records(self, name: str) -> StagedRecords[object]:
@@ -979,7 +980,7 @@ def _write_jsonl_member(
     rows: Iterable[object],
     *,
     limits: BundleLimits,
-    budget: list[int],
+    replay_budget: list[int],
 ) -> tuple[int, int, str]:
     """Stream canonical BundleRecord JSONL lines directly to a 0600 file."""
     _record_storage._write_private(path, b"")
@@ -992,13 +993,14 @@ def _write_jsonl_member(
             size = len(line)
             if size > limits.max_record_bytes:
                 raise BundleCapacityError("bundle record exceeds byte budget")
-            if budget[0] + size > limits.max_staging_bytes:
-                raise BundleCapacityError("bundle staging exceeds byte budget")
+            replay_budget[0] -= len(_record_storage.packed_record(line))
+            if replay_budget[0] < 0:
+                raise BundleCapacityError("offline bundle staging exceeds byte budget")
             handle.write(line)
             digest.update(line)
-            budget[0] += size
             byte_count += size
             row_count += 1
+            del line
         handle.flush()
         os.fsync(handle.fileno())
     return row_count, byte_count, digest.hexdigest()
@@ -1041,7 +1043,9 @@ def write_derived_bundle(
             )
         ),
     }
-    budget = [0]
+    # The sibling directory becomes the destination. Budget the independent
+    # reader's private snapshot instead of charging final bytes as scratch.
+    replay_budget = [limits.max_staging_bytes]
     with tempfile.TemporaryDirectory(
         prefix=f".{destination.name}.", dir=parent
     ) as tmp_name:
@@ -1053,7 +1057,7 @@ def write_derived_bundle(
                 temporary / _ARTIFACT_FILES[name],
                 values,
                 limits=limits,
-                budget=budget,
+                replay_budget=replay_budget,
             )
         manifest = BundleManifest(
             bundle_schema_version=_BUNDLE_SCHEMA_VERSION,
@@ -1085,8 +1089,8 @@ def write_derived_bundle(
         manifest_bytes = canonical_json_bytes(manifest, extended=False) + b"\n"
         if len(manifest_bytes) > min(limits.max_record_bytes, 8 * 1024 * 1024):
             raise BundleCapacityError("bundle manifest exceeds byte budget")
-        if budget[0] + len(manifest_bytes) > limits.max_staging_bytes:
-            raise BundleCapacityError("bundle staging exceeds byte budget")
+        if len(manifest_bytes) > replay_budget[0]:
+            raise BundleCapacityError("offline bundle staging exceeds byte budget")
         _record_storage._write_private(temporary / "manifest.json", manifest_bytes)
         _fsync_directory(temporary)
         if destination.exists():
@@ -1187,7 +1191,10 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
     decoded: dict[str, StagedRecords[object]] = {}
     for name, expected_path in _ARTIFACT_FILES.items():
         meta = getattr(manifest.files, name)
-        if name == "inference_call_identities" and meta.rows > _IDENTITY_LIMIT:
+        if (
+            name in {"inference_calls", "inference_call_identities"}
+            and meta.rows > _IDENTITY_LIMIT
+        ):
             raise BundleValidationError("identity population exceeds row limit")
         if (
             name in {"repository_identities", "repository_renames"}
@@ -1965,12 +1972,10 @@ class _BundleConsistencyState:
             decisions = list(
                 {d.decision_id: d for turn in turns for d in turn.decisions}.values()
             )
-            if (
-                sum(self.call_content_bytes[cid] for cid in turn_ids)
-                > INFERENCE_SESSION_BYTES_LIMIT
-            ):
+            content_size = sum(self.call_content_bytes[cid] for cid in turn_ids)
+            if content_size > INFERENCE_SESSION_BYTES_LIMIT:
                 raise BundleCapacityError(
-                    f"{name}: input/output content exceeds Session byte budget"
+                    f"{name}: input/output content exceeds Session byte budget ({content_size} > {INFERENCE_SESSION_BYTES_LIMIT})"
                 )
             session_calls = [
                 self.bundle.inference_calls[self.calls[cid]].model_copy(
@@ -1983,6 +1988,7 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{name}: Turn projection or Decision attachment does not match captured calls"
                 )
+            del session_calls, segments, turns
 
 
 def _validate_bundle_identities(
@@ -2072,10 +2078,13 @@ def _validate_bundle_calls(
 
 def validate_derived_bundle(bundle: DerivedBundle) -> RepositoryContext:
     """Reject inconsistent internal claims against declared complete identities."""
-    return _validate_consistency(bundle, decoded=False)
+    context, _ = _validate_consistency(bundle, decoded=False)
+    return context
 
 
-def _validate_consistency(bundle: DerivedBundle, *, decoded: bool) -> RepositoryContext:
+def _validate_consistency(
+    bundle: DerivedBundle, *, decoded: bool
+) -> tuple[RepositoryContext, dict[str, int]]:
     """Freshly decoded records already passed their adapters during staging."""
     if bundle.as_of is not None and not isinstance(bundle.as_of, datetime):
         raise BundleValidationError("as_of must be an aware datetime or null")
@@ -2130,7 +2139,7 @@ def _validate_consistency(bundle: DerivedBundle, *, decoded: bool) -> Repository
     state.validate_attributed_completions()
     state.validate_rollouts()
     state.validate_cross_artifact_replay()
-    return context
+    return context, calls
 
 
 _POLICY_ADAPTER = TypeAdapter(BundlePolicy)

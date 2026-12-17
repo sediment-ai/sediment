@@ -12,7 +12,9 @@ import stat
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import BinaryIO, NamedTuple, TypeVar, cast
+
+import zstandard as zstd
 
 try:
     import fcntl
@@ -34,9 +36,11 @@ class RecordStore:
         capacity_error: type[Exception],
         validation_error: type[Exception],
         temporary_parent: Path | None = None,
+        compress: bool = False,
         _prefix: str = ".sediment-bundle-",
     ) -> None:
         self.limits = limits
+        self.compress = compress
         self._capacity_error = capacity_error
         self._validation_error = validation_error
         claims = _prefix.startswith(".sediment-")
@@ -93,6 +97,22 @@ class RecordStore:
         self._bytes += size
 
 
+def packed_record(data: bytes) -> bytes:
+    """Use the same independent frame for offline preflight and staging."""
+    if len(data) >= 4096:
+        packed = zstd.ZstdCompressor(level=1).compress(data)
+        if len(packed) < len(data):
+            return packed
+    return data
+
+
+class _Span(NamedTuple):
+    offset: int
+    stored: int
+    encoded: int
+    digest: bytes
+
+
 class StagedRecords(Sequence[_T]):
     """Repeatable private JSONL sequence enforcing per-record and total byte limits."""
 
@@ -106,7 +126,8 @@ class StagedRecords(Sequence[_T]):
         self._owner, self.name = owner, name
         self._encode, self._decode = encode, decode
         self.path = owner.directory / f"{name}.jsonl"
-        self._spans: list[tuple[int, int]] = []
+        self._spans: list[_Span] = []
+        self._stored = 0
         self._bytes = 0
         self._sealed = False
         self._order: list[int] | None = None
@@ -116,13 +137,19 @@ class StagedRecords(Sequence[_T]):
         self._owner._check_open()
         return len(self._spans)
 
-    def _read_span(self, seq: int) -> _T:
-        offset, size = self._spans[seq]
-        with self.path.open("rb") as handle:
-            handle.seek(offset)
-            data = handle.read(size)
-        if len(data) != size:
+    def _read_span(self, seq: int, handle: BinaryIO) -> _T:
+        span = self._spans[seq]
+        handle.seek(span.offset)
+        data = handle.read(span.stored)
+        if len(data) != span.stored:
             raise self._owner._validation_error("private bundle record is truncated")
+        if hashlib.sha256(data).digest() != span.digest:
+            raise self._owner._validation_error("private bundle record is corrupt")
+        if span.stored != span.encoded:
+            # Only decompress bytes authenticated against our in-memory index.
+            if zstd.frame_content_size(data) != span.encoded:
+                raise self._owner._validation_error("invalid private record size")
+            data = zstd.ZstdDecompressor().decompress(data)
         return self._decode(data, f"{self.name} row {seq + 1}")
 
     def __getitem__(self, index: int | slice) -> _T | tuple[_T, ...]:
@@ -134,29 +161,22 @@ class StagedRecords(Sequence[_T]):
                 cast(_T, self[item]) for item in range(*index.indices(len(self)))
             )
         seq = self._order[index] if self._order is not None else index
-        return self._read_span(seq)
+        with self.path.open("rb") as handle:
+            return self._read_span(seq, handle)
 
     def __iter__(self) -> Iterator[_T]:
         self._owner._check_open()
         if not self._sealed:
             raise ValueError("bundle records must be sealed before reading")
-        if self._order is not None:
-            for seq in self._order:
-                yield self._read_span(seq)
-            return
+        order = self._order if self._order is not None else range(len(self))
         with self.path.open("rb") as handle:
-            for seq, (_, size) in enumerate(self._spans):
-                data = handle.read(size)
-                if len(data) != size:
-                    raise self._owner._validation_error(
-                        "private bundle record is truncated"
-                    )
-                yield self._decode(data, f"{self.name} row {seq + 1}")
+            for seq in order:
+                yield self._read_span(seq, handle)
 
     def record_bytes(self, index: int) -> int:
         self._owner._check_open()
         seq = self._order[index] if self._order is not None else index
-        return self._spans[seq][1]
+        return self._spans[seq].encoded
 
     @property
     def encoded_bytes(self) -> int:
@@ -167,24 +187,29 @@ class StagedRecords(Sequence[_T]):
         self._owner._check_open()
         if self._sealed:
             raise ValueError("bundle records are sealed")
-        data = self._encode(row)
+        self._append_bytes(self._encode(row), compress=self._owner.compress)
+
+    def _append_bytes(self, data: bytes, *, compress: bool) -> None:
         size = len(data)
         if size > self._owner.limits.max_record_bytes:
             raise self._owner._capacity_error("bundle record exceeds byte budget")
-        start = self._bytes
-        self._owner._reserve(size)
+        if compress:
+            data = packed_record(data)
+        span = _Span(self._stored, len(data), size, hashlib.sha256(data).digest())
+        self._owner._reserve(span.stored)
         try:
             with self.path.open("ab") as handle:
                 handle.write(data)
         except BaseException:
-            self._owner._bytes -= size
+            self._owner._bytes -= span.stored
             try:
                 with self.path.open("r+b") as handle:
-                    handle.truncate(start)
+                    handle.truncate(span.offset)
             except OSError:
                 pass
             raise
-        self._spans.append((start, size))
+        self._spans.append(span)
+        self._stored += span.stored
         self._bytes += size
 
     def extend(self, rows: Iterable[_T]) -> None:
@@ -207,18 +232,19 @@ class StagedRecords(Sequence[_T]):
             )
         digest = hashlib.sha256()
         max_line = self._owner.limits.max_record_bytes
-        with source.open("rb") as original, self.path.open("wb") as target:
+        with source.open("rb") as original:
             while line := original.readline(max_line + 1):
-                size = len(line)
-                if size > max_line:
-                    raise self._owner._capacity_error(
-                        "bundle record exceeds byte budget"
+                if len(line) < len(b'{"record_json":"{}"}'):
+                    raise self._owner._validation_error(
+                        f"{source.name} envelope is invalid"
                     )
-                self._owner._reserve(size)
-                target.write(line)
+                if len(self._spans) >= metadata.rows:
+                    raise self._owner._validation_error(
+                        f"{source.name} row count does not match"
+                    )
                 digest.update(line)
-                self._spans.append((self._bytes, size))
-                self._bytes += size
+                self._append_bytes(line, compress=True)
+                del line
         if self._bytes != metadata.bytes:
             raise self._owner._validation_error(
                 f"{source.name} byte count does not match"
