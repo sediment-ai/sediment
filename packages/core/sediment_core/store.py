@@ -1894,22 +1894,15 @@ class _FactReadMixin:
                 _fact_conditions(org_id, FactTable.INFERENCE_CALLS, False)
             )
             # The two accepted filters together can exceed 65,535 scalar binds.
+            selected_ids = None
+            selected_sessions = None
             if inference_call_ids is not None:
                 selected_ids = _validated_identity_filter(inference_call_ids)
-                call_id = inference_calls.c.inference_call_id
-                conditions.append(
-                    call_id == literal(selected_ids, type_=ARRAY(call_id.type)).any_()
-                )
             if session_ids is not None:
                 selected_sessions = _validated_single_column_ids(
                     session_ids,
                     limit=INFERENCE_REPORT_ROW_LIMIT,
                     label="Inference call session filter",
-                )
-                session_id = inference_calls.c.session_id
-                conditions.append(
-                    session_id
-                    == literal(selected_sessions, type_=ARRAY(session_id.type)).any_()
                 )
             if observed_between is not None:
                 lower, upper = observed_between
@@ -1924,6 +1917,22 @@ class _FactReadMixin:
                         inference_calls.c.observed_at >= lower,
                         inference_calls.c.observed_at < upper,
                     ]
+                )
+            # Empty filters select nothing; still validate the other filter first.
+            if (selected_ids is not None and not selected_ids) or (
+                selected_sessions is not None and not selected_sessions
+            ):
+                return []
+            if selected_ids is not None:
+                call_id = inference_calls.c.inference_call_id
+                conditions.append(
+                    call_id == literal(selected_ids, type_=ARRAY(call_id.type)).any_()
+                )
+            if selected_sessions is not None:
+                session_id = inference_calls.c.session_id
+                conditions.append(
+                    session_id
+                    == literal(selected_sessions, type_=ARRAY(session_id.type)).any_()
                 )
             statement = (
                 select(
@@ -2309,7 +2318,7 @@ def _statement_deadline_exceeded() -> OperationalError:
     )
 
 
-# Keep the lexical order assigned by capture across bounded chunks.
+# Insert sorted distinct tool-call IDs and optional model_call_id in 1,000-ID chunks.
 _INSERT_CALL_ALIASES = text(
     "INSERT INTO inference_call_aliases (inference_call_id, org_id, ordinal, call_id) "
     "SELECT :fact_id, :org, :start + position - 1, alias "

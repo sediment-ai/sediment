@@ -491,6 +491,38 @@ def test_alias_batches_preserve_exact_ids_and_global_ordinals(
     assert statements[0] == statements[1]
 
 
+def test_alias_batches_preserve_ordinals_across_three_chunks(
+    postgres_store, postgres_engine
+):
+    # 2,000 tool IDs plus the distinct provider ID require three 1,000-ID inserts.
+    aliases = [f"tool-{n}" for n in range(2000)]
+    fact = call("three-batch", aliases)
+    batches = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO inference_call_aliases"):
+            batches.append(parameters)
+
+    event.listen(postgres_engine, "before_cursor_execute", capture)
+    try:
+        assert postgres_store.store_inference_call(fact)
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", capture)
+    assert len(batches) == 3
+    assert [batch["start"] for batch in batches] == [0, 1000, 2000]
+    assert [len(batch["aliases"]) for batch in batches] == [1000, 1000, 1]
+    expected = sorted({*aliases, fact.model_call_id})
+    cols = inference_call_aliases.c
+    with postgres_engine.connect() as connection:
+        rows = connection.execute(
+            select(cols.ordinal, cols.call_id)
+            .where(cols.inference_call_id == "three-batch")
+            .order_by(cols.ordinal)
+        ).all()
+    assert rows == list(enumerate(expected))
+    assert rows[-1][0] == 2000
+
+
 def test_summary_filters_intersect_at_both_limits(postgres_store):
     for identity, session in (
         ("hit", "a"),
@@ -510,4 +542,9 @@ def test_summary_filters_intersect_at_both_limits(postgres_store):
     with pytest.raises(OperationalReportLimitExceeded):
         postgres_store.read_inference_call_summaries(
             "acme", session_ids=sessions | {"b"}
+        )
+    # An empty call filter still validates the session budget before returning.
+    with pytest.raises(OperationalReportLimitExceeded):
+        postgres_store.read_inference_call_summaries(
+            "acme", inference_call_ids=set(), session_ids=sessions | {"b"}
         )
