@@ -274,9 +274,14 @@ against a reflected table and projects SQLAlchemy columns by identity.
 Length preflights use stored canonical sizes. An independent check
 compares direct result origins from libpq with expected column positions.
 Even an inline payload aliased to an unused name fails the probe.
-Expressions can lose origin metadata, so this check covers direct
-columns and the tested projections only. The adapter depends on the
-pinned driver and compiler. Never install it on a deployed store. The split
+Computed columns can lose origin metadata. For metadata and refusal
+probes the runner also walks the compiled SQLAlchemy query tree before
+execution. It rejects opaque SQL and payload references, including
+those wrapped in COALESCE or a correlated scalar subquery. It also
+rejects whole-row expressions, including JSON conversions. Direct
+octet_length checks are allowed for the size preflight. This guard
+covers the tested query shapes and depends on the pinned driver and
+compiler. Never install it on a deployed store. The split
 runner uses a correlated lookup here and a left join in the direct probe.
 Each scope adds 50,001 older keyless calls in one unrelated Session by
 bulk copying the empty control. This tests selection, not historical
@@ -348,16 +353,37 @@ work=$(mktemp -d /tmp/qualification.XXXXXX)
 ```
 
 The [runner](storage_reads.py) uses private socket-only clusters. At
-d2a8a32 each layout occupied each position once per profile. Five
+9d43f55 each layout occupied each position once per profile. Five
 workers ran the rotations concurrently, large then smoke, with other
-host activity including validation. The loop above runs them serially
-to reduce resource requirements. Neither setup controls SSD firmware
+host activity including validation and an earlier benchmark run. The
+loop above runs them serially to reduce resource requirements. Neither setup controls SSD firmware
 caches. Smoke loads six ten-call Sessions. Large loads two 50-call
 Sessions. Both add 50,001 older calls and select Session zero for
 training. Each path starts a fresh server on a separate APFS clone
 after VACUUM ANALYZE and a clean shutdown. Connection setup and
 statistics precede each pair. The immediate repeat uses the same
 backend. Cold refers to application relations on the clone.
+
+**Query accounting.** Both temperatures snapshot the application
+counters as soon as the read finishes. The following statistics flush,
+statistics lookup and backend identity check previously inflated every
+count by three. All 850 result digests matched the previous
+audit at 6a7b120 and every query count fell by exactly three. The
+archive checks compare these counts with the original controls. Each
+count includes result-producing statements within the read, including
+its snapshot setup. The capacity
+runner counts all statements separately.
+
+| Read | Queries per request, all layouts |
+| --- | ---: |
+| Metadata | 3 |
+| Output or input evidence | 4 |
+| Full call | 2 |
+| Typed Session | 3 |
+| Context | 6 |
+| Oversized context refusal (large only) | 4 |
+| Model report | 31 |
+| Publication | 35 |
 
 **Disk accounting.** The backend's Darwin
 [ri_diskio_bytesread](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h)
@@ -376,9 +402,14 @@ provide a separate cross-check and can include OS cache hits.
 **Expansion.** The server counts actual pglz and LZ4 full and slice
 decoder returns and their uncompressed bytes throughout the backend
 request. These counts include other relations. For C–E the runner adds
-validated Zstandard output, including internal headers. The old native
-field-length estimate remains in `counters.decompressed` for comparison
-only. `expanded` drives the ratios. Requested bytes count projected
+validated Zstandard output, including internal headers. For A and B
+the runner independently sums selected field lengths whose seed rows
+report compression via `pg_column_compression`. It requires a positive
+control for input, full call, typed Session and publication. Measured
+native bytes must cover this sum on cold reads and equal it on warm
+reads. Nonzero native bytes require decoder calls. The archive checks
+also compare the sums against the earlier per-codec controls, including
+the smoke context where LZ4 and pglz differ. `expanded` drives the ratios. Requested bytes count projected
 serialized fields including rereads. A single part requests its entire
 side. Result ratios use canonical responses, streamed lines or published
 file sizes. Zero requested bytes yield null ratios.
@@ -416,11 +447,11 @@ and, for publication, both online and offline training projections
 
 | Layout | Metadata | Output part | Context | Model | Publication |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| A pglz | 12.82 / 3.04 | 24.34 / 2.25 | 355.55 / 307.29 | 177.63 / 141.24 | 8,895.97 / 8,346.41 |
-| B LZ4 | 15.86 / 2.63 | 15.08 / 2.77 | 420.19 / 257.66 | 180.01 / 141.78 | 8,882.12 / 7,911.25 |
-| C fields | 22.54 / 2.23 | 19.33 / 2.60 | 251.28 / 185.71 | 215.84 / 136.42 | 8,608.02 / 7,914.68 |
-| D whole | 20.43 / 3.14 | 27.61 / 7.98 | 198.33 / 177.83 | 817.70 / 616.17 | 8,476.18 / 8,372.64 |
-| E split | 19.80 / 3.68 | 31.54 / 6.57 | 216.30 / 192.85 | 652.17 / 627.15 | 8,316.14 / 7,902.89 |
+| A pglz | 13.08 / 4.18 | 13.29 / 2.81 | 427.78 / 196.58 | 193.35 / 138.70 | 10,510.28 / 10,151.25 |
+| B LZ4 | 25.55 / 3.92 | 15.72 / 2.11 | 348.26 / 268.41 | 202.26 / 101.41 | 10,653.45 / 10,697.52 |
+| C fields | 19.10 / 2.60 | 24.29 / 4.10 | 266.67 / 221.13 | 173.59 / 128.09 | 12,149.36 / 10,547.34 |
+| D whole | 27.15 / 2.18 | 23.50 / 9.21 | 320.27 / 132.47 | 1,092.28 / 947.02 | 12,020.96 / 10,059.13 |
+| E split | 36.57 / 2.39 | 47.61 / 11.17 | 257.59 / 237.25 | 968.00 / 732.68 | 11,653.81 / 11,628.79 |
 
 The cold decoder counts reveal work the earlier field estimate missed.
 In every large pair the cold request expanded 4,896 more native bytes
@@ -431,7 +462,7 @@ On warm output A and B expanded zero, C expanded 253 bytes and D and
 E expanded 4,353,521. Warm native totals matched the field estimates.
 
 All 225 large cold requests incurred relation I/O. No immediate repeat
-did, although seven warm requests recorded backend traffic outside the
+did, although nine warm requests recorded backend traffic outside the
 traced reads. Keep this distinction when comparing the original
 backend-wide results with this audit. Median cold publication relation
 bytes fell 66% from A to D, but model reads rose from 248 to 15,064 KiB
@@ -452,20 +483,23 @@ nearest-rank percentiles in milliseconds.
 
 | Layout | Busy reads | Commits | Idle p95 / p99 | Busy p95 / p99 | Commits/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| A | 11,392 | 10,311 | 3.33 / 7.23 | 6.84 / 9.61 | 193.3 |
-| B | 11,264 | 10,829 | 4.55 / 6.30 | 6.48 / 8.33 | 202.8 |
-| C | 10,496 | 10,121 | 4.43 / 7.82 | 7.17 / 9.42 | 198.4 |
-| D | 4,096 | 13,029 | 13.10 / 18.42 | 24.97 / 36.01 | 233.5 |
-| E | 3,968 | 12,005 | 12.21 / 14.17 | 24.25 / 34.25 | 222.4 |
+| A | 13,952 | 10,505 | 4.99 / 10.58 | 7.96 / 15.27 | 157.5 |
+| B | 13,184 | 10,647 | 6.12 / 13.39 | 9.13 / 17.77 | 164.0 |
+| C | 11,648 | 9,871 | 8.39 / 19.39 | 11.04 / 22.79 | 150.0 |
+| D | 4,992 | 12,808 | 29.74 / 55.64 | 23.12 / 44.55 | 152.9 |
+| E | 4,992 | 12,013 | 21.31 / 35.82 | 22.51 / 43.51 | 138.4 |
 
 On smoke, all 200 warm requests recorded zero backend disk bytes.
 Median cold model reads were 200 KiB for A–C, 360 KiB for D and
-568 KiB for E. Busy output p95 was 6.46, 6.44, 7.04, 7.81 and
-8.07 ms respectively. Small calls narrow the gap between layouts.
+568 KiB for E. Busy output p95 was 4.04, 4.11, 4.45, 5.40 and
+5.17 ms respectively. Small calls narrow the gap between layouts.
 
 The writer and reader share a Python process. Slower reads change the
 available writer capacity. The closed loop, shared host, instrumented
-server and short sample windows limit timing comparisons. Use the
+server and short sample windows limit timing comparisons. D had a
+lower busy p95 than idle in this run. C exceeded the 20% point
+latency budget relative to A on busy output. Repeat under isolated
+load before drawing a causal conclusion from either result. Use the
 wide output penalty to screen D and E. Do not infer an ingest SLA or
 declare C within the adoption budget from these tails.
 

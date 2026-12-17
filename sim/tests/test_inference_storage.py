@@ -12,9 +12,10 @@ import pytest
 import zstandard as zstd
 from sediment_core import FactStore
 from sediment_core.evidence import EvidenceReadError
+from sediment_core.postgres_schema import inference_calls
 from sediment_core.store import OperationalReportLimitExceeded
 from sediment_export.derived_bundle import canonical_json_bytes
-from sqlalchemy import create_engine
+from sqlalchemy import Select, create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 
 from sim.capacity_storage import training_fixture
@@ -32,7 +33,7 @@ from sim.inference_storage import (
     supports_lz4,
     unpack,
 )
-from sim.storage_reads import publish, read
+from sim.storage_reads import check_native_trace, probe, publish, read
 from sim.storage_scope import adapt
 
 
@@ -215,13 +216,103 @@ def test_scoped_evidence_and_published_files(postgres_database_factory, tmp_path
             engine.dispose()
 
 
+@pytest.mark.parametrize("path", ["metadata", "refusal"])
+@pytest.mark.parametrize("expression", ["normal", "coalesce", "scalar", "row", "json"])
+def test_metadata_probe(postgres_engine, tmp_path, monkeypatch, path, expression):
+    # Exercise the real cohort and refusal SQL. Only OS-level counters need
+    # stand-ins on stock PostgreSQL and non-Darwin CI hosts.
+    calls = list(fixture("smoke"))[:10]
+    store = FactStore(postgres_engine)
+    for call in calls:
+        assert store.store_inference_call(call)
+    monkeypatch.setattr("sediment_core.evidence.CONTEXT_SCAN_SOURCE_BYTES_LIMIT", 1)
+    disk = iter([0, 8192, 8192, 16384])
+    monkeypatch.setattr("sim.storage_reads.disk_bytes", lambda pid: next(disk))
+    monkeypatch.setattr("sim.storage_reads.measured_io", lambda *args: {"heap": 8192})
+    log = tmp_path / "log"
+    log.touch()
+    if expression != "normal":
+        c = inference_calls.c
+        extra = {
+            "coalesce": func.coalesce(c.output_messages, ""),
+            "scalar": select(c.output_messages)
+            .correlate(inference_calls)
+            .scalar_subquery(),
+            "row": inference_calls.table_valued(),
+            "json": func.to_json(inference_calls.table_valued()),
+        }[expression]
+
+        @event.listens_for(postgres_engine, "before_execute", retval=True)
+        def inject(conn, stmt, multi, params, opts):
+            if isinstance(stmt, Select) and inference_calls in stmt.get_final_froms():
+                stmt = stmt.add_columns(extra.label("unused"))
+            return stmt, multi, params
+
+    args = (
+        postgres_engine,
+        "pglz",
+        tmp_path,
+        calls[-1],
+        calls[-1].session_id,
+        path,
+        {},
+        log,
+        {},
+    )
+    if expression != "normal":
+        with pytest.raises(ValueError, match="unexpected payload projection"):
+            probe(*args)
+        return
+    for result in probe(*args).values():
+        assert result["counters"] == {"queries": 3 if path == "metadata" else 4}
+
+
+def test_probe_rejects_missing_native_events(postgres_engine, tmp_path, monkeypatch):
+    target = list(fixture("smoke"))[9]
+    assert FactStore(postgres_engine).store_inference_call(target)
+    with postgres_engine.connect() as conn:
+        codec = conn.exec_driver_sql(
+            "select pg_column_compression(input_messages) from inference_calls"
+        ).scalar_one()
+    assert codec in ("pglz", "lz4")
+    flags = {target.inference_call_id: {"input_messages": codec}}
+    disk = iter([0, 8192])
+    monkeypatch.setattr("sim.storage_reads.disk_bytes", lambda pid: next(disk))
+    monkeypatch.setattr("sim.storage_reads.measured_io", lambda *args: {"heap": 8192})
+    log = tmp_path / "log"
+    log.touch()
+    with pytest.raises(ValueError, match="native decoder mismatch"):
+        probe(postgres_engine, codec, tmp_path, target, None, "input", flags, log, {})
+
+
+@pytest.mark.parametrize("layout", ["pglz", "lz4"])
+def test_native_controls(layout):
+    counts = {"decompressed": 123}
+    check_native_trace(
+        layout, "input", "cold", counts, {"native_bytes": 124, "native_calls": 2}
+    )
+    check_native_trace(
+        layout, "input", "warm", counts, {"native_bytes": 123, "native_calls": 1}
+    )
+    with pytest.raises(ValueError, match="missing compressed control"):
+        check_native_trace(layout, "input", "warm", {}, {})
+    for state, trace in (
+        ("cold", {}),
+        ("warm", {"native_bytes": 123}),
+        ("warm", {"native_bytes": 124, "native_calls": 2}),
+        ("cold", {"native_bytes": 122, "native_calls": 1}),
+    ):
+        with pytest.raises(ValueError, match="native decoder mismatch"):
+            check_native_trace(layout, "input", state, counts, trace)
+
+
 ROOT = Path(__file__).parents[1]
 ARCHIVES = ROOT / "inference-storage"
 # Pin observations that cannot be recomputed from the returned data, including
 # raw backend counters. Regenerate only after reviewing a new qualification.
 OBSERVATIONS = {
-    "large": "f7ea0d9421ea4b5de4d01c6022625bc2eb3c318c9c1be9c2e803ef58764356a0",
-    "smoke": "2d1325fc388adfc24ed347a59a6909d396d6bf4c8416a18141862659240a70a9",
+    "large": "5a7f4be5f574aa5cf3390292eb6a9d01909a44c7c1a07378a308fcc0ab2270b2",
+    "smoke": "b8c64d6c345407f63b85bbf915fcc37c85ad896d16574c68ef05325294c332d7",
 }
 
 
@@ -238,7 +329,7 @@ def test_historical_controls():
 def validate_result(result, layout, name, reference, prior):
     counts = result["counters"]
     requested = sum(counts.get(field, 0) for field in FIELDS)
-    for field in (*FIELDS, "records"):
+    for field in (*FIELDS, "records", "queries"):
         assert counts.get(field, 0) == reference["counters"].get(field, 0)
     assert requested == result["requested"] == reference["requested"]
     assert result["sha256"] == reference["sha256"]
@@ -306,7 +397,7 @@ def validate_trials(profile, trials):
     # Independent pre-audit semantic control. Ignore its old timing and I/O model.
     control = json.loads(
         gzip.decompress((ARCHIVES / f"reads-{profile}.json.gz").read_bytes())
-    )[0]["layouts"]["pglz"]
+    )[0]["layouts"]
     paths = {
         "metadata",
         "input",
@@ -334,8 +425,23 @@ def validate_trials(profile, trials):
                 assert pair.keys() == {"cold", "warm"}
                 assert pair["cold"]["relation_bytes"] > 0
                 assert pair["warm"]["counters"] == pair["cold"]["counters"]
-                for result in pair.values():
-                    validate_result(result, layout, name, control[name]["cold"], prior)
+                for state, result in pair.items():
+                    validate_result(
+                        result, layout, name, control["pglz"][name]["cold"], prior
+                    )
+                    if layout in ("pglz", "lz4"):
+                        # Use the earlier per-codec field flags, independent of
+                        # the current server trace and current derived ratios.
+                        expected = control[layout][name][state]["counters"].get(
+                            "decompressed", 0
+                        )
+                        assert result["counters"].get("decompressed", 0) == expected
+                        trace = result["trace"]
+                        actual = trace.get("native_bytes", 0)
+                        assert (trace.get("native_calls", 0) > 0) == (actual > 0)
+                        assert actual >= expected
+                        if state == "warm":
+                            assert actual == expected
 
 
 @pytest.mark.parametrize("profile", ["smoke", "large"])
@@ -345,17 +451,35 @@ def test_recorded_read_trials(profile):
     assert hashlib.sha256(data).hexdigest() == OBSERVATIONS[profile]
 
 
-@pytest.mark.parametrize("mutation", ["path", "physical", "ratio", "sft"])
+@pytest.mark.parametrize(
+    "mutation", ["path", "physical", "ratio", "sft", "queries", "decoder"]
+)
 def test_reject_modified_observations(mutation):
     trials = json.loads(
         gzip.decompress((ARCHIVES / "audit-reads-smoke.json.gz").read_bytes())
     )
+    validate_trials("smoke", trials)
     for trial in trials:
-        for paths in trial["layouts"].values():
+        for layout, paths in trial["layouts"].items():
             if mutation == "path":
                 del paths["context"]
             elif mutation == "physical":
                 paths["output"]["cold"]["physical"] = 1
+            elif mutation == "queries":
+                for result in paths["metadata"].values():
+                    result["counters"]["queries"] += 3
+            elif mutation == "decoder":
+                if layout not in ("pglz", "lz4"):
+                    continue
+                for pair in paths.values():
+                    for result in pair.values():
+                        result["trace"].pop("native_calls", None)
+                        result["trace"].pop("native_bytes", None)
+                        result["expanded"] = 0
+                        result["decoded_per_requested"] = (
+                            0 if result["requested"] else None
+                        )
+                        result["decoded_per_result"] = 0
             elif mutation == "ratio":
                 paths["output"]["cold"]["disk_per_requested"] = 1
             else:
