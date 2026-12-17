@@ -496,39 +496,72 @@ def test_writer_preflights_reader_quota_including_manifest(tmp_path):
     assert list(tmp_path.iterdir()) == [source]
 
 
-def _fail_append(monkeypatch, records, row, *, rollback=None, close_error=False):
+def _fail_append(
+    monkeypatch,
+    records,
+    row,
+    *,
+    rollback=None,
+    close_error=False,
+    write="partial",
+    failure=None,
+):
     original = Path.open
-    failure = OSError(errno.ENOSPC, "write failed")
+    if failure is None:
+        failure = OSError(errno.ENOSPC, "write failed")
 
     def fail(path, mode, *args, **kwargs):
         if path != records.path:
             return original(path, mode, *args, **kwargs)
         if mode == "r+b" and rollback == "reopen":
             raise OSError(errno.EIO, "reopen failed")
+        if mode == "ab" and write == "refuse":
+            raise failure
         handle = original(path, mode, *args, **kwargs)
         if mode == "ab":
-            write = handle.write
+            real_write = handle.write
+            if write == "partial":
 
-            def partial(chunk):
-                write(chunk[: len(chunk) // 2])
-                raise failure
+                def partial(chunk):
+                    real_write(chunk[: len(chunk) // 2])
+                    raise failure
 
-            handle.write = partial
+                handle.write = partial
+            elif write == "interrupt":
+
+                def interrupt(chunk):
+                    real_write(chunk[:1])
+                    raise failure
+
+                handle.write = interrupt
+            elif write != "full":
+                raise AssertionError(f"unknown write mode {write!r}")
             if close_error:
                 close = handle.close
 
                 def fail_close():
                     close()
+                    if write == "full":
+                        raise failure
                     raise OSError(errno.EIO, "close failed")
 
                 handle.close = fail_close
         elif mode == "r+b" and rollback == "truncate":
             handle.truncate = Mock(side_effect=OSError(errno.EIO, "truncate failed"))
+        elif mode == "r+b" and rollback == "close":
+            close = handle.close
+
+            def fail_close():
+                close()
+                raise OSError(errno.EIO, "rollback close failed")
+
+            handle.close = fail_close
         return handle
 
+    expected = KeyboardInterrupt if isinstance(failure, KeyboardInterrupt) else OSError
     with monkeypatch.context() as scoped:
         scoped.setattr(Path, "open", fail)
-        with pytest.raises(OSError) as error:
+        with pytest.raises(expected) as error:
             records.append(row)
     assert error.value is failure
     return failure
@@ -612,9 +645,13 @@ def test_failed_rollback_disables_shared_stage(
         assert records._spans == committed
         assert records._stored == records._bytes == len(b"previous")
         assert stage._bytes == initial + len(frame)
-        assert (
-            failure.__notes__[-1]
-            == "Private record rollback failed. Discard the stage."
+        notes = getattr(failure, "__notes__", [])
+        assert any("Discard the stage" in note for note in notes)
+        assert all(
+            "previous" not in note
+            and pending.body["text"] not in note
+            and str(records.path) not in note
+            for note in notes
         )
         for operation in (
             lambda: records.append(previous),
@@ -640,3 +677,155 @@ def test_failed_rollback_disables_shared_stage(
         previous.body,
         pending.body,
     ]
+
+
+def test_rollback_close_failure_after_truncate_allows_retry(tmp_path, monkeypatch):
+    call = _session_capacity_bundle(raw_bytes=32768).inference_calls[0]
+    with implementation.BundleRecordStore(
+        private=True, temporary_parent=tmp_path
+    ) as stage:
+        records = stage.records("inference_calls")
+        records.append(call)
+        before = records.path.read_bytes()
+        size = len(before)
+        failure = _fail_append(monkeypatch, records, call, rollback="close")
+        notes = getattr(failure, "__notes__", [])
+        assert any("rollback handle" in note for note in notes)
+        assert all(str(records.path) not in note for note in notes)
+        assert not stage._failed
+        assert records.path.read_bytes() == before
+        assert stage._bytes == size
+        records.append(call)
+        assert stage._bytes == 2 * size
+        assert tuple(records.seal()) == (call, call)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_append_open_refusal_does_not_reserve(tmp_path, monkeypatch):
+    call = _session_capacity_bundle(raw_bytes=4096).inference_calls[0]
+    with implementation.BundleRecordStore(
+        private=True, temporary_parent=tmp_path
+    ) as stage:
+        records = stage.records("inference_calls")
+        records.append(call)
+        before = stage._bytes
+        _fail_append(
+            monkeypatch,
+            records,
+            call,
+            write="refuse",
+            failure=OSError(errno.EACCES, "denied"),
+        )
+        assert stage._bytes == before
+        assert not stage._failed
+        records.append(call)
+        assert stage._bytes == 2 * before
+        assert tuple(records.seal()) == (call, call)
+
+
+def test_close_only_error_after_full_write_rolls_back(tmp_path, monkeypatch):
+    call = _session_capacity_bundle(raw_bytes=4096).inference_calls[0]
+    close_error = OSError(errno.EIO, "close failed")
+    with implementation.BundleRecordStore(
+        private=True, temporary_parent=tmp_path
+    ) as stage:
+        records = stage.records("inference_calls")
+        records.append(call)
+        before = records.path.read_bytes()
+        size = len(before)
+        failure = _fail_append(
+            monkeypatch,
+            records,
+            call,
+            write="full",
+            close_error=True,
+            failure=close_error,
+        )
+        assert failure is close_error
+        assert getattr(failure, "__notes__", []) == []
+        assert records.path.read_bytes() == before
+        assert stage._bytes == size
+        assert not stage._failed
+        records.append(call)
+        assert tuple(records.seal()) == (call, call)
+
+
+def test_keyboard_interrupt_during_write_rolls_back(tmp_path, monkeypatch):
+    call = _session_capacity_bundle(raw_bytes=4096).inference_calls[0]
+    with implementation.BundleRecordStore(
+        private=True, temporary_parent=tmp_path
+    ) as stage:
+        records = stage.records("inference_calls")
+        records.append(call)
+        before = records.path.read_bytes()
+        size = len(before)
+        _fail_append(
+            monkeypatch,
+            records,
+            call,
+            write="interrupt",
+            failure=KeyboardInterrupt(),
+        )
+        assert records.path.read_bytes() == before
+        assert stage._bytes == size
+        assert not stage._failed
+        records.append(call)
+        assert tuple(records.seal()) == (call, call)
+
+
+def test_silent_short_write_rolls_back_and_retries(tmp_path, monkeypatch):
+    call = _session_capacity_bundle(raw_bytes=4096).inference_calls[0]
+    with implementation.BundleRecordStore(
+        private=True, temporary_parent=tmp_path
+    ) as stage:
+        records = stage.records("inference_calls")
+        records.append(call)
+        before = records.path.read_bytes()
+        size = len(before)
+        with monkeypatch.context() as scoped:
+            original = Path.open
+
+            def short(path, mode, *args, **kwargs):
+                handle = original(path, mode, *args, **kwargs)
+                if path == records.path and mode == "ab":
+                    write = handle.write
+                    handle.write = lambda chunk: write(chunk[: max(1, len(chunk) // 2)])
+                return handle
+
+            scoped.setattr(Path, "open", short)
+            with pytest.raises(OSError, match="incomplete private record write"):
+                records.append(call)
+        assert records.path.read_bytes() == before
+        assert stage._bytes == size
+        assert not stage._failed
+        records.append(call)
+        assert tuple(records.seal()) == (call, call)
+
+
+def test_close_clears_bytes_when_cleanup_raises(tmp_path, monkeypatch):
+    from sediment_export._record_storage import RecordStore
+
+    stage = RecordStore(
+        limits=implementation.BundleLimits(),
+        capacity_error=implementation.BundleCapacityError,
+        validation_error=implementation.BundleValidationError,
+        temporary_parent=tmp_path,
+    )
+    records = stage.records(
+        "rows",
+        encode=lambda row: row,
+        decode=lambda data, _: data,
+    )
+    records.append(b"kept")
+    assert stage._bytes > 0
+    assert stage._lock is not None
+    monkeypatch.setattr(
+        stage._temporary,
+        "cleanup",
+        Mock(side_effect=OSError(errno.EIO, "cleanup failed")),
+    )
+    with pytest.raises(OSError, match="cleanup failed"):
+        stage.close()
+    assert stage.closed
+    assert stage._bytes == 0
+    assert stage._lock is None

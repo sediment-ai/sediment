@@ -66,12 +66,14 @@ class RecordStore:
 
     def close(self) -> None:
         self.closed = True
-        self._temporary.cleanup()
-        self._bytes = 0
-        if self._lock is not None:
-            _stage_lock(self.directory).unlink(missing_ok=True)
-            os.close(self._lock)
-            self._lock = None
+        try:
+            self._temporary.cleanup()
+        finally:
+            self._bytes = 0
+            if self._lock is not None:
+                _stage_lock(self.directory).unlink(missing_ok=True)
+                os.close(self._lock)
+                self._lock = None
 
     def records(
         self,
@@ -231,13 +233,20 @@ class StagedRecords(Sequence[_T]):
         except BaseException as error:
             if not reserved:
                 raise
+            rolled_back = False
             try:
                 with self.path.open("r+b") as handle:
                     handle.truncate(span.offset)
+                    rolled_back = True
             except BaseException:
-                # Unindexed bytes may remain. Keep the charge until disposal.
-                self._owner._failed = True
-                error.add_note("Private record rollback failed. Discard the stage.")
+                if rolled_back:
+                    # Truncate restored the file; a close error must not discard it.
+                    self._owner._bytes -= span.stored
+                    error.add_note("Closing the private rollback handle also failed.")
+                else:
+                    # Unindexed bytes may remain. Keep the charge until disposal.
+                    self._owner._failed = True
+                    error.add_note("Private record rollback failed. Discard the stage.")
             else:
                 self._owner._bytes -= span.stored
             raise
