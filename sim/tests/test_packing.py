@@ -6,6 +6,7 @@ from itertools import islice
 
 import pytest
 from sediment_core import FactStore
+from sediment_core.store import OperationalReportLimitExceeded
 from sqlalchemy import create_engine
 
 from sim.inference_storage import fixture, pack, unpack
@@ -40,7 +41,7 @@ def test_frame():
 
 
 @pytest.mark.parametrize("layout", "FGH")
-def test_publication(postgres_database_factory, layout):
+def test_publication(postgres_database_factory, layout, monkeypatch):
     engine = create_engine(postgres_database_factory(), hide_parameters=True)
     try:
         setup(engine)
@@ -82,7 +83,22 @@ def test_publication(postgres_database_factory, layout):
             assert store.read_inference_calls(a.org_id) == [a, b]
         store.release_fact(*key, reason="test")
         assert store.read_inference_calls(a.org_id) == [a, b, c]
-        for change in ("slot=1", "slot=-1", "slot=99", "input_messages_bytes=1"):
+        counts.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr("sediment_core.store.INFERENCE_CALL_ROW_BYTES_LIMIT", 1)
+            with pytest.raises(
+                OperationalReportLimitExceeded, match="encoded content bytes"
+            ):
+                list(store.iter_inference_calls_by_ids(a.org_id, {a.inference_call_id}))
+        assert not counts["records"] and not counts["blocks"]
+        for change in (
+            "bid=null",
+            "slot=null",
+            "slot=1",
+            "slot=-1",
+            "slot=99",
+            "input_messages_bytes=1",
+        ):
             with pytest.raises(ValueError), engine.begin() as conn:
                 conn.exec_driver_sql(
                     f"update inference_calls set {change} where inference_call_id=%s",
@@ -161,3 +177,74 @@ def test_scoped_reader(postgres_database_factory, monkeypatch):
         )
     finally:
         engine.dispose()
+
+
+def validate_probe(trial, layout, path, expected):
+    from sim.storage_reads import check_native_trace
+
+    for state in ("cold", "warm"):
+        item = trial["layouts"][layout][path][state]
+        reference = trial["layouts"]["pglz"][path][state]
+        counts = item["counters"]
+        assert item["sha256"] == reference["sha256"]
+        assert item["requested"] == reference["requested"]
+        assert counts.get("blocks", 0) == expected
+        assert counts["queries"] == reference["counters"]["queries"] + expected
+        check_native_trace(layout, path, state, counts, item["trace"])
+        assert item["expanded"] == item["trace"].get("native_bytes", 0) + counts.get(
+            "decompressed", 0
+        )
+        assert item["relation_bytes"] == sum(
+            item["trace"].get(k, 0)
+            for k in ("heap", "heap_index", "toast", "toast_index")
+        )
+
+
+def test_qualification_archive():
+    import gzip
+    from pathlib import Path
+
+    data = json.loads(
+        gzip.decompress(
+            (
+                Path(__file__).parents[1] / "inference-storage/packing.json.gz"
+            ).read_bytes()
+        )
+    )
+    for row in data["physical"].values():
+        assert row["sha256"] == data["screen"][row["profile"]]["sha256"]
+        for path, sample in row.get("busy", {}).items():
+            assert sample["writes"] > 0
+            if row["profile"] == "large":
+                assert (
+                    sample["sha256"]
+                    == data["physical"]["control-pglz"]["busy"][path]["sha256"]
+                )
+    # The selected Session forms 44 groups. The context Session forms 17.
+    for name in ("cold", "cold2"):
+        trial = data[name]
+        for layout in "FGH":
+            for path, n in dict(
+                metadata=0,
+                refusal=0,
+                input=1,
+                output=int(layout == "F"),
+                full=2 if layout == "H" else 1,
+                session=44,
+                context=17,
+                model=88 if layout == "F" else 0,
+                publish=88 if layout == "G" else 132,
+            ).items():
+                validate_probe(trial, layout, path, n)
+        item = trial["layouts"]["G"]["session"]["warm"]
+        for target, key in [
+            (item, "sha256"),
+            (item, "requested"),
+            (item, "expanded"),
+            (item["counters"], "blocks"),
+        ]:
+            before = target[key]
+            target[key] = 0
+            with pytest.raises(AssertionError):
+                validate_probe(trial, "G", "session", 44)
+            target[key] = before
