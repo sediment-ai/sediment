@@ -151,6 +151,14 @@ def validate(r):
                 == o.get("retryable_http", 0) + o.get("transport_failure", 0),
                 "replay discrepancy",
             )
+        if a.get("kill_worker"):
+            require(
+                fault["remaining"] == 0
+                and 0
+                < fault["committed_before_replay"]
+                == fault["receipts"].get("gateway_duplicate", 0),
+                "ambiguous commit",
+            )
         if r.get("backlog"):
             require(
                 r["backlog"][-1]["pending"] == r["pending_at_end"],
@@ -316,6 +324,28 @@ def check_workers(r):
     if a["mode"] in ("transport", "driver"):
         return
     rows = r["workers"]
+    if "samples" in r:
+        samples = [
+            r["idle"],
+            r["before"],
+            *(s for _, s in r["samples"]),
+            r["window_end"],
+            r["after"],
+            r["vacuum"],
+        ]
+        require(
+            max(s["api_connections"] for s in samples) == r["api_peak"]
+            and all(
+                sum(s["clients"].get(pid, 0) for pid in rows) == s["api_connections"]
+                for s in samples
+            ),
+            "unattributed API connections",
+        )
+        require(
+            set(r["after"]["clients"]).intersection(rows)
+            == rows.keys() - set(r["killed"]),
+            "unexpected live workers",
+        )
     require(
         0 < r["api_peak"] <= a["workers"] * (a["pool_size"] + a["overflow"]),
         "API connection budget",

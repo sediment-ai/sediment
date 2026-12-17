@@ -424,15 +424,15 @@ def run(a, r):
                 "transported",
             }
         )
-        pairs = {}
+        previous = None
         r["overlapping_retries"] = 0
         for _, index, retry, start, end, _ in events:
             if start is None:
                 continue
             if not retry:
-                pairs[index] = (start, end)
-            elif index in pairs:
-                left, right = pairs[index]
+                previous = (index, start, end)
+            elif previous and previous[0] == index:
+                _, left, right = previous
                 r["overlapping_retries"] += int(start < right and left < end)
         r["verified"] = verify(book, engine, events, records, body, a, outage.pending)
         if a.interrupt:

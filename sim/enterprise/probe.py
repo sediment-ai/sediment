@@ -5,12 +5,11 @@ import os
 import signal
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from sqlalchemy.pool import QueuePool
-from sediment_api.main import app
 
 pid = os.getpid()
-os.environ["PGAPPNAME"] = str(pid)
 log = Path(f"worker-{pid}")
 connect = QueuePool.connect
 
@@ -24,10 +23,9 @@ def measured(pool):
     return connection
 
 
-QueuePool.connect = measured
-
-
 async def observed(scope, receive, send):
+    from sediment_api.main import app
+
     async def record(message):
         if message["type"] == "lifespan.startup.complete":
             Path(f"ready-{pid}").touch()
@@ -49,4 +47,12 @@ async def observed(scope, receive, send):
                     os.kill(pid, signal.SIGKILL)
         await send(message)
 
-    await app(scope, receive, record)
+    if scope["type"] == "lifespan":
+        # Uvicorn keeps this coroutine alive until all requests have drained.
+        with (
+            patch.dict(os.environ, PGAPPNAME=str(pid)),
+            patch.object(QueuePool, "connect", measured),
+        ):
+            await app(scope, receive, record)
+    else:
+        await app(scope, receive, record)
