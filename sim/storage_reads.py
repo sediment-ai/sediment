@@ -30,7 +30,10 @@ from sediment_export.derived_bundle import (
     open_derived_bundle,
     write_derived_bundle,
 )
-from sqlalchemy import create_engine
+from sqlalchemy import Select, create_engine, event
+from sqlalchemy.sql.elements import ColumnClause, TextClause
+from sqlalchemy.sql.functions import FunctionElement
+from sediment_core.postgres_schema import inference_calls
 
 from .capacity_capture import ORG
 from .capacity_storage import FIELDS, training_fixture
@@ -261,23 +264,93 @@ def measured_io(log, offset, pid, files):
     return dict(counters)
 
 
+def check_metadata_projection(conn, cursor, sql, params, context, many):
+    """Allow only inspectable metadata queries and direct length preflights."""
+    if sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+        return
+    stmt = context.compiled.statement if context.compiled else None
+    error = "unexpected payload projection"
+    if not isinstance(stmt, Select):
+        raise ValueError(error)
+    # libpq cannot identify the origin of computed columns. Inspect the
+    # compiled tree too, including scalar subqueries, aliases and WHERE.
+    pending = [stmt]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, FunctionElement):
+            args = list(node.clauses)
+            if (
+                node.name == "count"
+                and len(args) == 1
+                and isinstance(args[0], ColumnClause)
+                and args[0].is_literal
+                and args[0].name == "*"
+            ):
+                continue
+            if (
+                node.name == "octet_length"
+                and len(args) == 1
+                and any(args[0] is inference_calls.c[f] for f in FIELDS)
+            ):
+                continue
+        if isinstance(node, TextClause):
+            raise ValueError(error)
+        if isinstance(node, ColumnClause):
+            if node.is_literal and node.name == "1":
+                continue
+            if (
+                node.table is None
+                or node.name in (*FIELDS, "body")
+                or any(node.shares_lineage(inference_calls.c[f]) for f in FIELDS)
+            ):
+                raise ValueError(error)
+        pending.extend(node.get_children())
+
+
+def check_native_trace(layout, path, state, counts, trace):
+    if layout not in ("pglz", "lz4"):
+        return
+    expected = counts.get("decompressed", 0)
+    actual = trace.get("native_bytes", 0)
+    calls = trace.get("native_calls", 0)
+    if path in ("input", "full", "session", "publish") and not expected:
+        raise ValueError("missing compressed control")
+    # Cold starts can decode additional catalog data. Warm fixture reads
+    # must match the independently measured compressed field lengths.
+    if (
+        (actual > 0) != (calls > 0)
+        or actual < expected
+        or (state == "warm" and actual != expected)
+    ):
+        raise ValueError("native decoder mismatch")
+
+
 def probe(engine, layout, root, target, context_sid, path, compressed, log, files):
     with engine.connect() as conn:
         pid = conn.exec_driver_sql("select pg_backend_pid()").scalar_one()
-    counts = Counter()
-    adapt(engine, layout, counts, compressed)
+    observed = Counter()
+    adapt(engine, layout, observed, compressed)
     store = FactStore(engine)
     results = {}
     for state in ("cold", "warm"):
         before = stats(engine)
-        counts.clear()
+        observed.clear()
+        guard = path in ("metadata", "refusal")
+        if guard:
+            event.listen(engine, "before_cursor_execute", check_metadata_projection)
         offset = log.stat().st_size
         start = disk_bytes(pid)
         clock = time.perf_counter()
-        response = read(store, root, target, context_sid, path)
-        elapsed = time.perf_counter() - clock
-        physical = disk_bytes(pid) - start
+        try:
+            response = read(store, root, target, context_sid, path)
+            elapsed = time.perf_counter() - clock
+            physical = disk_bytes(pid) - start
+        finally:
+            if guard:
+                event.remove(engine, "before_cursor_execute", check_metadata_projection)
+        counts = observed.copy()
         trace = measured_io(log, offset, pid, files)
+        check_native_trace(layout, path, state, counts, trace)
         relation = sum(
             trace.get(k, 0) for k in ("heap", "heap_index", "toast", "toast_index")
         )
