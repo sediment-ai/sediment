@@ -1893,18 +1893,17 @@ class _FactReadMixin:
             conditions = list(
                 _fact_conditions(org_id, FactTable.INFERENCE_CALLS, False)
             )
+            # The two accepted filters together can exceed 65,535 scalar binds.
+            selected_ids = None
+            selected_sessions = None
             if inference_call_ids is not None:
                 selected_ids = _validated_identity_filter(inference_call_ids)
-                conditions.append(inference_calls.c.inference_call_id.in_(selected_ids))
             if session_ids is not None:
-                # One column per id, same budget as a call cohort. The 30,000
-                # composite-key helper is for alias and repository lookups.
                 selected_sessions = _validated_single_column_ids(
                     session_ids,
                     limit=INFERENCE_REPORT_ROW_LIMIT,
                     label="Inference call session filter",
                 )
-                conditions.append(inference_calls.c.session_id.in_(selected_sessions))
             if observed_between is not None:
                 lower, upper = observed_between
                 if lower.tzinfo is None or upper.tzinfo is None:
@@ -1918,6 +1917,22 @@ class _FactReadMixin:
                         inference_calls.c.observed_at >= lower,
                         inference_calls.c.observed_at < upper,
                     ]
+                )
+            # Empty filters select nothing; still validate the other filter first.
+            if (selected_ids is not None and not selected_ids) or (
+                selected_sessions is not None and not selected_sessions
+            ):
+                return []
+            if selected_ids is not None:
+                call_id = inference_calls.c.inference_call_id
+                conditions.append(
+                    call_id == literal(selected_ids, type_=ARRAY(call_id.type)).any_()
+                )
+            if selected_sessions is not None:
+                session_id = inference_calls.c.session_id
+                conditions.append(
+                    session_id
+                    == literal(selected_sessions, type_=ARRAY(session_id.type)).any_()
                 )
             statement = (
                 select(
@@ -1965,10 +1980,12 @@ class _FactReadMixin:
             observed_through = observed_through.astimezone(UTC)
             if not identifiers:
                 return []
-            requested = values(
-                sql_column("call_id", inference_call_aliases.c.call_id.type),
-                name="requested_aliases",
-            ).data([(identifier,) for identifier in identifiers])
+            column = inference_call_aliases.c.call_id
+            requested = (
+                func.unnest(literal(identifiers, type_=ARRAY(column.type)))
+                .table_valued(sql_column("call_id", column.type))
+                .render_derived(name="requested_aliases")
+            )
             owners = (
                 select(
                     inference_calls.c.inference_call_id,
@@ -2301,6 +2318,14 @@ def _statement_deadline_exceeded() -> OperationalError:
     )
 
 
+# Insert sorted distinct tool-call IDs and optional model_call_id in 1,000-ID chunks.
+_INSERT_CALL_ALIASES = text(
+    "INSERT INTO inference_call_aliases (inference_call_id, org_id, ordinal, call_id) "
+    "SELECT :fact_id, :org, :start + position - 1, alias "
+    "FROM unnest(CAST(:aliases AS text[])) WITH ORDINALITY AS ids(alias, position)"
+)
+
+
 class FactStore(_FactReadMixin):
     """The PostgreSQL fact store over a process-owned SQLAlchemy engine."""
 
@@ -2392,18 +2417,13 @@ class FactStore(_FactReadMixin):
                 connection.execute(_session_upsert(call, call.observed_at))
                 for start in range(0, len(aliases), 1000):
                     connection.execute(
-                        insert(inference_call_aliases),
-                        [
-                            {
-                                "inference_call_id": call.inference_call_id,
-                                "org_id": call.org_id,
-                                "ordinal": ordinal,
-                                "call_id": alias,
-                            }
-                            for ordinal, alias in enumerate(
-                                aliases[start : start + 1000], start
-                            )
-                        ],
+                        _INSERT_CALL_ALIASES,
+                        {
+                            "fact_id": call.inference_call_id,
+                            "org": call.org_id,
+                            "start": start,
+                            "aliases": aliases[start : start + 1000],
+                        },
                     )
                 fact_id = call.inference_call_id
             else:

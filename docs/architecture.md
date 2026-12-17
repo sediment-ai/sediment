@@ -39,6 +39,15 @@ Database UNIQUE indexes deduplicate keyed Facts on redelivery. Keyless Facts
 can repeat. Quarantine appends an exclusion or release. Its latest action
 determines visibility without changing the original Fact.
 
+Sediment indexes each distinct output tool-call ID and the model call ID
+when present. It writes up to 1,000 IDs per batch in the transaction that
+stores the Inference call. [Alias lookups](adr/0023-indexed-call-identifiers.md)
+can check ownership without reading message bodies.
+
+Inference call summary reads accept up to 30,000 Fact IDs and 50,000 Session
+IDs. Each filter uses one PostgreSQL array parameter. If you supply both
+filters, a call must match both. An empty filter selects no calls.
+
 Repository identity combines the organization with the provider, host and
 immutable repository ID. A rename changes the label. Reusing a name or
 sharing a Git commit doesn't establish the same repository lifetime.
