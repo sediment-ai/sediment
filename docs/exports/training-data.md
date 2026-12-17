@@ -24,6 +24,20 @@ Check that the organization, database and Mirror root refer to the same deployme
 An API login alone can't provide that access.
 
 Use a private, persistent directory with room for staging and the saved files.
+Budget for both at once. Sediment compresses large private records independently.
+The 8 GiB scratch limit covers their stored lengths. Before publishing a v5
+bundle, Sediment checks that a fresh offline snapshot fits that allowance.
+The destination needs room for the complete uncompressed bundle, which can
+be larger. Publication renames the completed sibling directory in place.
+A disk error can leave a private directory after a forced stop. Check the
+destination before retrying and remove abandoned siblings only when you
+know the writer has stopped.
+
+The 512 MiB record, 256 MiB Session input/output and 128 MiB training
+group checks still use uncompressed sizes. DPO, SFT and diff-SFT charge
+live bundle stages, projected rows and their JSONL output together.
+If a complete group exceeds a limit, the command fails. No partial group
+qualifies. See the [staging measurements](../../sim/export-staging.md).
 For Compose, run the following commands in the operator container. On a bare
 host, substitute a private writable directory for `/data/export`.
 
