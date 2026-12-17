@@ -2,8 +2,9 @@
 
 Production revision `3344a78c442a6af35b4f4cd128c9a06b37fb68ef`.
 
-**87 new calls/s passed a five-minute mixed run.** No engineer population is qualified. Treat 5,000 engineers as a sizing
-hypothesis. The first observed limit was the bounded sender queue in front of
+**87 new calls/s did not pass consistently.** One five-minute mixed
+run passed. The review repeat dropped 23 scheduled arrivals. Neither a
+sustainable ceiling nor an engineer population is qualified. The first observed limit was the bounded sender queue in front of
 one busy API process. The runs do not identify which part of request
 processing caused the backlog. Keep PostgreSQL TEXT and native TOAST for now.
 
@@ -58,7 +59,49 @@ relation and settings samples and post-load alias checks. Their planning
 estimates were more conservative. Replay the declared parameters using
 the current preflight.
 
-## Five-minute mixed checkpoint
+## Five-minute mixed rerun
+
+The [review repeat](results/review-target.json) on `db9a21c` ran after
+the local suite exited. The original and revised drivers produced the
+same SHA-256 request digest. Both offered 87/s for 300 seconds using
+eight writer slots, six history lanes, a 64-place queue and ten-call
+exports. The API, schema and storage were unchanged. The runner revisions
+differ in reader scheduling, Quarantine controls and accounting. The
+host was shared. This comparison tests repeatability of the operating
+claim. It cannot attribute the change to any specific component.
+
+| Observation | Original | Review repeat |
+|---|---:|---:|
+| Scheduled | 26,100 | 26,100 |
+| New receipts verified | 26,100 | 26,077 |
+| Dropped before dispatch | 0 | 23 |
+| New/s inside window | 87.000 | 86.923 |
+| Peak queue / 64 | 21 | 64 |
+| Dispatch lag p95 / p99 ms | 4.9 / 22.7 | 79.2 / 418.6 |
+| Acknowledged p50 / p95 / p99 ms | 11.3 / 40.1 / 115.7 | 13.6 / 171.4 / 513.6 |
+| Export cycles | 55 | 54 |
+| Overlapping capture p95 ms | 48.5 | 471.3 |
+| Direct verdict | PASS | **FAIL** |
+
+The repeat exceeded the zero-drop allowance despite satisfying the
+aggregate latency thresholds and ending empty. The 23 rejected attempts
+never reached HTTP. All 26,077 acknowledged calls reconciled with their
+aliases and owners. No acknowledged loss was observed. The slowest dispatch
+wait was 996 ms. At 87/s even a brief stall can exhaust the queue.
+Fifteen-second samples showed at most 11 outstanding calls and would have
+missed the peak. One sampled PostgreSQL backend waited on a transaction
+ID. That alone cannot explain the incident.
+
+The repeat measured 476 read cycles and 1,223 requests overlapping
+exports. Their p99 was 1,001 ms. Long requests are more likely to overlap
+a read, so conditional latency does not identify the cause. At 300.017 s
+the deadline sample showed 852.02 MB of public relation growth and
+937.18 MB of generated WAL. The failed repeat is excluded from the
+resource projection inputs. Preserve both outcomes. Test repeated
+lower rates, with separate client and server telemetry, before setting
+an admission target.
+
+## Original five-minute mixed checkpoint
 
 [26,100 scheduled arrivals](results/target.json) produced 26,100 new
 receipts inside the window. All redacted Facts and their aliases and
@@ -100,10 +143,7 @@ Mixed measured 13/90/240 ms. Across 232 captures overlapping 11 exports,
 p95 reached 210 ms. Overall p95 moved in the opposite direction from
 the ten-second comparison. The near-identical API CPU totals (38.3 and
 38.7 seconds) and variable tails warrant repeated controlled trials.
-The repeat confirms that 87/s is feasible for this fixture over minutes.
-
-This is one bounded five-minute run. The 5,000-engineer average-rate hypothesis
-cleared this screen, while burst and retention requirements remain open.
+The short repeats do not resolve the five-minute admission failure.
 
 ## Capture screens
 
@@ -296,7 +336,7 @@ scale the short restore timings into recovery promises.
 ## Decisions and next tests
 
 1. Separate capture and load generation on dedicated hardware. Repeat
-   around 100–150/s at matched call counts, varying replicas and limiting
+   below 87/s and around 100–150/s at matched call counts, varying replicas and limiting
    total pool connections. Capture pool wait, request CPU breakdown,
    device latency and actual API retrieval worker refusals. A second API worker is a
    diagnostic experiment. Its benefit has not been established. First rule out
@@ -340,10 +380,10 @@ scale the short restore timings into recovery promises.
 | Scope | Classification | Boundary |
 |---|---|---|
 | 1–100/s capture screens, two 120/s screens | GREEN | Five seconds each, small samples at lower rates |
-| 87/s mixed | GREEN for the timed windows | Five minutes and a one-minute repeat, six lanes, ten-call selection |
+| 87/s mixed | AMBER overall, RED repeat | One five-minute pass and one five-minute admission failure |
 | 87/s at 16 writer slots | RED | One latency failure, variable active count |
 | 130–200/s capture, 2× to 10× bursts, 30/s large | RED | Latency or admission failure |
 | 100, 500, 1,000 and 2,500 engineers | AMBER | Average rates appear feasible, day and bursts unqualified |
-| 5,000 engineers | AMBER average, RED burst | Average demonstrated for minutes only, burst failed |
+| 5,000 engineers | AMBER average, RED burst | Average-rate repeat lost arrivals, burst failed |
 | 10,000 engineers | AMBER population, RED rate screen | 174/s for five seconds dropped arrivals |
 | 24-week weekly export | AMBER | Three Sessions/week passed, 100 untested |
