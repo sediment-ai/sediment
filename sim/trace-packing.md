@@ -182,7 +182,7 @@ count other records at decode time. A later cache hit can consume one.
 The separate paired warm SQL probes compare recent TEXT with relocated G
 on the same database, 100 samples each. Metadata p95 was 1.061/1.067 ms,
 alias 0.123/0.113, model identifier 0.074/0.094, input 1.572/1.400,
-raw 1.612/1.436 and output 0.076/0.151. The last two identifier/output
+raw 1.612/1.436 and output 0.076/0.151. The model identifier and output
 regressions warrant investigation despite tiny absolute times. The adapter
 converts TEXT to bytes. The pair also includes maintenance and cache
 effects. These tails cannot isolate codec cost. G expanded 349.7 MB for
@@ -243,6 +243,17 @@ cycles. One batch roughly every 50 ms during capture left 32–42 calls
 to drain per burst. Sampled peaks reached 50. Total schema size grew
 from 1.23 to 1.68 MB as the live population grew. Four cycles cannot
 establish steady-state fragmentation.
+
+In a separate 60.17 s paced trial, two writers added 1,200 calls from
+the smoke template to 60 existing calls. Maintenance ran at most two
+Session batches every 500 ms. The sampled backlog started at 71 and
+settled at 9–11 after 3.5 s. The last tick left zero. Insert p95 was
+15.47 ms and maintenance tick p95 was 5.86 ms. A pinned snapshot kept
+returning the initial 60. Historical model reports ran every five seconds
+without decoding blocks. The final reader matched all 1,260 calls against
+the generated Facts. Schema size fell from 19.68 to 5.67 MB after release
+and vacuum. A periodic command suffices at this demonstrated 20 calls/s
+on small histories. This says little about peak rates on large histories.
 
 Tests cover rollback, a competing packer, overlapping capture, an old
 snapshot, same-Session Quarantine and release, cross-org reuse, a denied
@@ -322,6 +333,7 @@ done
 uv run python -m sim.packing_points "$R/points.json"
 uv run python -m sim.storage_scope --packing "$R/scope.json"
 uv run python -m sim.packing_recovery "$R/recovery.json"
+uv run python -m sim.packing_paced "$R/paced.json"
 uv run pytest -q sim/tests/test_packing.py sim/tests/test_inference_storage.py
 ```
 

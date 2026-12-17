@@ -211,6 +211,16 @@ def test_qualification_archive():
             ).read_bytes()
         )
     )
+    paced = data["paced"]
+    assert paced["calls"] == 1260 and len(paced["backlog"]) == 120
+    assert paced["suffix"] == 0
+    recovery = data["recovery"]
+    assert recovery["sha256"] == data["screen"]["smoke"]["sha256"]
+    assert recovery["mixed_restore"] == recovery["restarted"] == 60
+    assert recovery["resumed"] == 40
+    assert recovery["disk"] == "53400"
+    for stage in ("locked", "verified", "located"):
+        assert recovery[stage] == "57P01"
     for row in data["physical"].values():
         assert row["sha256"] == data["screen"][row["profile"]]["sha256"]
         for path, sample in row.get("busy", {}).items():
