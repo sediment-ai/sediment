@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.1.0 — 2026-12-17
+
+### Training bundle upgrade
+
+Sediment 1.1.0 reads and writes **v5 training bundles only**. The v5
+manifest records evidence about unique alias ownership that v4 bundles
+lack. Rebuild older bundles from the original Facts before validating
+them with 1.1.0. If you only have the bundle, keep the 1.0.0 reader
+to inspect it. This change requires no database migration.
+
+See the [v5 bundle contract](docs/exports/training-data.md) for details.
+
 ### Changed
 
 - [Training bundles](docs/exports/training-data.md#build-a-bundle) use
