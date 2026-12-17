@@ -60,7 +60,7 @@ def disk_bytes(pid):
 
 
 @contextmanager
-def server(root, source=None):
+def server(root, source=None, *, keep_wal=False):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         data = Path(tmp) / "pg"
         if source is None:
@@ -90,7 +90,8 @@ def server(root, source=None):
                 "-l",
                 Path(tmp) / "log",
                 "-o",
-                f"-k {tmp} -c listen_addresses='' -c timezone=UTC -c autovacuum=off -c max_parallel_workers_per_gather=0",
+                f"-k {tmp} -c listen_addresses='' -c timezone=UTC -c autovacuum=off -c max_parallel_workers_per_gather=0"
+                + (" -c wal_keep_size=256MB" if keep_wal else ""),
                 "start",
             ],
             check=True,

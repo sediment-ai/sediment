@@ -37,7 +37,7 @@ from .packing import STREAMS, Reader, drain, expression, setup
 from .report_capacity import reports
 
 
-def adapt(engine, layout, counts, compressed=None):
+def adapt(engine, layout, counts, compressed=None, *, recent=False, batched=False):
     """Transform typed SQLAlchemy projections, audit independent libpq origins."""
     combined = layout in ("whole", "split")
     native = layout in ("pglz", "lz4")
@@ -46,7 +46,7 @@ def adapt(engine, layout, counts, compressed=None):
             (oid, num): name
             for oid, num, name in conn.exec_driver_sql("""
         select attrelid,attnum,attname from pg_attribute
-        where attrelid in ('inference_calls'::regclass,to_regclass('bodies'))
+        where attrelid in ('inference_calls'::regclass,to_regclass('bodies'),to_regclass('recent'))
           and not attisdropped and attname in ('input_messages','output_messages','raw','body')""")
         }
 
@@ -84,7 +84,7 @@ def adapt(engine, layout, counts, compressed=None):
             for i, f in positions.items():
                 expr = f"int4send(inference_calls.{f}_bytes) || inference_calls.{f}"
                 if layout in STREAMS:
-                    expr = expression(layout, f)
+                    expr = expression(layout, f, recent=recent, batched=batched)
                 if combined:
                     expr = (
                         f"{header} || {body}" if i == min(positions) else "null::bytea"

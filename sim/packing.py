@@ -6,12 +6,15 @@ import json
 import struct
 
 from .capacity_storage import FIELDS, MIB
-from .inference_storage import LIMIT, join_fields, pack, unpack
+from .inference_storage import LIMIT, install_writer, join_fields, pack, unpack
 
 STREAMS = {"F": ("ior",), "G": ("ir",), "H": ("i", "r")}
 HEADER = struct.Struct(">2s32sI")
 ENTRY = struct.Struct(">32sIII")
 ERROR = "invalid payload block"
+CUTOFF = 2048
+MAXIMUM = LIMIT - HEADER.size - ENTRY.size
+PAGE = 16
 
 
 def identity(*parts):
@@ -55,7 +58,7 @@ def decode(owner, stream, size, frame):
     return result
 
 
-def setup(engine):
+def setup(engine, *, recent=False):
     with engine.begin() as conn:
         sql = conn.exec_driver_sql
         if not sql("show server_version").scalar().startswith("17."):
@@ -72,29 +75,50 @@ def setup(engine):
             sql(
                 f"alter table inference_calls alter {f} drop not null, add {f}_bytes integer"
             )
-        assignments = " ".join(f"new.{f}_bytes:=octet_length(new.{f});" for f in FIELDS)
-        sql(f"""create function count_bytes() returns trigger language plpgsql as $$
-            begin {assignments} return new; end $$""")
-        sql(
-            "create trigger lengths before insert on inference_calls for each row execute function count_bytes()"
-        )
+        if recent:
+            sql("""create table recent(inference_call_id text primary key references inference_calls,
+                    input_messages text not null, raw text not null)""")
+        else:
+            assignments = " ".join(
+                f"new.{f}_bytes:=octet_length(new.{f});" for f in FIELDS
+            )
+            sql(f"""create function count_bytes() returns trigger language plpgsql as $$
+                begin {assignments} return new; end $$""")
+            sql(
+                "create trigger lengths before insert on inference_calls for each row execute function count_bytes()"
+            )
         for f in FIELDS:
             sql(f"alter table inference_calls alter {f}_bytes set not null")
 
+    if recent:
+        install_writer(engine, "recent", recent_range=(CUTOFF, MAXIMUM))
 
-def batch(conn, layout, target=4 * MIB, hook=lambda stage: None):
+
+def batch(
+    conn,
+    layout,
+    target=4 * MIB,
+    hook=lambda stage: None,
+    *,
+    minimum=0,
+    recent=False,
+    session=None,
+):
     """One transaction per group. Lock metadata before fetching any TEXT."""
     if not 0 < target <= 16 * MIB:
         raise ValueError("invalid target")
     sql = conn.exec_driver_sql
     streams = STREAMS[layout]
-    maximum = LIMIT - HEADER.size - ENTRY.size
+    if recent and (layout != "G" or minimum != CUTOFF):
+        raise ValueError("recent table requires G with 2 KiB minimum")
     rows = sql(
         """select org_id,session_id,inference_call_id,input_messages_bytes,
         output_messages_bytes,raw_bytes from inference_calls where bid is null and input_messages_bytes::bigint + raw_bytes + output_messages_bytes <= %s
+        and input_messages_bytes::bigint+raw_bytes >= %s
+        and (%s::text is null or session_id=%s)
         order by org_id,session_id,observed_at,inference_call_id
         limit 256 for update skip locked""",
-        (maximum,),
+        (MAXIMUM, minimum, session, session),
     ).all()
     if not rows:
         return 0
@@ -111,14 +135,17 @@ def batch(conn, layout, target=4 * MIB, hook=lambda stage: None):
         size += n
     hook("locked")
     output_column = "output_messages" if layout == "F" else "''::text"
+    table = "recent" if recent else "inference_calls"
     source = {
         key: [v.encode() for v in fields]
         for key, *fields in sql(
-            f"select inference_call_id,input_messages,{output_column},raw from inference_calls where inference_call_id=any(%s)",
+            f"select inference_call_id,input_messages,{output_column},raw from {table} where inference_call_id=any(%s)",
             (keys,),
             execution_options={"storage_digest": True},
         )
     }
+    if len(source) != len(keys):
+        raise ValueError(ERROR)
     ordered = [(k, source[k]) for k in keys]
     ids = []
     for stream in streams:
@@ -144,29 +171,45 @@ def batch(conn, layout, target=4 * MIB, hook=lambda stage: None):
     ).rowcount
     if changed != len(keys):
         raise ValueError(ERROR)
+    if (
+        recent
+        and sql("delete from recent where inference_call_id=any(%s)", (keys,)).rowcount
+        != changed
+    ):
+        raise ValueError(ERROR)
     hook("located")
     return changed
 
 
-def drain(engine, layout, target=4 * MIB):
+def drain(engine, layout, target=4 * MIB, **options):
     total = 0
     while True:
         with engine.begin() as conn:
-            n = batch(conn, layout, target)
+            n = batch(conn, layout, target, **options)
         if not n:
             return total
         total += n
 
 
-def expression(layout, f):
+def expression(layout, f, *, recent=False, batched=False):
     col = "inference_calls." + f
     if f == "output_messages" and layout != "F":
         return f"convert_to({col},'UTF8')"
     block = "rid" if f == "raw" else "bid"
+    fallback = ""
+    if recent:
+        fallback = f"""when inference_calls.bid is null then '\\x00'::bytea||
+          convert_to((select r.{f} from recent r where r.inference_call_id=inference_calls.inference_call_id),'UTF8')"""
+    ahead = ""
+    if batched and f == "input_messages":
+        ahead = f""",array_agg(inference_calls.bid) over
+            (partition by inference_calls.org_id,inference_calls.session_id
+            order by inference_calls.observed_at,inference_calls.inference_call_id
+            rows between current row and {PAGE - 1} following)"""
     return f"""case when {col} is not null then '\\x00'::bytea||convert_to({col},'UTF8')
-        else '\\x01'::bytea||convert_to(json_build_array(inference_calls.org_id,
+        {fallback} else '\\x01'::bytea||convert_to(json_build_array(inference_calls.org_id,
         inference_calls.session_id,inference_calls.inference_call_id,inference_calls.{block},
-        inference_calls.slot,{col}_bytes)::text,'UTF8') end"""
+        inference_calls.slot,{col}_bytes{ahead})::text,'UTF8') end"""
 
 
 class Reader:
@@ -177,6 +220,39 @@ class Reader:
         self.layout = layout
         self.counts = counts
         self.cache = {}
+        self.pending = {}
+
+    def page(self, tag, ahead):
+        org, sid, stream, bid = tag
+        if tag not in self.pending:
+            ids = list(dict.fromkeys([bid] + [v for v in ahead if v is not None]))
+            if len(ids) > PAGE or any(type(v) is not int for v in ids):
+                raise ValueError(ERROR)
+            self.pending.clear()
+            # One 8 MiB compressed page, or the first frame alone if larger.
+            result = self.connection.pgconn.exec_params(
+                b"""with b as (
+                    select id, decoded, stored, sum(stored) over(order by pos) as bytes,pos
+                    from unnest($1::bigint[]) with ordinality u(id,pos) join bodies using(id)
+                    where stored between 1 and 68157440 and decoded between 1 and 67108864)
+                    select b.id,b.decoded,body from b join bodies using(id)
+                    where bytes<=8388608 or pos=1""",
+                [("{" + ",".join(map(str, ids)) + "}").encode()],
+                result_format=1,
+            )
+            size = 0
+            self.counts["queries"] += 1
+            for i in range(result.ntuples):
+                key = int.from_bytes(result.get_value(i, 0), "big")
+                n = int.from_bytes(result.get_value(i, 1), "big")
+                frame = result.get_value(i, 2)
+                self.pending[org, sid, stream, key] = (n, frame)
+                size += len(frame)
+                self.counts.update(returned=len(frame) + 12, frames_fetched=1)
+            self.counts["peak_page"] = max(self.counts["peak_page"], size)
+            if tag not in self.pending:
+                raise ValueError(ERROR)
+        return self.pending.pop(tag)
 
     def field(self, f, item):
         if not item:
@@ -187,7 +263,7 @@ class Reader:
             return item[1:]
         if item[0] != 1:
             raise ValueError(ERROR)
-        org, sid, key, bid, slot, n = json.loads(item[1:])
+        org, sid, key, bid, slot, n, *ahead = json.loads(item[1:])
         stream = next(s for s in STREAMS[self.layout] if "ior"[FIELDS.index(f)] in s)
         tag = (org, sid, stream, bid)
         if tag not in self.cache:
@@ -197,25 +273,28 @@ class Reader:
             # FETCH has completed. Use the same backend and snapshot directly.
             if type(bid) is not int:
                 raise ValueError(ERROR)
-            result = self.connection.pgconn.exec_params(
-                b"select decoded,stored,body from bodies where id=$1 and stored between 1 and 68157440 and decoded between 1 and 67108864",
-                [str(bid).encode()],
-                result_format=1,
-            )
-            if result.ntuples != 1:
-                raise ValueError(ERROR)
-            row = (
-                *[int.from_bytes(result.get_value(0, i), "big") for i in (0, 1)],
-                result.get_value(0, 2),
-            )
-            if not row or len(row[2]) != row[1]:
-                raise ValueError(ERROR)
-            rows = decode((org, sid), stream, row[0], row[2])
+            if ahead:
+                length, frame = self.page(tag, ahead[0])
+            else:
+                result = self.connection.pgconn.exec_params(
+                    b"select decoded,stored,body from bodies where id=$1 and stored between 1 and 68157440 and decoded between 1 and 67108864",
+                    [str(bid).encode()],
+                    result_format=1,
+                )
+                if result.ntuples != 1:
+                    raise ValueError(ERROR)
+                row = (
+                    *[int.from_bytes(result.get_value(0, i), "big") for i in (0, 1)],
+                    result.get_value(0, 2),
+                )
+                if not row or len(row[2]) != row[1]:
+                    raise ValueError(ERROR)
+                length, _, frame = row
+                self.counts.update(queries=1, returned=len(frame) + 8)
+            rows = decode((org, sid), stream, length, frame)
             self.counts.update(
-                queries=1,
                 blocks=1,
-                decompressed=row[0],
-                returned=row[1] + 8,
+                decompressed=length,
                 neighbors=len(rows) - 1,
             )
             self.cache[tag] = rows
