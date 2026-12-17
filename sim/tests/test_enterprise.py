@@ -307,3 +307,35 @@ def test_projection_files_are_reproducible():
             )
         )
         assert json.loads(json.dumps(expected)) == stored["rows"]
+
+
+def test_worker_negative_controls():
+    from sim.enterprise import check_workers
+
+    row = dict(connections=2, responses=3, checkout_ms={"n": 3}, rss=100, cpu_s=1)
+    r = dict(
+        manifest=dict(
+            workers=2, pool_size=1, overflow=1, mode="capture", kill_worker=False
+        ),
+        workers={"1": row, "2": row.copy()},
+        killed=[],
+        scheduled=6,
+        dispatched=6,
+        ack_ms={"n": 6},
+        refused=0,
+        outcomes={"gateway_stored": 6},
+        api_peak=4,
+    )
+    check_workers(r)
+    for change in (
+        dict(api_peak=5),
+        dict(dispatched=5),
+        dict(killed=["1"]),
+        dict(workers={"1": row}),
+    ):
+        with pytest.raises(InvariantError):
+            check_workers(r | change)
+    for change in (dict(responses=0), dict(responses=2), dict(connections=3)):
+        r["workers"]["2"] = row | change
+        with pytest.raises(InvariantError):
+            check_workers(r)

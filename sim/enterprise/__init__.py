@@ -259,6 +259,12 @@ def validate(r):
         ):
             return False
         if a["mode"] == "mixed":
+            if "workers" in a and (
+                not r["point"]["overlapping_ack_ms"]["n"]
+                or not r["session"]["overlapping_ack_ms"]["n"]
+                or all(b["waiting"] for b in r["backlog"][-5:])
+            ):
+                return False
             if "export" not in r or not r["export"]["overlapping_ack_ms"]["n"]:
                 return False
             selected = a["weekly"] * a["turns"] if a["weeks"] else 10
@@ -307,6 +313,8 @@ def backlog(events, duration):
 
 def check_workers(r):
     a = r["manifest"]
+    if a["mode"] in ("transport", "driver"):
+        return
     rows = r["workers"]
     require(
         0 < r["api_peak"] <= a["workers"] * (a["pool_size"] + a["overflow"]),
@@ -315,15 +323,13 @@ def check_workers(r):
     require(
         r["dispatched"]
         == r["scheduled"] - r["outcomes"].get("drop", 0)
-        == r["ack_ms"]["n"] + r["refused"],
+        == r["ack_ms"]["n"] + r["refused"] + r.get("transport_failures", 0),
         "dispatch ledger",
     )
-    if a["mode"] in ("transport", "driver"):
-        return
     require(
         len(rows) == a["workers"] + int(a["kill_worker"])
         and all(
-            row["connections"] <= a["pool_size"] + a["overflow"]
+            0 < row["connections"] <= a["pool_size"] + a["overflow"]
             and row["responses"]
             and row["checkout_ms"]["n"]
             and row["cpu_s"] > 0

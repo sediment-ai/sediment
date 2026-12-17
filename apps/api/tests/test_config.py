@@ -270,3 +270,28 @@ def test_problem_messages_never_echo_secret_values() -> None:
     assert "api_bearer_token" in blob
     assert "github_webhook_secret" in blob
     assert "changeme" not in blob
+
+
+def test_pool_defaults_and_zero_overflow(monkeypatch):
+    monkeypatch.delenv("SEDIMENT_API_POOL_SIZE", raising=False)
+    monkeypatch.delenv("SEDIMENT_API_MAX_OVERFLOW", raising=False)
+    config = Settings(_env_file=None, org_id="acme", dev_mode=True)
+    assert (config.api_pool_size, config.api_max_overflow) == (5, 5)
+    monkeypatch.setenv("SEDIMENT_API_MAX_OVERFLOW", "0")
+    assert Settings(_env_file=None, org_id="acme", dev_mode=True).api_max_overflow == 0
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("POOL_SIZE", "0"),
+        ("POOL_SIZE", "-2"),
+        ("MAX_OVERFLOW", "-1"),
+        ("POOL_SIZE", "1.5"),
+        ("MAX_OVERFLOW", "many"),
+    ],
+)
+def test_invalid_api_pool_environment(monkeypatch, key, value):
+    monkeypatch.setenv("SEDIMENT_API_" + key, value)
+    with pytest.raises(ValidationError, match="api_" + key.lower()):
+        Settings(_env_file=None, org_id="acme", dev_mode=True)

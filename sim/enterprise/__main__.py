@@ -410,7 +410,30 @@ def run(a, r):
         r["vacuum"] = snap()
         worker_stats(root, r)
         r["dispatched"] = sum(e[3] is not None for e in events)
-        r["refused"] = r["dispatched"] - r["ack_ms"]["n"]
+        r["transport_failures"] = r["outcomes"].get("transport_failure", 0)
+        r["refused"] = sum(
+            v
+            for k, v in r["outcomes"].items()
+            if k
+            not in {
+                "gateway_stored",
+                "gateway_duplicate",
+                "transport_failure",
+                "drop",
+                "prepared",
+                "transported",
+            }
+        )
+        pairs = {}
+        r["overlapping_retries"] = 0
+        for _, index, retry, start, end, _ in events:
+            if start is None:
+                continue
+            if not retry:
+                pairs[index] = (start, end)
+            elif index in pairs:
+                left, right = pairs[index]
+                r["overlapping_retries"] += int(start < right and left < end)
         r["verified"] = verify(book, engine, events, records, body, a, outage.pending)
         if a.interrupt:
             r["outage"]["post_read_stored"] = sum(
@@ -507,7 +530,7 @@ def main():
                 and not a.interrupt
                 and not a.recovery
                 and not a.retry
-                and a.mode == "capture"
+                and a.mode in ("capture", "mixed")
                 and 6 <= a.duration <= 60
             )
         )

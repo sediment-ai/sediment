@@ -89,6 +89,58 @@ docker compose ps -a
 docker compose logs postgres migrate api
 ```
 
+### Opt in to multiple API processes
+
+The image starts Uvicorn with one worker by default. For an ingestion
+deployment with two workers, put this in a Compose override file such as
+`workers.yaml` and apply it after the normal migration has succeeded.
+
+```yaml
+services:
+  api:
+    command: ["uvicorn", "sediment_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    environment:
+      SEDIMENT_API_POOL_SIZE: "3"
+      SEDIMENT_API_MAX_OVERFLOW: "2"
+```
+
+```bash
+docker compose -f docker-compose.yml -f workers.yaml up -d --no-deps --wait api
+docker compose logs api
+```
+
+Use a positive worker count. Each process validates the schema and roles,
+then owns **two** independent SQLAlchemy pools. The request pool handles
+ingest. A separate pool lets shutdown cancel expensive queries and mirror
+work safely. Both take the same settings at startup. Pool size defaults
+to 5 and must be positive. Overflow defaults to 5 and may be zero.
+Checkout times out after 30 seconds. Neither setting affects migrations
+or single-connection clients. The managed `sediment server` CLI starts one
+worker and provisions the local database once.
+
+Budget **replicas × workers × 2 × (pool size + overflow)** simultaneous
+connections. The example allows ten for requests and ten more for background
+work per replica. One default process also allows twenty. Include old and
+new replicas during rollout, reserved PostgreSQL slots, setup, monitoring,
+exports, backups and other clients. Compose sets `max_connections=40`.
+Two example replicas would consume all forty slots before those allowances.
+Each process validates its own configuration. Operators must check the
+deployment total before scaling.
+
+Each process admits two shared query slots (including retrieval), two
+mirror threads and a mirror queue of sixteen. Apply any deployment-wide
+limit at ingress. Push coalescing is process-local. Duplicate webhook
+deliveries can schedule repeated Git work across processes. Keep a single
+mirror writer per repository and route webhooks accordingly, or retain
+one worker. No periodic job starts per worker.
+
+Check every worker's startup log, readiness, connection use and sender
+backlog. A single healthy response can mask an unhealthy child. To roll
+back, drain traffic, omit the override and run
+`docker compose -f docker-compose.yml up -d --no-deps --force-recreate --wait api`.
+Check health and replay pending deliveries. No schema downgrade is needed.
+See the [worker experiments](../../sim/enterprise/workers.md) for limits.
+
 ## Expose a public HTTPS endpoint
 
 Point your API hostname at the proxy. Forward HTTPS requests to

@@ -87,6 +87,17 @@ def server(root, url, a):
             else:
                 raise ValueError("anonymous ingest")
             yield psutil.Process(proc.pid)
+            request = urllib.request.Request(
+                base + "/v1/facts",
+                headers={
+                    "Authorization": "Bearer " + os.environ["SEDIMENT_API_BEARER_TOKEN"]
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=2):
+                    raise ValueError("ingest credential read Facts")
+            except urllib.error.HTTPError as e:
+                require(e.code == 403, "operator boundary")
         finally:
             if proc.poll() is None:
                 proc.terminate()

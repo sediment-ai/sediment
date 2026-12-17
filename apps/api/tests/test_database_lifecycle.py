@@ -199,3 +199,22 @@ def test_api_disposes_its_engine_when_schema_verification_fails(
             pass
 
     assert engine.pool.checkedout() == 0
+
+
+def test_api_bounds_both_independent_pools(postgres_database_url, monkeypatch):
+    from sqlalchemy.exc import TimeoutError as CheckoutTimeout
+
+    monkeypatch.setattr(settings, "database_url", SecretStr(postgres_database_url))
+    monkeypatch.setattr(settings, "dev_mode", True)
+    monkeypatch.setattr(settings, "api_pool_size", 1)
+    monkeypatch.setattr(settings, "api_max_overflow", 1)
+    with TestClient(app):
+        engines = (app.state.database_engine, app.state.workers._engine)
+        pools = [engine.pool for engine in engines]
+        assert pools[0] is not pools[1]
+        for engine in engines:
+            engine.pool._timeout = 0.01
+            with engine.connect(), engine.connect(), pytest.raises(CheckoutTimeout):
+                engine.connect()
+    for pool in pools:
+        assert pool.checkedout() == pool.checkedin() == 0
