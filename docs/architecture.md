@@ -104,8 +104,9 @@ CI outcomes describe individual attempts. CI resolution groups attempts by
 provider run and orders them by attempt number. A resolved verdict, its
 reliability and the Confidence in a training label answer different questions.
 
-Sediment derives across the organization before selecting a cohort. Filtering
-earlier could hide a competing candidate. The bundle records the Policy
+For [scoped training](adr/0030-scoped-training-evidence.md), Sediment
+expands matching Sessions and includes competing candidates and historical
+alias witnesses from across the organization. The bundle records the Policy
 digest, source cutoff, Quarantine revision and Mirror revisions. Its Session
 split keeps a Session together across artifacts. Similar tasks in different
 Sessions can still cross the split.

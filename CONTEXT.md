@@ -10,6 +10,9 @@ An immutable observation. Only Facts persist as domain state. _Avoid:_ "event" f
 ### Session (`sessions` table)
 The aggregate root for developer Facts. Conflicting known identities clear `user_id` permanently. Observation times bound the Session. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 
+### Training bundle
+A frozen Derivation run for offline export. [Bundle v5](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities, historical alias witnesses and repository evidence.
+
 ### Inference call (`InferenceCall`)
 One model exchange with ordered, typed input and output messages. _Avoid:_ "completion" for the Fact, "log", "trace", "request", "gateway event".
 

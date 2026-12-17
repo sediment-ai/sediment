@@ -161,6 +161,7 @@ def _bundle() -> DerivedBundle:
         split=split_of("session-1", policy.eval_fraction),
     )
     return DerivedBundle(
+        unique_alias_owners=(hashlib.sha256(b'["call-1","inference-1"]').hexdigest(),),
         org_id=ORG,
         policy=policy,
         scope=DerivationScope(),
@@ -262,7 +263,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
         == 2
     )
     manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["bundle_schema_version"] == 4
+    assert manifest["bundle_schema_version"] == 5
     assert manifest["policy_digest"] == bundle.policy.digest
     assert manifest["counts"] == {
         "inference_calls": 1,
@@ -288,6 +289,7 @@ def test_bundle_round_trip_preserves_abandonment_evidence(tmp_path: Path) -> Non
         interaction_mode=InteractionMode.AGENT,
         call_id="call-1",
         occurred_at=AT,
+        captured_at=AT,
     )
     abandoned = replace(
         bundle.attributed_completions[0],
@@ -336,6 +338,7 @@ def test_bundle_reader_rejects_abandonment_without_explicit_accept(
         interaction_mode=InteractionMode.AGENT,
         call_id="call-1",
         occurred_at=AT,
+        captured_at=AT,
     )
     abandoned = replace(
         bundle.attributed_completions[0],
@@ -520,7 +523,12 @@ def test_reader_rejects_ci_outcome_without_schema_version(tmp_path: Path) -> Non
     attributed = replace(bundle.attributed_completions[0], ci_outcomes=[outcome])
     destination = tmp_path / "missing-ci-schema-version"
     write_derived_bundle(
-        replace(bundle, attributed_completions=(attributed,)), destination
+        replace(
+            bundle,
+            attributed_completions=(attributed,),
+            rollouts=(replace(bundle.rollouts[0], terminal_outcomes=[outcome]),),
+        ),
+        destination,
     )
     artifact_path = destination / "attributed_completions.jsonl"
     row = json.loads(
@@ -649,13 +657,13 @@ def _replace_artifact(destination: Path, name: str, data: bytes) -> None:
     path.write_text(json.dumps(manifest))
 
 
-def test_v4_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
+def test_v5_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
     bundle = replace(_bundle(), fragmented={"prior_output_not_replayed": 2})
     destination = tmp_path / "v2"
     write_derived_bundle(bundle, destination)
     manifest = json.loads((destination / "manifest.json").read_bytes())
-    assert manifest["bundle_schema_version"] == 4
-    assert manifest["identity_population"] == "organization-through-as-of-v1"
+    assert manifest["bundle_schema_version"] == 5
+    assert manifest["identity_population"] == "session-and-alias-witnesses-v1"
     assert manifest["record_encoding"] == "sediment-record-json-v1"
     assert manifest["fragmented"] == bundle.fragmented
     for name in (
@@ -1020,7 +1028,16 @@ def test_bundle_qualifies_embedded_evidence(
         )
     bundle = replace(
         bundle,
-        **{artifact: (row,)},
+        attributed_completions=(
+            row
+            if artifact == "attributed_completions"
+            else replace(bundle.attributed_completions[0], ci_outcomes=[_outcome()]),
+        ),
+        rollouts=(
+            row
+            if artifact == "rollouts"
+            else replace(bundle.rollouts[0], terminal_outcomes=[_outcome()]),
+        ),
         repository_identities=(
             *bundle.repository_identities,
             repository_identity_evidence_of(_outcome()),
@@ -1530,6 +1547,7 @@ def _identified_bundle():
     )
     rollout = replace(
         bundle.rollouts[0],
+        terminal_outcomes=[outcome],
         commits=[
             replace(commit, repository_identity=repository_identity_of(push))
             for commit in bundle.rollouts[0].commits
@@ -1753,7 +1771,7 @@ def test_protocol_validation_rejects_cycles_and_unencodable_integers(tmp_path):
         assert not (tmp_path / "invalid").exists()
 
 
-def test_protocol_nesting_limit_matches_v4_reader(tmp_path):
+def test_protocol_nesting_limit_matches_v5_reader(tmp_path):
     from sediment_export import validate_derived_bundle
 
     base = _bundle()

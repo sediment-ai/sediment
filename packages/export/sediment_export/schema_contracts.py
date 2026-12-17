@@ -590,7 +590,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-bundle",
                 "manifest",
                 "The top-level derived-bundle manifest.",
-                version=4,
+                version=5,
             ),
             _contract(
                 InferenceCallIdentity,

@@ -1268,14 +1268,15 @@ The manifest and integrity metadata beside canonical artifact JSONL files.
 
 The top-level derived-bundle manifest.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-bundle/manifest/v4.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-bundle/manifest/v5.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `bundle_schema_version` | `4` | The derived-bundle container version. Canonical bundles use 4. |
+| `bundle_schema_version` | `5` | The derived-bundle container version. Canonical bundles use 5. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
-| `identity_population` | `organization-through-as-of-v1` | The producer-declared complete organization identity population through inclusive `as_of`; not proof of undisclosed external Facts. |
-| `repository_population` | `organization-through-as-of-v1` | The producer-declared complete organization repository evidence and rename population through inclusive `as_of`; not proof of undisclosed external Facts. |
+| `unique_alias_owners` | array of string | Sorted distinct SHA-256 digests of canonical [Decision call ID, Inference call ID] pairs verified unique across visible organization history. |
+| `identity_population` | `session-and-alias-witnesses-v1` | The producer-declared complete selected Session identities and historical alias witnesses through inclusive `as_of`; not proof of undisclosed external Facts. |
+| `repository_population` | `repository-witnesses-v1` | The producer-declared required source roles and distinct repository and rename states through inclusive `as_of`; not proof of undisclosed external Facts. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `scope` | object (`BundleScope`) | The inclusive `since`, exclusive `until`, and user allowlist. An absent user allowlist means every user in the configured organization. |
 | `policy` | object (`BundlePolicy`) | Every resolved attribution and split policy value. |

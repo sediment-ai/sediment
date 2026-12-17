@@ -1,0 +1,282 @@
+[
+  {
+    "calls": 10,
+    "examined": {
+      "inference_call_aliases / Bitmap Heap Scan": 40,
+      "inference_calls / ix_inference_calls_org_time": 40,
+      "inference_calls / ix_inference_calls_session_time": 80
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 47,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.01737933326512575,
+      "queries": 35,
+      "rows": 101,
+      "rss_peak_bytes": 128516096,
+      "rss_start_bytes": 126828544,
+      "seconds": 0.10750004230067134,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.107658457942307
+    },
+    "version": "before"
+  },
+  {
+    "calls": 1000,
+    "examined": {
+      "inference_call_aliases / Seq Scan": 2108,
+      "inference_calls / Bitmap Heap Scan": 2120,
+      "inference_calls / Seq Scan": 3000,
+      "inference_calls / inference_calls_pkey": 20,
+      "inference_calls / ix_inference_calls_org_time": 3000,
+      "inference_calls / ix_inference_calls_session_time": 120
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 2178,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.026326959021389484,
+      "queries": 87,
+      "rows": 5233,
+      "rss_peak_bytes": 151420928,
+      "rss_start_bytes": 150749184,
+      "seconds": 0.3994857086800039,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.3996512917801738
+    },
+    "version": "before"
+  },
+  {
+    "calls": 10000,
+    "examined": {
+      "inference_call_aliases / Seq Scan": 20108,
+      "inference_calls / Seq Scan": 30000,
+      "inference_calls / inference_calls_pkey": 20,
+      "inference_calls / ix_inference_calls_org_time": 30240,
+      "inference_calls / ix_inference_calls_session_time": 20000
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 20499,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.13154820911586285,
+      "queries": 447,
+      "rows": 50413,
+      "rss_peak_bytes": 165330944,
+      "rss_start_bytes": 150814720,
+      "seconds": 2.152805167250335,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 2.1529548331163824
+    },
+    "version": "before"
+  },
+  {
+    "calls": 50061,
+    "examined": {
+      "inference_call_aliases / Seq Scan": 50115,
+      "inference_calls / Seq Scan": 50001,
+      "inference_calls / ix_inference_calls_org_time": 50061
+    },
+    "export": {
+      "fetches": 0,
+      "peak_staging_bytes": 9,
+      "queries": 17,
+      "reason": "Inference call identity population exceeds 50000",
+      "rows": 50069,
+      "rss_peak_bytes": 189005824,
+      "rss_start_bytes": 153010176,
+      "seconds": 0.7168240421451628,
+      "status": "refused",
+      "wall_s": 0.7169654997996986
+    },
+    "version": "before"
+  },
+  {
+    "calls": 10,
+    "examined": {
+      "inference_call_aliases / Bitmap Heap Scan": 60,
+      "inference_calls / ix_inference_calls_org_time": 11,
+      "inference_calls / ix_inference_calls_session_time": 110
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.017543583177030087,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 122667008,
+      "rss_start_bytes": 119226368,
+      "seconds": 0.11863566702231765,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.11879987502470613
+    },
+    "version": "after"
+  },
+  {
+    "calls": 1000,
+    "examined": {
+      "inference_call_aliases / Seq Scan": 2108,
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_calls / Bitmap Heap Scan": 120,
+      "inference_calls / inference_calls_pkey": 42,
+      "inference_calls / ix_inference_calls_org_time": 11,
+      "inference_calls / ix_inference_calls_session_time": 30
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 86,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.016659707762300968,
+      "queries": 36,
+      "rows": 144,
+      "rss_peak_bytes": 143884288,
+      "rss_start_bytes": 143851520,
+      "seconds": 0.11498079216107726,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.11514529213309288
+    },
+    "version": "after"
+  },
+  {
+    "calls": 10000,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 42,
+      "inference_calls / ix_inference_calls_org_time": 131,
+      "inference_calls / ix_inference_calls_session_time": 30
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 86,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.017288667149841785,
+      "queries": 36,
+      "rows": 144,
+      "rss_peak_bytes": 143900672,
+      "rss_start_bytes": 143867904,
+      "seconds": 0.11104150023311377,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.11120604164898396
+    },
+    "version": "after"
+  },
+  {
+    "calls": 50061,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 42,
+      "inference_calls / ix_inference_calls_org_time": 131,
+      "inference_calls / ix_inference_calls_session_time": 30
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 86,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.017350499983876944,
+      "queries": 36,
+      "rows": 144,
+      "rss_peak_bytes": 141639680,
+      "rss_start_bytes": 141606912,
+      "seconds": 0.11093004187569022,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.11108370870351791
+    },
+    "version": "after"
+  },
+  {
+    "calls": 250060,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 42,
+      "inference_calls / ix_inference_calls_org_time": 131,
+      "inference_calls / ix_inference_calls_session_time": 30
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 86,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.017743042204529047,
+      "queries": 36,
+      "rows": 144,
+      "rss_peak_bytes": 134299648,
+      "rss_start_bytes": 134266880,
+      "seconds": 0.11306095775216818,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.11321604065597057
+    },
+    "version": "after"
+  },
+  {
+    "calls": 1000060,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 42,
+      "inference_calls / ix_inference_calls_org_time": 131,
+      "inference_calls / ix_inference_calls_session_time": 30
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 86,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.01780474977567792,
+      "queries": 36,
+      "rows": 144,
+      "rss_peak_bytes": 128516096,
+      "rss_start_bytes": 128483328,
+      "seconds": 0.11307991715148091,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.11324083292856812
+    },
+    "version": "after"
+  }
+]

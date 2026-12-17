@@ -1,0 +1,230 @@
+[
+  {
+    "calls": 10,
+    "examined": {
+      "inference_call_aliases / Bitmap Heap Scan": 60,
+      "inference_calls / ix_inference_calls_org_time": 11,
+      "inference_calls / ix_inference_calls_session_time": 230
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.0237724999897182,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 124796928,
+      "rss_start_bytes": 121061376,
+      "seconds": 0.21740174992009997,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.2181881251744926
+    },
+    "version": "review"
+  },
+  {
+    "calls": 1000,
+    "examined": {
+      "inference_call_aliases / Seq Scan": 2108,
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_calls / inference_calls_pkey": 62,
+      "inference_calls / ix_inference_calls_org_time": 31,
+      "inference_calls / ix_inference_calls_session_time": 50
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.024231709074229002,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 146604032,
+      "rss_start_bytes": 146571264,
+      "seconds": 0.18855516705662012,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.1909408327192068
+    },
+    "version": "review"
+  },
+  {
+    "calls": 10000,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 62,
+      "inference_calls / ix_inference_calls_org_time": 31,
+      "inference_calls / ix_inference_calls_session_time": 50
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.021970415953546762,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 146620416,
+      "rss_start_bytes": 146587648,
+      "seconds": 0.21993999974802136,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.22033958276733756
+    },
+    "version": "review"
+  },
+  {
+    "calls": 50061,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 62,
+      "inference_calls / ix_inference_calls_org_time": 31,
+      "inference_calls / ix_inference_calls_session_time": 50
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.020739667117595673,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 146620416,
+      "rss_start_bytes": 146587648,
+      "seconds": 0.1823023329488933,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.18260762467980385
+    },
+    "version": "review"
+  },
+  {
+    "calls": 250060,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 62,
+      "inference_calls / ix_inference_calls_org_time": 31,
+      "inference_calls / ix_inference_calls_session_time": 50
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.02402304206043482,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 146571264,
+      "rss_start_bytes": 146538496,
+      "seconds": 0.17996483389288187,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.18072379101067781
+    },
+    "version": "review"
+  },
+  {
+    "calls": 1000060,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 62,
+      "inference_calls / ix_inference_calls_org_time": 151,
+      "inference_calls / ix_inference_calls_session_time": 30
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.02425750019028783,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 146538496,
+      "rss_start_bytes": 146505728,
+      "seconds": 0.2731077913194895,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.27388420794159174
+    },
+    "version": "review"
+  },
+  {
+    "calls": 10,
+    "examined": {
+      "inference_call_aliases / Bitmap Heap Scan": 60,
+      "inference_calls / ix_inference_calls_org_time": 11,
+      "inference_calls / ix_inference_calls_session_time": 230
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.021365000400692225,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 123174912,
+      "rss_start_bytes": 120389632,
+      "seconds": 0.17674687458202243,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.17698320792987943
+    },
+    "version": "one-day"
+  },
+  {
+    "calls": 50061,
+    "examined": {
+      "inference_call_aliases / ix_inference_call_aliases_lookup": 2,
+      "inference_call_aliases / pk_inference_call_aliases": 40,
+      "inference_calls / inference_calls_pkey": 62,
+      "inference_calls / ix_inference_calls_org_time": 31,
+      "inference_calls / ix_inference_calls_session_time": 50
+    },
+    "export": {
+      "calls": 10,
+      "completions": 2,
+      "fetches": 36,
+      "peak_staging_bytes": 1162602,
+      "projection_s": 0.0298588746227324,
+      "queries": 36,
+      "rows": 94,
+      "rss_peak_bytes": 146358272,
+      "rss_start_bytes": 146309120,
+      "seconds": 0.17944362526759505,
+      "skips": {},
+      "staging_bytes": 1162602,
+      "status": "ok",
+      "training_rows": 1,
+      "training_sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f",
+      "wall_s": 0.1798939579166472
+    },
+    "version": "one-day"
+  }
+]

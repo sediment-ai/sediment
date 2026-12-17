@@ -12,11 +12,12 @@ import re
 import sys
 import tempfile
 import tomllib
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar, cast, get_args
@@ -41,11 +42,20 @@ from sediment_core import (
     FactTable,
     InferenceCall,
     OrgId,
+    Push,
+    OperationalReportLimitExceeded,
     RepositoryIdentityEvidence,
     RepositoryRename,
 )
 from sediment_core.models import ScalarIdentity
-from sediment_core.store import InferenceCallIdentity
+from sediment_core.store import (
+    COMPOSITE_FILTER_KEY_LIMIT,
+    InferenceCallIdentity,
+    InferenceCallSummary,
+    ReportInferenceCall,
+    _FactSnapshot,
+    RepositorySourceReadKey,
+)
 from sediment_derive import (
     AbandonmentPolicy,
     AttributionPolicy,
@@ -54,7 +64,9 @@ from sediment_derive import (
     Rollout,
     RolloutPolicy,
     SimilarityPolicy,
+    bind_session_commit_keys_result,
     derive_abandonment,
+    derive_attribution_result,
     derive_ci_resolution_result,
     derive_rollout_result,
     split_of,
@@ -69,6 +81,8 @@ from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
     repository_sort_key,
+    repository_read_key,
+    repository_identity_evidence_of,
     resolve_repository_rows,
 )
 from sediment_derive.rollout import (
@@ -87,6 +101,7 @@ from .attributed_completions import (
     assemble_attributed_completions_result,
     preserve_integer,
 )
+from .operational_scope import _attribution_candidates, scoped_attribution_commits
 
 _ARTIFACT_FILES = {
     "attributed_completions": "attributed_completions.jsonl",
@@ -96,8 +111,8 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 4
-_IDENTITY_POPULATION = "organization-through-as-of-v1"
+_BUNDLE_SCHEMA_VERSION = 5
+_IDENTITY_POPULATION = "session-and-alias-witnesses-v1"
 _IDENTITY_LIMIT = 50_000
 _RECORD_ENCODING = "sediment-record-json-v1"
 _TIMESTAMP_PATTERN = (
@@ -187,14 +202,14 @@ class BundleInferenceCallIdentitiesFile(BundleFileMetadata):
 
 @dataclass(frozen=True)
 class BundleRepositoryIdentitiesFile(BundleFileMetadata):
-    """Integrity metadata for the complete repository projection population."""
+    """Integrity metadata for repository source and state witnesses."""
 
     path: Literal["repository_identities.jsonl"]
 
 
 @dataclass(frozen=True)
 class BundleRepositoryRenamesFile(BundleFileMetadata):
-    """Integrity metadata for the complete RepositoryRename population."""
+    """Integrity metadata for the distinct RepositoryRename edges."""
 
     path: Literal["repository_renames.jsonl"]
 
@@ -281,10 +296,13 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[4]
+    bundle_schema_version: Literal[5]
     record_encoding: Literal["sediment-record-json-v1"]
-    identity_population: Literal["organization-through-as-of-v1"]
-    repository_population: Literal["organization-through-as-of-v1"]
+    unique_alias_owners: Annotated[
+        tuple[Sha256, ...], Field(max_length=COMPOSITE_FILTER_KEY_LIMIT)
+    ]
+    identity_population: Literal["session-and-alias-witnesses-v1"]
+    repository_population: Literal["repository-witnesses-v1"]
     org_id: Annotated[OrgId, Field(min_length=1)]
     scope: BundleScope
     policy: BundlePolicy
@@ -446,6 +464,7 @@ class DerivedBundle:
     rollouts: Sequence[Rollout]
     inference_calls: Sequence[InferenceCall]
     inference_call_identities: tuple[InferenceCallIdentity, ...]
+    unique_alias_owners: tuple[str, ...]
     skipped: Mapping[str, int]
     excluded: Mapping[str, int]
     fragmented: Mapping[RolloutFragmentReason, int] = field(default_factory=dict)
@@ -554,6 +573,108 @@ def build_derived_bundle_context(
         yield _build_derived_bundle(store, mirrors, org_id, policy, scope, stage)
 
 
+def _unique_alias_owners(witnesses: Sequence[InferenceCallIdentity]) -> tuple[str, ...]:
+    """Commit only to aliases actually checked by the organization-wide lookup."""
+    owners: dict[str, str | None] = {}
+    for witness in witnesses:
+        for alias in witness.call_ids:
+            owners[alias] = None if alias in owners else witness.inference_call_id
+    return tuple(
+        sorted(
+            _canonical_digest((alias, owner)).hex()
+            for alias, owner in owners.items()
+            if owner is not None
+        )
+    )
+
+
+def _training_identities(
+    snapshot: _FactSnapshot,
+    org_id: str,
+    boundary: datetime,
+    calls: list[InferenceCallSummary],
+    decisions: list[DeveloperDecision],
+) -> tuple[tuple[InferenceCallIdentity, ...], tuple[str, ...]]:
+    """Expand partial ambiguity witnesses to complete offline identity records."""
+    if not calls:
+        return (), ()
+    witnesses = snapshot.read_inference_call_identity_witnesses(
+        org_id,
+        call_ids={d.call_id for d in decisions if d.call_id is not None},
+        observed_through=boundary,
+    )
+    ids = {call.inference_call_id for call in calls}
+    ids.update(item.inference_call_id for item in witnesses)
+    if len(ids) > _IDENTITY_LIMIT:
+        raise OperationalReportLimitExceeded(
+            f"Inference call identity population exceeds {_IDENTITY_LIMIT}"
+        )
+    identities = tuple(
+        snapshot.read_inference_call_identities(
+            org_id,
+            observed_through=boundary,
+            inference_call_ids=ids,
+            limit=_IDENTITY_LIMIT,
+        )
+    )
+    return identities, _unique_alias_owners(witnesses)
+
+
+def _merged_windows(
+    times: list[datetime], before: timedelta, after: timedelta
+) -> list[tuple[datetime, datetime]]:
+    """Union inclusive windows around ascending Fact timestamps."""
+    windows = []
+    for instant in times:
+        lo, hi = instant - before, instant + after
+        if windows and lo <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], hi)
+        else:
+            windows.append((lo, hi))
+    return windows
+
+
+def _training_attribution_inputs(
+    snapshot: _FactSnapshot,
+    org_id: str,
+    calls: list[InferenceCallSummary],
+    policy: AttributionPolicy,
+) -> tuple[list[Push], set[str], list[tuple[ReportInferenceCall, frozenset[str]]]]:
+    """Keep earlier Push owners, but score only windows able to select a Session call."""
+    if not calls:
+        return [], set(), []
+    jaccard = timedelta(minutes=policy.jaccard.lookback_window_minutes)
+    notes = timedelta(minutes=policy.git_notes.lookback_window_minutes)
+    lookback = max(jaccard, notes)
+    grace = timedelta(minutes=policy.post_push_grace_period_minutes)
+    times = [call.observed_at for call in calls]
+    pushes = snapshot.read_training_pushes(
+        org_id, _merged_windows(times, grace, lookback)
+    )
+    relevant = []
+    for push in pushes:
+        lo, hi = push.captured_at - lookback, push.captured_at + grace
+        index = bisect_left(times, lo)
+        if index == len(times) or times[index] > hi:
+            continue
+        relevant.append(push)
+    if not relevant:
+        return [], set(), []
+    push_times = [p.captured_at for p in relevant]
+    candidates = snapshot.read_training_candidates(
+        org_id,
+        _merged_windows(push_times, jaccard, grace),
+        note_windows=_merged_windows(push_times, notes, grace)
+        if notes > jaccard
+        else None,
+    )
+    return (
+        pushes,
+        {p.push_id for p in relevant},
+        _attribution_candidates(candidates, relevant, policy),
+    )
+
+
 def _build_derived_bundle(
     store: FactStore,
     mirrors: MirrorManager,
@@ -565,44 +686,48 @@ def _build_derived_bundle(
     policy = policy or DerivationPolicy()
     scope = scope or DerivationScope()
     with store.read_snapshot() as snapshot:
-        pushes = snapshot.read_pushes(org_id)
-        inference_calls = snapshot.read_inference_call_summaries(org_id)
-        decisions = snapshot.read_decisions(org_id, include_raw=False)
-        edit_observations = snapshot.read_edit_observations(org_id, include_raw=False)
-        ci_outcomes = snapshot.read_ci_outcomes(org_id, include_raw=False)
-        session_observations = snapshot.read_session_commit_observations(org_id)
-        through = datetime.max.replace(tzinfo=UTC)
-        repository_identities = tuple(
-            snapshot.read_repository_identities(
-                org_id, captured_through=through, limit=REPOSITORY_IDENTITY_LIMIT
-            )
+        as_of = snapshot.training_as_of(org_id)
+        boundary = as_of or datetime.min.replace(tzinfo=UTC)
+        inference_calls = snapshot.read_training_sessions(
+            org_id, since=scope.since, until=scope.until, users=scope.users
         )
-        repository_renames = tuple(
-            snapshot.read_repository_renames(
-                org_id, captured_through=through, limit=REPOSITORY_IDENTITY_LIMIT
-            )
+        sessions = {call.session_id for call in inference_calls}
+        decisions = snapshot.read_decisions(
+            org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
         )
-        timestamps = [
-            inference_observed_at(fact).astimezone(UTC) for fact in inference_calls
-        ]
-        timestamps.extend(
-            fact.captured_at.astimezone(UTC)
-            for fact in (
-                *decisions,
-                *edit_observations,
-                *ci_outcomes,
-                *pushes,
-                *session_observations,
-                *repository_identities,
-                *repository_renames,
-            )
+        edit_observations = snapshot.read_edit_observations(
+            org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
         )
-        as_of = max(timestamps, default=None)
-        context = resolve_repository_rows(
-            repository_identities,
-            repository_renames,
+        identity_evidence, unique_alias_owners = _training_identities(
+            snapshot, org_id, boundary, inference_calls, decisions
+        )
+
+        pushes, scoring_push_ids, candidates = _training_attribution_inputs(
+            snapshot, org_id, inference_calls, policy.attribution
+        )
+        observation_sessions = sessions | {call.session_id for call, _ in candidates}
+        if len(observation_sessions) > REPOSITORY_IDENTITY_LIMIT:
+            raise OperationalReportLimitExceeded(
+                "Session observation filter exceeds limit"
+            )
+        session_observations = snapshot.read_session_commit_observations(
             org_id,
-            as_of=as_of or datetime.min.replace(tzinfo=UTC),
+            session_ids=observation_sessions,
+            limit=REPOSITORY_IDENTITY_LIMIT,
+        )
+        source_keys: set[RepositorySourceReadKey] = {
+            (FactTable.PUSHES, p.push_id, "repo") for p in pushes
+        }
+        source_keys.update(
+            (FactTable.SESSION_COMMIT_OBSERVATIONS, o.observation_id, "repo")
+            for o in session_observations
+        )
+        sources, renames = snapshot.read_repository_context_witnesses(
+            org_id, captured_through=boundary, source_keys=source_keys
+        )
+        repository_renames = tuple(renames)
+        context = resolve_repository_rows(
+            sources, repository_renames, org_id, as_of=boundary
         )
         disk_repositories = tuple(
             sorted(mirrors.list_mirrored_repositories(org_id), key=repository_sort_key)
@@ -612,21 +737,61 @@ def _build_derived_bundle(
             resolved = context.resolve_fact(push)
             if resolved.key is not None:
                 lock_repositories.add(resolved.key)
-        identity_evidence = (
-            tuple(
-                snapshot.read_inference_call_identities(
-                    org_id, observed_through=as_of, limit=_IDENTITY_LIMIT
-                )
-            )
-            if as_of is not None
-            else ()
-        )
         with mirrors.read_repository_snapshot(lock_repositories) as mirror_snapshot:
             mirror_revisions = {
                 _mirror_revision_key(key): mirror.refs()
                 for key in disk_repositories
                 if (mirror := mirror_snapshot.open_repository(key)) is not None
             }
+            bindings = bind_session_commit_keys_result(
+                session_observations, org_id, as_of=boundary, repository_context=context
+            ).bindings
+            notes: dict[CommitKey, set[str]] = {}
+            for key, sid in bindings:
+                notes.setdefault(key, set()).add(sid)
+            attribution = derive_attribution_result(
+                snapshot,
+                mirror_snapshot,
+                org_id,
+                policy.attribution,
+                pushes=pushes,
+                scoring_push_ids=scoring_push_ids,
+                candidates=candidates,
+                policy_digest=policy.digest,
+                repository_context=context,
+                as_of=boundary,
+                note_session_ids_by_commit={
+                    key: frozenset(ids) for key, ids in notes.items()
+                },
+            )
+            attribution.attributions = [
+                a for a in attribution.attributions if a.session_id in sessions
+            ]
+            commits = scoped_attribution_commits(attribution.attributions, context)
+            commits.update(key for key, sid in bindings if sid in sessions)
+            ci_outcomes = snapshot.read_training_ci(
+                org_id,
+                {
+                    (repository_read_key(key.repository), key.commit_sha)
+                    for key in commits
+                },
+            )
+            evidence = {(e.source_table, e.source_fact_id, e.role): e for e in sources}
+            for outcome in ci_outcomes:
+                evidence[FactTable.CI_OUTCOMES, outcome.outcome_id, "repo"] = (
+                    repository_identity_evidence_of(outcome)
+                )
+            if len(evidence) > REPOSITORY_IDENTITY_LIMIT:
+                raise OperationalReportLimitExceeded(
+                    "Repository identity witness population exceeds limit"
+                )
+            repository_identities = tuple(
+                sorted(evidence.values(), key=_repository_evidence_sort_key)
+            )
+            context = resolve_repository_rows(
+                repository_identities, repository_renames, org_id, as_of=boundary
+            )
+            del candidates
             assembly_policy = AttributedCompletionPolicy(
                 attribution=policy.attribution,
                 abandonment=AbandonmentPolicy(attribution=policy.attribution),
@@ -651,6 +816,9 @@ def _build_derived_bundle(
                 mirror_snapshot,
                 org_id,
                 assembly_policy,
+                attributions=attribution.attributions,
+                completions=inference_calls,
+                decision_identities=list(identity_evidence),
                 decisions=decisions,
                 edit_observations=edit_observations,
                 ci_population=ci_outcomes,
@@ -661,6 +829,7 @@ def _build_derived_bundle(
                 as_of=context.as_of,
                 repository_context=context,
             )
+            attributed_result.skipped.update(attribution.skipped)
             del abandonment, edit_observations
             by_id = {inference_fact_id(call): call for call in inference_calls}
             excluded: Counter[str] = Counter()
@@ -696,6 +865,8 @@ def _build_derived_bundle(
                 repository_context=context,
                 decisions=decisions,
                 ci_population=ci_outcomes,
+                call_summaries=inference_calls,
+                attribution_result=attribution,
                 rollout_sink=collect_rollout,
             )
             del decisions, ci_outcomes
@@ -726,6 +897,7 @@ def _build_derived_bundle(
                 rollouts=cast(Sequence[Rollout], selected_rollouts),
                 inference_calls=cast(Sequence[InferenceCall], referenced),
                 inference_call_identities=identity_evidence,
+                unique_alias_owners=unique_alias_owners,
                 repository_identities=repository_identities,
                 repository_renames=repository_renames,
                 skipped=dict(sorted(skipped.items())),
@@ -887,7 +1059,8 @@ def write_derived_bundle(
             bundle_schema_version=_BUNDLE_SCHEMA_VERSION,
             record_encoding=_RECORD_ENCODING,
             identity_population=_IDENTITY_POPULATION,
-            repository_population=_IDENTITY_POPULATION,
+            unique_alias_owners=bundle.unique_alias_owners,
+            repository_population="repository-witnesses-v1",
             org_id=bundle.org_id,
             scope=_bundle_scope(bundle.scope),
             policy=_bundle_policy(bundle.policy),
@@ -910,6 +1083,8 @@ def write_derived_bundle(
             fragmented=bundle.fragmented,
         )
         manifest_bytes = canonical_json_bytes(manifest, extended=False) + b"\n"
+        if len(manifest_bytes) > min(limits.max_record_bytes, 8 * 1024 * 1024):
+            raise BundleCapacityError("bundle manifest exceeds byte budget")
         if budget[0] + len(manifest_bytes) > limits.max_staging_bytes:
             raise BundleCapacityError("bundle staging exceeds byte budget")
         _record_storage._write_private(temporary / "manifest.json", manifest_bytes)
@@ -1028,6 +1203,7 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
         raise BundleValidationError("manifest counts do not match artifact rows")
     bundle = DerivedBundle(
         org_id=manifest.org_id,
+        unique_alias_owners=manifest.unique_alias_owners,
         policy=policy,
         scope=scope,
         as_of=manifest.as_of,
@@ -1472,6 +1648,7 @@ class _BundleConsistencyState:
     call_content_bytes: dict[str, int]
     facts: dict[tuple[type, str], bytes] = field(default_factory=dict)
     carried_outcomes: dict[str, CIOutcome] = field(default_factory=dict)
+    attempts_by_commit: dict[CommitKey, set[str]] = field(default_factory=dict)
     artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
     decision_views: dict[tuple[bool, str], DeveloperDecision] = field(
         default_factory=dict
@@ -1576,13 +1753,24 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{identity}: Inference call {call_id!r} org_id or session_id does not match artifact"
                 )
+            if attributed and not _in_time_scope(
+                self.bundle.scope, call.observed_at.astimezone(UTC)
+            ):
+                raise BundleValidationError(f"{identity}: call outside time scope")
             self.referenced.add(call_id)
         for decision in decisions:
             if (decision.org_id, decision.session_id) != (row.org_id, row.session_id):
                 raise BundleValidationError(
                     f"{identity}: Developer decision {decision.decision_id!r} org_id or session_id does not match artifact"
                 )
+            if self.bundle.as_of is None or decision.captured_at.astimezone(
+                UTC
+            ) > self.bundle.as_of.astimezone(UTC):
+                raise BundleValidationError(
+                    f"{identity}: Decision captured_at exceeds as_of"
+                )
             self.remember_decision(decision, attributed=attributed, identity=identity)
+        attempts: dict[CommitKey, set[str]] = {key: set() for key in commits}
         for outcome in outcomes:
             repo_key = self.context.resolve_fact(outcome).key
             if (
@@ -1597,6 +1785,15 @@ class _BundleConsistencyState:
             self.carried_outcomes[outcome.outcome_id] = outcome.model_copy(
                 update={"raw": {}}
             )
+            key = CommitKey(repo_key, outcome.commit_sha)
+            if outcome.outcome_id in attempts[key]:
+                raise BundleValidationError(f"{identity}: duplicate CI attempt")
+            attempts[key].add(outcome.outcome_id)
+        for key, ids in attempts.items():
+            if self.attempts_by_commit.setdefault(key, ids) != ids:
+                raise BundleValidationError(
+                    f"{identity}: inconsistent CI attempts for commit {key.commit_sha}"
+                )
         for observation in row.session_commit_observations:
             if self.bundle.as_of is None:
                 raise BundleValidationError(
@@ -1725,13 +1922,19 @@ class _BundleConsistencyState:
         attached = join_decisions_by_call_id_result(
             self.identities.values(), attributed_decisions
         ).decisions_by_completion
+        checked_owners = set(self.bundle.unique_alias_owners)
         attached_ids = {
             call_id: {d.decision_id for d in decs} for call_id, decs in attached.items()
         }
         for row in self.bundle.attributed_completions:
             for decision in row.decisions:
-                if decision.decision_id not in attached_ids.get(
-                    row.inference_call_id, ()
+                if (
+                    decision.decision_id
+                    not in attached_ids.get(row.inference_call_id, ())
+                    or _canonical_digest(
+                        (decision.call_id, row.inference_call_id)
+                    ).hex()
+                    not in checked_owners
                 ):
                     raise BundleValidationError(
                         f"Attributed completion {row.inference_call_id!r}: Decision {decision.decision_id!r} attachment does not match"
@@ -1752,6 +1955,13 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{name}: incomplete or duplicate Session Turn coverage"
                 )
+            if not any(
+                _in_time_scope(
+                    self.bundle.scope, self.identities[cid].observed_at.astimezone(UTC)
+                )
+                for cid in turn_ids
+            ):
+                raise BundleValidationError(f"{name}: no Turn in time scope")
             decisions = list(
                 {d.decision_id: d for turn in turns for d in turn.decisions}.values()
             )
@@ -1780,6 +1990,17 @@ def _validate_bundle_identities(
     *,
     decoded: bool,
 ) -> tuple[dict[str, InferenceCallIdentity], dict[str, list[InferenceCallIdentity]]]:
+    owners = bundle.unique_alias_owners
+    if (
+        not isinstance(owners, tuple)
+        or len(owners) > COMPOSITE_FILTER_KEY_LIMIT
+        or any(
+            not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+            for value in owners
+        )
+        or tuple(sorted(set(owners))) != owners
+    ):
+        raise BundleValidationError("invalid unique alias owner declaration")
     if not isinstance(bundle.inference_call_identities, tuple):
         raise BundleValidationError("identity population must be an explicit tuple")
     if len(bundle.inference_call_identities) > _IDENTITY_LIMIT:
@@ -1815,6 +2036,7 @@ def _validate_bundle_calls(
 ) -> tuple[dict[str, int], dict[str, int]]:
     calls: dict[str, int] = {}
     call_content_bytes: dict[str, int] = {}
+    allowed_users = set(bundle.scope.users or ())
     for call_index, call in enumerate(bundle.inference_calls):
         identity = f"Inference call {call.inference_call_id!r}"
         if not decoded:
@@ -1823,6 +2045,8 @@ def _validate_bundle_calls(
             raise BundleValidationError(f"{identity}: duplicate inference-call ID")
         if call.org_id != bundle.org_id:
             raise BundleValidationError(f"{identity}: org_id does not match manifest")
+        if bundle.scope.users is not None and call.user_id not in allowed_users:
+            raise BundleValidationError(f"{identity}: call outside user scope")
         projected = InferenceCallIdentity(
             inference_call_id=call.inference_call_id,
             org_id=call.org_id,

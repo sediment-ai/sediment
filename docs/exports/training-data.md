@@ -52,7 +52,25 @@ The default includes the organization's full history. For a narrower cohort,
 choose [Derivation options](../reference/cli.md#sediment-derive) before building.
 Time windows include the start and exclude the end. Use timezone-aware times.
 One matching call retains the complete Rollout, but all its users must qualify.
-Filtering follows organization-wide Derivation and doesn't reduce read limits.
+Sediment expands matching Sessions and checks earlier aliases, competing
+calls, repository history and complete CI runs. Session ids use the same
+50,000-call budget. Alias lookups still stop at 30,000 keys. A narrow cohort
+can still exceed a limit if its dependencies are large. Exclusions and skips
+cover the evaluated Sessions and their dependencies.
+
+Use bundle v5 with this reader. Rebuild older bundles from Facts and review
+the new cutoff and Quarantine revision. V4 declared all organization call and
+repository identities. V5 carries the identities needed for the selected evidence.
+
+Every v5 `manifest.json` must include `unique_alias_owners`. It contains
+sorted, distinct SHA-256 digests binding each historically unique Decision
+alias to its Inference call. Use `[]` only when no lookup found a unique
+owner. A missing field invalidates the bundle. Rebuild preliminary v5
+bundles that lack it. The [offline evidence contract](../adr/0030-scoped-training-evidence.md)
+defines the encoding and witness rules. The reader
+checks the cohort, the producer's unique alias declarations and agreement
+on CI attempts across artifacts. It cannot authenticate a producer or
+recover evidence omitted from all views.
 
 ### Set Derivation policy
 

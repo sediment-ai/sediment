@@ -452,7 +452,8 @@ def test_subsumed_codex_claim_is_checked_across_carried_attributed_rows(tmp_path
 
 
 @pytest.mark.parametrize(
-    "change", ["population", "missing-file", "old-version", "duplicate-alias"]
+    "change",
+    ["population", "missing-owners", "missing-file", "old-version", "duplicate-alias"],
 )
 def test_reader_requires_versioned_complete_identity_contract(tmp_path, change):
     destination = tmp_path / "bundle"
@@ -461,10 +462,12 @@ def test_reader_requires_versioned_complete_identity_contract(tmp_path, change):
     manifest = json.loads(manifest_path.read_text())
     if change == "population":
         manifest.pop("identity_population")
+    elif change == "missing-owners":
+        manifest.pop("unique_alias_owners")
     elif change == "missing-file":
         (destination / "inference_call_identities.jsonl").unlink()
     elif change == "old-version":
-        manifest["bundle_schema_version"] = 2
+        manifest["bundle_schema_version"] = 4
     else:
         _rewrite_record(
             destination,
@@ -606,3 +609,130 @@ def test_repeated_hour_bundle_roundtrip_preserves_chronology_and_export(
             exports.append(_tree_bytes(output))
     assert all(value == published[0] for value in published)
     assert all(value == exports[0] for value in exports)
+
+
+def test_scoped_offline_collision_after_history_growth(
+    postgres_store, postgres_engine, tmp_path
+):
+    from sediment_core import FactTable
+    from sediment_export.derived_bundle import DerivationScope, build_derived_bundle
+    from test_derived_bundle import ORG, T0, _scenario, _inference_call
+    from test_postgres_derived_bundle import add_unrelated_history
+
+    selected = _inference_call(
+        "session-1", "alice", inference_call_id="1", captured_at=T0
+    )
+    store, mirrors = _scenario(tmp_path, postgres_store, [selected])
+    store.store_decision(_decision())
+    scope = DerivationScope(since=T0, until=T0 + timedelta(seconds=1))
+
+    def build():
+        return build_derived_bundle(store, mirrors, ORG, scope=scope)
+
+    reference = build()
+    assert reference.attributed_completions[0].decisions
+    add_unrelated_history(postgres_engine, ORG, T0 - timedelta(days=60))
+    hidden = _inference_call(
+        "outside",
+        "bob",
+        inference_call_id="collision",
+        captured_at=T0 - timedelta(days=30),
+    )
+    store.store_inference_call(
+        hidden.model_copy(
+            update={
+                "output_messages": [
+                    InferenceMessage(
+                        role="assistant",
+                        parts=[ToolCallPart(id="call-1", name="Edit", arguments={})],
+                    )
+                ]
+            }
+        )
+    )
+    collided = build()
+    assert not collided.attributed_completions[0].decisions
+    assert collided.rollouts == reference.rollouts
+    assert len(collided.inference_call_identities) == 2
+    write_derived_bundle(collided, tmp_path / "frozen")
+    store.quarantine_fact(ORG, FactTable.INFERENCE_CALLS, "collision", reason="control")
+    assert (
+        build().attributed_completions[0].decisions
+        == reference.attributed_completions[0].decisions
+    )
+    frozen = read_derived_bundle(tmp_path / "frozen")
+    assert frozen == collided
+    with pytest.raises(BundleValidationError, match="attachment"):
+        validate_derived_bundle(
+            replace(frozen, attributed_completions=reference.attributed_completions)
+        )
+    # Removing the second owner and transplanting a unique Decision used to
+    # manufacture an attachment even though the lookup returned two owners.
+    with pytest.raises(BundleValidationError, match="attachment"):
+        validate_derived_bundle(
+            replace(
+                frozen,
+                attributed_completions=reference.attributed_completions,
+                inference_call_identities=reference.inference_call_identities,
+            )
+        )
+    store.release_fact(ORG, FactTable.INFERENCE_CALLS, "collision", reason="control")
+    assert not build().attributed_completions[0].decisions
+
+
+@pytest.mark.parametrize("kind", ["user", "time", "unchecked", "late"])
+def test_offline_reader_rejects_unsupported_claims(tmp_path, kind):
+    """Rehashing a member cannot extend the scope or mint a checked attachment."""
+    bundle = _bundle()
+    if kind == "unchecked":
+        bundle = replace(bundle, unique_alias_owners=())
+    destination = tmp_path / "bundle"
+    write_derived_bundle(bundle, destination)
+    if kind in {"user", "time"}:
+        path = destination / "manifest.json"
+        manifest = json.loads(path.read_text())
+        if kind == "user":
+            manifest["scope"]["users"] = ["someone-else"]
+        else:
+            manifest["scope"]["until"] = manifest["as_of"]
+        path.write_text(json.dumps(manifest))
+    else:
+        decision = _decision()
+        if kind == "late":
+            decision = decision.model_copy(
+                update={"captured_at": bundle.as_of + timedelta(seconds=1)}
+            )
+        _rewrite_record(
+            destination,
+            "attributed_completions",
+            lambda row: row.update(decisions=[decision.model_dump(mode="json")]),
+        )
+    with pytest.raises(BundleValidationError, match="scope|attachment|as_of"):
+        read_derived_bundle(destination)
+
+
+def test_offline_rejects_missing_retry_in_one_view(tmp_path):
+    from test_derived_bundle_io import _outcome
+    from sediment_derive.repository_identity import repository_identity_evidence_of
+
+    bundle = _bundle()
+    first = _outcome(run_attempt=1)
+    retry = _outcome(outcome_id="retry", run_attempt=2)
+    attempts = [first, retry]
+    bundle = replace(
+        bundle,
+        repository_identities=(
+            *bundle.repository_identities,
+            *(repository_identity_evidence_of(o) for o in attempts),
+        ),
+        attributed_completions=(
+            replace(bundle.attributed_completions[0], ci_outcomes=attempts),
+        ),
+        rollouts=(replace(bundle.rollouts[0], terminal_outcomes=attempts),),
+    )
+    write_derived_bundle(bundle, tmp_path / "ci")
+    _rewrite_record(
+        tmp_path / "ci", "attributed_completions", lambda row: row["ci_outcomes"].pop()
+    )
+    with pytest.raises(BundleValidationError, match="CI attempt"):
+        read_derived_bundle(tmp_path / "ci")
