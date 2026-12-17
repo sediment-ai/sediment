@@ -2,6 +2,7 @@
 """Screen fresh physical layouts in disposable PostgreSQL 17 databases."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -33,6 +34,8 @@ PROFILES = dict(
     small=(0, 0, 0),
     compact=(2, 20, 512),
     edge=(1, 1, 1),
+    independent=(2, 25, 32768),
+    allowance=(1, 32, 3840 * 1024),
 )
 LAYOUTS = ("pglz", "lz4", "fields", "whole", "split")
 
@@ -133,10 +136,24 @@ def fixture(profile):
         return
     sessions, turns, size = PROFILES[profile]
     for s in range(sessions):
-        for t, p in enumerate(payloads(s, turns, size=size)):
+        for t, p in enumerate(
+            payloads(s, turns, size=512 if profile == "allowance" else size)
+        ):
             if profile == "compact":
                 p["messages"] = (
                     p["messages"][:2] + p["messages"][2:][-2 * (1 + t % 4) :]
+                )
+            if profile in ("independent", "allowance"):
+                p["messages"] = p["messages"][:2]
+                p["messages"][1] = dict(
+                    p["messages"][1],
+                    content=(
+                        base64.b64encode(
+                            random.Random(f"524/{s}/{t}").randbytes(size)
+                        ).decode()
+                        if profile == "independent"
+                        else "line of synthetic output\n" * (size // 25)
+                    ),
                 )
             if profile == "edge":
                 p["messages"][1]["content"] = "x" * (30 * 1024**2)
