@@ -50,6 +50,7 @@ def test_server_owns_managed_database_until_api_exit(
         events.append("provisioned")
 
     def serve(*args, **kwargs):
+        assert kwargs["workers"] == 1
         events.append("api started")
         assert os.environ["SEDIMENT_DATABASE_URL"].startswith(
             "postgresql+psycopg://sediment_runtime:"

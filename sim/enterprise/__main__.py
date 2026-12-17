@@ -27,7 +27,7 @@ from sim.reliability.cluster import private_cluster, require, workspace
 from sim.reliability.ledger import Ledger, reconcile
 from . import backlog, arrivals, distribution, schedule, summarize, validate
 from .outage import Outage
-from .runtime import transport, server, snapshot
+from .runtime import transport, server, snapshot, worker_stats
 
 GIB = 1024**3
 
@@ -73,6 +73,7 @@ def plan(a):
         + max(historical * unit * 4, retained.get("disk_bytes", 0))
         + a.metadata * 8192,
         memory_bytes=GIB
+        + (getattr(a, "workers", 1) - 1) * 160 * 1024**2
         + retained.get("memory_bytes", 0)
         + historical * 500
         + attempts * 3000
@@ -252,8 +253,18 @@ def run(a, r):
                 rss_bytes=a.memory_gib * GIB,
             )
         )
-        api = stack.enter_context(server(root, cluster.url))
-        engine = create_engine(cluster.url, pool_pre_ping=a.interrupt)
+        api = stack.enter_context(server(root, cluster.url, a))
+        engine = create_engine(
+            cluster.url,
+            pool_pre_ping=a.interrupt,
+            connect_args={"application_name": "controls"},
+        )
+        observer = create_engine(
+            cluster.url,
+            pool_pre_ping=a.interrupt,
+            connect_args={"application_name": "monitor"},
+        )
+        stack.callback(observer.dispose)
         stack.callback(engine.dispose)
         book = Ledger(FactStore(engine), root)
         book.seed()
@@ -292,7 +303,10 @@ def run(a, r):
                     and res.stored == (res.reason == "gateway_stored"),
                     "incorrect receipt",
                 )
-            if a.interrupt and res.reason in ("retryable_http", "transport_failure"):
+            if (a.interrupt or a.kill_worker) and res.reason in (
+                "retryable_http",
+                "transport_failure",
+            ):
                 outage.enqueue(i, records[i][2], request)
             return res.reason
 
@@ -312,7 +326,7 @@ def run(a, r):
         def snap():
             with outage.lock:
                 current = psutil.Process(cluster.process.pid) if a.interrupt else pg
-                return snapshot(engine, lsn, api, current)
+                return snapshot(observer, lsn, api, current)
 
         r["idle"] = snap()
         time.sleep(1)
@@ -324,6 +338,7 @@ def run(a, r):
         r["before"] = snap()
         stop = Event()
         intervals = []
+        (root / "measuring").touch()
         epoch = time.monotonic() + 0.05
 
         def monitor():
@@ -333,6 +348,8 @@ def run(a, r):
                 deadline = epoch + j * a.duration / 20
                 if stop.wait(max(0, deadline - time.monotonic())):
                     return
+                if a.kill_worker and j == 6:
+                    (root / "armed").touch()
                 sample = snap()
                 at = time.monotonic() - epoch
                 if j == 20:
@@ -357,7 +374,11 @@ def run(a, r):
                 stop.set()
             if a.interrupt:
                 r["outage"] = fault.result()
+            if a.kill_worker:
+                r["outage"] = {}
+            if a.interrupt or a.kill_worker:
                 r["outage"].update(outage.drain(events, epoch))
+        (root / "measuring").unlink()
         r["measurement_s"] = time.monotonic() - epoch
         time.sleep(1.1)
         r["after"] = snap()
@@ -387,6 +408,9 @@ def run(a, r):
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
             c.exec_driver_sql("vacuum analyze sessions")
         r["vacuum"] = snap()
+        worker_stats(root, r)
+        r["dispatched"] = sum(e[3] is not None for e in events)
+        r["refused"] = r["dispatched"] - r["ack_ms"]["n"]
         r["verified"] = verify(book, engine, events, records, body, a, outage.pending)
         if a.interrupt:
             r["outage"]["post_read_stored"] = sum(
@@ -427,6 +451,9 @@ def run(a, r):
 def main():
     p = argparse.ArgumentParser()
     for name, value in dict(
+        workers=1,
+        pool_size=5,
+        overflow=5,
         rate=5,
         duration=3,
         writers=4,
@@ -454,6 +481,7 @@ def main():
         choices=["transport", "capture", "driver", "reads", "mixed"],
         default="capture",
     )
+    p.add_argument("--kill-worker", action="store_true")
     p.add_argument("--interrupt", action="store_true")
     p.add_argument("--recovery", action="store_true")
     p.add_argument("--held", action="store_true")
@@ -466,11 +494,24 @@ def main():
     if path and (Path(path).exists() or Path(path).is_symlink()):
         p.error("choose a new output file")
     if any(
-        v < int(k not in ("weeks", "metadata"))
+        v < int(k not in ("weeks", "metadata", "overflow"))
         for k, v in vars(a).items()
         if type(v) is int
     ) or not (
-        0 <= a.retry <= 1
+        1 <= a.workers <= 8
+        and 2 * a.workers * (a.pool_size + a.overflow) <= 80
+        and (
+            not a.kill_worker
+            or (
+                a.workers >= 2
+                and not a.interrupt
+                and not a.recovery
+                and not a.retry
+                and a.mode == "capture"
+                and 6 <= a.duration <= 60
+            )
+        )
+        and 0 <= a.retry <= 1
         and a.rate * a.duration <= 500000
         and (
             not a.interrupt

@@ -143,7 +143,7 @@ def validate(r):
                 and r["backup"]["bytes"] > 0,
                 "unverified recovery",
             )
-        if a.get("interrupt"):
+        if a.get("interrupt") or a.get("kill_worker"):
             fault = r["outage"]
             require(
                 fault["pending"]
@@ -200,6 +200,8 @@ def validate(r):
             ),
             "payload discrepancy",
         )
+    if "workers" in a:
+        check_workers(r)
     throughput = r["per_s"]
     require(
         throughput["scheduled"] == r["scheduled"] / a["duration"]
@@ -301,3 +303,41 @@ def backlog(events, duration):
             waiting=len(queued),
             oldest_s=at - min(queued, default=at),
         )
+
+
+def check_workers(r):
+    a = r["manifest"]
+    rows = r["workers"]
+    require(
+        0 < r["api_peak"] <= a["workers"] * (a["pool_size"] + a["overflow"]),
+        "API connection budget",
+    )
+    require(
+        r["dispatched"]
+        == r["scheduled"] - r["outcomes"].get("drop", 0)
+        == r["ack_ms"]["n"] + r["refused"],
+        "dispatch ledger",
+    )
+    if a["mode"] in ("transport", "driver"):
+        return
+    require(
+        len(rows) == a["workers"] + int(a["kill_worker"])
+        and all(
+            row["connections"] <= a["pool_size"] + a["overflow"]
+            and row["responses"]
+            and row["checkout_ms"]["n"]
+            and row["cpu_s"] > 0
+            and row["rss"] > 0
+            for row in rows.values()
+        ),
+        "worker participation",
+    )
+    require(
+        len(r["killed"]) == int(a["kill_worker"]) and set(r["killed"]) <= rows.keys(),
+        "worker loss",
+    )
+    require(
+        sum(w["responses"] for w in rows.values())
+        == r["ack_ms"]["n"] + r.get("outage", {}).get("pending", 0) + len(r["killed"]),
+        "worker receipt ledger",
+    )

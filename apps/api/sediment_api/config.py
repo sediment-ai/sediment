@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # PostgreSQL is the sole active fact store. SecretStr prevents settings
     # representations and validation diagnostics from echoing credentials.
     database_url: SecretStr
+    api_pool_size: int = Field(default=5, ge=1, le=262143)
+    api_max_overflow: int = Field(default=5, ge=0, le=262143)
     # Operator-named database roles (ADR 0027); empty means the default name.
     # The lifespan validates them, keeping postgres_roles out of workers.
     migrator_role: str = ""

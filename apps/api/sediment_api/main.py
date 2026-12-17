@@ -78,7 +78,12 @@ async def lifespan(application: FastAPI):
     engine = None
     workers = None
     try:
-        engine = create_postgres_engine(database_url, api_work=True)
+        engine = create_postgres_engine(
+            database_url,
+            api_work=True,
+            pool_size=settings.api_pool_size,
+            max_overflow=settings.api_max_overflow,
+        )
         wait_for_database(engine)
         with engine.connect() as connection:
             verify_minimum_server_version(connection)

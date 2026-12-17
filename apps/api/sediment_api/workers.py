@@ -120,7 +120,10 @@ class WorkerSupervisor:
         self._stopping = threading.Event()
         self._shutdown_future: Future[None] | None = None
         self._engine = create_postgres_engine(
-            settings.database_url.get_secret_value(), api_work=True
+            settings.database_url.get_secret_value(),
+            api_work=True,
+            pool_size=settings.api_pool_size,
+            max_overflow=settings.api_max_overflow,
         )
         # Track physical connections only for shutdown. This engine is exclusive to workers.
         self._connections: WeakSet[psycopg.Connection] = WeakSet()
