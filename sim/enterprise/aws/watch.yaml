@@ -3,6 +3,7 @@ Parameters:
   Campaign: {Type: String, AllowedPattern: '[a-f0-9]{16}'}
   Account: {Type: String, AllowedPattern: '[0-9]{12}'}
   Email: {Type: String}
+  Reviewer: {Type: String, AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/.+'}
 Rules:
   Location:
     Assertions:
@@ -47,6 +48,11 @@ Resources:
                 Action: [s3:GetObject, s3:PutObject]
                 Resource: {Fn::Sub: '${Journal.Arn}/sed543/ledger.json'}
               - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: {Fn::GetAtt: [Records, Arn]}
+                Condition:
+                  'ForAllValues:StringLike': {'dynamodb:LeadingKeys': ['pulse-*']}
+              - Effect: Allow
                 Action: sns:Publish
                 Resource: {Ref: Alerts}
               - Effect: Allow
@@ -69,6 +75,8 @@ Resources:
         Variables:
           ACCOUNT: {Ref: Account}
           CAMPAIGN: {Ref: Campaign}
+          TABLE: {Ref: Records}
+          ACTOR: {Fn::GetAtt: [WatchRole, Arn]}
           BUCKET: {Ref: Journal}
           TOPIC: {Ref: Alerts}
       Code: {ZipFile: REPLACE}
@@ -130,3 +138,148 @@ Resources:
     Properties:
       InstanceProfileName: sed543-session-only
       Roles: [{Ref: SessionRole}]
+  Protection:
+    Type: AWS::S3::BucketPolicy
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
+    Properties:
+      Bucket: {Ref: Journal}
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: [s3:PutObject, s3:DeleteObject, s3:DeleteObjectVersion]
+            Resource: {Fn::Sub: '${Journal.Arn}/sed543/approvals/*'}
+            Condition:
+              ArnNotEquals: {'aws:PrincipalArn': {Ref: Reviewer}}
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: {Fn::Sub: '${Journal.Arn}/sed543/ledger.json'}
+            Condition:
+              'Null': {'s3:if-match': 'true', 's3:if-none-match': 'true'}
+  Records:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: {Fn::Sub: 'sed543-${Campaign}'}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: id, AttributeType: S}
+      KeySchema:
+        - {AttributeName: id, KeyType: HASH}
+  RecoveryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Recovery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: {Fn::Sub: 'arn:aws:iam::${Account}:role/sed543-rescue-stack'}
+                Condition:
+                  StringEquals: {'iam:PassedToService': cloudformation.amazonaws.com}
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Scan]
+                Resource: {Fn::GetAtt: [Records, Arn]}
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: {Fn::GetAtt: [Records, Arn]}
+                Condition:
+                  'ForAllValues:StringLike': {'dynamodb:LeadingKeys': ['audit-*']}
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: {Ref: Alerts}
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: {Fn::Sub: 'arn:aws:cloudformation:eu-west-2:${Account}:stack/sed543-*/*'}
+              - Effect: Allow
+                Action: cloudformation:DeleteStack
+                Resource: {Fn::Sub: 'arn:aws:cloudformation:eu-west-2:${Account}:stack/sed543-*/*'}
+                Condition:
+                  StringEquals: {'aws:ResourceTag/Campaign': {Ref: Campaign}}
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeSnapshots
+                  - ec2:DescribeAddresses
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeVpcEndpoints
+                  - ec2:DescribeVpcs
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBSnapshots
+                  - rds:DescribeDBInstanceAutomatedBackups
+                  - rds:DescribeDBSubnetGroups
+                  - logs:DescribeLogGroups
+                  - secretsmanager:ListSecrets
+                Resource: '*'
+                Condition:
+                  StringEquals: {'aws:RequestedRegion': eu-west-2}
+  Recovery:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.rescue
+      Timeout: 50
+      Role: {Fn::GetAtt: [RecoveryRole, Arn]}
+      Environment:
+        Variables:
+          ACCOUNT: {Ref: Account}
+          CAMPAIGN: {Ref: Campaign}
+          TABLE: {Ref: Records}
+          TOPIC: {Ref: Alerts}
+      Code: {ZipFile: REPLACE}
+  TimerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {'aws:SourceAccount': {Ref: Account}}
+              ArnEquals: {'aws:SourceArn': {Fn::Sub: 'arn:aws:scheduler:eu-west-2:${Account}:schedule-group/default'}}
+      Policies:
+        - PolicyName: InvokeRecovery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: {Fn::GetAtt: [Recovery, Arn]}
+  Timer:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      FlexibleTimeWindow: {Mode: 'OFF'}
+      ScheduleExpression: rate(1 minute)
+      Target:
+        Arn: {Fn::GetAtt: [Recovery, Arn]}
+        RoleArn: {Fn::GetAtt: [TimerRole, Arn]}
+        Input: '{}'
+  RecoveryErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - {Name: FunctionName, Value: {Ref: Recovery}}
+      ComparisonOperator: GreaterThanThreshold
+      Statistic: Sum
+      Threshold: 0
+      Period: 60
+      EvaluationPeriods: 1
+      TreatMissingData: breaching
+      AlarmActions: [{Ref: Alerts}]

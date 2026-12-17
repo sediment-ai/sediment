@@ -4,23 +4,32 @@
 from .guard import check
 
 
+INVENTORY = (
+    ("ec2", "describe_instances", "Reservations"),
+    ("ec2", "describe_volumes", "Volumes"),
+    ("ec2", "describe_snapshots", "Snapshots"),
+    ("ec2", "describe_addresses", "Addresses"),
+    ("ec2", "describe_network_interfaces", "NetworkInterfaces"),
+    ("ec2", "describe_vpc_endpoints", "VpcEndpoints"),
+    ("ec2", "describe_vpcs", "Vpcs"),
+    ("rds", "describe_db_instances", "DBInstances"),
+    ("rds", "describe_db_snapshots", "DBSnapshots"),
+    ("rds", "describe_db_instance_automated_backups", "DBInstanceAutomatedBackups"),
+    ("rds", "describe_db_subnet_groups", "DBSubnetGroups"),
+    ("logs", "describe_log_groups", "logGroups"),
+    ("secretsmanager", "list_secrets", "SecretList"),
+)
+
+
+def complete(counts):
+    return counts.keys() == {op[2] for op in INVENTORY} and all(
+        n == 0 for n in counts.values()
+    )
+
+
 def inventory(session):
     result = {}
-    for service, operation, key in (
-        ("ec2", "describe_instances", "Reservations"),
-        ("ec2", "describe_volumes", "Volumes"),
-        ("ec2", "describe_snapshots", "Snapshots"),
-        ("ec2", "describe_addresses", "Addresses"),
-        ("ec2", "describe_network_interfaces", "NetworkInterfaces"),
-        ("ec2", "describe_vpc_endpoints", "VpcEndpoints"),
-        ("ec2", "describe_vpcs", "Vpcs"),
-        ("rds", "describe_db_instances", "DBInstances"),
-        ("rds", "describe_db_snapshots", "DBSnapshots"),
-        ("rds", "describe_db_instance_automated_backups", "DBInstanceAutomatedBackups"),
-        ("rds", "describe_db_subnet_groups", "DBSubnetGroups"),
-        ("logs", "describe_log_groups", "logGroups"),
-        ("secretsmanager", "list_secrets", "SecretList"),
-    ):
+    for service, operation, key in INVENTORY:
         client = session.client(service)
         options = {"OwnerIds": ["self"]} if key == "Snapshots" else {}
         if key == "SecretList":
@@ -56,13 +65,18 @@ def settle(book, run, counts, actual, now):
         book["active"] == run
         and j["stop"]
         and now > j["deadline"]
-        and j["inventory"] in ("absent", "DELETE_COMPLETE")
-        and counts
-        and not any(counts.values()),
+        and (
+            (j["stack"] and j["inventory"] == "DELETE_COMPLETE")
+            or (not j["stack"] and j["inventory"] == "absent")
+        )
+        and j.get("cleared", now + 1) <= now
+        and complete(counts),
         "cleanup pending",
     )
     check(type(actual) is int and actual >= 0, "missing cost")
     j["actual"] = actual
-    j["charge"] = max(actual, j["charge"])
+    # Hold started hours through observed deletion even when billing is late.
+    elapsed = max(0, j["cleared"] - j["start"])
+    j["charge"] = max(actual, j["charge"], 100 + j["rate"] * ((elapsed + 3599) // 3600))
     j["settled"] = now
     book["active"] = None

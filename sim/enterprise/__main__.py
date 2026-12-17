@@ -351,7 +351,8 @@ def run(a, r, remote=False):
         stop = Event()
         intervals = []
         if remote:
-            baseline = telemetry()["acks"]
+            baseline = telemetry()
+            require(len(baseline["processes"]) == a.workers, "missing API workers")
         (root / "measuring").touch()
         epoch = time.monotonic() + 0.05
 
@@ -420,16 +421,10 @@ def run(a, r, remote=False):
                 ),
             )
         if remote:
-            for pid, log in telemetry(True)["logs"].items():
-                require(pid.isdecimal(), "invalid worker")
-                lines = log.splitlines()
-                require(lines.count("ack") >= baseline.get(pid, 0), "worker reset")
-                (root / f"worker-{pid}").write_text(
-                    "\n".join(
-                        [x for x in lines if x != "ack"]
-                        + ["ack"] * (lines.count("ack") - baseline.get(pid, 0))
-                    )
-                )
+            from .remote import measured_logs
+
+            for pid, log in measured_logs(baseline, telemetry(True)).items():
+                (root / f"worker-{pid}").write_text(log)
         else:
             with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
                 c.exec_driver_sql("vacuum analyze sessions")

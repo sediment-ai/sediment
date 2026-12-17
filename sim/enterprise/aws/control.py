@@ -3,12 +3,16 @@
 
 import argparse
 import hashlib
+import re
 import json
 from pathlib import Path
 import time
 from .hosts import drive
+from .matrix import forecast
+from .proof import drill_proof
+from .rescue import read, require_clear, clean
 
-from .audit import inventory, settle
+from .audit import inventory, settle, complete
 from .guard import REGION, RATES, check, identity, load, reserve, save, tick
 
 TEMPLATE = Path(__file__).with_name("workload.json")
@@ -51,7 +55,16 @@ def validate(plan, book, account, now):
         plan["pools"] in ([1, 5, 5], [2, 3, 2], [1, 6, 6], [2, 3, 3], [4, 2, 1]),
         "unapproved pool ceiling",
     )
-    if not book.get("drill_passed"):
+    check(
+        type(plan["Scratch"]) is int and all(type(n) is int for n in plan["pools"]),
+        "invalid numeric fields",
+    )
+    check(
+        type(plan["drill"]) is bool and type(plan["approved_until"]) is int,
+        "invalid approval",
+    )
+    check(re.fullmatch("[0-9a-f]{40}", plan["revision"]), "missing approved revision")
+    if plan["drill"] or book.get("drill_passed") is not True:
         check(
             plan["phase"] == "smoke"
             and plan["Profile"] == "smoke"
@@ -60,14 +73,91 @@ def validate(plan, book, account, now):
             and plan.get("drill") is True,
             "client loss drill required",
         )
-    check(plan["prices"]["reviewed"] is True, "unreviewed prices")
+    quotes(plan["prices"])
+
+
+def approved(s3, bucket, plan, action):
+    # Only the independent reviewer can create these objects.
+    key = f"sed543/approvals/{plan['campaign']}/{plan['Run']}/{action}.json"
+    obj = s3.get_object(Bucket=bucket, Key=key, ExpectedBucketOwner=plan["account"])
+
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, allow_nan=False)
+
+    check(
+        canonical(json.loads(obj["Body"].read())) == canonical(plan),
+        "reviewed plan mismatch",
+    )
+
+
+def abort(s3, bucket, cf, account, campaign, run):
+    for attempt in range(4):
+        book, etag = load(s3, bucket)
+        check(
+            book["account"] == account
+            and book["campaign"] == campaign
+            and book["active"] == run,
+            "lost reservation",
+        )
+        book["runs"][run]["stop"] = True
+        try:
+            save(s3, bucket, book, etag)
+        except s3.exceptions.ClientError as exc:
+            if attempt == 3 or exc.response["Error"]["Code"] not in (
+                "PreconditionFailed",
+                "ConditionalRequestConflict",
+            ):
+                raise
+            continue
+        tick(cf, book, account, int(time.time()), print)
+        return
+
+
+def independent(table, run, job, now):
+    audit = read(table, "audit-" + run)
+    check(
+        audit
+        and audit["ownership"] == job["ownership"]
+        and not audit["stop"]
+        and 0 <= now - audit["at"] < 120,
+        "secondary watchdog unavailable",
+    )
+    return audit
+
+
+def watch_stack(cf, plan, caller):
+    arn = plan["watch"]
+    check(
+        arn.startswith(
+            f"arn:aws:cloudformation:{REGION}:{plan['account']}:stack/watch-{plan['campaign']}/"
+        ),
+        "foreign control stack",
+    )
+    stack = cf.describe_stacks(StackName=arn)["Stacks"][0]
+    params = {x["ParameterKey"]: x["ParameterValue"] for x in stack["Parameters"]}
+    check(
+        stack["StackId"] == arn
+        and stack["StackStatus"] == "CREATE_COMPLETE"
+        and params["Account"] == plan["account"]
+        and params["Campaign"] == plan["campaign"],
+        "unverified control stack",
+    )
+    reviewer = params["Reviewer"]
+    check(
+        reviewer.startswith(f"arn:aws:iam::{plan['account']}:role/")
+        and caller.startswith(f"arn:aws:sts::{plan['account']}:assumed-role/")
+        and caller.split("/")[1] != reviewer.split("/")[-1],
+        "separate reviewer role required",
+    )
+    return arn
 
 
 def operate(action, plan, config, evidence):
     import boto3
 
     session = boto3.Session(region_name=REGION)
-    account = session.client("sts").get_caller_identity()["Account"]
+    principal = session.client("sts").get_caller_identity()
+    account = principal["Account"]
     check(account == plan["account"] and plan["region"] == REGION, "unexpected account")
     bucket = "sed543-" + account
     s3 = session.client("s3")
@@ -85,29 +175,87 @@ def operate(action, plan, config, evidence):
     )
     identity(account, REGION, book["campaign"], run)
     cf = session.client("cloudformation")
-    if action in ("inventory", "settle", "launch"):
+    table = session.resource("dynamodb").Table("sed543-" + book["campaign"])
+    if action in ("launch", "settle", "retire"):
+        approved(s3, bucket, plan, action)
+        watch = watch_stack(cf, plan, principal["Arn"])
+    if action in ("inventory", "settle", "launch", "retire"):
         counts = inventory(session)
         print(json.dumps(counts))
         if action == "inventory":
             return
+        if action == "retire":
+            check(not book["active"] and complete(counts), "campaign active")
+            require_clear(table, book)
+            check(plan["retire"] == watch, "unapproved retirement")
+            book["retired"] = True
+            save(s3, bucket, book, etag)
+            cf.delete_stack(StackName=watch)
+            cf.get_waiter("stack_delete_complete").wait(StackName=watch)
+            resources = cf.list_stack_resources(StackName=watch)
+            check(
+                not resources.get("NextToken")
+                and all(
+                    r["ResourceStatus"] == "DELETE_COMPLETE"
+                    or (
+                        r["LogicalResourceId"] in ("Journal", "Records", "Protection")
+                        and r["ResourceStatus"] == "DELETE_SKIPPED"
+                    )
+                    for r in resources["StackResourceSummaries"]
+                ),
+                "manual control cleanup required",
+            )
+            return
         if action == "settle":
-            settle(book, run, counts, plan["actual_cents"], int(time.time()))
-            if book["runs"][run].get("drill") and plan.get("independent_review"):
-                check(
-                    book["runs"][run].get("expired")
-                    and book["runs"][run].get("stack")
-                    and plan["independent_review"] == run,
-                    "drill evidence required",
+            job = book["runs"][run]
+            audit = read(table, "audit-" + run)
+            check(
+                clean(audit)
+                and audit.get("ownership") == job["ownership"]
+                and audit.get("stack") == job["stack"],
+                "missing independent inventories",
+            )
+            if job.get("drill") and plan.get("independent_review"):
+                role = cf.describe_stack_resource(
+                    StackName=watch, LogicalResourceId="WatchRole"
+                )["StackResourceDetail"]["PhysicalResourceId"]
+                drill_proof(
+                    job,
+                    audit,
+                    read(table, "pulse-" + run),
+                    session.client("cloudtrail"),
+                    plan,
+                    f"arn:aws:iam::{account}:role/{role}",
                 )
                 book["drill_passed"] = True
+            settle(book, run, counts, plan["actual_cents"], int(time.time()))
+            job["audits"] = [int(scan["at"]) for scan in audit["scans"]]
             save(s3, bucket, book, etag)
             return
-        check(not any(counts.values()), "region occupied")
+        check(complete(counts), "region occupied")
     if action == "launch":
+        check(not book.get("retired"), "campaign retired")
+        check(plan["Run"] not in book["runs"] and not book["active"], "duplicate run")
+        require_clear(table, book)
         now = int(time.time())
         validate(plan, book, account, now)
-        check(type(plan["drill"]) is bool, "invalid drill flag")
+        check(
+            plan["overhead"] == book["overhead"]
+            and plan["prior"] == sum(j["charge"] for j in book["runs"].values()),
+            "stale reviewed balance",
+        )
         if not plan["drill"]:
+            check(plan["scope"] == "single-trial", "full matrix unavailable")
+            check(
+                plan["seconds"]
+                == {
+                    "smoke": 2700,
+                    "sustained": 3600,
+                    "double": 3600,
+                    "retention": 14400,
+                }.get(plan["workload"]),
+                "wrong duration",
+            )
             check(
                 config
                 and config.is_absolute()
@@ -130,7 +278,13 @@ def operate(action, plan, config, evidence):
                 >= {"smoke": 32, "sustained": 128, "retention": 512}[plan["phase"]],
                 "insufficient storage",
             )
+        if plan["drill"]:
+            check(
+                plan["scope"] == "drill-only" and plan["seconds"] == 2700,
+                "invalid drill",
+            )
         job = reserve(book, plan, now)
+        ownership = job["ownership"]
         job["drill"] = plan.get("drill") is True
         job["digest"] = plan["digest"]
         job["parameters"] = {k: plan[k] for k in PARAMETERS}
@@ -144,27 +298,54 @@ def operate(action, plan, config, evidence):
                     {
                         k: v
                         for k, v in j.items()
-                        if k not in ("stack", "parameters", "prices")
+                        if k not in ("stack", "parameters", "prices", "ownership")
                     }
                 )
             )
             return
     try:
         if action == "launch":
-            for _ in range(20):
+            table.put_item(
+                Item=dict(
+                    id="lease-" + run,
+                    account=account,
+                    campaign=plan["campaign"],
+                    ownership=ownership,
+                    start=job["start"],
+                    deadline=job["deadline"],
+                ),
+                ConditionExpression="attribute_not_exists(id)",
+            )
+            for _ in range(24):
                 time.sleep(5)
                 book, _ = load(s3, bucket)
                 job = book["runs"][run]
-                if job["heartbeat"]:
+                if job["heartbeat"] and read(table, "audit-" + run):
                     break
             now = int(time.time())
             validate(plan, book, account, now)
             gate(job, now)
+            check(
+                independent(table, run, job, now)["status"] == "absent",
+                "occupied recovery target",
+            )
+            check(job["ownership"] == ownership, "reservation changed")
             check(book["active"] == run, "lost reservation")
-            tags = dict(Campaign=book["campaign"], Run=run, Expiry=str(job["deadline"]))
-            cf.create_stack(
+            template = TEMPLATE.read_bytes()
+            check(
+                hashlib.sha256(template).hexdigest() == job["digest"] == plan["digest"],
+                "template changed",
+            )
+            tags = dict(
+                Ownership=job["ownership"],
+                Campaign=book["campaign"],
+                Run=run,
+                Expiry=str(job["deadline"]),
+            )
+            created = cf.create_stack(
                 StackName="sed543-" + run,
-                TemplateBody=TEMPLATE.read_text(),
+                TemplateBody=template.decode(),
+                ClientRequestToken=job["ownership"],
                 Parameters=[
                     dict(ParameterKey=k, ParameterValue=str(plan[k]))
                     for k in PARAMETERS
@@ -182,33 +363,99 @@ def operate(action, plan, config, evidence):
                 check(
                     book["active"] == run
                     and not job["stop"]
-                    and now - job["heartbeat"] < 100
+                    and 0 <= now - job["heartbeat"] < 100
                     and now + 120 < job["deadline"],
                     "watchdog lost",
                 )
-                if job["inventory"] == "CREATE_COMPLETE":
+                recovery = independent(table, run, job, now)
+                if (
+                    job["inventory"] == "CREATE_COMPLETE"
+                    and recovery["status"] == "CREATE_COMPLETE"
+                ):
+                    check(
+                        job["stack"] == created["StackId"] == recovery["stack"],
+                        "stack pin mismatch",
+                    )
                     break
                 check(
-                    job["inventory"] in ("absent", "CREATE_IN_PROGRESS"), "build failed"
+                    job["inventory"]
+                    in ("absent", "CREATE_IN_PROGRESS", "CREATE_COMPLETE"),
+                    "build failed",
                 )
             if job["drill"]:
                 print("Drill ready. Interrupt this client externally.", flush=True)
                 time.sleep(max(0, job["deadline"] - time.time()))
                 return
-            drive(session, plan, job, config, evidence)
+
+            def monitor():
+                current, _ = load(s3, bucket)
+                live = current["runs"][run]
+                at = int(time.time())
+                check(
+                    current["active"] == run
+                    and live["stack"] == job["stack"]
+                    and not live["stop"]
+                    and 0 <= at - live["heartbeat"] < 120
+                    and at + 120 < job["deadline"],
+                    "primary watchdog unavailable",
+                )
+                check(
+                    independent(table, run, live, at)["stack"] == job["stack"],
+                    "recovery lost stack",
+                )
+
+            drive(session, plan, job, config, evidence, monitor)
     finally:
-        book, etag = load(s3, bucket)
-        check(book["active"] == run, "lost reservation")
-        book["runs"][run]["stop"] = True
-        save(s3, bucket, book, etag)
-        tick(cf, book, account, int(time.time()), print)
+        abort(s3, bucket, cf, account, plan["campaign"], run)
+
+
+def quotes(prices):
+    check(
+        prices["reviewed"] is True
+        and set(prices["sources"]) == RATES.keys()
+        and all(isinstance(s, str) and s.strip() for s in prices["sources"].values()),
+        "missing reviewed regional quotes",
+    )
+
+
+def preflight(plan, now):
+    prices = plan["prices"]
+    quotes(prices)
+    report = forecast(prices, now, plan["overhead"], plan["prior"])
+    print(json.dumps(report, indent=2))
+    check(
+        plan["scope"] == "drill-only" and plan["prior"] == 0, "full campaign infeasible"
+    )
+    book = dict(
+        account=plan["account"],
+        campaign=plan["campaign"],
+        active=None,
+        runs={},
+        overhead=plan["overhead"],
+    )
+    check(
+        plan["drill"] is True and plan["phase"] == "smoke" and plan["seconds"] == 2700,
+        "only the drill is eligible",
+    )
+    book.update(image=plan["Image"], digest=plan["digest"])
+    validate(plan, book, plan["account"], now)
+    reserve(book, plan, now)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "action",
-        choices=["demo", "launch", "status", "abort", "inventory", "settle"],
+        choices=[
+            "demo",
+            "preflight",
+            "launch",
+            "status",
+            "abort",
+            "inventory",
+            "settle",
+            "retire",
+        ],
         default="demo",
         nargs="?",
     )
@@ -218,30 +465,17 @@ def main():
     args = parser.parse_args()
     if args.action == "demo":
         now = 1797465600
-        book = dict(active=None, campaign="a" * 16, runs={}, overhead=100)
-        for index, (phase, hours) in enumerate(
-            [("smoke", 1)] * 2 + [("sustained", 1)] * 4 + [("retention", 4)]
-        ):
-            job = reserve(
-                book,
-                dict(
-                    account="0" * 12,
-                    campaign=book["campaign"],
-                    Run=f"{index:016x}",
-                    region=REGION,
-                    phase=phase,
-                    seconds=hours * 3600,
-                    prices=dict(as_of=now, region=REGION, rates=RATES),
-                ),
-                now,
-            )
-            print(phase, hours, job["charge"], job["prior"] + job["charge"])
-            book["active"] = None
+        prices = dict(as_of=now, region=REGION, rates=RATES)
+        print(json.dumps(forecast(prices, now, 100), indent=2))
     else:
         check(
             args.approved and not args.approved.stat().st_mode & 0o077,
             "private approval required",
         )
+        if args.action == "preflight":
+            plan = json.loads(args.approved.read_text())
+            preflight(plan, int(time.time()))
+            return
         operate(
             args.action,
             json.loads(args.approved.read_text()),

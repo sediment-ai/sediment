@@ -276,12 +276,42 @@ are estimates. Charge both profiles at the larger envelope.
 | Snapshots, overlapping restore | 12 + 100 |
 | Watchdog, alerts, ledger and secrets | 7 |
 
-Demo columns give phase, hours, reservation and cumulative cents. Reserve
-$1 per attempt plus $3.40 per started hour. With $1 initial overhead, drill
-and smoke cost $9.80 together. Four one-hour sustained attempts add $17.60.
-Four hours of retention add $14.60. Total $42. An eight-hour trial alone
-would need $28.20 and exceed its $20 allocation. Skip it. Keep the 500,000-call
-execution limit. Never combine shorter trials into a simulated day.
+**The full matrix is infeasible.** The demo emits JSON in cents. Each
+slot costs $1 plus $3.40 per started hour including 15 minutes for normal
+deletion. Separate emergency cleanup reserves at least $10. These are
+fixed planning assumptions, not actual prices or a forecast of measured
+usage. The earlier $42 example omitted four sustained trials and other
+controls. Do not use it for approval.
+
+| Modeled exposure | USD |
+|---|---:|
+| $1 overhead and two 45-minute setup/smoke slots | 9.80 |
+| Eight 60-minute mixed slots, 2/4 workers × 87/174 per second × two repeats | 62.40 |
+| Three matched controls, worker loss, large content and burst | 46.80 |
+| Retention and restore, four hours each | 36.00 |
+| Eight hours at 2.5 million calls plus one hour setup and verification | 35.00 |
+| One failed one-hour build | 7.80 |
+| Emergency cleanup | 10.00 |
+| **Total including reserves** | **207.80** |
+
+These are separate fresh stacks. The $20 sustained allocation admits at
+most two mixed slots under these assumptions. The third would cost $23.40
+cumulatively. An eight-hour day alone costs $28.20 even before setup and
+deletion. The [planner](enterprise/aws/matrix.py) shows every slot,
+including unsupported controls. The launcher rejects day execution and
+full-matrix approval. A partial result must identify skipped slots.
+
+Before proposing day support, test a single continuous monotonic schedule
+with index i due at i × 28,800 / 2,500,000 seconds. Partition 50,000 real
+synthetic Sessions by stable owner. Stream all 50 turns in bounded chunks,
+retain only active request bodies plus a disk-backed index of pending
+retries and expected keys, and hash canonical bytes in schedule order.
+Reconstruct and reconcile identities and payloads in bounded key batches
+against a single fixed snapshot. Track duplicate attempts separately.
+Prove constant memory, bounded spool and DB space, cross-chunk replay,
+late arrivals, fault recovery and denominator parity below 500,000 first.
+Then test exact 2,500,000-arrival generation and reconciliation offline,
+reprice and re-review. Never sum five independent runs as one day.
 
 Use one versioned journal. Allocate $10 setup/smoke, $20 sustained, $20
 day, $20 retention/recovery and $30 contingency including at least $10
@@ -331,40 +361,108 @@ account prerequisites, outside the workload root.
   worker sampler. Supply separate operator SSH config matching instance
   IDs through the SSM SSH ProxyCommand. Never disable host verification.
 
-### Bootstrap and drill
+### Independent cleanup and IAM review
 
-Set ACCOUNT, EMAIL, IMAGE and OVERHEAD_CENTS privately. Use a reviewed
-Python environment with boto3 supporting S3 IfMatch. Disable shell tracing.
-Pin the watch stack ARN. Initialize the ledger once only.
+The primary rule invokes the journal watchdog every minute. A separate
+Scheduler target invokes a second Lambda with a separate role, DynamoDB
+records and no journal read. The launcher registers a lease with account,
+campaign, run, random ownership token and absolute deadline. Both scheduled
+jobs must attest to an absent target before creation. Both must pin the
+returned stack ARN before bootstrap. The launcher checks both during load.
+Each watchdog verifies role, ARN and ownership tags before deletion.
+The secondary uses the dedicated deletion role `sed543-rescue-stack` after
+150 seconds without primary pulses, on cancellation or by absolute expiry.
+It retries every minute. A primary expiry receipt allows propagation only
+until the deadline. Notifications follow cleanup. Alarm delivery alone
+cannot establish cleanup.
+
+The recovery worker records inventory counts in DynamoDB after deletion.
+It repeats scans until two complete zero inventories at least 60 seconds
+apart. A nonzero scan resets the sequence. It never deletes a loose resource
+by name. Resolve unknown leftovers with the account owner. The launcher
+requires the same lease set as the ledger and clean prior audits. A crash
+between ledger reservation and lease registration requires manual review.
+Preserve both records. Do not clear a reservation to bypass reconciliation.
+Regional outages, failures common to both roles, blocked CloudFormation
+or loss of both stores can still require manual intervention.
+
+Review [per-run IAM proposals](enterprise/aws/iam.py) and both [watchdog
+roles](enterprise/aws/watch.yaml) before preparing the account. Render
+policies locally with the command below. Use separate launcher, reviewer,
+settlement, retirement and stack roles. Only the reviewer can write
+approval objects. Do not grant measurement-only permissions for the drill.
+The reviewer must have a separate principal and separate credentials.
+The IAM proposals require verification of service-specific resource tags,
+trust conditions, secret delegation, session role passing and create/delete
+coverage. Validate the two deletion paths independently. Do not relax
+conditions to make an unverified plan run. A separately approved bootstrap
+administrator owns the control stack and the permissions for retiring
+its IAM, schedules, Lambda, alarm and SNS resources. The retirement policy
+alone cannot grant those resource permissions.
+
+### Offline preflight before bootstrap
+
+Set ACCOUNT, EMAIL, REVIEWER (IAM role ARN), IMAGE and OVERHEAD_CENTS
+privately. Include control resources, images, evidence retention, builds
+and all other non-slot costs. Use mode 0700 for PRIVATE. Provide a private
+prices.json with region, as_of (UTC epoch seconds), reviewed (true only
+after independent verification), rates (all eleven integer cent ceilings)
+and sources (same keys with dated regional quote references). Prices must
+cover the run and routine cleanup within their seven-day validity. Retain
+the review evidence. Do not use demo rates as quotes.
 
 ```sh
 umask 077
-export AWS_REGION=eu-west-2 AWS_DEFAULT_REGION=eu-west-2
-test "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT" || exit 1
 CAMPAIGN=$(openssl rand -hex 8)
 RUN=$(openssl rand -hex 8)
 DIGEST=$(shasum -a 256 sim/enterprise/aws/workload.json | cut -d' ' -f1)
+P="$PRIVATE/$RUN.json"
+jq -n --arg account "$ACCOUNT" --arg campaign "$CAMPAIGN" --arg Run "$RUN" --arg Image "$IMAGE" --arg digest "$DIGEST" --arg revision "$(git rev-parse HEAD)" --argjson overhead "$OVERHEAD_CENTS" --slurpfile prices "$PRIVATE/prices.json" '{$account,$campaign,$Run,$Image,$digest,$revision,$overhead,prior:0,scope:"drill-only",prices:$prices[0],region:"eu-west-2",PrimaryZone:"eu-west-2a",SecondaryZone:"eu-west-2b",Profile:"smoke",Scratch:32,phase:"smoke",seconds:2700,drill:true,pools:[2,3,2],target:"disposable",approval:("launch-"+$Run),approved_until:((now|floor)+900)}' >"$P"
+uv run python -m sim.enterprise.aws.iam <"$P" >"$PRIVATE/policies.json"
+uv run python -m sim.enterprise.aws.control preflight --approved "$P"
 uv run python -m sim.enterprise.aws.bootstrap >"$PRIVATE/watch.json"
-WATCH=$(aws cloudformation create-stack --stack-name "watch-$CAMPAIGN" --capabilities CAPABILITY_NAMED_IAM --template-body "file://$PRIVATE/watch.json" --parameters "ParameterKey=Campaign,ParameterValue=$CAMPAIGN" "ParameterKey=Account,ParameterValue=$ACCOUNT" "ParameterKey=Email,ParameterValue=$EMAIL" --query StackId --output text)
+```
+
+Preflight only admits a drill proposal. It cannot verify the authenticity
+of quotes or authorize bootstrap. Stop until the reviewer approves the
+exact account, roles, revisions, prices, one drill and emergency reserve.
+Reject if the $10 setup allocation cannot cover the requested reservation.
+
+### Later operator commands after approval
+
+Use a reviewed environment with boto3 supporting S3 IfMatch. Disable shell
+tracing. Verify the account, region and digest again. Initialize once.
+
+```sh
+export AWS_REGION=eu-west-2 AWS_DEFAULT_REGION=eu-west-2
+test "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT" || exit 1
+WATCH=$(aws cloudformation create-stack --stack-name "watch-$CAMPAIGN" --capabilities CAPABILITY_NAMED_IAM --template-body "file://$PRIVATE/watch.json" --parameters "ParameterKey=Campaign,ParameterValue=$CAMPAIGN" "ParameterKey=Account,ParameterValue=$ACCOUNT" "ParameterKey=Reviewer,ParameterValue=$REVIEWER" "ParameterKey=Email,ParameterValue=$EMAIL" --query StackId --output text)
 aws cloudformation wait stack-create-complete --stack-name "$WATCH"
 jq -n --arg account "$ACCOUNT" --arg campaign "$CAMPAIGN" --arg image "$IMAGE" --arg digest "$DIGEST" --argjson overhead "$OVERHEAD_CENTS" '{$account,$campaign,$image,$digest,$overhead,active:null,runs:{},alerts:[]}' >"$PRIVATE/initial.json"
 aws s3api put-object --bucket "sed543-$ACCOUNT" --key sed543/ledger.json --body "$PRIVATE/initial.json" --if-none-match '*' --server-side-encryption AES256
+jq --arg watch "$WATCH" '. + {$watch}' "$P" >"$PRIVATE/launch.json"
+P="$PRIVATE/launch.json"
 ```
 
-Confirm SNS subscription and check the Lambda alarm. Supply private
-prices.json with region, as_of (UTC epoch seconds within seven days),
-reviewed (true after review) and rates (all eleven integer hourly cent
-ceilings from guard.py raised where necessary). Archive dated quotes.
-After separate approval, prepare a drill-only file.
+Pin the returned ARN. Confirm SNS subscription and both alarms. Verify
+both scheduled invocations. The independent reviewer must check every
+field and upload the exact reviewed JSON under their own role. Use ACTION
+equal to launch, settle or retire, with separate reviewed files. Never reuse
+expired authorization. The controller compares the file with the protected
+object and rejects the reviewer as operator.
 
 ```sh
-P="$PRIVATE/$RUN.json"
-jq -n --arg account "$ACCOUNT" --arg campaign "$CAMPAIGN" --arg Run "$RUN" --arg Image "$IMAGE" --arg digest "$DIGEST" --slurpfile prices "$PRIVATE/prices.json" '{$account,$campaign,$Run,$Image,$digest,prices:$prices[0],region:"eu-west-2",PrimaryZone:"eu-west-2a",SecondaryZone:"eu-west-2b",Profile:"smoke",Scratch:32,phase:"smoke",seconds:2700,drill:true,pools:[2,3,2],target:"disposable",approval:("launch-"+$Run),approved_until:((now|floor)+900)}' >"$P"
+aws s3api put-object --bucket "sed543-$ACCOUNT" --key "sed543/approvals/$CAMPAIGN/$RUN/$ACTION.json" --body "$P" --if-none-match '*' --server-side-encryption AES256
+```
+
+Under the launcher role run the following in a dedicated terminal.
+
+```sh
 python -m sim.enterprise.aws.control inventory --approved "$P"
 python -m sim.enterprise.aws.control launch --approved "$P"
 ```
 
-Require a fresh scheduled heartbeat and absent target within 100 seconds.
+Require a fresh scheduled heartbeat and absent target within 120 seconds.
 Creation timeout is 30 minutes. At “Drill ready” identify the foreground
 Python PID and interrupt only that client from a second terminal with
 `kill -KILL "$LAUNCH_PID"`. Leave the watchdog running. From an independent
@@ -395,25 +493,41 @@ secrets against the independent inventory. Unknown resources block
 settlement. Leave them untouched. Out-of-stack restores, snapshots and
 logs need a reviewed extension.
 
-After expiry, two clean inventories, billing reconciliation and sign-off,
-add integer actual_cents to the private file. For a successful drill only,
-add independent_review equal to the run ID. Run
+After expiry, verify the primary role and exact CloudTrail DeleteStack
+event. Wait for delivery. Require independently witnessed client loss,
+a successful request ID from the primary for the previously pinned ARN
+during the last 120 seconds, matching time and actor, DELETE_COMPLETE,
+two independent clean scans and a fresh controller inventory. Manual or
+secondary cleanup, missing events, conflicting requests and a missing
+receipt cannot qualify. Reconcile delayed billing. In the settlement
+file add integer actual_cents. Only on independent success add
+client_loss_verified true and independent_review equal to the accepted
+request ID. Have the reviewer upload that exact file under settle.
+Set P to the settlement file and run
 `python -m sim.enterprise.aws.control settle --approved "$P"`.
-Never reset the journal. Failed drills leave further measurements locked.
-After final settlement verify the pinned WATCH ARN and account and run
-`aws cloudformation delete-stack --stack-name "$WATCH"` followed by
-`aws cloudformation wait stack-delete-complete --stack-name "$WATCH"`.
-Audit the rule, function, alarm, SNS topic, profile and roles. The
-encrypted journal remains. Budget versions until archival and retirement.
-Recheck delayed billing.
+Settle failures without sign-off to record costs and keep trials locked.
+Never reset the journal.
+
+After final settlement prepare a separate file with retire equal to the
+pinned watch ARN. Obtain independent approval under retire. Set P to that
+file. Run `python -m sim.enterprise.aws.control retire --approved "$P"`.
+The command checks inventory and leases, closes admissions, deletes the
+exact control stack, waits and checks resource statuses. On interruption
+inspect the pinned stack and complete retirement under independent review.
+Retain the journal, bucket protection and DynamoDB evidence. Account for
+ongoing costs until separately approved archival and deletion. Verify
+external service roles have been withdrawn. Recheck billing.
 
 ### Subsequent approved runs
 
-Use a fresh run ID, approval and output for each trial. Set drill false.
+Use a fresh run ID, approval and output for each trial. Set drill false,
+scope single-trial, prior to the sum of settled charges, and overhead to
+the reviewed journal value. Approve the exact revision, pools, price
+schedule and workload using the launch procedure above.
 
 | phase | workload | Profile | Scratch GiB | seconds |
 |---|---|---|---:|---:|
-| smoke | smoke | smoke | 32 | 3600 |
+| smoke | smoke | smoke | 32 | 2700 |
 | sustained | sustained | campaign | 128 | 3600 |
 | sustained | double | campaign | 128 | 3600 |
 | retention | retention | campaign | 512 | 14400 |
@@ -438,8 +552,8 @@ and provider headroom. Compare 1×(6+6), 2×(3+3) and 4×(2+1) for equal
 The legacy vacuum sample is passive. RDS process RSS and CPU and actual
 API retrieval latency are absent. Reads use production libraries.
 
-Repeat 87/s for 900 seconds and 174/s for 300 seconds twice each if funds
-permit. Require all workers participating, exact reconciliation, no drops
+The two rates and both worker counts require eight trials. The full
+comparison is blocked by budget. Require all workers participating, exact reconciliation, no drops
 or refusals, stable queues, at least 99% in-window, scheduled p95 below
 250 ms, p99 below one second, drain below one second and passing overlap,
 authorization, Quarantine and training replay controls. Retention requests

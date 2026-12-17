@@ -11,9 +11,12 @@ from types import SimpleNamespace
 import psutil
 from sqlalchemy import URL, create_engine
 
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, "/opt/sediment")
+
 from sim.capacity_capture import ORG
 from sim.enterprise.remote import CONFIG, target
-from .guard import check
+from sim.enterprise.aws.guard import check
 
 
 def main():

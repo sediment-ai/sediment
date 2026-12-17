@@ -13,11 +13,11 @@ if __name__ == "__main__":
         rows[pid] = dict(
             cpu_s=sum(process.cpu_times()[:2]), rss=process.memory_info().rss
         )
-    result = {"processes": rows, "acks": {}}
+    result = {"processes": rows, "offsets": {}}
     for file in Path().glob("worker-*"):
         pid = file.name.split("-")[1]
         if "final" in sys.argv:
             result.setdefault("logs", {})[pid] = file.read_text()
         else:
-            result["acks"][pid] = file.read_bytes().count(b"ack\n")
+            result["offsets"][pid] = file.stat().st_size
     print(json.dumps(result))

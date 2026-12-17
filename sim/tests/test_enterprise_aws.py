@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from sim.enterprise.aws.audit import settle
+from sim.enterprise.aws.audit import INVENTORY, settle
 from sim.enterprise.aws.bootstrap import render
 from sim.enterprise.aws.control import TEMPLATE, gate, validate
 from sim.enterprise.aws.guard import RATES, REGION, reserve, save, tick
@@ -14,6 +14,7 @@ from sim.enterprise.aws.report import public
 from sim.enterprise.remote import target
 from sim.reliability.cluster import InvariantError
 
+CLEAN = dict.fromkeys((op[2] for op in INVENTORY), 0)
 NOW = 1797465600
 ACCOUNT = "0" * 12
 RUN = "a" * 16
@@ -39,8 +40,14 @@ def scenario():
         campaign=CAMPAIGN,
         Run=RUN,
         phase="smoke",
-        seconds=3600,
-        prices=dict(as_of=NOW, region=REGION, rates=RATES.copy(), reviewed=True),
+        seconds=2700,
+        prices=dict(
+            as_of=NOW,
+            region=REGION,
+            rates=RATES.copy(),
+            sources=dict.fromkeys(RATES, "fixture"),
+            reviewed=True,
+        ),
         Profile="smoke",
         pools=[2, 3, 2],
         drill=True,
@@ -52,6 +59,7 @@ def scenario():
         target="disposable",
         approval="launch-" + RUN,
         approved_until=NOW + 300,
+        revision="a" * 40,
     )
     validate(plan, book, ACCOUNT, NOW)
     return book, plan
@@ -132,10 +140,14 @@ def test_retry_foreign_and_settlement(scenario, status):
     stack = dict(
         StackId=arn,
         StackStatus=status,
+        RoleARN=f"arn:aws:iam::{ACCOUNT}:role/sed543-stack",
         Tags=[
             dict(Key=k, Value=v)
             for k, v in dict(
-                Campaign="foreign", Run=RUN, Expiry=str(job["deadline"])
+                Campaign="foreign",
+                Ownership=job["ownership"],
+                Run=RUN,
+                Expiry=str(job["deadline"]),
             ).items()
         ],
     )
@@ -145,6 +157,11 @@ def test_retry_foreign_and_settlement(scenario, status):
         tick(cf, book, ACCOUNT, now, print)
     cf.delete_stack.assert_not_called()
     stack["Tags"][0]["Value"] = CAMPAIGN
+    stack["Tags"][1]["Value"] = "copied-tags"
+    with pytest.raises(ValueError):
+        tick(cf, book, ACCOUNT, now, print)
+    cf.delete_stack.assert_not_called()
+    stack["Tags"][1]["Value"] = job["ownership"]
     cf.delete_stack.side_effect = [RuntimeError("busy"), None]
     with pytest.raises(RuntimeError):
         tick(cf, book, ACCOUNT, now, print)
@@ -155,7 +172,7 @@ def test_retry_foreign_and_settlement(scenario, status):
     cf.delete_stack.assert_called_with(StackName=arn)
     with pytest.raises(ValueError):
         settle(book, RUN, {"volumes": 1}, 500, now)
-    settle(book, RUN, {"volumes": 0}, 500, now)
+    settle(book, RUN, CLEAN, 500, now)
     assert not book["active"] and job["charge"] == 500
 
 
@@ -267,3 +284,516 @@ def test_remote_never_starts_local_cluster(monkeypatch, tmp_path):
     monkeypatch.setattr(remote, "CONFIG", tmp_path)
     with pytest.raises(FileNotFoundError):
         main.run(SimpleNamespace(), {}, remote=True)
+
+
+def test_review_is_independent_and_exact(scenario):
+    from io import BytesIO
+    from sim.enterprise.aws.control import approved
+
+    _, plan = scenario
+    s3 = Mock()
+    s3.get_object.side_effect = lambda **kwargs: dict(
+        Body=BytesIO(json.dumps(plan).encode())
+    )
+    approved(s3, "bucket", plan, "launch")
+    assert s3.get_object.call_args.kwargs == dict(
+        Bucket="bucket",
+        ExpectedBucketOwner=ACCOUNT,
+        Key=f"sed543/approvals/{CAMPAIGN}/{RUN}/launch.json",
+    )
+    for edit in (
+        dict(seconds=3599),
+        dict(drill=1),
+        dict(prices={}),
+        dict(revision="0" * 40),
+    ):
+        with pytest.raises(ValueError, match="reviewed plan"):
+            approved(s3, "bucket", plan | edit, "launch")
+
+
+def test_abort_retries_fresh_heartbeat(monkeypatch, scenario):
+    from copy import deepcopy
+    from sim.enterprise.aws import control
+
+    book, plan = scenario
+    reserve(book, plan, NOW)
+    concurrent = deepcopy(book)
+    concurrent["runs"][RUN]["heartbeat"] = NOW + 1
+
+    class Conflict(Exception):
+        response = {"Error": {"Code": "PreconditionFailed"}}
+
+    s3 = Mock()
+    s3.exceptions.ClientError = Conflict
+    s3.put_object.side_effect = [Conflict(), None]
+    monkeypatch.setattr(
+        control, "load", Mock(side_effect=[(book, "old"), (concurrent, "fresh")])
+    )
+    cleanup = Mock()
+    monkeypatch.setattr(control, "tick", cleanup)
+    control.abort(s3, "bucket", Mock(), ACCOUNT, CAMPAIGN, RUN)
+    assert s3.put_object.call_args.kwargs["IfMatch"] == "fresh"
+    job = json.loads(s3.put_object.call_args.kwargs["Body"])["runs"][RUN]
+    assert job["stop"] and job["heartbeat"] == NOW + 1
+    cleanup.assert_called_once()
+
+
+def test_overhead_and_prices_cover_whole_run(scenario):
+    book, plan = scenario
+    with pytest.raises(ValueError, match="budget"):
+        reserve(book | {"overhead": 561}, plan, NOW)
+    plan["prices"]["as_of"] = NOW - 7 * 86400 + 1
+    with pytest.raises(ValueError, match="expire"):
+        reserve(book, plan, NOW)
+
+
+def test_deleted_stack_requires_positive_evidence(scenario):
+    book, plan = scenario
+    j = reserve(book, plan, NOW)
+    j.update(stop=True, stack="pinned", inventory="absent", cleared=NOW)
+    with pytest.raises(ValueError):
+        settle(book, RUN, CLEAN, 0, NOW + 3601)
+    j.update(inventory="DELETE_COMPLETE", cleared=NOW + 7201)
+    settle(book, RUN, CLEAN, 0, NOW + 7300)
+    assert j["charge"] == 1120
+    j["charge"] = 0
+    with pytest.raises(ValueError, match="reduced"):
+        reserve(book, plan | {"Run": "f" * 16}, NOW + 7300)
+
+
+def test_worker_logs_exclude_warmup():
+    from sim.enterprise.remote import measured_logs
+
+    baseline = dict(processes={"1": {}}, offsets={"1": 7})
+    final = dict(processes={"1": {}}, logs={"1": "42\nack\n20\nack\n"})
+    assert measured_logs(baseline, final) == {"1": "20\nack\n"}
+    for change in (dict(processes={"2": {}}), dict(logs={"1": "ack\n"})):
+        with pytest.raises(InvariantError):
+            measured_logs(baseline, final | change)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"revision": "b" * 40},
+        {"environment": "local"},
+        {"sha256": "bad"},
+        {"manifest": {}},
+        {"verified": 1},
+    ],
+)
+def test_stale_or_incomplete_pass_rejected(scenario, change):
+    from sim.enterprise.aws.hosts import accept
+
+    _, plan = scenario
+    report = dict(
+        revision=plan["revision"],
+        environment="private-rds",
+        version=2,
+        sha256="e" * 64,
+        status="PASS",
+        manifest=dict(
+            workers=2,
+            pool_size=3,
+            overflow=2,
+            disk_gib=4,
+            memory_gib=2,
+            rate=20,
+            duration=10,
+            mode="mixed",
+            seed=539,
+            writers=8,
+            weeks=0,
+            weekly=100,
+            turns=50,
+            retry=0,
+            interrupt=False,
+            recovery=False,
+            kill_worker=False,
+        ),
+    )
+    with pytest.raises((ValueError, KeyError)):
+        accept(report | change, plan | {"workload": "smoke"})
+
+
+def test_matrix_has_eight_sustained_trials_and_blocks_day(scenario):
+    from sim.enterprise.aws.control import preflight
+    from sim.enterprise.aws.matrix import forecast
+
+    book, plan = scenario
+    report = forecast(plan["prices"], NOW, 100)
+    mixed = [s for s in report["slots"] if s["name"] == "mixed"]
+    assert len({(s["workers"], s["hz"], s["repeat"]) for s in mixed}) == 8
+    assert sum(s["cents"] for s in mixed) == 6240
+    assert report["required"] == 20780 and report["cleanup"] == 1000
+    assert report["totals"]["day"] == 3500 and not report["full_matrix_allowed"]
+    with pytest.raises(ValueError, match="day blocked"):
+        reserve(book, plan | dict(phase="day", seconds=28800), NOW)
+    plan.update(overhead=100, prior=0, scope="drill-only")
+    preflight(plan, NOW)
+    with pytest.raises(ValueError, match="infeasible"):
+        preflight(plan | dict(scope="full"), NOW)
+    plan["prices"]["sources"].pop("logs")
+    with pytest.raises(ValueError, match="quotes"):
+        preflight(plan, NOW)
+
+
+def test_inline_watchers_load_without_local_modules(tmp_path):
+    import runpy
+
+    resources = render()["Resources"]
+    for name in ("Recovery", "Watch"):
+        props = resources[name]["Properties"]
+        path = tmp_path / f"{name}.py"
+        path.write_text(props["Code"]["ZipFile"])
+        namespace = runpy.run_path(str(path))
+        assert callable(namespace[props["Handler"].split(".")[1]])
+    assert "s3:" not in json.dumps(resources["RecoveryRole"])
+    assert resources["Timer"]["Type"] == "AWS::Scheduler::Schedule"
+
+
+@pytest.fixture
+def recovery(scenario, monkeypatch):
+    from copy import deepcopy
+    from sim.enterprise.aws import rescue
+    from datetime import datetime, UTC
+
+    book, plan = scenario
+    job = reserve(book, plan, NOW)
+    job["drill"] = True
+    arn = f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/sed543-{RUN}/xyz"
+    actor = f"arn:aws:iam::{ACCOUNT}:role/primary"
+    job.update(inventory="CREATE_COMPLETE", stack=arn)
+    lease = dict(
+        id="lease-" + RUN,
+        account=ACCOUNT,
+        campaign=CAMPAIGN,
+        ownership=job["ownership"],
+        start=NOW,
+        deadline=job["deadline"],
+    )
+    rows = {lease["id"]: lease}
+    table = Mock()
+    table.get_item.side_effect = lambda Key, **kwargs: {
+        "Item": deepcopy(rows.get(Key["id"], {}))
+    }
+    table.put_item.side_effect = lambda Item, **kwargs: rows.update(
+        {Item["id"]: deepcopy(Item)}
+    )
+    table.scan.side_effect = lambda **kwargs: dict(Items=list(rows.values()))
+    session = Mock()
+    cf = session.client.return_value
+    tags = dict(
+        Campaign=CAMPAIGN,
+        Run=RUN,
+        Ownership=job["ownership"],
+        Expiry=str(job["deadline"]),
+    )
+    stack = dict(
+        StackId=arn,
+        StackStatus="CREATE_COMPLETE",
+        RoleARN=f"arn:aws:iam::{ACCOUNT}:role/sed543-stack",
+        Tags=[dict(Key=k, Value=v) for k, v in tags.items()],
+    )
+    cf.describe_stacks.return_value = {"Stacks": [stack]}
+    cf.delete_stack.return_value = dict(
+        ResponseMetadata=dict(HTTPStatusCode=200, RequestId="request")
+    )
+    clock = job["deadline"] - 60
+    event = dict(
+        eventSource="cloudformation.amazonaws.com",
+        eventName="DeleteStack",
+        awsRegion=REGION,
+        recipientAccountId=ACCOUNT,
+        requestID="request",
+        requestParameters=dict(stackName=arn),
+        eventTime=datetime.fromtimestamp(clock, UTC).isoformat(),
+        userIdentity=dict(sessionContext=dict(sessionIssuer=dict(arn=actor))),
+    )
+    plan.update(independent_review="request", client_loss_verified=True)
+    counts = CLEAN.copy()
+    monkeypatch.setattr(rescue, "inventory", lambda session: counts.copy())
+
+    def secondary(now, notify=print):
+        rescue.reconcile(session, table, lease, now, notify, ACCOUNT, CAMPAIGN)
+        return rows["audit-" + RUN]
+
+    return SimpleNamespace(**locals())
+
+
+def test_original_false_positive_no_deletion(recovery):
+    from sim.enterprise.aws.proof import drill_proof
+
+    r = recovery
+    r.stack["StackStatus"] = "DELETE_COMPLETE"
+    tick(r.cf, r.book, ACCOUNT, r.clock, print, actor=r.actor)
+    r.cf.delete_stack.assert_not_called()
+    assert not r.job.get("receipt") and not r.job.get("expired")
+    with pytest.raises(ValueError):
+        drill_proof(r.job, r.secondary(r.clock), {}, r.cf, r.plan, r.actor)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "positive",
+        "manual",
+        "one_scan",
+        "too_close",
+        "wrong_actor",
+        "duplicate",
+        "missing",
+        "fallback",
+        "unsigned",
+        "wrong_request",
+        "wrong_time",
+    ],
+)
+def test_drill_proof(recovery, case):
+    from sim.enterprise.aws.proof import drill_proof
+
+    r = recovery
+    tick(
+        r.cf,
+        r.book,
+        ACCOUNT,
+        r.clock,
+        print,
+        actor=None if case == "manual" else r.actor,
+    )
+    r.cf.delete_stack.assert_called_once_with(StackName=r.arn)
+    r.stack["StackStatus"] = "DELETE_COMPLETE"
+    tick(r.cf, r.book, ACCOUNT, r.clock + 60, print, actor=r.actor)
+    pulse = dict(
+        stack=r.arn,
+        ownership=r.job["ownership"],
+        receipt=r.job.get("receipt"),
+        at=r.clock,
+        stop=True,
+    )
+    r.rows["pulse-" + RUN] = pulse
+    audit = r.secondary(r.clock + 60)
+    if case != "one_scan":
+        audit = r.secondary(r.clock + 120)
+    if case == "too_close":
+        audit["scans"][1]["at"] -= 1
+    if case == "fallback":
+        audit["fallback"] = {"request": "different"}
+    if case == "unsigned":
+        r.plan["client_loss_verified"] = False
+    if case == "wrong_actor":
+        r.event["userIdentity"]["sessionContext"]["sessionIssuer"]["arn"] = "manual"
+    if case == "wrong_request":
+        r.event["requestID"] = "different"
+    if case == "wrong_time":
+        r.event["eventTime"] = "2020-01-01T00:00:00Z"
+    n = {"duplicate": 2, "missing": 0}.get(case, 1)
+    r.cf.get_paginator.return_value.paginate.return_value = [
+        dict(Events=[dict(CloudTrailEvent=json.dumps(r.event))] * n)
+    ]
+    args = (r.job, audit, pulse, r.cf, r.plan, r.actor)
+    if case == "positive":
+        drill_proof(*args)
+    else:
+        with pytest.raises(ValueError):
+            drill_proof(*args)
+
+
+def test_secondary_survives_primary_loss_retries_and_orphans(recovery):
+    from sim.enterprise.aws.rescue import require_clear
+
+    r = recovery
+    r.stack["StackStatus"] = "CREATE_IN_PROGRESS"
+    r.secondary(NOW + 10)
+    r.cf.delete_stack.assert_not_called()
+    r.cf.delete_stack.side_effect = [
+        PermissionError(),
+        dict(ResponseMetadata=dict(RequestId="second")),
+    ]
+    with pytest.raises(PermissionError):
+        r.secondary(NOW + 151)
+    with pytest.raises(OSError):
+        r.secondary(NOW + 211, Mock(side_effect=OSError("alert delivery")))
+    assert r.rows["audit-" + RUN]["fallback"]["request"] == "second"
+    assert r.cf.delete_stack.call_count == 2
+    r.stack["StackStatus"] = "DELETE_COMPLETE"
+    r.counts["Volumes"] = 1
+    assert r.secondary(NOW + 271)["leftovers"]["Volumes"] == 1
+    with pytest.raises(ValueError):
+        require_clear(r.table, r.book)
+    r.counts["Volumes"] = 0
+    r.secondary(NOW + 331)
+    with pytest.raises(ValueError):
+        require_clear(r.table, r.book)
+    r.secondary(NOW + 391)
+    require_clear(r.table, r.book)
+    assert all(c.args[0] == "cloudformation" for c in r.session.client.call_args_list)
+
+
+def test_secondary_rejects_replacement(recovery):
+    r = recovery
+    r.secondary(NOW + 10)
+    r.stack["StackId"] += "replacement"
+    with pytest.raises(ValueError, match="foreign"):
+        r.secondary(NOW + 200)
+    r.cf.delete_stack.assert_not_called()
+
+
+def test_mock_launch_client_loss_settle_and_retire(recovery, monkeypatch):
+    import sys
+    from io import BytesIO
+    from sim.enterprise.aws import control, guard
+
+    r = recovery
+    r.rows.clear()
+    r.book.update(active=None, runs={})
+    watch = f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/watch-{CAMPAIGN}/fixture"
+    r.plan.update(watch=watch, scope="drill-only", prior=0, overhead=100)
+    approval = r.plan.copy()
+    cf = r.cf
+    session = r.session
+    session.resource.return_value.Table.return_value = r.table
+    sdk = Mock(
+        Session=Mock(return_value=session),
+        client=session.client,
+        resource=session.resource,
+    )
+    monkeypatch.setitem(sys.modules, "boto3", sdk)
+    monkeypatch.setattr(control, "inventory", lambda session: r.counts)
+    monkeypatch.setattr(
+        control,
+        "time",
+        SimpleNamespace(time=lambda: clock[0], sleep=lambda seconds: sleep(seconds)),
+    )
+    monkeypatch.setattr(guard, "time", control.time)
+    for key, value in dict(
+        ACCOUNT=ACCOUNT,
+        ACTOR=r.actor,
+        AWS_REGION=REGION,
+        CAMPAIGN=CAMPAIGN,
+        BUCKET="sed543-" + ACCOUNT,
+        TABLE="t",
+        TOPIC="fixture",
+    ).items():
+        monkeypatch.setenv(key, value)
+    cf.get_caller_identity.return_value = dict(
+        Account=ACCOUNT, Arn=f"arn:aws:sts::{ACCOUNT}:assumed-role/operator/user"
+    )
+    cf.get_bucket_versioning.return_value = {"Status": "Enabled"}
+    cf.describe_stack_resource.return_value = dict(
+        StackResourceDetail=dict(PhysicalResourceId="primary")
+    )
+    cf.get_object.side_effect = lambda Key, **kwargs: dict(
+        ETag="version",
+        Body=BytesIO(json.dumps(r.book if Key == guard.KEY else approval).encode()),
+    )
+    cf.put_object.side_effect = lambda Body, **kwargs: r.book.update(json.loads(Body))
+    clock = [NOW]
+
+    class Missing(Exception):
+        response = {
+            "Error": {"Code": "ValidationError", "Message": "Stack does not exist"}
+        }
+
+    cf.exceptions.ClientError = Missing
+
+    def describe(StackName):
+        if StackName == watch:
+            params = dict(
+                Account=ACCOUNT,
+                Campaign=CAMPAIGN,
+                Reviewer=f"arn:aws:iam::{ACCOUNT}:role/reviewer",
+            )
+            return dict(
+                Stacks=[
+                    dict(
+                        StackId=watch,
+                        StackStatus="CREATE_COMPLETE",
+                        Parameters=[
+                            dict(ParameterKey=k, ParameterValue=v)
+                            for k, v in params.items()
+                        ],
+                    )
+                ]
+            )
+        if not cf.create_stack.called:
+            raise Missing
+        return {"Stacks": [r.stack]}
+
+    cf.describe_stacks.side_effect = describe
+
+    def create(Tags, **kwargs):
+        r.stack["Tags"] = Tags
+        return dict(StackId=r.arn)
+
+    cf.create_stack.side_effect = create
+
+    def schedule(now):
+        clock[0] = now
+        guard.handler(
+            dict(source="aws.events", account=ACCOUNT, region=REGION),
+            SimpleNamespace(
+                invoked_function_arn=f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:primary"
+            ),
+        )
+        r.lease.update(r.rows["lease-" + RUN])
+        r.secondary(now)
+
+    class LostClient(Exception):
+        pass
+
+    def sleep(seconds):
+        if seconds > 100:
+            raise LostClient
+        schedule(clock[0] + seconds)
+
+    # Simulate process death, including losing the client's finally block.
+    monkeypatch.setattr(control, "abort", Mock())
+    with pytest.raises(LostClient):
+        control.operate("launch", r.plan, None, None)
+    cf.create_stack.assert_called_once()
+    schedule(r.clock)
+    cf.delete_stack.assert_called_once_with(StackName=r.arn)
+    r.stack["StackStatus"] = "DELETE_COMPLETE"
+    schedule(r.clock + 60)
+    approval.update(actual_cents=100)
+    with pytest.raises(ValueError, match="inventories"):
+        control.operate("settle", approval, None, None)
+    schedule(r.clock + 120)
+    cf.get_paginator.return_value.paginate.return_value = [
+        dict(Events=[dict(CloudTrailEvent=json.dumps(r.event))])
+    ]
+    control.operate("settle", approval, None, None)
+    assert r.book["drill_passed"] and not r.book["active"]
+    assert len(r.book["runs"][RUN]["audits"]) == 2
+    approval.update(retire=watch)
+    cf.list_stack_resources.return_value = dict(
+        StackResourceSummaries=[
+            dict(LogicalResourceId="Watch", ResourceStatus="DELETE_COMPLETE")
+        ]
+    )
+    control.operate("retire", approval, None, None)
+    cf.delete_stack.assert_called_with(StackName=watch)
+    assert r.book["retired"]
+
+
+def test_iam_separates_review_launch_and_recovery(scenario):
+    from sim.enterprise.aws.iam import policies
+
+    _, plan = scenario
+    roles = policies(plan | {"Image": "ami-" + "1" * 17})
+
+    def actions(role):
+        return {a for s in roles[role]["Statement"] for a in s["Action"]}
+
+    assert not actions("rescue").intersection(
+        {"iam:PassRole", "ec2:RunInstances", "secretsmanager:GetSecretValue"}
+    )
+    assert "cloudformation:CreateStack" not in actions("reviewer")
+    assert "secretsmanager:GetSecretValue" not in actions("launcher")
+    assert "s3:PutObject" not in actions("measurement_only")
+    assert all(
+        "aws:ResourceTag/Run" in s["Condition"]["StringEquals"]
+        for s in roles["rescue"]["Statement"]
+        if "ec2:TerminateInstances" in s["Action"]
+    )

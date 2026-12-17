@@ -13,6 +13,21 @@ def render():
     template["Resources"]["Watch"]["Properties"]["Code"]["ZipFile"] = (
         root / "guard.py"
     ).read_text()
+    # Inline Lambdas have one index.py. Assemble the same tested modules.
+    import ast
+
+    sources = []
+    for name in ("guard", "audit", "rescue"):
+        tree = ast.parse((root / f"{name}.py").read_text())
+        tree.body = [
+            node
+            for node in tree.body
+            if not (isinstance(node, ast.ImportFrom) and node.level)
+        ]
+        sources.append(ast.unparse(tree))
+    template["Resources"]["Recovery"]["Properties"]["Code"]["ZipFile"] = "\n".join(
+        sources
+    )
     return template
 
 

@@ -145,3 +145,22 @@ def observe(root, r, sample):
         key = "peak_" + name
         r[key] = max(r.get(key, 0), value)
         require(value <= r["limits"][name], "generator limit")
+
+
+def measured_logs(before, after):
+    workers = before["processes"].keys()
+    require(
+        workers == after["processes"].keys() == after["logs"].keys(), "worker changed"
+    )
+    result = {}
+    for pid, log in after["logs"].items():
+        start = before["offsets"].get(pid, 0)
+        require(
+            pid.isdecimal()
+            and log.isascii()
+            and 0 <= start <= len(log)
+            and (start == 0 or log[start - 1] == "\n"),
+            "worker log reset",
+        )
+        result[pid] = log[start:]
+    return result
