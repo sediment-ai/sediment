@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import time
 from .hosts import drive
-from .matrix import forecast
+from .matrix import forecast, reduced
 from .proof import drill_proof
 from .rescue import read, require_clear, clean
 
@@ -152,6 +152,62 @@ def watch_stack(cf, plan, caller):
     return arn
 
 
+def lease(book):
+    run = book["active"]
+    job = book["runs"][run]
+    return dict(
+        id="lease-" + run,
+        account=book["account"],
+        campaign=book["campaign"],
+        ownership=job["ownership"],
+        start=job["start"],
+        deadline=job["deadline"],
+    )
+
+
+def register(table, book):
+    table.put_item(Item=lease(book), ConditionExpression="attribute_not_exists(id)")
+
+
+def repair(table, book, etag, plan, counts, now):
+    run = plan["Run"]
+    check(
+        book["active"] == run
+        and not book.get("retired")
+        and complete(counts)
+        and plan["repair_etag"] == etag
+        and plan["lease"] == lease(book)
+        and now < plan["approved_until"] <= now + 3600,
+        "unapproved lease repair",
+    )
+    job = book["runs"][run]
+    check(
+        job["stop"]
+        and job["stack"] is None
+        and job.get("inventory") == "absent"
+        and not job.get("receipt")
+        and not job.get("settled")
+        and job["start"] < job["deadline"] < now
+        and job["start"] <= job["cleared"] <= now
+        and job["charge"] >= job["reservation"] > 0,
+        "unsafe repair state",
+    )
+    pulse = read(table, "pulse-" + run)
+    check(
+        pulse
+        and pulse["ownership"] == job["ownership"]
+        and pulse["stop"]
+        and pulse["stack"] is None
+        and not pulse.get("receipt")
+        and job["deadline"] <= pulse["at"] <= now
+        and now - pulse["at"] < 120
+        and not read(table, "audit-" + run)
+        and not read(table, "lease-" + run),
+        "conflicting recovery evidence",
+    )
+    register(table, book)
+
+
 def operate(action, plan, config, evidence):
     import boto3
 
@@ -176,13 +232,16 @@ def operate(action, plan, config, evidence):
     identity(account, REGION, book["campaign"], run)
     cf = session.client("cloudformation")
     table = session.resource("dynamodb").Table("sed543-" + book["campaign"])
-    if action in ("launch", "settle", "retire"):
+    if action in ("launch", "settle", "retire", "repair"):
         approved(s3, bucket, plan, action)
         watch = watch_stack(cf, plan, principal["Arn"])
-    if action in ("inventory", "settle", "launch", "retire"):
+    if action in ("inventory", "settle", "launch", "retire", "repair"):
         counts = inventory(session)
         print(json.dumps(counts))
         if action == "inventory":
+            return
+        if action == "repair":
+            repair(table, book, etag, plan, counts, int(time.time()))
             return
         if action == "retire":
             check(not book["active"] and complete(counts), "campaign active")
@@ -305,17 +364,7 @@ def operate(action, plan, config, evidence):
             return
     try:
         if action == "launch":
-            table.put_item(
-                Item=dict(
-                    id="lease-" + run,
-                    account=account,
-                    campaign=plan["campaign"],
-                    ownership=ownership,
-                    start=job["start"],
-                    deadline=job["deadline"],
-                ),
-                ConditionExpression="attribute_not_exists(id)",
-            )
+            register(table, book)
             for _ in range(24):
                 time.sleep(5)
                 book, _ = load(s3, bucket)
@@ -455,6 +504,8 @@ def main():
             "inventory",
             "settle",
             "retire",
+            "repair",
+            "reduced",
         ],
         default="demo",
         nargs="?",
@@ -463,7 +514,19 @@ def main():
     parser.add_argument("--ssh-config", type=Path)
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
-    if args.action == "demo":
+    if args.action == "reduced":
+        now = 1797465600
+        prices = dict(as_of=now, region=REGION, rates=RATES)
+        overhead = 100
+        if args.approved:
+            plan = json.loads(args.approved.read_text())
+            prices = plan["prices"]
+            quotes(prices)
+            check(plan["prior"] == 0, "forecast requires a fresh campaign")
+            overhead = plan["overhead"]
+            now = int(time.time())
+        print(json.dumps(reduced(prices, now, overhead), indent=2))
+    elif args.action == "demo":
         now = 1797465600
         prices = dict(as_of=now, region=REGION, rates=RATES)
         print(json.dumps(forecast(prices, now, 100), indent=2))

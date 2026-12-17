@@ -81,7 +81,20 @@ def policies(plan):
             [stack, watch],
         ),
     ]
+    lease_write = allow(
+        "dynamodb:PutItem",
+        table,
+        **{"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["lease-" + run]}},
+    )
     return dict(
+        repair=policy(
+            inventory,
+            lease_write,
+            allow("s3:GetBucketVersioning", bucket),
+            allow("s3:GetObject", [journal, approval]),
+            allow("dynamodb:GetItem", table),
+            allow("cloudformation:DescribeStacks", watch),
+        ),
         trust=dict(
             Version="2012-10-17",
             Statement=[
@@ -128,15 +141,7 @@ def policies(plan):
         ),
         launcher=policy(
             *operator,
-            allow(
-                "dynamodb:PutItem",
-                table,
-                **{
-                    "ForAllValues:StringEquals": {
-                        "dynamodb:LeadingKeys": ["lease-" + run]
-                    }
-                },
-            ),
+            lease_write,
             allow(
                 "cloudformation:CreateStack",
                 stack,

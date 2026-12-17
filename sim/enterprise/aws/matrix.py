@@ -66,3 +66,66 @@ def forecast(prices, now, overhead, prior=0):
         blockers=blockers,
         full_matrix_allowed=False,
     )
+
+
+def reduced(prices, now, overhead):
+    """Fresh-campaign sensitivity only. Simulate the real phase gates in order."""
+    from .guard import REGION, reserve
+
+    rate = price(prices, now)
+    book = dict(
+        account="0" * 12, campaign="a" * 16, active=None, runs={}, overhead=overhead
+    )
+    slots = []
+    for index, (phase, name, seconds, hz, duration) in enumerate(
+        (
+            ("smoke", "drill", 2700, 0, 0),
+            ("smoke", "smoke", 2700, 20, 10),
+            ("sustained", "sustained", 3600, 87, 900),
+            ("sustained", "double", 3600, 174, 300),
+            ("retention", "retention", 14400, 5, 30),
+        )
+    ):
+        plan = dict(
+            account=book["account"],
+            campaign=book["campaign"],
+            Run=f"{index:016x}",
+            region=REGION,
+            phase=phase,
+            seconds=seconds,
+            prices=prices,
+        )
+        job = reserve(book, plan, now)
+        slots.append(
+            dict(
+                phase=phase,
+                name=name,
+                seconds=seconds,
+                workers=2 if hz else 0,
+                hz=hz,
+                duration=duration,
+                cents=job["charge"],
+            )
+        )
+        now += seconds + 900
+        job.update(actual=job["charge"], settled=now)
+        book["active"] = None
+    totals = {
+        phase: sum(s["cents"] for s in slots if s["phase"] == phase)
+        for phase in ("smoke", "sustained", "retention")
+    }
+    totals["smoke"] += overhead
+    cleanup = max(1000, rate * 2)
+    failure = reservation(rate, 3600)
+    required = sum(totals.values()) + failure + cleanup
+    check(required <= 10000 and failure + cleanup <= 3000, "insufficient contingency")
+    return dict(
+        slots=slots,
+        totals=totals,
+        failure_allowance=failure,
+        cleanup=cleanup,
+        required=required,
+        full_matrix_allowed=False,
+        scope="offline only",
+        retry_authorized=False,
+    )

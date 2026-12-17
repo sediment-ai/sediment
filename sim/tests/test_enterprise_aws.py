@@ -639,7 +639,8 @@ def test_secondary_rejects_replacement(recovery):
     r.cf.delete_stack.assert_not_called()
 
 
-def test_mock_launch_client_loss_settle_and_retire(recovery, monkeypatch):
+@pytest.mark.parametrize("before_lease", [True, False])
+def test_mock_launch_client_loss_settle_and_retire(recovery, monkeypatch, before_lease):
     import sys
     from io import BytesIO
     from sim.enterprise.aws import control, guard
@@ -736,6 +737,8 @@ def test_mock_launch_client_loss_settle_and_retire(recovery, monkeypatch):
                 invoked_function_arn=f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:primary"
             ),
         )
+        if "lease-" + RUN not in r.rows:
+            return
         r.lease.update(r.rows["lease-" + RUN])
         r.secondary(now)
 
@@ -749,23 +752,57 @@ def test_mock_launch_client_loss_settle_and_retire(recovery, monkeypatch):
 
     # Simulate process death, including losing the client's finally block.
     monkeypatch.setattr(control, "abort", Mock())
-    with pytest.raises(LostClient):
-        control.operate("launch", r.plan, None, None)
-    cf.create_stack.assert_called_once()
-    schedule(r.clock)
-    cf.delete_stack.assert_called_once_with(StackName=r.arn)
-    r.stack["StackStatus"] = "DELETE_COMPLETE"
-    schedule(r.clock + 60)
-    approval.update(actual_cents=100)
-    with pytest.raises(ValueError, match="inventories"):
+    if before_lease:
+        write = r.table.put_item.side_effect
+        r.table.put_item.side_effect = LostClient()
+        with pytest.raises(LostClient):
+            control.operate("launch", r.plan, None, None)
+        r.table.put_item.side_effect = write
+        schedule(NOW + 2701)
+        assert r.book["active"] == RUN and "lease-" + RUN not in r.rows
+        approval.update(
+            lease=control.lease(r.book),
+            repair_etag="version",
+            approved_until=clock[0] + 300,
+        )
+        approval.pop("independent_review")
+        approval.pop("client_loss_verified")
+        cf.put_object.reset_mock()
+        control.operate("repair", approval, None, None)
+        cf.put_object.assert_not_called()
+        cf.create_stack.assert_not_called()
+        cf.delete_stack.assert_not_called()
+        r.table.put_item.assert_called_with(
+            Item=approval["lease"], ConditionExpression="attribute_not_exists(id)"
+        )
+        with pytest.raises(ValueError, match="conflicting"):
+            control.operate("repair", approval, None, None)
+        schedule(NOW + 2702)
+        approval.update(actual_cents=0)
+        with pytest.raises(ValueError, match="inventories"):
+            control.operate("settle", approval, None, None)
+        schedule(NOW + 2762)
         control.operate("settle", approval, None, None)
-    schedule(r.clock + 120)
-    cf.get_paginator.return_value.paginate.return_value = [
-        dict(Events=[dict(CloudTrailEvent=json.dumps(r.event))])
-    ]
-    control.operate("settle", approval, None, None)
-    assert r.book["drill_passed"] and not r.book["active"]
-    assert len(r.book["runs"][RUN]["audits"]) == 2
+        assert not r.book.get("drill_passed") and not r.book["active"]
+        assert r.book["runs"][RUN]["charge"] == 440
+    else:
+        with pytest.raises(LostClient):
+            control.operate("launch", r.plan, None, None)
+        cf.create_stack.assert_called_once()
+        schedule(r.clock)
+        cf.delete_stack.assert_called_once_with(StackName=r.arn)
+        r.stack["StackStatus"] = "DELETE_COMPLETE"
+        schedule(r.clock + 60)
+        approval.update(actual_cents=100)
+        with pytest.raises(ValueError, match="inventories"):
+            control.operate("settle", approval, None, None)
+        schedule(r.clock + 120)
+        cf.get_paginator.return_value.paginate.return_value = [
+            dict(Events=[dict(CloudTrailEvent=json.dumps(r.event))])
+        ]
+        control.operate("settle", approval, None, None)
+        assert r.book["drill_passed"] and not r.book["active"]
+        assert len(r.book["runs"][RUN]["audits"]) == 2
     approval.update(retire=watch)
     cf.list_stack_resources.return_value = dict(
         StackResourceSummaries=[
@@ -797,3 +834,79 @@ def test_iam_separates_review_launch_and_recovery(scenario):
         for s in roles["rescue"]["Statement"]
         if "ec2:TerminateInstances" in s["Action"]
     )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["ownership", "deadline", "etag", "stale", "live", "inventory", "audit", "started"],
+)
+def test_repair_never_overrides_evidence(scenario, failure):
+    from sim.enterprise.aws.control import lease, repair
+
+    book, plan = scenario
+    job = reserve(book, plan, NOW)
+    now = job["deadline"] + 160
+    job.update(stop=True, inventory="absent", cleared=now)
+    plan.update(lease=lease(book), approved_until=now + 300, repair_etag="current")
+    pulse = dict(ownership=job["ownership"], at=now, stack=None, stop=True)
+    rows = {"pulse-" + RUN: pulse}
+    counts = CLEAN.copy()
+    if failure == "ownership":
+        plan["lease"]["ownership"] = "foreign"
+    if failure == "deadline":
+        plan["lease"]["deadline"] += 1
+    if failure == "etag":
+        plan["repair_etag"] = "stale"
+    if failure == "stale":
+        pulse["at"] -= 121
+    if failure == "live":
+        job["deadline"] = now + 1
+        plan["lease"] = lease(book)
+    if failure == "inventory":
+        counts["Volumes"] = 1
+    if failure == "audit":
+        rows["audit-" + RUN] = {"status": "absent"}
+    if failure == "started":
+        job["stack"] = "existing"
+    table = Mock()
+    table.get_item.side_effect = lambda Key, **kwargs: dict(
+        Item=rows.get(Key["id"], {})
+    )
+    with pytest.raises(ValueError):
+        repair(table, book, "current", plan, counts, now)
+    table.put_item.assert_not_called()
+
+
+def test_reduced_uses_phase_admission_and_failure_charges(scenario):
+    from sim.enterprise.aws.matrix import reduced
+
+    book, plan = scenario
+    report = reduced(plan["prices"], NOW, 100)
+    assert report["totals"] == dict(smoke=980, sustained=1560, retention=1800)
+    assert (
+        report["required"] == 6120
+        and report["failure_allowance"] == 780
+        and report["cleanup"] == 1000
+    )
+    assert [
+        (s["workers"], s["hz"], s["duration"])
+        for s in report["slots"]
+        if s["phase"] == "sustained"
+    ] == [(2, 87, 900), (2, 174, 300)]
+    assert not report["full_matrix_allowed"] and not report["retry_authorized"]
+    with pytest.raises(ValueError, match="budget"):
+        reduced(plan["prices"], NOW, 121)
+    prices = plan["prices"]
+    with pytest.raises(ValueError, match="budget"):
+        reduced(prices | dict(rates=prices["rates"] | dict(control=18)), NOW, 100)
+    with pytest.raises(ValueError, match="expire"):
+        reduced(prices | dict(as_of=NOW - 7 * 86400 + 20000), NOW, 100)
+    for index in range(2):
+        # A failed first attempt with a zero bill still consumes its slot.
+        run = f"{index:016x}"
+        job = reserve(book, plan | dict(Run=run, phase="sustained", seconds=3600), NOW)
+        job.update(stop=True, inventory="absent", cleared=NOW + 1)
+        settle(book, run, CLEAN, 0, NOW + 3601)
+        assert job["charge"] == 780 and job["phase"] == "sustained"
+    with pytest.raises(ValueError, match="budget"):
+        reserve(book, plan | dict(phase="sustained", seconds=3600), NOW + 3602)

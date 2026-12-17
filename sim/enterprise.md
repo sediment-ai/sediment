@@ -326,6 +326,35 @@ earliest of approved expiry, 12 hours or $90 cumulative, earlier if two hours
 of cleanup cost over $10. Billing can lag. Failed IAM calls, excess traffic
 or slow deletion can exceed estimates. **There is no hard provider cap.**
 
+### Optional reduced forecast only
+
+Run `uv run --offline python -m sim.enterprise.aws.control reduced` for
+the fixture or append `--approved "$P"` to price a fresh campaign with
+the private preflight inputs below. Both paths are offline. They simulate
+the same sequential reservations, hourly rounding, phase caps and price
+expiry as admission. The calculation assumes no gaps or overruns and
+settlement at each reservation. Recheck actual costs and quote validity
+before each separately reviewed attempt.
+
+| Optional subset at fixture floors | USD |
+|---|---:|
+| $1 setup overhead, drill and smoke, 45 minutes each | 9.80 |
+| Two workers, one hour each for 87/s × 900 s and 174/s × 300 s | 15.60 |
+| One four-hour retention selection, without restore | 18.00 |
+| **Five attempts including routine cleanup** | **43.40** |
+| Contingency allowance for one failed one-hour attempt | 7.80 |
+| Emergency cleanup reserve | 10.00 |
+| **Total including reserves** | **61.20** |
+
+The allowance is headroom against the overall cap. A failed attempt still
+uses its original phase allocation even if billed zero. For example, if
+the first sustained attempt fails, only $12.20 remains in that phase.
+One more $7.80 attempt fits. A third would exceed $20. Skip the displaced
+trial. Do not move a charge to contingency or assume retry authorization.
+This sensitivity analysis changes neither #544 nor the blocked $207.80
+matrix. It cannot establish repeatability, four-worker behavior, recovery
+or a full day. No reduced launch mode exists.
+
 ### Independent approval boundary
 
 Stop here pending independent review of IAM, pricing, cleanup and workload
@@ -447,7 +476,7 @@ P="$PRIVATE/launch.json"
 Pin the returned ARN. Confirm SNS subscription and both alarms. Verify
 both scheduled invocations. The independent reviewer must check every
 field and upload the exact reviewed JSON under their own role. Use ACTION
-equal to launch, settle or retire, with separate reviewed files. Never reuse
+equal to launch, repair, settle or retire, with separate reviewed files. Never reuse
 expired authorization. The controller compares the file with the protected
 object and rejects the reviewer as operator.
 
@@ -477,6 +506,39 @@ Expect deletion around minute 43. Escalate on missed heartbeat, failed
 delete or missing expiry. If deletion has not begun by minute 45, abort
 and stop the campaign. To abort or retry cleanup run
 `python -m sim.enterprise.aws.control abort --approved "$P"`.
+
+### Repair a missing lease after client loss
+
+Only use this path when the reservation reached S3 but registration never
+reached DynamoDB. Wait past the original deadline. The primary must have
+recorded stop, absence, clearance and a matching post-expiry pulse less
+than 120 seconds old. Require no stack ARN, receipt, prior audit, existing
+lease or regional leftovers. Resolve any conflict with the account owner.
+
+After independent review, prepare a private repair file from the original
+launch file and the current versioned journal. Use the exact S3 ETag
+including its embedded quotes. The following commands are for the later
+authorized operator only.
+
+```sh
+aws s3api get-object --bucket "sed543-$ACCOUNT" --key sed543/ledger.json --expected-bucket-owner "$ACCOUNT" "$PRIVATE/ledger.json" >"$PRIVATE/meta.json"
+jq --slurpfile ledger "$PRIVATE/ledger.json" --slurpfile meta "$PRIVATE/meta.json" '
+  .Run as $r | $ledger[0].runs[$r] as $j |
+  . + {repair_etag:$meta[0].ETag,approved_until:((now|floor)+900),
+       lease:{id:("lease-"+$r),account:.account,campaign:.campaign,
+              ownership:$j.ownership,start:$j.start,deadline:$j.deadline}}
+' "$P" >"$PRIVATE/repair.json"
+P="$PRIVATE/repair.json"
+```
+
+Have the distinct reviewer upload the exact file under ACTION=repair as
+above. With the restricted repair policy, run
+`python -m sim.enterprise.aws.control repair --approved "$P"`.
+The sole write conditionally inserts the original lease if missing. It
+cannot launch, extend time, alter the journal or qualify a drill. Wait for
+two independent clean inventories at least 60 seconds apart. Then obtain
+separate settlement approval for the failed attempt without drill sign-off.
+Keep its full charge. Follow the normal retirement procedure.
 
 ### Recovery and settlement
 
