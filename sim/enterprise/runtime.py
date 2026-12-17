@@ -195,10 +195,11 @@ def transport():
             thread.join()
 
 
-def worker_stats(root, r):
+def worker_stats(root, r, rows=None):
     from . import distribution
 
-    rows = {}
+    if rows is None:
+        rows = {}
     for path in root.glob("worker-*"):
         pid = path.name.split("-")[1]
         lines = path.read_text().splitlines()

@@ -43,7 +43,8 @@ def target(a, manifest, now):
         "unexpected destination",
     )
     require(
-        a.mode in ("capture", "mixed", "reads")
+        getattr(a, "cohort", None) == manifest.get("cohort")
+        and a.mode in ("capture", "mixed", "reads")
         and not (a.kill_worker or a.interrupt or a.recovery)
         and [a.workers, a.pool_size, a.overflow] == manifest["pools"],
         "unsupported remote mode",
@@ -118,7 +119,7 @@ def connect(a, r):
     return database("sediment_migrator"), database("observer")
 
 
-def telemetry(final=False):
+def telemetry(final=False, offsets=None):
     output = subprocess.check_output(
         [
             "ssh",
@@ -126,9 +127,10 @@ def telemetry(final=False):
             "/run/sed543/ssh_config",
             "api",
             "cd /run/sed543/probe && /opt/sediment/.venv/bin/python /opt/sediment/sim/enterprise/worker_sample.py"
-            + (" final" if final else ""),
+            + (" aggregate" if offsets is not None else " final" if final else ""),
         ],
-        timeout=10,
+        input=json.dumps(offsets).encode() if offsets is not None else None,
+        timeout=120 if offsets is not None else 10,
     )
     return json.loads(output)
 

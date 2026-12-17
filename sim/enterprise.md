@@ -232,6 +232,13 @@ and #542 at `053a25666ce3be09e0cccae9463eaea008b9e41f`. Reconcile after
 merge. No AWS measurement, RDS qualification or engineer ceiling follows
 from this rehearsal.
 
+Open #540 has advanced to `1d97dc1aabb9501a9200e04ff4337b127fbb7e74`.
+Rebase after #542 incorporates it. Reconcile the isolated sender, scheduler
+wake samples, cancellation ledger, latency windows, retained SFT control
+and repeat tooling. Repeat the regression and qualification checks on
+the reviewed revision. This branch measures generation and dispatch lag
+together in one generator interpreter on a host separate from the API.
+
 ### Offline commands
 
 Use a fresh mode-0700 directory outside the checkout for PRIVATE. Keep raw
@@ -244,7 +251,7 @@ even after losing the client. Never apply a workload directly.
 uv sync --locked
 uv run python -m sim.enterprise.aws.control demo
 uv run python -m sim.enterprise.aws.bootstrap >/dev/null
-uv run pytest -q sim/tests/test_enterprise{,_aws}.py
+uv run pytest -q sim/tests/test_enterprise{,_aws,_day}.py
 (cd sim/enterprise/aws && terraform fmt -check && terraform validate && terraform test)
 (cd sim/enterprise/aws && terraform plan -refresh=false -var profile=campaign -var scratch=128)
 uv run python -m sim.enterprise --mode mixed --workers 2 --pool-size 3 --overflow 2 --rate 20 --duration 5 --execute --output "$PRIVATE/local.json"
@@ -298,22 +305,10 @@ These are separate fresh stacks. The $20 sustained allocation admits at
 most two mixed slots under these assumptions. The third would cost $23.40
 cumulatively. An eight-hour day alone costs $28.20 even before setup and
 deletion. The [planner](enterprise/aws/matrix.py) shows every slot,
-including unsupported controls. The launcher rejects day execution and
-full-matrix approval. A partial result must identify skipped slots.
+including unsupported controls. Standard admission rejects day execution
+and full-matrix approval. A partial result must identify skipped slots.
 
-Before proposing day support, test a single continuous monotonic schedule
-with index i due at i × 28,800 / 2,500,000 seconds. Partition 50,000 real
-synthetic Sessions by stable owner. Stream all 50 turns in bounded chunks,
-retain only active request bodies plus a disk-backed index of pending
-retries and expected keys, and hash canonical bytes in schedule order.
-Reconstruct and reconcile identities and payloads in bounded key batches
-against a single fixed snapshot. Track duplicate attempts separately.
-Prove constant memory, bounded spool and DB space, cross-chunk replay,
-late arrivals, fault recovery and denominator parity below 500,000 first.
-Then test exact 2,500,000-arrival generation and reconciliation offline,
-reprice and re-review. Never sum five independent runs as one day.
-
-Use one versioned journal. Allocate $10 setup/smoke, $20 sustained, $20
+Use one versioned journal. The standard plan allocates $10 setup/smoke, $20 sustained, $20
 day, $20 retention/recovery and $30 contingency including at least $10
 cleanup. Leave unused contingency locked. Record external costs including
 failed builds, taxes and retained versions in overhead. Reserve before
@@ -354,6 +349,104 @@ trial. Do not move a charge to contingency or assume retry authorization.
 This sensitivity analysis changes neither #544 nor the blocked $207.80
 matrix. It cannot establish repeatability, four-worker behavior, recovery
 or a full day. No reduced launch mode exists.
+
+### Publication campaign
+
+**Fits the fixture budget. Live feasibility remains unverified.** This
+opt-in allocation replaces the standard allocation in the same journal.
+Choose once before initialization. A second campaign, reset or strategy
+switch cannot fund missing trials. Defer the large retained pilot, restore
+experiment and exhaustive comparisons. Never combine independent trials
+into a day. Do not infer production capacity from synthetic users.
+
+```sh
+uv run --offline python -m sim.enterprise.aws.control publication
+uv run --offline python -m sim.enterprise.day
+uv run --offline python -m sim.enterprise.day --cohort scaled --execute --output "$PRIVATE/scaled.json" 2>"$PRIVATE/scaled.log"
+uv run --offline python -m sim.enterprise.aws.report <"$PRIVATE/scaled.json" >"$PRIVATE/scaled-aggregate.json"
+```
+
+Append `--approved "$P"` to the first command to check dated private quotes
+offline before the first reservation. Inspect `fits` and `blockers`.
+The second command enumerates the schedule without waiting or sending.
+Only scaled execution uses a local cluster. It exercises four engineers,
+two Sessions each and 50 calls each over ten seconds, plus one duplicate.
+The generic 500,000-call limit stays in force.
+
+| Phase and exposure | Limit USD | Fixture USD |
+|---|---:|---:|
+| Setup $1, 2,700 s client loss and 3,600 s authenticated smoke | 15 | 13.20 |
+| Mixed qualification, 3,600 s including 900 s at 87 new calls/s | 10 | 7.80 |
+| Day, 42,300 s plus 900 s cleanup, 12 charged hours | 45 | 41.80 |
+| Recovery and evidence allowance, one hour plus cleanup | 10 | 7.80 |
+| Failure allowance, one hour plus cleanup | 10 | 7.80 |
+| Emergency cleanup | 10 | 10.00 |
+| **Total** | **100** | **88.40** |
+
+The four launchable slots and overhead cost $62.80. The other $25.60
+stays reserved. Leave $11.60 unused. Only the drill comes first.
+A failure still charges its original phase and blocks progression.
+For example a failed $7.80 qualification plus a replacement would exceed
+the $10 sustained allocation. No automatic retries. At $3.70/h the day
+alone costs $45.40 and admission fails. At $2.81 overhead the smoke phase
+costs $15.01 and admission fails. At each launch reprice remaining slots
+and include every earlier settlement. Require reviewed coverage for
+all eleven rates, actual overhead, gaps, taxes, billing delays, one-AZ
+traffic, evidence retention and incident costs. Stop on any unpriced item.
+The $90 stop and two independent schedules apply to both allocations.
+
+#### Population and timing
+
+The [stream](enterprise/day.py) uses one monotonic epoch. Arrival i is
+due at i × 28,800 / 2,500,000 seconds, every 11.52 ms through
+28,799.98848 s. The schedule SHA-256 is
+`ba8dc16c1b4a62cd116802a106d84d1020d229f811bc9565bc26fef44ae27614`.
+The enumeration checks every turn and owner. The day rotates through 100
+active Sessions, with ten distinct Sessions for each of 5,000 engineers.
+Each has 50 turns. The same production adapter and redaction control build
+the expected Fact. Send the original synthetic request over authenticated
+HTTP. Retain PostgreSQL TEXT, TOAST, UNIQUE and all existing Policies.
+The payload hash covers length-prefixed new bodies in schedule order.
+Resend every thousandth body starting at index zero at its original due
+time. Require exactly one store per key, 2,500 duplicates and 2,502,500
+attempts. No replacement for drops. Controls stay outside these counts.
+
+Eight writers share 16 in-flight slots and 64 queue positions. Cap each
+body at 512 KiB and the generator address space at 4 GiB. Use a 32 MiB
+SQLite cache and a 4 GiB main file limit for identities, redacted hashes
+and receipts. Disk sorts compute exact quantiles. Keep /tmp on encrypted
+EBS with an 8 GiB workspace quota, 2 GiB free reserve and room for
+temporary sorts. Reserve 128 MiB per API worker log and space for the
+bounded checkout sample sort. Confirm these limits on the prepared image.
+Use the same two 3+2 workers throughout. Count each worker's receipts
+and checkouts. The private generator reads 32 Facts at a time in one
+repeatable snapshot after drain. Check redacted content, natural keys,
+Session membership, owners, aliases, Quarantine and physical row count.
+Keep mixed reads every five seconds and training replay every 30 seconds
+against the ten-call control week. Require the overlap checks below,
+in-window p95 below 250 ms and full-run maximum below one second.
+
+The 78,300-call qualification uses 783 engineers × two Sessions × 50
+turns and 79 duplicates. Use its observed growth and verification time
+in the [admission model](enterprise/aws/publication.py). For a sizing
+example, one scaled local run added 14,458,880 database bytes and
+14,803,112 WAL bytes for 400 calls and sent 26,527,324 body bytes.
+Linear extrapolation gives about 84 GiB database, 86 GiB generated WAL
+and 154 GiB of bodies. These figures exclude protocol overhead.
+Require 1.5 × (larger of database and relation growth + all generated WAL)
+within 384 GiB of 512 GiB gp3, leaving 128 GiB for temporary work,
+baseline and uncertainty. Cap request bodies in aggregate at 200 GiB.
+Sample database size and WAL during the run. Check actual free storage,
+I/O, CPU, connection headroom, SSH lifetime and capacity independently.
+The generator has 512 GiB EBS and the API 32 GiB. Never spool all bodies.
+
+The generator must start with over 39,720 s left. Allow under 2,580 s
+for infrastructure and bootstrap, 28,800 s for load, 10,500 s for
+verification, 300 s for controls and transfer and 120 s for early stop.
+Require 1.5 × measured qualification verification seconds × 2,500,000 /
+78,300 ≤ 10,500 s, about 219 s maximum at qualification. Scaling can be
+nonlinear. A capacity review remains mandatory. Timeout, interruption,
+incomplete receipts or unverifiable results invalidate the trial.
 
 ### Independent approval boundary
 
@@ -455,7 +548,13 @@ uv run python -m sim.enterprise.aws.bootstrap >"$PRIVATE/watch.json"
 Preflight only admits a drill proposal. It cannot verify the authenticity
 of quotes or authorize bootstrap. Stop until the reviewer approves the
 exact account, roles, revisions, prices, one drill and emergency reserve.
-Reject if the $10 setup allocation cannot cover the requested reservation.
+Reject if the selected setup allocation cannot cover the requested reservation.
+
+For publication only, add `"strategy":"publication"` to the drill file
+before preflight and to initial.json before its single conditional upload.
+Use the same value on all later plans. Keep drill-only scope for the drill.
+Use `uv run --offline python -m sim.enterprise.aws.control publication --approved "$P"`
+to check the selected worksheet before requesting approval.
 
 ### Later operator commands after approval
 
@@ -581,6 +680,30 @@ ongoing costs until separately approved archival and deletion. Verify
 external service roles have been withdrawn. Recheck billing.
 
 ### Subsequent approved runs
+
+For publication, follow the same approval, launch, monitoring, abort,
+inventory and settlement commands. Set scope to publication, drill to
+false, pools to [2, 3, 2], Profile to campaign and Scratch to 512.
+Keep the same reviewed revision and image. Use a fresh Run, exact prior
+and approval for each row in order.
+
+| phase | workload | seconds | Extra gate |
+|---|---|---:|---|
+| smoke | smoke | 3600 | Reviewed drill proof |
+| sustained | qualification | 3600 | Reviewed smoke and managed database compatibility |
+| day | day | 42300 | Reviewed qualification, passing sizing and capacity_reviewed true |
+
+For each successful non-drill settlement compute
+`shasum -a 256 "$PRIVATE/$RUN-aggregate.json"`. Check the digest against
+the journal and inspect the aggregate, clean scans and billing. Have the
+reviewer bind evidence_sha256 to the digest and set independent_review
+to true in the approved settlement. For smoke also require compatibility
+true only after the managed procedure below succeeds. Retain its private
+evidence. Settle failures without these assertions. Missing evidence,
+an interrupted journal write or a failed predecessor blocks the next run.
+The recovery and failure allowances grant no launch permission.
+
+For the standard allocation use the following settings.
 
 Use a fresh run ID, approval and output for each trial. Set drill false,
 scope single-trial, prior to the sum of settled charges, and overhead to

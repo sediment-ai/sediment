@@ -29,6 +29,7 @@ def main():
     workers, size, overflow = m["pools"]
     target(
         SimpleNamespace(
+            cohort=m.get("cohort"),
             workers=workers,
             pool_size=size,
             overflow=overflow,
@@ -64,6 +65,10 @@ def main():
 
     os.umask(0o077)
     if role == "api":
+        if m.get("cohort"):
+            import resource
+
+            resource.setrlimit(resource.RLIMIT_FSIZE, (128 * 1024**2, 128 * 1024**2))
         os.chdir(CONFIG / "probe")
         check(not list((CONFIG / "probe").iterdir()), "old probe")
         (CONFIG / "probe" / "measuring").touch()

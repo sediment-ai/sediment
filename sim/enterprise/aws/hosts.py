@@ -53,6 +53,8 @@ def manifest(session, plan, job):
         db["DBSubnetGroup"]["VpcId"] == ids["Network"]
         and not db["PubliclyAccessible"]
         and db["StorageEncrypted"]
+        and db["StorageType"] == "gp3"
+        and db["AvailabilityZone"] == plan["PrimaryZone"]
         and db["Engine"] == "postgres"
         and db["EngineVersion"].startswith("17.")
         and db["DBParameterGroups"][0]["DBParameterGroupName"] == "default.postgres17"
@@ -106,6 +108,9 @@ def manifest(session, plan, job):
         start=job["start"],
         deadline=job["deadline"],
         pools=plan["pools"],
+        cohort=plan["workload"]
+        if plan["workload"] in ("day", "qualification")
+        else None,
         generator="10.78.1.11",
         api="10.78.1.10",
         host=db["Endpoint"]["Address"],
@@ -125,28 +130,50 @@ WORKLOADS = {
 def accept(raw, plan):
     from sim.enterprise import validate
 
-    rate, duration, disk, memory = WORKLOADS[plan["workload"]]
-    retention = plan["workload"] == "retention"
-    workers, pool_size, overflow = plan["pools"]
-    expected = dict(
-        workers=workers,
-        pool_size=pool_size,
-        overflow=overflow,
-        disk_gib=disk,
-        memory_gib=memory,
-        rate=rate,
-        duration=duration,
-        mode="mixed",
-        seed=539,
-        writers=8,
-        weeks=24 if retention else 0,
-        weekly=100,
-        turns=100 if retention else 50,
-        retry=0,
-        interrupt=False,
-        recovery=False,
-        kill_worker=False,
-    )
+    if plan["workload"] in ("day", "qualification"):
+        from sim.enterprise.day import options, proof, COHORTS
+
+        name = plan["workload"]
+        expected = vars(options(name))
+        schedule = proof(COHORTS[name])
+        check(
+            plan.get("strategy") == "publication"
+            and plan["pools"] == [2, 3, 2]
+            and raw["manifest"] == expected
+            and all(raw.get(k) == v for k, v in schedule.items())
+            and raw["outcomes"]
+            == {
+                "gateway_stored": schedule["calls"],
+                "gateway_duplicate": schedule["planned_attempts"] - schedule["calls"],
+            }
+            and 0 < raw["verification_s"] <= (10500 if name == "day" else 600)
+            and raw["measurement_s"] >= expected["duration"]
+            and 0 < raw["wire_bytes"] <= 200 * 1024**3,
+            "unexpected cohort",
+        )
+    else:
+        rate, duration, disk, memory = WORKLOADS[plan["workload"]]
+        retention = plan["workload"] == "retention"
+        workers, pool_size, overflow = plan["pools"]
+        expected = dict(
+            workers=workers,
+            pool_size=pool_size,
+            overflow=overflow,
+            disk_gib=disk,
+            memory_gib=memory,
+            rate=rate,
+            duration=duration,
+            mode="mixed",
+            seed=539,
+            writers=8,
+            weeks=24 if retention else 0,
+            weekly=100,
+            turns=100 if retention else 50,
+            retry=0,
+            interrupt=False,
+            recovery=False,
+            kill_worker=False,
+        )
     check(
         raw.get("revision") == plan["revision"]
         and raw.get("environment") == "private-rds"
@@ -208,23 +235,28 @@ def drive(session, plan, job, config, evidence, monitor):
     process = subprocess.Popen(
         ssh("API", f"cd /opt/sediment && exec {python} -m sim.enterprise.aws.host api"),
         stdin=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
     )
     try:
         process.stdin.write(json.dumps(shared).encode())
         process.stdin.close()
         workers, size, overflow = m["pools"]
-        rate, duration, disk, memory = WORKLOADS[plan["workload"]]
-        args = f"--rate {rate} --duration {duration} --disk-gib {disk} --memory-gib {memory}"
-        if plan["workload"] == "retention":
-            args += " --weeks 24 --weekly 100 --turns 100"
+        if m["cohort"]:
+            runner = f"sim.enterprise.day --cohort {m['cohort']}"
+        else:
+            rate, duration, disk, memory = WORKLOADS[plan["workload"]]
+            args = f"--rate {rate} --duration {duration} --disk-gib {disk} --memory-gib {memory}"
+            if plan["workload"] == "retention":
+                args += " --weeks 24 --weekly 100 --turns 100"
+            runner = f"sim.enterprise --private-generator --mode mixed --workers {workers} --pool-size {size} --overflow {overflow} --writers 8 --setup 600 {args}"
         command = f"""set -eu
 cd /opt/sediment
 umask 077
 test ! -e /run/sed543/result/raw.json
 ssh -F /run/sed543/ssh_config -o ExitOnForwardFailure=yes -fNT -L 127.0.0.1:18080:127.0.0.1:18080 api
 curl -fsS --retry 20 --retry-connrefused --retry-delay 2 http://127.0.0.1:18080/health >/dev/null
-{python} -m sim.enterprise --private-generator --mode mixed --workers {workers} --pool-size {size} --overflow {overflow} --writers 8 --setup 600 {args} --execute --output /run/sed543/result/raw.json 2>/run/sed543/result/private.log || test -s /run/sed543/result/raw.json
+{python} -m {runner} --execute --output /run/sed543/result/raw.json 2>/dev/null || test -s /run/sed543/result/raw.json
 cat /run/sed543/result/raw.json"""
         monitor()
         with subprocess.Popen(
@@ -260,6 +292,7 @@ cat /run/sed543/result/raw.json"""
         with evidence.open("x") as file:
             print(json.dumps(record, allow_nan=False, sort_keys=True), file=file)
         check(record.get("status") == "PASS", "failed qualification")
+        return record
     finally:
         process.terminate()
         process.wait(timeout=10)

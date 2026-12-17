@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import time
 from .hosts import drive
+from . import publication
 from .matrix import forecast, reduced
 from .proof import drill_proof
 from .rescue import read, require_clear, clean
@@ -287,6 +288,9 @@ def operate(action, plan, config, evidence):
                     f"arn:aws:iam::{account}:role/{role}",
                 )
                 book["drill_passed"] = True
+                job["reviewed"] = True
+            if book.get("strategy") == "publication":
+                publication.review(job, plan)
             settle(book, run, counts, plan["actual_cents"], int(time.time()))
             job["audits"] = [int(scan["at"]) for scan in audit["scans"]]
             save(s3, bucket, book, etag)
@@ -304,7 +308,15 @@ def operate(action, plan, config, evidence):
             "stale reviewed balance",
         )
         if not plan["drill"]:
-            check(plan["scope"] == "single-trial", "full matrix unavailable")
+            check(
+                plan["scope"]
+                == (
+                    "publication"
+                    if book.get("strategy") == "publication"
+                    else "single-trial"
+                ),
+                "full matrix unavailable",
+            )
             check(
                 plan["seconds"]
                 == {
@@ -312,7 +324,9 @@ def operate(action, plan, config, evidence):
                     "sustained": 3600,
                     "double": 3600,
                     "retention": 14400,
-                }.get(plan["workload"]),
+                }.get(plan["workload"])
+                if book.get("strategy") != "publication"
+                else plan["workload"] in ("smoke", "qualification", "day"),
                 "wrong duration",
             )
             check(
@@ -327,14 +341,17 @@ def operate(action, plan, config, evidence):
                 plan["workload"]
                 in {
                     "smoke": ("smoke",),
-                    "sustained": ("sustained", "double"),
+                    "sustained": ("sustained", "double", "qualification"),
+                    "day": ("day",),
                     "retention": ("retention",),
                 }.get(plan["phase"], ()),
                 "unsupported workload",
             )
             check(
                 plan["Scratch"]
-                >= {"smoke": 32, "sustained": 128, "retention": 512}[plan["phase"]],
+                >= {"smoke": 32, "sustained": 128, "retention": 512, "day": 512}[
+                    plan["phase"]
+                ],
                 "insufficient storage",
             )
         if plan["drill"]:
@@ -453,7 +470,23 @@ def operate(action, plan, config, evidence):
                     "recovery lost stack",
                 )
 
-            drive(session, plan, job, config, evidence, monitor)
+            result = drive(session, plan, job, config, evidence, monitor)
+            if book.get("strategy") == "publication":
+                monitor()
+                current, etag = load(s3, bucket)
+                live = current["runs"][run]
+                check(
+                    current["active"] == run
+                    and not live["stop"]
+                    and live["ownership"] == job["ownership"]
+                    and live["stack"] == job["stack"]
+                    and time.time() + 120 < live["deadline"],
+                    "late evidence",
+                )
+                live["evidence"] = publication.evidence(result)
+                if live["workload"] == "qualification":
+                    live["model"] = publication.sizing(result)
+                save(s3, bucket, current, etag)
     finally:
         abort(s3, bucket, cf, account, plan["campaign"], run)
 
@@ -471,6 +504,8 @@ def preflight(plan, now):
     prices = plan["prices"]
     quotes(prices)
     report = forecast(prices, now, plan["overhead"], plan["prior"])
+    if plan.get("strategy") == "publication":
+        report = publication.forecast(prices, now, plan["overhead"])
     print(json.dumps(report, indent=2))
     check(
         plan["scope"] == "drill-only" and plan["prior"] == 0, "full campaign infeasible"
@@ -486,7 +521,11 @@ def preflight(plan, now):
         plan["drill"] is True and plan["phase"] == "smoke" and plan["seconds"] == 2700,
         "only the drill is eligible",
     )
-    book.update(image=plan["Image"], digest=plan["digest"])
+    book.update(
+        strategy=plan.get("strategy", "standard"),
+        image=plan["Image"],
+        digest=plan["digest"],
+    )
     validate(plan, book, plan["account"], now)
     reserve(book, plan, now)
 
@@ -506,6 +545,7 @@ def main():
             "retire",
             "repair",
             "reduced",
+            "publication",
         ],
         default="demo",
         nargs="?",
@@ -514,7 +554,7 @@ def main():
     parser.add_argument("--ssh-config", type=Path)
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
-    if args.action == "reduced":
+    if args.action in ("reduced", "publication"):
         now = 1797465600
         prices = dict(as_of=now, region=REGION, rates=RATES)
         overhead = 100
@@ -525,7 +565,8 @@ def main():
             check(plan["prior"] == 0, "forecast requires a fresh campaign")
             overhead = plan["overhead"]
             now = int(time.time())
-        print(json.dumps(reduced(prices, now, overhead), indent=2))
+        model = publication.forecast if args.action == "publication" else reduced
+        print(json.dumps(model(prices, now, overhead), indent=2))
     elif args.action == "demo":
         now = 1797465600
         prices = dict(as_of=now, region=REGION, rates=RATES)

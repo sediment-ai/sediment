@@ -281,13 +281,23 @@ def run(a, r, remote=False):
         from .reads import controls
 
         read = controls(a, book, r)
-        file = stack.enter_context((root / "requests").open("w+b"))
-        records = prepare(a, book, file, r)
-        check_spool(root, file.tell(), r)
+        stream = None
+        if hasattr(a, "cohort"):
+            from .day import Stream, COHORTS
 
-        def body(i):
-            offset, length, *_ = records[i]
-            return os.pread(file.fileno(), length, offset)
+            stream = Stream(root, book, COHORTS[a.cohort])
+            stack.callback(stream.db.close)
+
+            def body(i):
+                return i[2]
+        else:
+            file = stack.enter_context((root / "requests").open("w+b"))
+            records = prepare(a, book, file, r)
+            check_spool(root, file.tell(), r)
+
+            def body(i):
+                offset, length, *_ = records[i]
+                return os.pread(file.fileno(), length, offset)
 
         destination = (
             stack.enter_context(transport())
@@ -306,9 +316,11 @@ def run(a, r, remote=False):
             res = delivery.send_once(request, env=sender_env)
             if a.mode == "transport":
                 return "transported" if res.fact_id == "stub" else res.reason
+            if stream and res.reason in ("gateway_stored", "gateway_duplicate"):
+                require(res.status == "acknowledged", "invalid receipt")
             if res.status == "acknowledged":
                 require(
-                    res.fact_id == records[i][2]
+                    res.fact_id == (i[1] if stream else records[i][2])
                     and res.stored == (res.reason == "gateway_stored"),
                     "incorrect receipt",
                 )
@@ -338,6 +350,11 @@ def run(a, r, remote=False):
                 sample = snapshot(observer, lsn, api, current)
                 if remote:
                     observe(root, r, sample)
+                    if stream:
+                        require(
+                            sample["database"] + sample["wal"] <= 384 * GIB,
+                            "database envelope",
+                        )
                 return sample
 
         r["idle"] = snap()
@@ -380,7 +397,15 @@ def run(a, r, remote=False):
                 held.close()
                 fault = pool.submit(outage.interrupt, epoch, a.duration / 3)
             watcher = pool.submit(monitor)
-            load = pool.submit(schedule, a, send, epoch, stop)
+            load = pool.submit(schedule, a, send, epoch, stop, stream)
+            if stream:
+
+                def cancel_failed(future):
+                    if future.exception() is not None:
+                        stop.set()
+
+                watcher.add_done_callback(cancel_failed)
+                load.add_done_callback(cancel_failed)
             try:
                 read(stop, intervals, epoch)
                 events, peak, depth = load.result()
@@ -398,8 +423,14 @@ def run(a, r, remote=False):
         time.sleep(1.1)
         r["after"] = snap()
         held.close()
-        r["backlog"] = list(backlog(events, a.duration))
-        r.update(summarize(events, a.duration), peak_active=peak, peak_queue=depth)
+        verification_start = time.monotonic()
+        if stream:
+            r.update(stream.summarize())
+        else:
+            r["backlog"] = list(backlog(events, a.duration))
+            r.update(summarize(events, a.duration))
+        r.update(peak_active=peak, peak_queue=depth)
+        overlap_distribution = stream.distribution if stream else distribution
         for label in sorted({e[0] for e in intervals}):
             spans = [(s, t) for k, s, t in intervals if k == label]
             ends = [end for _, end in spans]
@@ -411,7 +442,7 @@ def run(a, r, remote=False):
 
             r[label] = dict(
                 ms=distribution((t - s) * 1000 for s, t in spans),
-                overlapping_ack_ms=distribution(
+                overlapping_ack_ms=overlap_distribution(
                     (t - d) * 1000
                     for d, _, _, s, t, v in events
                     if s is not None
@@ -420,7 +451,11 @@ def run(a, r, remote=False):
                     and s < a.duration
                 ),
             )
-        if remote:
+        rows = None
+        if remote and stream:
+            rows = telemetry(offsets=baseline["offsets"])["workers"]
+            require(rows.keys() == baseline["processes"].keys(), "worker changed")
+        elif remote:
             from .remote import measured_logs
 
             for pid, log in measured_logs(baseline, telemetry(True)).items():
@@ -429,7 +464,7 @@ def run(a, r, remote=False):
             with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
                 c.exec_driver_sql("vacuum analyze sessions")
         r["vacuum"] = snap()
-        worker_stats(root, r)
+        worker_stats(root, r, rows)
         r["dispatched"] = sum(e[3] is not None for e in events)
         r["transport_failures"] = r["outcomes"].get("transport_failure", 0)
         r["refused"] = sum(
@@ -455,7 +490,14 @@ def run(a, r, remote=False):
             elif previous and previous[0] == index:
                 _, left, right = previous
                 r["overlapping_retries"] += int(start < right and left < end)
-        r["verified"] = verify(book, engine, events, records, body, a, outage.pending)
+        r["verified"] = (
+            stream.verify()
+            if stream
+            else verify(book, engine, events, records, body, a, outage.pending)
+        )
+        r["verification_s"] = time.monotonic() - verification_start
+        if remote:
+            snap()
         if a.interrupt:
             r["outage"]["post_read_stored"] = sum(
                 s is not None and s > r["outage"]["read_s"] and v == "gateway_stored"
@@ -492,7 +534,7 @@ def run(a, r, remote=False):
         )
 
 
-def main():
+def parser():
     p = argparse.ArgumentParser()
     for name, value in dict(
         workers=1,
@@ -533,6 +575,11 @@ def main():
     p.add_argument("--execute", action="store_true")
     p.add_argument("--output")
     p.add_argument("--private-generator", action="store_true")
+    return p
+
+
+def main():
+    p = parser()
     a = p.parse_args()
     remote = vars(a).pop("private_generator")
     path = vars(a).pop("output")
@@ -583,6 +630,10 @@ def main():
     if remote:
         r["environment"] = "private-rds"
     r["status"] = "UNTESTED"
+    execute_run(a, r, remote, path, execute)
+
+
+def execute_run(a, r, remote, path, execute):
     if execute:
         r["revision"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True

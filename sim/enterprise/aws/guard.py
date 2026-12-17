@@ -10,6 +10,9 @@ import secrets
 REGION = "eu-west-2"
 KEY = "sed543/ledger.json"
 PHASES = dict(smoke=1000, sustained=2000, day=2000, retention=2000, contingency=2000)
+PUBLICATION = dict(
+    smoke=1500, sustained=1000, day=4500, retention=1000, contingency=1000
+)
 RATES = dict(
     database=70,
     api=55,
@@ -78,7 +81,20 @@ def reserve(book, plan, now):
         "prices expire during run",
     )
     # Round up every started hour. Charge a fixed setup floor even for failed creates.
-    check(phase != "day", "day blocked by execution guard")
+    strategy = plan.get("strategy", "standard")
+    check(
+        strategy == book.get("strategy", "standard")
+        and strategy in ("standard", "publication"),
+        "campaign strategy",
+    )
+    limits = PHASES
+    if strategy == "publication":
+        from .publication import admission
+
+        workload = admission(book, plan, now)
+        limits = PUBLICATION
+    else:
+        check(phase != "day", "day blocked by execution guard")
     cost = reservation(rate, seconds)
     check(
         all(
@@ -99,7 +115,7 @@ def reserve(book, plan, now):
     if phase == "smoke":
         used += book["overhead"]
     limit = min(10000 - max(1000, rate * 2), 9000)
-    check(used + cost <= PHASES[phase] and prior + cost <= limit, "budget exhausted")
+    check(used + cost <= limits[phase] and prior + cost <= limit, "budget exhausted")
     job = dict(
         phase=phase,
         charge=cost,
@@ -113,6 +129,8 @@ def reserve(book, plan, now):
         heartbeat=0,
         stack=None,
     )
+    if strategy == "publication":
+        job.update(workload=workload, revision=plan["revision"])
     job["prices"] = plan["prices"]
     book["active"] = run
     book["runs"][run] = job

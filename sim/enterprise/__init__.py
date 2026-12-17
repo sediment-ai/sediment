@@ -33,9 +33,9 @@ def arrivals(a):
             yield t, i, True
 
 
-def schedule(a, send, epoch, cancel=None):
+def schedule(a, send, epoch, cancel=None, stream=None):
     cancel = cancel or Event()
-    events = []
+    events = [] if stream is None else stream
     pending = deque()
     lock = Lock()
     running = peak = depth = 0
@@ -47,6 +47,10 @@ def schedule(a, send, epoch, cancel=None):
             running += 1
             peak = max(peak, running)
         if cancel.is_set():
+            if stream is not None:
+                with lock:
+                    running -= 1
+                    events.append((due, index, retry, None, None, "cancelled"))
             return
         start = time.monotonic() - epoch
         result = send(index)
@@ -57,7 +61,7 @@ def schedule(a, send, epoch, cancel=None):
 
     futures = deque()
     with ThreadPoolExecutor(min(a.writers, a.inflight)) as pool:
-        for due, index, retry in arrivals(a):
+        for due, index, retry in arrivals(a) if stream is None else stream.arrivals():
             delay = epoch + due - time.monotonic()
             if cancel.wait(max(0, delay)):
                 break
@@ -74,7 +78,7 @@ def schedule(a, send, epoch, cancel=None):
             futures.append(pool.submit(dispatch, index, due, retry))
         for f in futures:
             f.result()
-    return sorted(events), peak, depth
+    return (sorted(events) if stream is None else stream), peak, depth
 
 
 def done(future):
@@ -208,6 +212,17 @@ def validate(r):
             ),
             "payload discrepancy",
         )
+    if a.get("cohort"):
+        window = r["window_ack_ms"]
+        require(
+            window["n"] == r["ack_ms"]["n"] - r["pending_at_end"], "window receipts"
+        )
+        if not window["n"] or not (
+            0 <= window["p95"] < 250
+            and window["p95"] <= window["p99"] < 1000
+            and r["ack_ms"]["maximum"] < 1000
+        ):
+            return False
     if "workers" in a:
         check_workers(r)
     throughput = r["per_s"]
@@ -324,6 +339,9 @@ def check_workers(r):
     if a["mode"] in ("transport", "driver"):
         return
     rows = r["workers"]
+    ceiling = (a["pool_size"] + a["overflow"]) * (
+        2 if r.get("environment") == "private-rds" else 1
+    )
     if "samples" in r:
         samples = [
             r["idle"],
@@ -347,7 +365,7 @@ def check_workers(r):
             "unexpected live workers",
         )
     require(
-        0 < r["api_peak"] <= a["workers"] * (a["pool_size"] + a["overflow"]),
+        0 < r["api_peak"] <= a["workers"] * ceiling,
         "API connection budget",
     )
     require(
@@ -359,7 +377,7 @@ def check_workers(r):
     require(
         len(rows) == a["workers"] + int(a["kill_worker"])
         and all(
-            0 < row["connections"] <= a["pool_size"] + a["overflow"]
+            0 < row["connections"] <= ceiling
             and row["responses"]
             and row["checkout_ms"]["n"]
             and row["cpu_s"] > 0

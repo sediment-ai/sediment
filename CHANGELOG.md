@@ -22,6 +22,9 @@
 
 ### Added
 
+- Plan a [publication campaign](sim/enterprise.md#publication-campaign)
+  offline and rehearse bounded capture and reconciliation locally (#543).
+
 - Measure scheduled capture, concurrent reads, weekly exports and recovery
   with the opt-in [PostgreSQL qualification runner](sim/enterprise.md) (#539).
 

@@ -13,22 +13,30 @@ def numbers(row, keys):
 def public(report):
     out = numbers(
         report,
-        "scheduled verified dispatched refused transport_failures retries drain_s api_peak pending_at_end peak_queue",
+        "scheduled verified dispatched refused transport_failures retries drain_s api_peak pending_at_end peak_queue calls planned_attempts owners_generated sessions_used last_due_s verification_s measurement_s wire_bytes peak_tree_bytes peak_tree_rss peak_active overlapping_retries",
     )
     for name, pattern in dict(
         status="PASS|FAIL|INCONCLUSIVE|UNTESTED",
         revision="[a-f0-9]{40}",
+        schedule_sha256="[a-f0-9]{64}",
         sha256="[a-f0-9]{64}",
     ).items():
         if re.fullmatch(pattern, report.get(name, "")):
             out[name] = report[name]
     for name, keys in dict(
-        manifest="workers pool_size overflow seed duration writers sessions rate turns size inflight queue retry weekly weeks",
+        manifest="workers pool_size overflow seed duration writers sessions rate turns size inflight queue retry weekly weeks engineers daily read_ms export_ms",
+        lag_ms="n p50 p95 p99 maximum",
+        response_ms="n p50 p95 p99 maximum",
+        window_ack_ms="n p50 p95 p99 maximum",
         ack_ms="n p50 p95 p99 maximum",
         per_s="scheduled started completed acknowledged new",
-        outcomes="gateway_duplicate gateway_stored drop retryable_http transport_failure",
+        outcomes="gateway_duplicate gateway_stored drop cancelled retryable_http transport_failure",
     ).items():
         out[name] = numbers(report.get(name, {}), keys)
+    for key in ("cohort", "mode"):
+        value = report.get("manifest", {}).get(key)
+        if value in ("day", "qualification", "scaled", "mixed", "capture", "reads"):
+            out["manifest"][key] = value
     out["environment"] = (
         "private-rds" if report.get("environment") == "private-rds" else "local"
     )
