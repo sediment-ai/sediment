@@ -14,8 +14,8 @@ from sediment_core import FactStore
 from sqlalchemy.exc import DBAPIError
 
 from .capacity_storage import sizes
-from .inference_storage import digest, fixture
-from .packing import batch, drain, setup
+from .inference_storage import digest, fixture, install_writer
+from .packing import CUTOFF, MAXIMUM, batch, drain, setup
 from .storage_reads import server
 from .storage_scope import adapt
 from .trace_packing import audit
@@ -34,17 +34,22 @@ def backup(command, data, *args):
     )
 
 
-def recovery(root):
+def recovery(root, *, recent=False):
+    options = dict(recent=recent, minimum=CUTOFF if recent else 0)
+
+    def raw_digest(conn):
+        return audit(conn, "G", recent=True) if recent else digest(conn, "pglz")
+
     archive = root / "mixed.dump"
     report = {}
     calls = list(fixture("smoke"))
     with server(root) as (engine, data):
-        setup(engine)
+        setup(engine, recent=recent)
         store = FactStore(engine)
         for fact in calls:
             check(store.store_inference_call(fact))
         with engine.connect() as conn:
-            expected = digest(conn, "pglz")
+            expected = raw_digest(conn)
         for point in ("locked", "verified", "located", "disk"):
             try:
                 with engine.begin() as conn:
@@ -66,7 +71,7 @@ def recovery(root):
                                 )
                             conn.exec_driver_sql("select 1")
 
-                    batch(conn, "G", hook=interrupt)
+                    batch(conn, "G", hook=interrupt, **options)
             except DBAPIError as exc:
                 check(
                     exc.orig.sqlstate == "53400"
@@ -78,16 +83,16 @@ def recovery(root):
                 raise ValueError("missed injection")
             with engine.connect() as conn:
                 check(conn.exec_driver_sql("select count(*) from bodies").scalar() == 0)
-                check(digest(conn, "pglz") == expected)
+                check(raw_digest(conn) == expected)
         with engine.begin() as conn:
-            check(batch(conn, "G") == 10)
+            check(batch(conn, "G", **options) == 10)
         with engine.begin() as conn:
 
             def dump(stage):
                 if stage == "located":
                     backup("pg_dump", data, "-Fc", "-f", archive, "postgres")
 
-            check(batch(conn, "G", hook=dump) == 10)
+            check(batch(conn, "G", hook=dump, **options) == 10)
         engine.dispose()
         subprocess.run(
             [
@@ -106,10 +111,10 @@ def recovery(root):
         )
         with engine.connect() as conn:
             check(data.samefile(conn.exec_driver_sql("show data_directory").scalar()))
-            check(audit(conn, "G") == expected)
-        check(drain(engine, "G") == 40)
+            check(audit(conn, "G", recent=recent) == expected)
+        check(drain(engine, "G", **options) == 40)
         with engine.connect() as conn:
-            check(audit(conn, "G") == expected)
+            check(audit(conn, "G", recent=recent) == expected)
         report.update(sha256=expected, restarted=60, resumed=40)
     other = root / "restore"
     other.mkdir()
@@ -125,7 +130,7 @@ def recovery(root):
             archive,
         )
         with engine.connect() as conn:
-            check(audit(conn, "G") == expected)
+            check(audit(conn, "G", recent=recent) == expected)
             check(
                 conn.exec_driver_sql(
                     "select count(*) from inference_calls where bid is not null"
@@ -133,10 +138,12 @@ def recovery(root):
                 == 10
             )
         store = FactStore(engine)
+        if recent:
+            install_writer(engine, "recent", recent_range=(CUTOFF, MAXIMUM))
         check(not store.store_inference_call(calls[0]))
-        check(drain(engine, "G") == 50)
+        check(drain(engine, "G", **options) == 50)
         report["mixed_restore"] = 60
-        adapt(engine, "G", Counter())
+        adapt(engine, "G", Counter(), recent=recent, batched=recent)
         cycles = []
         for cycle in range(4):
 
@@ -161,10 +168,10 @@ def recovery(root):
                                 "select count(*) from inference_calls where bid is null"
                             ).scalar(),
                         )
-                        packed += batch(conn, "G")
+                        packed += batch(conn, "G", **options)
                 for job in jobs:
                     job.result()
-            suffix = drain(engine, "G")
+            suffix = drain(engine, "G", **options)
             check(packed + suffix == 60)
             elapsed = time.perf_counter() - start
             with engine.connect().execution_options(
@@ -189,4 +196,4 @@ if __name__ == "__main__":
         Path(sys.argv[1]).open("x") as out,
         tempfile.TemporaryDirectory(dir="/tmp") as tmp,
     ):
-        json.dump(recovery(Path(tmp)), out)
+        json.dump(recovery(Path(tmp), recent="--recent" in sys.argv[2:]), out)

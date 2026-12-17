@@ -7,6 +7,7 @@ import json
 import os
 import re
 import resource
+import random
 import shutil
 import subprocess
 import tempfile
@@ -30,7 +31,6 @@ from .storage_scope import adapt
 
 MODES = ("text", "inline", "separate", "early")
 CYCLES = 8
-PERIOD = 8
 
 
 def cohort(template, i):
@@ -82,7 +82,7 @@ def verify(view, groups):
     return sha.hexdigest()
 
 
-def trial(engine, data, groups, mode):
+def trial(engine, data, groups, mode, period):
     packed = mode != "text"
     recent = mode in ("separate", "early")
     base = sizes(engine)["total"]
@@ -95,7 +95,7 @@ def trial(engine, data, groups, mode):
     adapt(reader, "G" if packed else "pglz", counts, recent=recent, batched=packed)
     view = FactStore(reader)
     clock = time.perf_counter
-    result = dict(cycles=[], mode=mode)
+    result = dict(cycles=[], mode=mode, period=period)
     inserts = []
     sessions = []
     points = []
@@ -135,11 +135,14 @@ def trial(engine, data, groups, mode):
                 ).scalar(),
             )
 
+        late = []
+
         def capture(rows, lane, when):
             samples = []
             for j in range(lane, len(rows), 2):
-                time.sleep(max(0, when + PERIOD * j / len(rows) - clock()))
+                time.sleep(max(0, when + period * j / len(rows) - clock()))
                 t = clock()
+                late.append(t - when - period * j / len(rows))
                 check(writer.store_inference_call(rows[j]))
                 commits.append(clock())
                 samples.append(clock() - t)
@@ -202,7 +205,7 @@ def trial(engine, data, groups, mode):
         lsn = sql("select pg_current_wal_insert_lsn()").scalar()
         start = clock()
         for i, rows in enumerate(groups):
-            when = start + i * PERIOD
+            when = start + i * period
             jobs = [pool.submit(capture, rows, lane, when) for lane in range(2)]
             time.sleep(max(0, when + 1 - clock()))
             row = {}
@@ -241,6 +244,7 @@ def trial(engine, data, groups, mode):
         result.update(
             seconds=clock() - start,
             insert=latency(inserts),
+            schedule_lag=latency(late),
             session=latency(sessions),
             point=latency(points),
             output=latency(outputs),
@@ -257,6 +261,21 @@ def trial(engine, data, groups, mode):
         check(not writer.store_inference_call(groups[0][0]))
         check(sql("select count(*) from inference_calls").scalar() == len(commits))
         result["sha256"] = verify(view, groups)
+        # Remove timing differences caused by the maintenance thread running
+        # its probes at different positions in the writer cycle.
+        result["idle"] = {}
+        for path in ("metadata", "output", "full"):
+            times = []
+            counts.clear()
+            for fact in random.Random(525).choices(
+                [v for j, v in enumerate(groups[0]) if j % 6 != 5], k=100
+            ):
+                t = clock()
+                read(view, data.parent, fact, fact.session_id, path)
+                times.append(clock() - t)
+            if path != "full":
+                check(not counts["blocks"])
+            result["idle"][path] = dict(latency(times), counts=dict(counts))
         result["rss"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         return result
 
@@ -265,6 +284,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=MODES)
     parser.add_argument("output", type=Path)
+    parser.add_argument("period", type=int, choices=(8, 12), nargs="?", default=8)
     args = parser.parse_args()
     if shutil.disk_usage("/tmp").free < 6 * 1024**3:
         parser.error("need at least 6 GiB free on /tmp")
@@ -275,7 +295,7 @@ def main():
         tempfile.TemporaryDirectory(dir="/tmp") as tmp,
         server(Path(tmp), keep_wal=True) as (engine, data),
     ):
-        report = trial(engine, data, groups, args.mode)
+        report = trial(engine, data, groups, args.mode, args.period)
         json.dump(report, out, sort_keys=True)
 
 

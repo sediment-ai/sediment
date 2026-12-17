@@ -28,9 +28,9 @@ from .packing import STREAMS, Reader, drain, expression, setup
 from .storage_scope import adapt
 
 
-def audit(conn, layout):
+def audit(conn, layout, *, recent=False):
     reader = Reader(conn.connection.driver_connection, layout, Counter())
-    cols = ",".join(expression(layout, f) for f in FIELDS)
+    cols = ",".join(expression(layout, f, recent=recent) for f in FIELDS)
     sha = hashlib.sha256()
     for key, *items in conn.exec_driver_sql(
         f"select inference_call_id,{cols} from inference_calls order by inference_call_id"
