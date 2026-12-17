@@ -228,7 +228,10 @@ def test_metadata_probe(postgres_engine, tmp_path, monkeypatch, path, expression
     monkeypatch.setattr("sediment_core.evidence.CONTEXT_SCAN_SOURCE_BYTES_LIMIT", 1)
     disk = iter([0, 8192, 8192, 16384])
     monkeypatch.setattr("sim.storage_reads.disk_bytes", lambda pid: next(disk))
-    monkeypatch.setattr("sim.storage_reads.measured_io", lambda *args: {"heap": 8192})
+    traces = iter(
+        [{"heap": 8192, "native_calls": 2, "native_bytes": 4896}, {"heap": 8192}]
+    )
+    monkeypatch.setattr("sim.storage_reads.measured_io", lambda *args: next(traces))
     log = tmp_path / "log"
     log.touch()
     if expression != "normal":
@@ -267,43 +270,61 @@ def test_metadata_probe(postgres_engine, tmp_path, monkeypatch, path, expression
         assert result["counters"] == {"queries": 3 if path == "metadata" else 4}
 
 
-def test_probe_rejects_missing_native_events(postgres_engine, tmp_path, monkeypatch):
+@pytest.mark.parametrize("calls", [None, 1, 3, 4])
+def test_probe_decoder_events(postgres_engine, tmp_path, monkeypatch, calls):
     target = list(fixture("smoke"))[9]
     assert FactStore(postgres_engine).store_inference_call(target)
     with postgres_engine.connect() as conn:
-        codec = conn.exec_driver_sql(
-            "select pg_column_compression(input_messages) from inference_calls"
-        ).scalar_one()
+        codec, size = conn.exec_driver_sql(
+            "select pg_column_compression(input_messages), octet_length(input_messages) from inference_calls"
+        ).one()
     assert codec in ("pglz", "lz4")
     flags = {target.inference_call_id: {"input_messages": codec}}
-    disk = iter([0, 8192])
+    disk = iter([0, 8192, 8192, 8192])
     monkeypatch.setattr("sim.storage_reads.disk_bytes", lambda pid: next(disk))
-    monkeypatch.setattr("sim.storage_reads.measured_io", lambda *args: {"heap": 8192})
+    cold = {"heap": 8192}
+    if calls is not None:
+        cold.update(native_bytes=size + 4896, native_calls=calls)
+    traces = iter([cold, {"native_bytes": size, "native_calls": 1}])
+    monkeypatch.setattr("sim.storage_reads.measured_io", lambda *args: next(traces))
     log = tmp_path / "log"
     log.touch()
-    with pytest.raises(ValueError, match="native decoder mismatch"):
-        probe(postgres_engine, codec, tmp_path, target, None, "input", flags, log, {})
+    args = (postgres_engine, codec, tmp_path, target, None, "input", flags, log, {})
+    if calls == 3:
+        for result in probe(*args).values():
+            assert result["counters"]["compressed_fields"] == 1
+    else:
+        with pytest.raises(ValueError, match="native decoder mismatch"):
+            probe(*args)
 
 
 @pytest.mark.parametrize("layout", ["pglz", "lz4"])
 def test_native_controls(layout):
-    counts = {"decompressed": 123}
-    check_native_trace(
-        layout, "input", "cold", counts, {"native_bytes": 124, "native_calls": 2}
-    )
-    check_native_trace(
-        layout, "input", "warm", counts, {"native_bytes": 123, "native_calls": 1}
-    )
+    counts = {"decompressed": 123, "compressed_fields": 2}
+    for state, calls, size in (("cold", 4, 5019), ("warm", 2, 123)):
+        trace = {"native_bytes": size, "native_calls": calls}
+        check_native_trace(layout, "full", state, counts, trace)
+        for wrong in (0, 1, calls - 1, calls + 1, float(calls)):
+            with pytest.raises(ValueError, match="native decoder mismatch"):
+                check_native_trace(
+                    layout, "full", state, counts, dict(trace, native_calls=wrong)
+                )
+        for wrong in (size - 1, size + 1):
+            with pytest.raises(ValueError, match="native decoder mismatch"):
+                check_native_trace(
+                    layout, "full", state, counts, dict(trace, native_bytes=wrong)
+                )
     with pytest.raises(ValueError, match="missing compressed control"):
         check_native_trace(layout, "input", "warm", {}, {})
-    for state, trace in (
-        ("cold", {}),
-        ("warm", {"native_bytes": 123}),
-        ("warm", {"native_bytes": 124, "native_calls": 2}),
-        ("cold", {"native_bytes": 122, "native_calls": 1}),
-    ):
-        with pytest.raises(ValueError, match="native decoder mismatch"):
-            check_native_trace(layout, "input", state, counts, trace)
+
+
+def test_decoder_startup_control():
+    trace = {"native_calls": 4, "native_bytes": 8754}
+    check_native_trace("whole", "publish", "cold", {"decompressed": 999}, trace)
+    with pytest.raises(ValueError, match="native decoder mismatch"):
+        check_native_trace("whole", "publish", "cold", {}, dict(trace, native_calls=1))
+    with pytest.raises(ValueError, match="native decoder mismatch"):
+        check_native_trace("whole", "publish", "warm", {}, trace)
 
 
 ROOT = Path(__file__).parents[1]
@@ -311,8 +332,8 @@ ARCHIVES = ROOT / "inference-storage"
 # Pin observations that cannot be recomputed from the returned data, including
 # raw backend counters. Regenerate only after reviewing a new qualification.
 OBSERVATIONS = {
-    "large": "5a7f4be5f574aa5cf3390292eb6a9d01909a44c7c1a07378a308fcc0ab2270b2",
-    "smoke": "b8c64d6c345407f63b85bbf915fcc37c85ad896d16574c68ef05325294c332d7",
+    "large": "d58b3d6767e66677a7d6283036245e43042630833257c32af9b02e759c723489",
+    "smoke": "e6b7b20d510611bba4e34ca6a41abc4453226a9c78c1b36dd3776a9349a93c77",
 }
 
 
@@ -390,6 +411,30 @@ def validate_result(result, layout, name, reference, prior):
             }
 
 
+def validate_decoders(profile, layout, name, state, result, control):
+    # Pin field multiplicities separately from both current observations.
+    # Publication fetches each compressed input twice and each raw once.
+    fields = size = 0
+    if layout in ("pglz", "lz4"):
+        inputs = 48 if profile == "large" else 8
+        fields = {
+            "input": 1,
+            "full": 2,
+            "session": inputs,
+            "publish": 2 * inputs + (50 if profile == "large" else 10),
+            "context": 49 if profile == "large" else (8 if layout == "lz4" else 0),
+        }.get(name, 0)
+        size = control["counters"].get("decompressed", 0)
+        assert result["counters"].get("decompressed", 0) == size
+    assert result["counters"].get("compressed_fields", 0) == fields
+    if state == "cold":
+        long_startup = name in ("model", "publish")
+        fields += 4 if long_startup else 2
+        size += 8754 if long_startup else 4896
+    assert result["trace"].get("native_calls", 0) == fields
+    assert result["trace"].get("native_bytes", 0) == size
+
+
 def validate_trials(profile, trials):
     prior = json.loads((ROOT / "export-staging.json").read_bytes())["capacity"][
         profile
@@ -429,19 +474,14 @@ def validate_trials(profile, trials):
                     validate_result(
                         result, layout, name, control["pglz"][name]["cold"], prior
                     )
-                    if layout in ("pglz", "lz4"):
-                        # Use the earlier per-codec field flags, independent of
-                        # the current server trace and current derived ratios.
-                        expected = control[layout][name][state]["counters"].get(
-                            "decompressed", 0
-                        )
-                        assert result["counters"].get("decompressed", 0) == expected
-                        trace = result["trace"]
-                        actual = trace.get("native_bytes", 0)
-                        assert (trace.get("native_calls", 0) > 0) == (actual > 0)
-                        assert actual >= expected
-                        if state == "warm":
-                            assert actual == expected
+                    validate_decoders(
+                        profile,
+                        layout,
+                        name,
+                        state,
+                        result,
+                        control[layout][name][state],
+                    )
 
 
 @pytest.mark.parametrize("profile", ["smoke", "large"])
@@ -488,6 +528,38 @@ def test_reject_modified_observations(mutation):
                 )
     with pytest.raises(AssertionError):
         validate_trials("smoke", trials)
+
+
+@pytest.mark.parametrize("profile", ["smoke", "large"])
+def test_reject_collapsed_decoder_counts(profile):
+    trials = json.loads(
+        gzip.decompress((ARCHIVES / f"audit-reads-{profile}.json.gz").read_bytes())
+    )
+    validate_trials(profile, trials)
+    changed = 0
+    for trial in trials:
+        for layout in ("pglz", "lz4"):
+            for pair in trial["layouts"][layout].values():
+                for result in pair.values():
+                    trace = result["trace"]
+                    if trace.get("native_calls", 0) > 1:
+                        trace["native_calls"] = 1
+                        changed += 1
+    assert changed == (115 if profile == "smoke" else 130)
+    with pytest.raises(AssertionError):
+        validate_trials(profile, trials)
+
+
+def test_reject_matching_but_wrong_field_and_decoder_counts():
+    trials = json.loads(
+        gzip.decompress((ARCHIVES / "audit-reads-large.json.gz").read_bytes())
+    )
+    validate_trials("large", trials)
+    for result in trials[0]["layouts"]["lz4"]["publish"].values():
+        result["counters"]["compressed_fields"] -= 1
+        result["trace"]["native_calls"] -= 1
+    with pytest.raises(AssertionError):
+        validate_trials("large", trials)
 
 
 def test_physical_audit():
