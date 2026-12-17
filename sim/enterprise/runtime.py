@@ -108,7 +108,7 @@ def server(root, url, a):
                     proc.wait()
 
 
-def snapshot(engine, lsn, api, pg):
+def snapshot(engine, lsn, api, pg, driver=None):
     r = sample(engine, lsn)
     with engine.connect() as c:
         sql = c.exec_driver_sql
@@ -144,7 +144,8 @@ def snapshot(engine, lsn, api, pg):
         )
     r["processes"] = {}
     for name, processes in [
-        ("driver", [psutil.Process()]),
+        ("driver", [driver or psutil.Process()]),
+        *([("coordinator", [psutil.Process()])] if driver else []),
         ("api", [api, *api.children(recursive=True)]),
         ("pg", [pg, *pg.children()]),
     ]:
@@ -196,10 +197,12 @@ def worker_stats(root, r):
     for path in root.glob("worker-*"):
         pid = path.name.split("-")[1]
         lines = path.read_text().splitlines()
+        peak_file = root / f"checkout-peak-{pid}"
         rows[pid] = dict(
             responses=lines.count("ack"),
             checkout_ms=distribution(int(x) / 1e6 for x in lines if x != "ack"),
             connections=0,
+            checkout_peak=int(peak_file.read_text()) if peak_file.is_file() else 0,
             cpu_s=0,
             rss=0,
         )
@@ -220,5 +223,19 @@ def worker_stats(root, r):
                 for key, value in metrics.items():
                     rows[pid][key] = max(rows[pid][key], value)
     r["workers"] = rows
+    # Sampled pg_stat_activity peaks are a lower bound; checkout_peak is exact.
     r["api_peak"] = max(s["api_connections"] for s in samples)
+    r["api_peak_sampled"] = r["api_peak"]
+    r["checkout_peak"] = sum(row["checkout_peak"] for row in rows.values())
+    responses = [row["responses"] for row in rows.values()]
+    total = sum(responses)
+    r["worker_share"] = (
+        dict(
+            minimum=min(responses) / total,
+            maximum=max(responses) / total,
+            skew=(max(responses) - min(responses)) / total,
+        )
+        if total
+        else dict(minimum=0, maximum=0, skew=0)
+    )
     r["killed"] = [p.name.split("-")[1] for p in root.glob("killed-*")]

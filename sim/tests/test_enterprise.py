@@ -324,18 +324,25 @@ def test_worker_negative_controls():
         ack_ms={"n": 6},
         refused=0,
         outcomes={"gateway_stored": 6},
+        # Combined dual-engine ceiling is 2 × workers × (pool + overflow) = 8.
         api_peak=4,
+        checkout_peak=6,
+        worker_share=dict(minimum=0.5, maximum=0.5, skew=0.0),
     )
     check_workers(r)
+    # A peak above the old 1× capture budget but within 2× must still pass.
+    check_workers(r | dict(api_peak=7, checkout_peak=7))
     for change in (
-        dict(api_peak=5),
+        dict(api_peak=9),
+        dict(checkout_peak=9),
         dict(dispatched=5),
         dict(killed=["1"]),
         dict(workers={"1": row}),
+        dict(worker_share=dict(minimum=0.2, maximum=0.9, skew=0.5)),
     ):
         with pytest.raises(InvariantError):
             check_workers(r | change)
-    for change in (dict(responses=0), dict(responses=2), dict(connections=3)):
+    for change in (dict(responses=0), dict(responses=2), dict(connections=5)):
         r["workers"]["2"] = row | change
         with pytest.raises(InvariantError):
             check_workers(r)
@@ -379,3 +386,52 @@ def test_replay_requires_a_replacement_and_a_matching_duplicate():
     r["after"]["clients"].pop(next(iter(set(r["workers"]) - set(r["killed"]))))
     with pytest.raises(InvariantError, match="unattributed API connections"):
         validate(r)
+
+
+def test_isolated_scheduler_counts_dropped_attempts():
+    a = SimpleNamespace(
+        duration=1, rate=20, writers=1, inflight=1, queue=1, retry=1, seed=539
+    )
+    lag = []
+    events, _, _ = schedule(
+        a, lambda i: time.sleep(0.01), time.monotonic() - 2, wake_ms=lag
+    )
+    assert any(v == "drop" for *_, v in events)
+    assert len(lag) == len(events) == 40
+    assert min(lag) >= 1000
+
+
+def test_isolated_trial_requires_complete_process_samples():
+    trial = published("mixed-86-539")
+    trial["scheduler_lag_ms"]["n"] -= 1
+    with pytest.raises(InvariantError, match="missing arrivals"):
+        validate(trial)
+    trial = published("mixed-86-539")
+    trial["window_end"]["driver"]["rss"] = 0
+    with pytest.raises(InvariantError, match="missing process"):
+        validate(trial)
+
+
+def test_repeated_mixed_qualification():
+    from sim.enterprise.repeats import check_series
+
+    control = published("transport-86-539")
+    trials = [published(f"mixed-86-{seed}") for seed in (539, 540, 541)]
+    result = check_series(control, trials)
+    assert result == dict(offered=86, trials=3, minimum_new_per_s=25796 / 300)
+    capture = published("capture-86-539")
+    assert validate(capture) and capture["sha256"] == control["sha256"]
+    assert capture["manifest"] == dict(control["manifest"], mode="capture")
+    with pytest.raises(InvariantError, match="three mixed"):
+        check_series(control, trials[:2])
+    with pytest.raises(InvariantError, match="duplicate trial"):
+        check_series(control, [trials[0]] * 3)
+    with pytest.raises(InvariantError, match="different control"):
+        check_series(dict(control, sha256="0" * 64), trials)
+    with pytest.raises(InvariantError, match="invalid transport"):
+        check_series(dict(control, outcomes={"drop": 25800}), trials)
+    with pytest.raises(InvariantError, match="failed mixed"):
+        check_series(control, [*trials[:2], dict(trials[2], status="FAIL")])
+    trials[2]["backlog"][-1]["waiting"] = 1
+    with pytest.raises(InvariantError, match="persistent backlog"):
+        check_series(control, trials)
