@@ -23,7 +23,9 @@
 ### Added
 
 - Measure scheduled capture, concurrent reads, weekly exports and recovery
-  with the opt-in [PostgreSQL qualification runner](sim/enterprise.md) (#539).
+  with the opt-in [PostgreSQL qualification runner](sim/enterprise.md).
+  Run the sender separately with `--isolated` and check repeated
+  five-minute trials against an HTTP control (#539).
 
 - Measure Session-local compression, batched reads, recovery and
   sustained capture across checkpoints with the

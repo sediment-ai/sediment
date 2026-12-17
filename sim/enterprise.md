@@ -67,6 +67,47 @@ one acknowledged request, recheck the ledger and dump and restore a
 quiescent database. The separate reliability suite covers in-flight
 failure, durable enqueue, expiry and a moving snapshot cutoff.
 
+## Five-minute isolated repeats
+
+Run sequentially with fresh output files. Check preflight without
+`--execute` first. The sender, reader, Uvicorn and PostgreSQL run in
+separate processes on one host. The sender opens the prepared spool
+read-only and signals readiness before the shared monotonic start.
+`--isolated` adds 256 MiB and 1 KiB per attempt to the memory plan for
+the interpreter and transfer of event data. The watchdog covers the
+whole tree. The interruption probe uses in-process replay state and
+cannot use this option.
+
+```sh
+for mode in mixed transport capture; do
+  for seed in 539 540 541; do
+    uv run python -m sim.enterprise --isolated --mode "$mode" --duration 300 \
+      --rate 86 --seed "$seed" --writers 8 --disk-gib 13 --setup 900 \
+      --execute --output "$mode-86-$seed.json"
+    if [ "$mode" != mixed ]; then break; fi
+  done
+done
+uv run python -m sim.enterprise.repeats transport-86-539.json mixed-86-*.json
+```
+
+The series check requires at least three passing mixed trials with
+distinct seeds and request digests, matching settings and revision,
+and a five-minute stub run matching one digest. All scheduled calls
+must succeed without retries. The stub must finish at least 99% within
+the window and drain in under one second. Its storage verdict stays
+INCONCLUSIVE. To screen for accumulating work, compare ten 15-second
+samples per half. Require median pending in the second half within one
+call above the first half or lower, median waiting zero in the second
+half and no waiting at the deadline. Inspect peaks and RSS separately.
+These samples can miss stalls between boundaries.
+
+`scheduler_lag_ms` measures from due time to scheduler wakeup for every
+arrival, including drops. `lag_ms` runs through dispatch for admitted
+work. `response_ms` includes spool access, request preparation, local
+HTTP and response handling. Compare the stub to the same seed through
+the API and then add mixed reads. Subtracting percentiles cannot
+identify the cost of a particular stage.
+
 ## What is measured
 
 The CLI uses a single production Uvicorn process with lifespan, restricted
@@ -167,7 +208,8 @@ per-call planning. The physical delta covers public tables, indexes and TOAST. W
 LSN distance and includes background work. Cumulative PostgreSQL statistics
 can lag. CPU seconds cover sampled live processes and miss exited backends.
 Summed RSS can count shared pages repeatedly. Driver CPU includes the
-reader. ClientRead is an idle backend wait. Sampled connections and locks
+reader unless isolated. In isolated runs the coordinator includes the
+reader, sampling and any stub server. ClientRead is an idle backend wait. Sampled connections and locks
 cannot establish pool checkout delay. Working bytes sample projection
 files while live. They are a lower bound on temporary peak space.
 

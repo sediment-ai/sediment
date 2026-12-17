@@ -307,3 +307,52 @@ def test_projection_files_are_reproducible():
             )
         )
         assert json.loads(json.dumps(expected)) == stored["rows"]
+
+
+def test_isolated_scheduler_counts_dropped_attempts():
+    a = SimpleNamespace(
+        duration=1, rate=20, writers=1, inflight=1, queue=1, retry=1, seed=539
+    )
+    lag = []
+    events, _, _ = schedule(
+        a, lambda i: time.sleep(0.01), time.monotonic() - 2, wake_ms=lag
+    )
+    assert any(v == "drop" for *_, v in events)
+    assert len(lag) == len(events) == 40
+    assert min(lag) >= 1000
+
+
+def test_isolated_trial_requires_complete_process_samples():
+    trial = published("mixed-86-539")
+    trial["scheduler_lag_ms"]["n"] -= 1
+    with pytest.raises(InvariantError, match="missing arrivals"):
+        validate(trial)
+    trial = published("mixed-86-539")
+    trial["window_end"]["driver"]["rss"] = 0
+    with pytest.raises(InvariantError, match="missing process"):
+        validate(trial)
+
+
+def test_repeated_mixed_qualification():
+    from sim.enterprise.repeats import check_series
+
+    control = published("transport-86-539")
+    trials = [published(f"mixed-86-{seed}") for seed in (539, 540, 541)]
+    result = check_series(control, trials)
+    assert result == dict(offered=86, trials=3, minimum_new_per_s=25796 / 300)
+    capture = published("capture-86-539")
+    assert validate(capture) and capture["sha256"] == control["sha256"]
+    assert capture["manifest"] == dict(control["manifest"], mode="capture")
+    with pytest.raises(InvariantError, match="three mixed"):
+        check_series(control, trials[:2])
+    with pytest.raises(InvariantError, match="duplicate trial"):
+        check_series(control, [trials[0]] * 3)
+    with pytest.raises(InvariantError, match="different control"):
+        check_series(dict(control, sha256="0" * 64), trials)
+    with pytest.raises(InvariantError, match="invalid transport"):
+        check_series(dict(control, outcomes={"drop": 25800}), trials)
+    with pytest.raises(InvariantError, match="failed mixed"):
+        check_series(control, [*trials[:2], dict(trials[2], status="FAIL")])
+    trials[2]["backlog"][-1]["waiting"] = 1
+    with pytest.raises(InvariantError, match="persistent backlog"):
+        check_series(control, trials)
