@@ -199,3 +199,35 @@ def test_api_disposes_its_engine_when_schema_verification_fails(
             pass
 
     assert engine.pool.checkedout() == 0
+
+
+def test_api_bounds_both_independent_pools(postgres_database_url, monkeypatch, caplog):
+    import logging
+
+    from sqlalchemy.exc import TimeoutError as CheckoutTimeout
+
+    monkeypatch.setattr(settings, "database_url", SecretStr(postgres_database_url))
+    monkeypatch.setattr(settings, "dev_mode", True)
+    monkeypatch.setattr(settings, "api_pool_size", 1)
+    monkeypatch.setattr(settings, "api_max_overflow", 1)
+    with caplog.at_level(logging.INFO, logger="sediment.api"):
+        with TestClient(app):
+            assert any(
+                "api_connection_ceiling per_process=4" in record.message
+                for record in caplog.records
+            )
+            engines = (app.state.database_engine, app.state.workers._engine)
+            pools = [engine.pool for engine in engines]
+            assert pools[0] is not pools[1]
+            # Hold the dual-engine ceiling at once (2 engines × (1+1)).
+            held = [engine.connect() for engine in engines for _ in range(2)]
+            try:
+                for engine in engines:
+                    engine.pool._timeout = 0.01
+                    with pytest.raises(CheckoutTimeout):
+                        engine.connect()
+            finally:
+                for connection in held:
+                    connection.close()
+    for pool in pools:
+        assert pool.checkedout() == pool.checkedin() == 0

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import os
+from pathlib import Path
 import secrets
 import socket
 import subprocess
@@ -19,7 +20,7 @@ from sim.reliability.load import sample
 
 
 @contextmanager
-def server(root, url):
+def server(root, url, a):
     password = secrets.token_hex(32)
     provision_database(
         url,
@@ -46,7 +47,11 @@ def server(root, url):
                 sys.executable,
                 "-m",
                 "uvicorn",
-                "sediment_api.main:app",
+                "sim.enterprise.probe:observed",
+                "--app-dir",
+                str(Path(__file__).resolve().parents[2]),
+                "--workers",
+                str(a.workers),
                 "--fd",
                 str(fd),
                 "--log-level",
@@ -54,6 +59,12 @@ def server(root, url):
                 "--no-access-log",
             ],
             cwd=root,
+            env=dict(
+                os.environ,
+                SEDIMENT_API_POOL_SIZE=str(a.pool_size),
+                SEDIMENT_API_MAX_OVERFLOW=str(a.overflow),
+            ),
+            start_new_session=True,
             pass_fds=(fd,),
         )
         try:
@@ -62,7 +73,9 @@ def server(root, url):
                 try:
                     with urllib.request.urlopen(base + "/health", timeout=0.25) as res:
                         require(res.status == 200, "health")
-                    break
+                    if len(list(root.glob("ready-*"))) == a.workers:
+                        break
+                    time.sleep(0.05)
                 except (OSError, TimeoutError):
                     time.sleep(0.05)
             else:
@@ -74,13 +87,24 @@ def server(root, url):
             else:
                 raise ValueError("anonymous ingest")
             yield psutil.Process(proc.pid)
+            request = urllib.request.Request(
+                base + "/v1/facts",
+                headers={
+                    "Authorization": "Bearer " + os.environ["SEDIMENT_API_BEARER_TOKEN"]
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=2):
+                    raise ValueError("ingest credential read Facts")
+            except urllib.error.HTTPError as e:
+                require(e.code == 403, "operator boundary")
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 try:
                     proc.wait(15)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    os.killpg(proc.pid, 9)
                     proc.wait()
 
 
@@ -102,22 +126,38 @@ def snapshot(engine, lsn, api, pg, driver=None):
         from pg_stat_user_tables where relname in ('sessions','inference_calls','inference_call_aliases')
         """)
         }
+        r["api_connections"], r["other_connections"] = sql(
+            """
+        select count(*) filter(where usename=%s), count(*) filter(where usename<>%s)
+        from pg_stat_activity where datname=current_database() and backend_type='client backend'
+        """,
+            (DEFAULT_ROLES.runtime, DEFAULT_ROLES.runtime),
+        ).one()
+        r["clients"] = dict(
+            sql("""select application_name,count(*) from pg_stat_activity
+          where datname=current_database() and backend_type='client backend' group by 1""").all()
+        )
         r["waits"] = dict(
             sql(
                 "select coalesce(wait_event,'running'),count(*) from pg_stat_activity where datname=current_database() group by 1"
             ).all()
         )
+    r["processes"] = {}
     for name, processes in [
         ("driver", [driver or psutil.Process()]),
         *([("coordinator", [psutil.Process()])] if driver else []),
-        ("api", [api]),
+        ("api", [api, *api.children(recursive=True)]),
         ("pg", [pg, *pg.children()]),
     ]:
         cpu = rss = 0
         for p in processes:
             try:
-                cpu += sum(p.cpu_times()[:2])
-                rss += p.memory_info().rss
+                seconds = sum(p.cpu_times()[:2])
+                resident = p.memory_info().rss
+                if name == "api":
+                    r["processes"][str(p.pid)] = dict(cpu_s=seconds, rss=resident)
+                cpu += seconds
+                rss += resident
             except psutil.NoSuchProcess:
                 continue
         r[name] = dict(cpu_s=cpu, rss=rss)
@@ -148,3 +188,54 @@ def transport():
         finally:
             server.shutdown()
             thread.join()
+
+
+def worker_stats(root, r):
+    from . import distribution
+
+    rows = {}
+    for path in root.glob("worker-*"):
+        pid = path.name.split("-")[1]
+        lines = path.read_text().splitlines()
+        peak_file = root / f"checkout-peak-{pid}"
+        rows[pid] = dict(
+            responses=lines.count("ack"),
+            checkout_ms=distribution(int(x) / 1e6 for x in lines if x != "ack"),
+            connections=0,
+            checkout_peak=int(peak_file.read_text()) if peak_file.is_file() else 0,
+            cpu_s=0,
+            rss=0,
+        )
+    samples = [
+        r["idle"],
+        r["before"],
+        *(s for _, s in r["samples"]),
+        r["window_end"],
+        r["after"],
+        r["vacuum"],
+    ]
+    for observation in samples:
+        for pid, metrics in observation["processes"].items():
+            if pid in rows:
+                rows[pid]["connections"] = max(
+                    rows[pid]["connections"], observation["clients"].get(pid, 0)
+                )
+                for key, value in metrics.items():
+                    rows[pid][key] = max(rows[pid][key], value)
+    r["workers"] = rows
+    # Sampled pg_stat_activity peaks are a lower bound; checkout_peak is exact.
+    r["api_peak"] = max(s["api_connections"] for s in samples)
+    r["api_peak_sampled"] = r["api_peak"]
+    r["checkout_peak"] = sum(row["checkout_peak"] for row in rows.values())
+    responses = [row["responses"] for row in rows.values()]
+    total = sum(responses)
+    r["worker_share"] = (
+        dict(
+            minimum=min(responses) / total,
+            maximum=max(responses) / total,
+            skew=(max(responses) - min(responses)) / total,
+        )
+        if total
+        else dict(minimum=0, maximum=0, skew=0)
+    )
+    r["killed"] = [p.name.split("-")[1] for p in root.glob("killed-*")]

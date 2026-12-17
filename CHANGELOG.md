@@ -24,7 +24,16 @@
   tails, records cancelled dispatch, requires a positive seed SFT control for
   weekly mixed runs, and labels DB-direct background reads (#539).
 
+- Multi-worker qualification budgets the dual-engine connection ceiling,
+  records in-process checkout peaks, and documents sticky webhook routing
+  for mirrors (#541).
+
 ### Added
+
+- Opt-in [multi-worker API pools](docs/operate/deploy.md#opt-in-to-multiple-api-processes)
+  with `--kill-worker` fault injection, per-process connection ceiling logs,
+  and a Compose-safe 3+2 staging example. Defaults stay single-process 5+5
+  (`--workers 1` pinned in the image and managed CLI) (#541).
 
 - Measure scheduled capture, concurrent reads, weekly exports and recovery
   with the opt-in [PostgreSQL qualification runner](sim/enterprise.md).

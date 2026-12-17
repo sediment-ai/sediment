@@ -114,9 +114,20 @@ def configure_libpq() -> None:
 
 
 def create_postgres_engine(
-    database_url: str, *, api_work: bool = False, single_connection: bool = False
+    database_url: str,
+    *,
+    api_work: bool = False,
+    single_connection: bool = False,
+    pool_size: int = 5,
+    max_overflow: int = 5,
 ) -> Engine:
     """Create Sediment's bounded synchronous PostgreSQL connection pool."""
+    if single_connection:
+        pool_size, max_overflow = 1, 0
+    if pool_size < 1 or max_overflow < 0:
+        raise ValueError(
+            "PostgreSQL pool size must be positive and overflow nonnegative"
+        )
     if _authority_has_unescaped_userinfo(database_url):
         raise DatabaseURLValidationError(_PASSWORD_ESCAPE_HINT)
     try:
@@ -143,8 +154,8 @@ def create_postgres_engine(
         configure_libpq()
         return create_engine(
             url,
-            pool_size=1 if single_connection else 5,
-            max_overflow=0 if single_connection else 5,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
             pool_timeout=30,
             pool_pre_ping=True,
             connect_args=connect_args,

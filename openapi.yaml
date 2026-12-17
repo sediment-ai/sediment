@@ -1908,7 +1908,9 @@ paths:
   /health:
     get:
       summary: Liveness and version.
-      description: '`{"status": "ok", "version": "<api version>"}`.'
+      description: '`{"status": "ok", "version": "<api version>"}`. Liveness only:
+        with multiple Uvicorn workers any one healthy child can answer, so this does
+        not prove every worker process is ready.'
       operationId: health_health_get
       responses:
         '200':

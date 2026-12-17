@@ -151,13 +151,21 @@ def validate(r):
                 and r["backup"]["bytes"] > 0,
                 "unverified recovery",
             )
-        if a.get("interrupt"):
+        if a.get("interrupt") or a.get("kill_worker"):
             fault = r["outage"]
             require(
                 fault["pending"]
                 == sum(fault["receipts"].values())
                 == o.get("retryable_http", 0) + o.get("transport_failure", 0),
                 "replay discrepancy",
+            )
+        if a.get("kill_worker"):
+            require(
+                fault["remaining"] == 0
+                and 0
+                < fault["committed_before_replay"]
+                == fault["receipts"].get("gateway_duplicate", 0),
+                "ambiguous commit",
             )
         if r.get("backlog"):
             require(
@@ -209,6 +217,8 @@ def validate(r):
             ),
             "payload discrepancy",
         )
+    if "workers" in a:
+        check_workers(r)
     throughput = r["per_s"]
     require(
         throughput["scheduled"] == r["scheduled"] / a["duration"]
@@ -292,6 +302,12 @@ def validate(r):
         ):
             return False
         if a["mode"] == "mixed":
+            if "workers" in a and (
+                not r["point"]["overlapping_ack_ms"]["n"]
+                or not r["session"]["overlapping_ack_ms"]["n"]
+                or all(b["waiting"] for b in r["backlog"][-5:])
+            ):
+                return False
             if "export" not in r or not r["export"]["overlapping_ack_ms"]["n"]:
                 return False
             selected = a["weekly"] * a["turns"] if a["weeks"] else 10
@@ -343,4 +359,79 @@ def backlog(events, duration):
             pending=len(active),
             waiting=len(queued),
             oldest_s=at - min(queued, default=at),
+        )
+
+
+def check_workers(r):
+    a = r["manifest"]
+    if a["mode"] in ("transport", "driver"):
+        return
+    rows = r["workers"]
+    # Each child owns a request engine and a query/mirror engine with the same
+    # pool settings, so the combined ceiling is twice the capture budget.
+    per_engine = a["pool_size"] + a["overflow"]
+    combined = 2 * a["workers"] * per_engine
+    per_process = 2 * per_engine
+    if "samples" in r:
+        samples = [
+            r["idle"],
+            r["before"],
+            *(s for _, s in r["samples"]),
+            r["window_end"],
+            r["after"],
+            r["vacuum"],
+        ]
+        require(
+            max(s["api_connections"] for s in samples) == r["api_peak"]
+            and all(
+                sum(s["clients"].get(pid, 0) for pid in rows) == s["api_connections"]
+                for s in samples
+            ),
+            "unattributed API connections",
+        )
+        require(
+            set(r["after"]["clients"]).intersection(rows)
+            == rows.keys() - set(r["killed"]),
+            "unexpected live workers",
+        )
+    require(0 < r["api_peak"] <= combined, "API connection budget")
+    if "checkout_peak" in r:
+        # In-process checkout peaks catch short spikes; sampled api_peak also
+        # counts idle pooled backends, so the two series are not ordered.
+        require(0 <= r["checkout_peak"] <= combined, "checkout peak budget")
+    require(
+        r["dispatched"]
+        == r["scheduled"] - r["outcomes"].get("drop", 0)
+        == r["ack_ms"]["n"] + r["refused"] + r.get("transport_failures", 0),
+        "dispatch ledger",
+    )
+    require(
+        len(rows) == a["workers"] + int(a["kill_worker"])
+        and all(
+            0 < row["connections"] <= per_process
+            and ("checkout_peak" not in row or 0 <= row["checkout_peak"] <= per_process)
+            and row["responses"]
+            and row["checkout_ms"]["n"]
+            and row["cpu_s"] > 0
+            and row["rss"] > 0
+            for row in rows.values()
+        ),
+        "worker participation",
+    )
+    require(
+        len(r["killed"]) == int(a["kill_worker"]) and set(r["killed"]) <= rows.keys(),
+        "worker loss",
+    )
+    require(
+        sum(w["responses"] for w in rows.values())
+        == r["ack_ms"]["n"] + r.get("outage", {}).get("pending", 0) + len(r["killed"]),
+        "worker receipt ledger",
+    )
+    # Surface skew for operators; never fail historical screens on imbalance.
+    if "worker_share" in r:
+        share = r["worker_share"]
+        require(
+            0 <= share["minimum"] <= share["maximum"] <= 1
+            and abs(share["maximum"] - share["minimum"] - share["skew"]) < 1e-9,
+            "invalid worker share",
         )

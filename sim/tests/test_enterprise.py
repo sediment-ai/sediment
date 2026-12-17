@@ -359,6 +359,85 @@ def test_projection_files_are_reproducible():
         assert json.loads(json.dumps(expected)) == stored["rows"]
 
 
+def test_worker_negative_controls():
+    from sim.enterprise import check_workers
+
+    row = dict(connections=2, responses=3, checkout_ms={"n": 3}, rss=100, cpu_s=1)
+    r = dict(
+        manifest=dict(
+            workers=2, pool_size=1, overflow=1, mode="capture", kill_worker=False
+        ),
+        workers={"1": row, "2": row.copy()},
+        killed=[],
+        scheduled=6,
+        dispatched=6,
+        ack_ms={"n": 6},
+        refused=0,
+        outcomes={"gateway_stored": 6},
+        # Combined dual-engine ceiling is 2 × workers × (pool + overflow) = 8.
+        api_peak=4,
+        checkout_peak=6,
+        worker_share=dict(minimum=0.5, maximum=0.5, skew=0.0),
+    )
+    check_workers(r)
+    # A peak above the old 1× capture budget but within 2× must still pass.
+    check_workers(r | dict(api_peak=7, checkout_peak=7))
+    for change in (
+        dict(api_peak=9),
+        dict(checkout_peak=9),
+        dict(dispatched=5),
+        dict(killed=["1"]),
+        dict(workers={"1": row}),
+        dict(worker_share=dict(minimum=0.2, maximum=0.9, skew=0.5)),
+    ):
+        with pytest.raises(InvariantError):
+            check_workers(r | change)
+    for change in (dict(responses=0), dict(responses=2), dict(connections=5)):
+        r["workers"]["2"] = row | change
+        with pytest.raises(InvariantError):
+            check_workers(r)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--workers", "0"],
+        ["--workers", "9"],
+        ["--pool-size", "0"],
+        ["--overflow", "-1"],
+        ["--kill-worker"],
+        ["--workers", "4", "--pool-size", "11"],
+    ],
+)
+def test_refuse_invalid_worker_plan(options):
+    result = subprocess.run(
+        [sys.executable, "-m", "sim.enterprise", *options], capture_output=True
+    )
+    assert result.returncode == 2 and b"invalid workload" in result.stderr
+
+
+def test_replay_requires_a_replacement_and_a_matching_duplicate():
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "enterprise"
+        / "workers"
+        / "mixedkill.json"
+    )
+    r = json.loads(path.read_text())
+    assert not validate(r)
+    assert r["verified"] == r["calls"] == 400 and r["training"] == r["reopened"]
+    assert r["outage"]["committed_before_replay"] == 1
+    r["outage"]["committed_before_replay"] = 0
+    with pytest.raises(InvariantError, match="ambiguous commit"):
+        validate(r)
+    r = json.loads(path.read_text())
+    r["after"]["clients"].pop(next(iter(set(r["workers"]) - set(r["killed"]))))
+    with pytest.raises(InvariantError, match="unattributed API connections"):
+        validate(r)
+
+
 def test_isolated_scheduler_counts_dropped_attempts():
     a = SimpleNamespace(
         duration=1, rate=20, writers=1, inflight=1, queue=1, retry=1, seed=539

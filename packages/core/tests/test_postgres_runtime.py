@@ -264,3 +264,22 @@ def test_invalid_port_gets_the_same_hint_without_parser_text() -> None:
     rendered = str(captured.value)
     assert "percent-encode" in rendered
     assert "abc" not in rendered and "pa]ss" not in rendered
+
+
+@pytest.mark.parametrize(("size", "overflow"), [(0, 1), (1, -1)])
+def test_refuse_unbounded_pool(size, overflow):
+    with pytest.raises(ValueError, match="pool size"):
+        postgres_engine_module.create_postgres_engine(
+            "postgresql://localhost/test", pool_size=size, max_overflow=overflow
+        )
+
+
+def test_single_connection_takes_precedence_over_pool_options():
+    engine = postgres_engine_module.create_postgres_engine(
+        "postgresql://localhost/test",
+        single_connection=True,
+        pool_size=3,
+        max_overflow=2,
+    )
+    assert engine.pool.size() == 1 and engine.pool._max_overflow == 0
+    engine.dispose()

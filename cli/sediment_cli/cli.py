@@ -783,7 +783,7 @@ def _run_server(host: str, port: int, root: Path, stack: ExitStack) -> int:
     del effective, stored, additions
     import uvicorn
 
-    uvicorn.run("sediment_api.main:app", host=host, port=port)
+    uvicorn.run("sediment_api.main:app", host=host, port=port, workers=1)
     return 0
 
 

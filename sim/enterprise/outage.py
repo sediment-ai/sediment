@@ -87,6 +87,8 @@ class Outage:
             )
             check_receipt(self.queue, item, key not in committed)
         return dict(
+            committed_before_replay=len(committed),
+            remaining=final["pending"],
             pending=state["pending"],
             pending_bytes=state["pending_bytes"],
             oldest_s=state["oldest_pending_age_seconds"],
