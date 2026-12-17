@@ -14,6 +14,9 @@ from sediment_core import (
     CIOutcome,
     DeveloperDecision,
     EditObservation,
+    FactTable,
+    PullRequestMerge,
+    PullRequestRevision,
     Push,
     SessionCommitObservation,
 )
@@ -33,14 +36,132 @@ from sediment_derive import (
 )
 from sediment_derive.attribution import tokenize
 from sediment_derive.inference_call import render_scoring_text
+from sediment_derive.repository_context import validate_context_boundary
 from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
+    RepositoryKey,
+    repository_identity_evidence_of,
     repository_read_key,
+    resolve_repository_rows,
 )
 from sediment_derive.session_commit import SessionCommitBindingResult
 
 SUPPORTING_FACT_LIMIT = 50_000
+
+
+class ReportSources:
+    """Keep name and rename witnesses, adding only same-snapshot source proofs."""
+
+    def __init__(
+        self,
+        snapshot: _FactSnapshot,
+        org_id: str,
+        as_of: datetime,
+        context: RepositoryContext | None,
+    ):
+        self.snapshot = snapshot
+        self.org_id = org_id
+        self.as_of = as_of
+        # A returned context proves only the previous report's selected sources.
+        # Rebuild from this snapshot, including any quarantine changes.
+        validate_context_boundary(org_id, as_of, context)
+        self.loaded = set()
+        self.rows = {}
+        self.renames = {}
+        self.missing_pushes = 0
+        self.context = resolve_repository_rows([], [], org_id, as_of=as_of)
+
+    def lifecycle_mirrors(self, pushes: list[Push]) -> set[RepositoryKey]:
+        """Initially lock only bases needed for attribution."""
+        return {
+            resolved.key
+            for push in pushes
+            if (resolved := self.context.resolve_fact(push)).key is not None
+        }
+
+    def _witnesses(self, keys, names):
+        evidence, renames = self.snapshot.read_repository_context_witnesses(
+            self.org_id,
+            captured_through=self.as_of,
+            source_keys=set(),
+            repositories=keys,
+            slugs=names,
+        )
+        aliases = set()
+        for item in evidence:
+            self.rows[item.source_table, item.source_fact_id, item.role] = item
+            if (
+                item.repository_provider,
+                item.repository_host,
+                item.repository_id,
+            ) in keys and item.repo:
+                aliases.add(item.repo)
+        for rename in renames:
+            self.renames[rename.rename_id] = rename
+            if (
+                rename.repository_provider,
+                rename.repository_host,
+                rename.repository_id,
+            ) in keys:
+                aliases.update((rename.old_repo, rename.new_repo))
+        return aliases - names
+
+    def include(
+        self,
+        *populations: Iterable[
+            Push
+            | SessionCommitObservation
+            | CIOutcome
+            | PullRequestMerge
+            | PullRequestRevision
+        ],
+    ) -> RepositoryContext:
+        keys, names = set(), set()
+        before = len(self.rows)
+        anchors = set()
+        for facts in populations:
+            for fact in facts:
+                if isinstance(
+                    fact, SessionCommitObservation
+                ) and not fact.source_push_id.startswith("local-post-commit:"):
+                    anchors.add(fact.source_push_id)
+                roles = (
+                    ("repo", "head_repo")
+                    if isinstance(fact, (PullRequestRevision, PullRequestMerge))
+                    else ("repo",)
+                )
+                for role in roles:
+                    row = repository_identity_evidence_of(fact, role=role)
+                    self.rows[row.source_table, row.source_fact_id, role] = row
+                    key = (
+                        row.repository_provider,
+                        row.repository_host,
+                        row.repository_id,
+                    )
+                    if key not in self.loaded:
+                        keys.add(key)
+                        if row.repo:
+                            names.add(row.repo)
+        if keys:
+            aliases = self._witnesses(keys, names)
+            # Historical names may have competing claims from other lifetimes.
+            if aliases:
+                self._witnesses(set(), aliases)
+            self.loaded.update(keys)
+        missing = {
+            key for key in anchors if (FactTable.PUSHES, key, "repo") not in self.rows
+        }
+        if missing:
+            for row in self.snapshot.report_push_sources(
+                self.org_id, missing, self.as_of
+            ):
+                self.rows[row.source_table, row.source_fact_id, row.role] = row
+        if len(self.rows) != before:
+            self.context = resolve_repository_rows(
+                self.rows.values(), self.renames.values(), self.org_id, as_of=self.as_of
+            )
+        return self.context
 
 
 @dataclass(frozen=True)
@@ -145,8 +266,9 @@ def load_operational_cohort(
     repository_context: RepositoryContext,
     *,
     attribution_policy: AttributionPolicy,
+    sources: ReportSources | None = None,
     supporting_fact_limit: int = SUPPORTING_FACT_LIMIT,
-    share_push_lookback_days: int | None = None,
+    include_current_share: bool = False,
     read_all_commit_observations: bool = False,
 ) -> OperationalCohort:
     """Load one bounded operational-report cohort from an open Fact snapshot."""
@@ -156,8 +278,15 @@ def load_operational_cohort(
     bounds = (
         scope.observed_between if scope else (datetime.min.replace(tzinfo=UTC), upper)
     )
-    ci_population = snapshot.read_ci_outcomes(
-        org_id, include_raw=False, captured_through=as_of, limit=supporting_fact_limit
+    ci_population = (
+        []
+        if scope
+        else snapshot.read_ci_outcomes(
+            org_id,
+            include_raw=False,
+            captured_through=as_of,
+            limit=supporting_fact_limit,
+        )
     )
     summaries = snapshot.read_inference_call_summaries(
         org_id,
@@ -169,14 +298,14 @@ def load_operational_cohort(
     session_ids = {item.session_id for item in summaries}
     decisions = snapshot.read_decisions(
         org_id,
-        include_raw=scope is not None,
+        include_raw=False,
         captured_through=as_of,
         session_ids=session_ids,
         limit=supporting_fact_limit,
     )
     observations = snapshot.read_edit_observations(
         org_id,
-        include_raw=scope is not None,
+        include_raw=False,
         captured_through=as_of,
         session_ids=session_ids,
         limit=supporting_fact_limit,
@@ -202,15 +331,49 @@ def load_operational_cohort(
         if scope
         else bounds[0]
     )
-    share_lower = (
-        bounds[0] - timedelta(days=share_push_lookback_days)
-        if scope and share_push_lookback_days is not None
-        else push_lower
-    )
-    share_pushes = snapshot.read_pushes(
-        org_id, captured_between=(share_lower, upper), limit=supporting_fact_limit
-    )
-    pushes = [push for push in share_pushes if push.captured_at >= push_lower]
+    push_upper = upper
+    if scope:
+        push_upper = min(
+            upper,
+            bounds[1]
+            + timedelta(
+                minutes=max(
+                    attribution_policy.git_notes.lookback_window_minutes,
+                    attribution_policy.jaccard.lookback_window_minutes,
+                )
+            ),
+        )
+    if scope and include_current_share:
+        current_start = as_of - timedelta(days=scope.cohort_days)
+        share_pushes = snapshot.report_model_pushes(
+            org_id,
+            (push_lower, push_upper),
+            current_start,
+            upper,
+            supporting_fact_limit,
+        )
+        if sources:
+            # The original diagnostic includes unnamed Pushes even outside
+            # scoring windows and in repositories without current activity.
+            start = bounds[0] - timedelta(days=30)
+            sources.missing_pushes = snapshot.report_missing_pushes(
+                org_id, start, upper
+            ) - sum(
+                not push.repo and push.captured_at >= start for push in share_pushes
+            )
+    else:
+        share_pushes = snapshot.read_pushes(
+            org_id,
+            captured_between=(push_lower, push_upper),
+            limit=supporting_fact_limit,
+        )
+        if sources and push_upper < upper:
+            sources.missing_pushes = snapshot.report_missing_pushes(
+                org_id, push_upper, upper
+            )
+    pushes = [
+        push for push in share_pushes if push_lower <= push.captured_at < push_upper
+    ]
 
     if read_all_commit_observations:
         all_commit_observations = snapshot.read_session_commit_observations(
@@ -230,6 +393,8 @@ def load_operational_cohort(
         )
         all_commit_observations = commit_observations
 
+    if sources is not None:
+        repository_context = sources.include(share_pushes, commit_observations)
     bindings = bind_session_commit_keys_result(
         commit_observations,
         org_id,
@@ -300,14 +465,12 @@ def read_scoped_ci_outcomes(
     *,
     limit: int = SUPPORTING_FACT_LIMIT,
 ) -> tuple[set[CommitKey], list[CIOutcome]]:
-    """Read bounded CI outcomes for the commits referenced by scoped Attributions."""
+    """Include sibling attempts even when a run changes commit or repository."""
     commit_keys = scoped_attribution_commits(attributions, repository_context)
-    outcomes = snapshot.read_ci_outcomes(
+    outcomes = snapshot.report_ci_attempts(
         org_id,
-        captured_through=as_of,
-        repository_commits={
-            (repository_read_key(key.repository), key.commit_sha) for key in commit_keys
-        },
-        limit=limit,
+        {(repository_read_key(key.repository), key.commit_sha) for key in commit_keys},
+        as_of,
+        limit,
     )
     return commit_keys, outcomes

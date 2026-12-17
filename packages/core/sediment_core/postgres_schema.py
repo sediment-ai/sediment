@@ -740,6 +740,12 @@ Index(
     session_commit_observations.c.observation_id,
 )
 Index(
+    "ix_session_commit_observations_org_session_time",
+    session_commit_observations.c.org_id,
+    session_commit_observations.c.session_id,
+    session_commit_observations.c.captured_at,
+)
+Index(
     "ix_session_commit_observations_org_commit",
     session_commit_observations.c.org_id,
     session_commit_observations.c.commit_sha,

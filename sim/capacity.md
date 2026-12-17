@@ -168,3 +168,14 @@ selection when #521 lands.
   per frame. Thread CPU excludes input assembly and digest comparison. Byte counts
   exclude scalar columns, offsets, indexes and database overhead. Whole
   Session is an experimental reference with finite codec window size.
+
+## Isolate operational report dependencies
+
+Use the same disposable PostgreSQL 17 setup. Run
+`uv run python -m sim.report_capacity /tmp/report-plans` to compare both
+report payloads with ten fixed calls and independent histories of 50,001
+Facts. The driver checks CI retries against fixed reference payloads, measures
+mirror locks and tests historical context reuse. It checks exact note
+identities and intermediate work for both distinct and repeated commit
+windows. Use `--count 10` for a small control. See the
+[dependency inventory, plans and results](report-capacity.md).

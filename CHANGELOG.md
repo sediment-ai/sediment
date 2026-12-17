@@ -13,6 +13,16 @@
   hosted runner acquisition failed and the required test gate passed (#510).
 - CI preflight now checks Python types in selected Derivation modules (#511).
 
+### Fixed
+
+- Scoped model and lifecycle reports now select supporting CI attempts,
+  Pushes, repository names and commit observations for the cohort. Reusing
+  a scoped context in historical reports preserves eligible CI retries.
+  Model share reads baseline Pushes only for current share rows and limits
+  the longer scoring window to linked Sessions. Lifecycle skips revision
+  mirrors when CI already establishes PR membership (#523). Run
+  `sediment db upgrade` for the Session lookup index in migration 0017.
+
 ## 1.0.0 — 2026-12-15
 
 ### Fixed

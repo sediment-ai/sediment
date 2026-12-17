@@ -72,5 +72,24 @@ These HTTP routes require the operator token. Capture tokens can't read them.
 Two report routes serve bounded windows without shell access: [`GET /v1/reports/model-outcomes`](../reference/api.md#get-v1reportsmodel-outcomes) and [`GET /v1/reports/accepted-work-lifecycle`](../reference/api.md#get-v1reportsaccepted-work-lifecycle). Use an operator token. HTTP cohorts include the start and exclude the end.
 Later evidence through the report cutoff can still resolve outcomes.
 
+Scoped reports select decisions and edits for the selected Sessions. Earlier
+calls can still make a decision ambiguous. CI resolution includes every visible
+attempt through the cutoff for each relevant run, even if an attempt names a
+different commit. CI skip counts still describe the organization. An unrelated
+run can change these counts without changing the selected model's verdicts.
+
+When the evidence cutoff follows the cohort, attribution only needs Pushes
+within reach of the selected calls. Model attribution share uses a separate
+window ending at the cutoff and the preceding 28-day baseline. Only repositories
+with a current share row need baseline Pushes. Scoring uses organization
+activity in the Jaccard window and calls from linked Sessions for the longer
+git-notes window. Both stop at the cutoff. Historical reports rebuild repository evidence at the cutoff even
+when given a previous report's context. A late CI retry remains eligible
+even in the gap between these windows.
+
+A report can still exceed its evidence limit if a selected Session, the
+attribution share baseline or the required repository witnesses are too large.
+Narrow the cohort and check the evidence cutoff before retrying.
+
 ## Keep a result reproducible
 With each result, keep the command, its window and `as_of`, the Sediment version, and the result's policy, Provenance, quarantine revision, and skip counts. To reproduce it later, you also need the database backup and the mirrors from that time.

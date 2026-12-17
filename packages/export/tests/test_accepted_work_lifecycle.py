@@ -144,6 +144,20 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
         def quarantine_revision(self, org_id):
             return 0
 
+        def read_repository_context_witnesses(
+            self, org_id, *, captured_through, source_keys
+        ):
+            assert captured_through == scope.as_of and not source_keys
+            return [], []
+
+        def report_ci_attempts(self, org_id, commits, as_of, limit):
+            assert not commits and as_of == scope.as_of and limit == 50_000
+            return []
+
+        def report_ci_counts(self, org_id, as_of, *, sources_only):
+            assert sources_only and as_of == scope.as_of
+            return {}
+
         def __getattr__(self, name):
             if not name.startswith("read_"):
                 raise AttributeError(name)
@@ -235,6 +249,23 @@ def test_scoped_lifecycle_rejects_oversized_derived_pr_keys_before_read(
         30, as_of=datetime(2026, 9, 6, 12, tzinfo=UTC)
     )
     for index, repo in enumerate(("acme/one", "acme/two"), 1):
+        from sediment_core import Push
+
+        postgres_store.store_push(
+            Push(
+                org_id="acme",
+                provider="github",
+                repo=repo,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id=str(index),
+                clone_url="",
+                ref="refs/heads/main",
+                before_sha="0" * 40,
+                after_sha="a" * 40,
+                captured_at=scope.as_of,
+            )
+        )
         postgres_store.store_pull_request_merge(
             PullRequestMerge(
                 org_id="acme",

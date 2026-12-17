@@ -879,7 +879,7 @@ def test_check_on_a_behind_schema_names_only_the_revision(role_database):
     assert result.revision.value == "behind"
     assert [str(failure) for failure in result.failures] == [
         "database schema revision is behind; the supported head is "
-        "0016_require_repository_identity; "
+        "0017_session_commit_lookup; "
         "fix: run `sediment db upgrade` with the release that supports this schema"
     ]
 

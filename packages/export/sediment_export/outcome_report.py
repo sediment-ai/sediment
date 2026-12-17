@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from itertools import batched
 from math import ceil
 
 from sediment_core import (
@@ -28,8 +29,10 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_core.store import (
+    REPOSITORY_FILTER_KEY_LIMIT,
     InferenceCallIdentity,
     InferenceCallSummary,
+    OperationalReportLimitExceeded,
     _FactSnapshot,
 )
 from sediment_derive import (
@@ -72,6 +75,7 @@ from sediment_derive.repository_identity import (
     declared_repository_key,
     repository_identity_evidence_of,
     repository_identity_of,
+    repository_read_key,
     resolve_repository_rows,
 )
 from sediment_derive.session_commit import (
@@ -94,7 +98,9 @@ from .operational_scope import (
     SUPPORTING_FACT_LIMIT,
     OperationalCohort,
     OperationalReportScope,
+    ReportSources,
     load_operational_cohort,
+    read_scoped_ci_outcomes,
     scoped_attribution_commits,
 )
 
@@ -288,9 +294,9 @@ def _prepare_report_ci(
     return _ReportCIPopulation(result, resolutions)
 
 
-def _report_ci_losses(population: _ReportCIPopulation) -> dict[str, dict[str, int]]:
+def _report_ci_losses(skips: Mapping[str, int]) -> dict[str, dict[str, int]]:
     units = {}
-    for reason, count in sorted(population.result.skipped.items()):
+    for reason, count in sorted(skips.items()):
         unit = (
             "runs"
             if reason == "conflicting_run_identity"
@@ -820,7 +826,7 @@ def build_model_report_result(
             dict(sorted(fate_result.skipped.items())) if fate_result is not None else {}
         ),
         fate_provenance=fate_result.provenance if fate_result is not None else None,
-        ci_skipped=_report_ci_losses(ci_population),
+        ci_skipped=_report_ci_losses(ci_population.result.skipped),
         repository_skipped=inputs.repository_skipped,
     )
 
@@ -858,6 +864,11 @@ def derive_model_report_attribution_share(
     candidate_limit: int | None = None,
     note_session_ids_by_commit: dict[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
+    load_baseline: Callable[
+        [set[RepositoryKey], datetime, datetime],
+        tuple[list[Push], dict[CommitKey, frozenset[str]], RepositoryContext],
+    ]
+    | None = None,
 ) -> tuple[list[RepoAttributionShare], list[AttributionShareAlert]]:
     """Derive attribution share and alerts over the model report window.
 
@@ -869,9 +880,8 @@ def derive_model_report_attribution_share(
     now = _report_now(now, repository_context)
     if pushes is None:
         with store.read_snapshot() as snapshot:
-            context = repository_context or read_repository_context(
-                snapshot, org_id, as_of=now
-            )
+            validate_context_boundary(org_id, now, repository_context)
+            context = read_repository_context(snapshot, org_id, as_of=now)
             return derive_model_report_attribution_share(
                 snapshot,
                 mirrors,
@@ -946,10 +956,16 @@ def derive_model_report_attribution_share(
         ]
     else:
         current = [replace(row, window_start=cutoff, window_end=now) for row in current]
-    if not current or not baseline_pushes:
+    if not current or cutoff is None or baseline_start is None:
         return current, check_attribution_share_alerts(current, [], policy)
 
     current_repos = {declared_repository_key(row) for row in current}
+    if load_baseline is not None:
+        baseline_pushes, note_session_ids_by_commit, repository_context = load_baseline(
+            current_repos, baseline_start, cutoff
+        )
+    if not baseline_pushes:
+        return current, check_attribution_share_alerts(current, [], policy)
     baseline = derive_attribution_share(
         store,
         mirrors,
@@ -961,7 +977,6 @@ def derive_model_report_attribution_share(
         repository_context=repository_context,
         as_of=now,
     )
-    assert baseline_start is not None and cutoff is not None
     baseline = [
         replace(row, window_start=baseline_start, window_end=cutoff) for row in baseline
     ]
@@ -1104,6 +1119,7 @@ class _ModelEvidence(ABC):
     policy: AttributedCompletionPolicy
     supporting_fact_limit: int
     scope: OperationalReportScope | None
+    sources: ReportSources | None = None
     cohort: OperationalCohort = field(init=False)
     share_bindings: SessionCommitBindingResult = field(init=False)
 
@@ -1120,14 +1136,21 @@ class _ModelEvidence(ABC):
             self.context,
             attribution_policy=self.policy.attribution,
             supporting_fact_limit=self.supporting_fact_limit,
-            share_push_lookback_days=30,
-            read_all_commit_observations=True,
+            include_current_share=True,
+            read_all_commit_observations=self.scope is None,
+            sources=self.sources,
         )
-        bindings = bind_session_commit_keys_result(
-            cohort.all_commit_observations,
-            self.org_id,
-            as_of=self.context.as_of,
-            repository_context=self.context,
+        if self.sources is not None:
+            object.__setattr__(self, "context", self.sources.context)
+        bindings = (
+            cohort.bindings
+            if self.scope
+            else bind_session_commit_keys_result(
+                cohort.all_commit_observations,
+                self.org_id,
+                as_of=self.context.as_of,
+                repository_context=self.context,
+            )
         )
         object.__setattr__(self, "cohort", cohort)
         object.__setattr__(self, "share_bindings", bindings)
@@ -1203,10 +1226,12 @@ def generate_operational_model_report(
     assembly_policy = assembly_policy or AttributedCompletionPolicy()
     share_fn = attribution_share_fn or derive_model_report_attribution_share
     with store.read_snapshot() as snapshot:
-        repository_context = repository_context or read_repository_context(
-            snapshot, org_id, as_of=boundary
-        )
         if scope is None:
+            # A context returned by a scoped report is only a partial proof.
+            validate_context_boundary(org_id, boundary, repository_context)
+            repository_context = read_repository_context(
+                snapshot, org_id, as_of=boundary
+            )
             evidence = _HistoricalModelEvidence(
                 snapshot=snapshot,
                 org_id=org_id,
@@ -1215,7 +1240,10 @@ def generate_operational_model_report(
                 supporting_fact_limit=supporting_fact_limit,
             )
         else:
+            sources = ReportSources(snapshot, org_id, boundary, repository_context)
+            repository_context = sources.context
             evidence = _BoundedModelEvidence(
+                sources=sources,
                 snapshot=snapshot,
                 org_id=org_id,
                 context=repository_context,
@@ -1242,34 +1270,109 @@ def _assemble_model_report(
     now = repository_context.as_of
     assembly_policy = evidence.policy
     scope, cohort = evidence.scope, evidence.cohort
-    share_bindings = evidence.share_bindings
     resolved_pushes = [
         (push, repository_context.resolve_fact(push)) for push in cohort.share_pushes
     ]
     push_skips = Counter(
         resolved.reason for _, resolved in resolved_pushes if resolved.key is None
     )
+    if evidence.sources and evidence.sources.missing_pushes:
+        push_skips["repository_identity_absent"] += evidence.sources.missing_pushes
     keys = {resolved.key for _, resolved in resolved_pushes if resolved.key is not None}
     with mirrors.read_repository_snapshot(keys):
-        share_commits: set[CommitKey] = set()
-        for push, resolved in resolved_pushes:
-            if resolved.key is None:
-                continue
-            mirror = mirrors.open_repository(resolved.key)
-            if mirror is not None:
-                share_commits.update(
-                    CommitKey(resolved.key, sha)
-                    for sha in mirror.list_push_commits(
-                        push, assembly_policy.attribution.max_commits_per_push
+        share = AttributionSharePolicy(min_cases_for_decline_verdict=MIN_DRIFT_CASES)
+        scoring = share.attribution
+        seen_notes: set[str] = set()
+
+        def load_notes(pushes: list[Push]) -> dict[CommitKey, frozenset[str]]:
+            nonlocal repository_context
+            share_bindings = evidence.share_bindings
+            share_commits: dict[CommitKey, set[tuple[datetime, datetime]]] = (
+                defaultdict(set)
+            )
+            for push in pushes:
+                resolved = repository_context.resolve_fact(push)
+                if resolved.key is None:
+                    continue
+                mirror = mirrors.open_repository(resolved.key)
+                if mirror is not None:
+                    window = (
+                        push.captured_at
+                        - timedelta(minutes=scoring.git_notes.lookback_window_minutes),
+                        push.captured_at
+                        + timedelta(minutes=scoring.post_push_grace_period_minutes),
                     )
+                    for sha in mirror.list_push_commits(
+                        push, scoring.max_commits_per_push
+                    ):
+                        share_commits[CommitKey(resolved.key, sha)].add(window)
+            if evidence.sources is not None and share_commits:
+                notes = []
+                for batch in batched(share_commits, REPOSITORY_FILTER_KEY_LIMIT):
+                    notes.extend(
+                        snapshot.report_share_notes(
+                            org_id,
+                            as_of=now,
+                            windows={
+                                (
+                                    repository_read_key(k.repository),
+                                    k.commit_sha,
+                                ): share_commits[k]
+                                for k in batch
+                            },
+                            limit=max(1, evidence.supporting_fact_limit - len(notes)),
+                        )
+                    )
+                    if len(notes) > evidence.supporting_fact_limit:
+                        raise OperationalReportLimitExceeded(
+                            "Session commit observation population exceeds limit"
+                        )
+                seen_notes.update(n.observation_id for n in notes)
+                if len(seen_notes) > evidence.supporting_fact_limit:
+                    raise OperationalReportLimitExceeded(
+                        "Session commit observation population exceeds limit"
+                    )
+                repository_context = evidence.sources.include(notes)
+                share_bindings = bind_session_commit_keys_result(
+                    notes, org_id, as_of=now, repository_context=repository_context
                 )
-        share_notes: dict[CommitKey, set[str]] = defaultdict(set)
-        for commit, session_id in share_bindings.bindings:
-            if commit in share_commits:
-                share_notes[commit].add(session_id)
-        share_note_session_ids_by_commit = {
-            key: frozenset(value) for key, value in share_notes.items()
-        }
+            share_notes: dict[CommitKey, set[str]] = defaultdict(set)
+            for commit, session_id in share_bindings.bindings:
+                if commit in share_commits:
+                    share_notes[commit].add(session_id)
+            return {key: frozenset(value) for key, value in share_notes.items()}
+
+        def load_baseline(
+            repositories: set[RepositoryKey], start: datetime, end: datetime
+        ):
+            nonlocal repository_context
+            # Current share has already established the denominator. Its
+            # repositories are locked, and some Pushes also served attribution.
+            existing = [
+                push
+                for push, resolved in resolved_pushes
+                if start <= push.captured_at < end and resolved.key in repositories
+            ]
+            remaining = evidence.supporting_fact_limit - len(cohort.share_pushes)
+            extra = snapshot.report_baseline_pushes(
+                org_id,
+                {repository_read_key(key) for key in repositories},
+                (start, end),
+                {push.push_id for push in existing},
+                max(1, remaining),
+            )
+            if len(extra) > remaining:
+                raise OperationalReportLimitExceeded("Push cohort exceeds limit")
+            repository_context = evidence.sources.include(extra)
+            baseline = existing + extra
+            notes = load_notes(baseline)
+            return baseline, notes, repository_context
+
+        current_pushes = cohort.share_pushes
+        if scope:
+            cutoff = now - timedelta(days=scope.cohort_days)
+            current_pushes = [p for p in current_pushes if p.captured_at >= cutoff]
+        share_note_session_ids_by_commit = load_notes(current_pushes)
         attribution = derive_attribution_result(
             snapshot,
             mirrors,
@@ -1281,7 +1384,19 @@ def _assemble_model_report(
             repository_context=repository_context,
             as_of=now,
         )
-        scoped_attribution_commits(attribution.attributions, repository_context)
+        if evidence.sources is not None:
+            _, attempts = read_scoped_ci_outcomes(
+                snapshot,
+                org_id,
+                attribution.attributions,
+                repository_context,
+                now,
+                limit=evidence.supporting_fact_limit,
+            )
+            repository_context = evidence.sources.include(attempts)
+            cohort = replace(cohort, ci_population=attempts)
+        else:
+            scoped_attribution_commits(attribution.attributions, repository_context)
         abandonment = derive_abandonment(
             snapshot,
             mirrors,
@@ -1321,7 +1436,8 @@ def _assemble_model_report(
             org_id,
             since_days,
             now=now,
-            pushes=cohort.share_pushes,
+            pushes=current_pushes,
+            load_baseline=load_baseline if scope else None,
             candidate_limit=evidence.supporting_fact_limit,
             note_session_ids_by_commit=share_note_session_ids_by_commit,
             repository_context=repository_context,
@@ -1353,6 +1469,14 @@ def _assemble_model_report(
         quarantine_revision=quarantine_revision,
         fate_result=fate,
     )
+    if evidence.sources is not None:
+        counts = snapshot.report_ci_counts(org_id, now)
+        result = replace(result, ci_skipped=_report_ci_losses(counts))
+        missing = counts.get("repository_identity_absent", 0) - sum(
+            not item.repo for item in cohort.ci_population
+        )
+        if missing:
+            assembly.skipped["repository_identity_absent"] += missing
     result = with_model_assembly_diagnostics(result, assembly)
     skipped = dict(result.repository_skipped)
     if push_skips:

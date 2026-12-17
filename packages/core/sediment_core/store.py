@@ -35,7 +35,7 @@ from sqlalchemy import (
     union_all,
     values,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, array, insert
+from sqlalchemy.dialects.postgresql import ARRAY, TSTZMULTIRANGE, Range, array, insert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
@@ -336,6 +336,21 @@ _REPOSITORY_PR_READ_KEY = TypeAdapter(RepositoryPRReadKey)
 
 class RepositoryReadAmbiguous(ValueError):
     """A read selector identifies more than one retained repository namespace."""
+
+
+def _report_repositories(columns, keys):
+    """Bind parallel arrays so large witness sets stay below the parameter ceiling."""
+    if not keys:
+        return false()
+    rows = [_REPOSITORY_READ_KEY.validate_python(key) for key in sorted(keys)]
+    return tuple_(*columns).in_(
+        select(
+            *(
+                func.unnest(literal(list(values), type_=ARRAY(column.type)))
+                for column, values in zip(columns, zip(*rows, strict=True), strict=True)
+            )
+        )
+    )
 
 
 def _repository_selector_condition(table, key: RepositoryReadKey):
@@ -862,6 +877,8 @@ class _FactReadMixin:
         *,
         captured_through: datetime,
         source_keys: set[RepositorySourceReadKey],
+        repositories: set[RepositoryReadKey] | None = None,
+        slugs: set[str] | None = None,
         limit: int = REPOSITORY_IDENTITY_LIMIT,
     ) -> tuple[list[RepositoryIdentityEvidence], list[RepositoryRename]]:
         with self._snap() as snapshot:
@@ -901,6 +918,19 @@ class _FactReadMixin:
                         f"Repository identity witness population exceeds {limit}"
                     )
 
+            def selected(components, *labels):
+                if repositories is None:
+                    return true()
+                return or_(
+                    _report_repositories(components, repositories),
+                    *(
+                        column
+                        == func.any(literal(sorted(slugs), type_=ARRAY(column.type)))
+                        for column in labels
+                        if slugs
+                    ),
+                )
+
             anchor = (
                 select(*_repository_projection_columns(FactTable.PUSHES, "repo"))
                 .where(
@@ -938,9 +968,9 @@ class _FactReadMixin:
                         )
                     )
                 queries = [
-                    statement.distinct(*state).order_by(
-                        *state, _FACT_PRIMARY_KEYS[fact_table]
-                    )
+                    statement.where(selected(columns[4:7], columns[2]))
+                    .distinct(*state)
+                    .order_by(*state, _FACT_PRIMARY_KEYS[fact_table])
                 ]
                 if identifiers := requested.get((fact_table, role)):
                     queries.append(
@@ -978,6 +1008,7 @@ class _FactReadMixin:
                     *_fact_conditions(org_id, FactTable.REPOSITORY_RENAMES, False),
                     repository_renames.c.captured_at <= captured_through,
                 )
+                .where(selected(rename_state[:3], *rename_state[3:]))
                 .distinct(*rename_state)
                 .order_by(*rename_state, repository_renames.c.rename_id),
                 limit,
@@ -1555,6 +1586,7 @@ class _FactReadMixin:
         *,
         captured_through: datetime | None = None,
         merged_through: datetime | None = None,
+        repositories: set[RepositoryReadKey] | None = None,
         repository_prs: set[RepositoryPRReadKey] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
@@ -1571,6 +1603,20 @@ class _FactReadMixin:
                 extra_bindings=0,
             )
             conditions = []
+            if repositories is not None:
+                check_repository_filter_size(len(repositories))
+                conditions.append(
+                    _repository_membership(
+                        tuple(
+                            pull_request_merges.c[name]
+                            for name in _REPOSITORY_COMPONENTS
+                        ),
+                        sorted(
+                            _REPOSITORY_READ_KEY.validate_python(key)
+                            for key in repositories
+                        ),
+                    )
+                )
             if captured_through is not None:
                 conditions.append(pull_request_merges.c.captured_at <= captured_through)
             if merged_through is not None:
@@ -2853,6 +2899,348 @@ class FactStore(_FactReadMixin):
 
 class _FactSnapshot(_FactReadMixin):
     """One borrowed connection's immutable PostgreSQL fact view."""
+
+    def report_model_pushes(
+        self,
+        org_id: OrgId,
+        attribution: tuple[datetime, datetime],
+        current_start: datetime,
+        upper: datetime,
+        limit: int,
+    ) -> list[Push]:
+        """Load the union of current and attribution windows once."""
+        _validate_bounded_fact_read(upper, limit, "Push")
+        c = pushes.c
+        return _query_fact_models(
+            self._connection,
+            org_id,
+            FactTable.PUSHES,
+            False,
+            Push,
+            conditions=(
+                or_(
+                    and_(*_captured_between_conditions(c.captured_at, attribution)),
+                    and_(c.captured_at >= current_start, c.captured_at < upper),
+                ),
+            ),
+            order_by=(c.captured_at, c.push_id),
+            limit=limit,
+            label="Push",
+        )
+
+    def report_baseline_pushes(
+        self,
+        org_id: OrgId,
+        repositories: set[RepositoryReadKey],
+        bounds: tuple[datetime, datetime],
+        already_loaded: set[str],
+        limit: int,
+    ) -> list[Push]:
+        """Only current share rows can require earlier Pushes for comparison."""
+        _validate_bounded_fact_read(bounds[1], limit, "Push")
+        c = pushes.c
+        return _query_fact_models(
+            self._connection,
+            org_id,
+            FactTable.PUSHES,
+            False,
+            Push,
+            conditions=(
+                *_captured_between_conditions(c.captured_at, bounds),
+                _report_repositories(
+                    [c[name] for name in _REPOSITORY_COMPONENTS], repositories
+                ),
+                c.repo != "",
+                ~c.push_id.in_(sorted(already_loaded)),
+            ),
+            order_by=(c.captured_at, c.push_id),
+            limit=limit,
+            label="Push",
+        )
+
+    def report_share_candidates(
+        self,
+        org_id: OrgId,
+        activity: list[tuple[datetime, datetime]],
+        note_activity: list[tuple[datetime, datetime]],
+        sessions: set[str],
+        limit: int | None,
+    ) -> list[ReportInferenceCall]:
+        """Apply inclusive scoring windows and Session eligibility before byte and row limits."""
+        c = inference_calls.c
+
+        def within(spans):
+            lower = min(lo for lo, _ in spans)
+            upper = max(hi for _, hi in spans)
+            # Keep an indexable time bound and exclude gaps between Pushes.
+            condition = c.observed_at.between(lower, upper)
+            if len(spans) == 1:
+                return condition
+            ranges = [Range(lo, hi, bounds="[]") for lo, hi in spans]
+            return and_(
+                condition,
+                c.observed_at.bool_op("<@")(literal(ranges, type_=TSTZMULTIRANGE)),
+            )
+
+        population = within(activity)
+        if sessions:
+            population = or_(
+                population,
+                and_(
+                    within(note_activity),
+                    c.session_id
+                    == func.any(
+                        literal(sorted(sessions), type_=ARRAY(c.session_id.type))
+                    ),
+                ),
+            )
+        return _read_report_calls(
+            self._connection,
+            (*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False), population),
+            limit,
+            "Attribution candidate cohort",
+        )
+
+    def report_missing_pushes(
+        self, org_id: OrgId, start: datetime, end: datetime
+    ) -> int:
+        """Retain missing-name diagnostics even outside the scoring windows."""
+        return self._connection.scalar(
+            select(func.count())
+            .select_from(pushes)
+            .where(
+                *_fact_conditions(org_id, FactTable.PUSHES, False),
+                pushes.c.captured_at >= start,
+                pushes.c.captured_at < end,
+                pushes.c.repo == "",
+            )
+        )
+
+    def report_share_notes(
+        self,
+        org_id: OrgId,
+        windows: dict[RepositoryCommitReadKey, set[tuple[datetime, datetime]]],
+        as_of: datetime,
+        limit: int,
+    ) -> list[SessionCommitObservation]:
+        """Only Sessions with visible calls eligible for this commit can affect notes share."""
+        _validate_bounded_fact_read(as_of, limit, "Session commit observation")
+        check_repository_filter_size(len(windows))
+        rows = []
+        for raw, spans in windows.items():
+            key, sha = _REPOSITORY_COMMIT_READ_KEY.validate_python(raw)
+            # Union inclusive intervals per qualified commit before joining
+            # observations. Distinct pushes can list the same commit repeatedly.
+            merged: list[tuple[datetime, datetime]] = []
+            for start, end in sorted(spans):
+                end = min(end, as_of)
+                if start > end:
+                    continue
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                else:
+                    merged.append((start, end))
+            rows.extend((*key, sha, start, end) for start, end in merged)
+        if not rows:
+            return []
+        n, c = session_commit_observations.c, inference_calls.c
+        names = (*_REPOSITORY_COMPONENTS, "commit_sha")
+        columns = [n[name] for name in names]
+        bounds = select(
+            *(
+                func.unnest(literal(list(items), type_=ARRAY(column.type))).label(name)
+                for column, name, items in zip(
+                    [*columns, c.observed_at, c.observed_at],
+                    (*names, "lo", "hi"),
+                    zip(*rows, strict=True),
+                    strict=True,
+                )
+            )
+        ).subquery()
+        # Match notes before probing Session activity. The materialized keys
+        # prevent PostgreSQL from expanding every window against every call.
+        notes = session_commit_observations.alias("candidate_note")
+        matched = (
+            select(notes.c.observation_id, notes.c.session_id, bounds.c.lo, bounds.c.hi)
+            .select_from(
+                notes.join(
+                    bounds, and_(*(notes.c[name] == bounds.c[name] for name in names))
+                )
+            )
+            .where(notes.c.org_id == org_id, notes.c.captured_at <= as_of)
+            .cte("matched_notes")
+            .prefix_with("MATERIALIZED")
+        )
+        visible_call = select(literal(1)).where(
+            *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+            c.session_id == matched.c.session_id,
+            c.observed_at.between(matched.c.lo, matched.c.hi),
+            c.observed_at.between(
+                min(row[-2] for row in rows), max(row[-1] for row in rows)
+            ),
+        )
+        eligible = select(matched.c.observation_id).where(visible_call.exists())
+        return _query_fact_models(
+            self._connection,
+            org_id,
+            FactTable.SESSION_COMMIT_OBSERVATIONS,
+            False,
+            SessionCommitObservation,
+            conditions=(
+                n.captured_at <= as_of,
+                n.observation_id.in_(eligible),
+            ),
+            order_by=(n.captured_at, n.observation_id),
+            limit=limit,
+            label="Session commit observation",
+        )
+
+    def report_push_sources(
+        self, org_id: OrgId, push_ids: set[str], as_of: datetime
+    ) -> list[RepositoryIdentityEvidence]:
+        """Project visible source Pushes for selected Session commit observations."""
+        _repository_read_bounds(as_of, REPOSITORY_IDENTITY_LIMIT)
+        if len(push_ids) > REPOSITORY_IDENTITY_LIMIT:
+            raise OperationalReportLimitExceeded(
+                "Repository source filter exceeds limit"
+            )
+        query = select(*_repository_projection_columns(FactTable.PUSHES, "repo")).where(
+            *_fact_conditions(org_id, FactTable.PUSHES, False),
+            pushes.c.captured_at <= as_of,
+            pushes.c.push_id.in_(sorted(push_ids)),
+        )
+        return [
+            _repository_evidence(row, FactTable.PUSHES, "repo")
+            for row in self._connection.execute(query).mappings()
+        ]
+
+    def report_ci_attempts(
+        self,
+        org_id: OrgId,
+        repository_commits: set[RepositoryCommitReadKey],
+        as_of: datetime,
+        limit: int,
+    ) -> list[CIOutcome]:
+        """Close selected commits over the forge run namespace, including conflicts."""
+        _validate_bounded_fact_read(as_of, limit, "CI outcome")
+        c = ci_outcomes.c
+        condition = _repository_composite_condition(
+            ci_outcomes, c.commit_sha, qualified_keys=repository_commits
+        )
+        if not repository_commits:
+            return []
+        namespace = (c.repository_provider, c.repository_host, c.provider, c.run_id)
+        runs = select(*namespace).where(
+            *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+            c.captured_at <= as_of,
+            condition,
+        )
+        return _query_fact_models(
+            self._connection,
+            org_id,
+            FactTable.CI_OUTCOMES,
+            False,
+            CIOutcome,
+            include_raw=False,
+            conditions=(c.captured_at <= as_of, tuple_(*namespace).in_(runs)),
+            order_by=(c.captured_at, c.outcome_id),
+            limit=limit,
+            label="CI outcome",
+        )
+
+    def report_ci_counts(
+        self, org_id: OrgId, as_of: datetime, *, sources_only: bool = False
+    ) -> dict[str, int]:
+        """Global source, run and commit diagnostics in one row (ADR 0010/0019).
+
+        uq_ci_run guarantees one result per attempt. A missing slug declines
+        its entire run. Workflow identity ignores empty optional fields.
+        """
+        _repository_read_bounds(as_of, REPOSITORY_IDENTITY_LIMIT)
+        c = ci_outcomes.c
+
+        if sources_only:
+            absent = self._connection.scalar(
+                select(func.count())
+                .select_from(ci_outcomes)
+                .where(
+                    *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                    c.captured_at <= as_of,
+                    c.repo == "",
+                )
+            )
+            return {"repository_identity_absent": absent} if absent else {}
+
+        def varies(col):
+            return func.min(col) != func.max(col)
+
+        conflict = or_(
+            *(
+                varies(col)
+                for col in (
+                    c.repository_id,
+                    c.commit_sha,
+                    c.branch,
+                    c.workflow_id,
+                    case((c.workflow_name != "", c.workflow_name)),
+                    func.nullif(c.workflow_path, ""),
+                )
+            )
+        )
+
+        # Last verdict by attempt; non-verdict attempts never replace a verdict.
+        def latest(result):
+            return func.coalesce(
+                func.max(func.coalesce(c.run_attempt, 0)).filter(c.result == result), -1
+            )
+
+        passed, failed = latest("passed"), latest("failed")
+        verdict = case((passed > failed, 1), (failed > passed, 0))
+        runs = (
+            select(
+                c.repository_provider,
+                c.repository_host,
+                func.min(c.repository_id).label("repo_id"),
+                func.min(c.commit_sha).label("sha"),
+                func.count().filter(c.repo == "").label("absent"),
+                func.coalesce(conflict, False).label("conflict"),
+                verdict.label("verdict"),
+            )
+            .where(
+                *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                c.captured_at <= as_of,
+            )
+            .group_by(c.repository_provider, c.repository_host, c.provider, c.run_id)
+            .cte("report_runs")
+        )
+        r = runs.c
+        ambiguous = (
+            select(r.sha)
+            .where(r.absent == 0, ~r.conflict)
+            .group_by(r.repository_provider, r.repository_host, r.repo_id, r.sha)
+            .having(varies(r.verdict))
+            .subquery()
+        )
+        row = self._connection.execute(
+            select(
+                func.sum(r.absent),
+                func.count().filter(r.absent == 0, r.conflict),
+                select(func.count()).select_from(ambiguous).scalar_subquery(),
+            )
+        ).one()
+        return {
+            k: int(v)
+            for k, v in zip(
+                (
+                    "repository_identity_absent",
+                    "conflicting_run_identity",
+                    "ambiguous_workflow_verdicts",
+                ),
+                row,
+                strict=True,
+            )
+            if v
+        }
 
     @contextmanager
     def stream_context_source(

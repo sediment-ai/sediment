@@ -12,6 +12,7 @@ from gitfixtures import FIB, commit_all, make_remote, make_work_repo
 from sediment_core import (
     CIOutcome,
     DeveloperDecision,
+    FactTable,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
@@ -264,6 +265,26 @@ def test_lifecycle_renamed_ci_retry_and_foreign_host_run_stay_separate(
     assert report.accepted_work.ci_linked.count == report.accepted_work.ci_passed == 1
     assert report.accepted_work.ci_failed == 0
     assert "ambiguous_ci_verdict" not in report.accepted_work.skips
+    scope = OperationalReportScope(
+        AT - timedelta(hours=1), AT + timedelta(minutes=1), END
+    )
+    for action in (None, postgres_store.quarantine_fact, postgres_store.release_fact):
+        if action:
+            action(ORG, FactTable.CI_OUTCOMES, "retry", reason="review")
+        scoped = generate_accepted_work_lifecycle_report(
+            postgres_store, mirrors, ORG, scope=scope
+        )
+        with postgres_store.read_snapshot() as snapshot:
+            context = read_repository_context(snapshot, ORG, as_of=END)
+        reference = generate_accepted_work_lifecycle_report(
+            postgres_store, mirrors, ORG, scope=scope, repository_context=context
+        )
+        assert scoped == reference
+        failed = int(action == postgres_store.quarantine_fact)
+        assert scoped.accepted_work.ci_passed == 1 - failed
+        # The foreign host and unattributed head are outside scoped rework.
+        assert scoped.rework[-1].denominator == 1
+        assert scoped.rework[-1].count == failed
 
 
 def test_merge_report_pure_population_separates_same_slug_and_pr_lifetimes(
@@ -534,3 +555,30 @@ def test_reports_hold_repository_snapshot_through_all_git_reads(
         )
         assert result.report.scored_rows == 1
     assert opened
+
+
+def test_scoped_retention_relocks_required_fork_and_recomputes_attribution(
+    tmp_path, postgres_store, monkeypatch
+):
+    from sediment_export import accepted_work_lifecycle as lifecycle
+
+    mirrors, *_ = _setup(tmp_path, postgres_store, head_id="202")
+    # Keep the fork mirror, but only the PR now identifies it.
+    postgres_store.quarantine_fact(ORG, FactTable.PUSHES, "fork", reason="test")
+    scope = OperationalReportScope(
+        AT - timedelta(hours=1), AT + timedelta(minutes=1), END
+    )
+    original = lifecycle.derive_attribution_result
+    calls = []
+
+    def observe(*args, **kwargs):
+        calls.append(mirrors._read_snapshot_state.held[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "derive_attribution_result", observe)
+    report = generate_accepted_work_lifecycle_report(
+        postgres_store, mirrors, ORG, scope=scope
+    )
+    assert len(calls) == 2 and len(calls[0]) == 1 and len(calls[1]) == 2
+    assert report.accepted_work.pull_request_membership.count == 1
+    assert report.merge_durability.scored_rows == 1

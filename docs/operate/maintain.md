@@ -19,6 +19,12 @@ For a legacy bare service, save the three generated role passwords privately.
 connection. Replace `SEDIMENT_BOOTSTRAP_DATABASE_URL` in the service environment
 with the migrator and runtime URLs before restarting.
 
+### Prepare for migration 0017
+
+Migration 0017 indexes Session-to-commit observations by organization,
+Session and capture time. Schedule a maintenance window for the index build.
+It blocks writes to that table until the upgrade transaction commits.
+
 ### Prepare for migration 0016
 
 Check Pushes, CI outcomes, pull request merges and revisions, and Session-to-commit
