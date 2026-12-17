@@ -17,6 +17,7 @@ from pathlib import Path
 
 from sediment_core import FactStore
 from sediment_core.postgres_migrations import upgrade_database
+from sediment_core.postgres_schema import inference_calls
 from sediment_derive.mirror import MirrorManager
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import (
@@ -24,9 +25,7 @@ from sediment_export.derived_bundle import (
     build_derived_bundle_context,
     canonical_json_bytes,
 )
-from sqlalchemy import create_engine, event, literal_column, Select
-
-from sediment_core.postgres_schema import inference_calls
+from sqlalchemy import Select, create_engine, event, literal_column
 
 from scripts.release_rehearsal import scratch_database
 
@@ -74,26 +73,21 @@ def adapt(engine, layout, counts, compressed=None):
             for f in FIELDS
             if col is inference_calls.c[f]
         }
-        if not native:
-            if positions:
-                header = " || ".join(
-                    f"int4send(inference_calls.{f}_bytes)" for f in FIELDS
-                )
-                body = (
-                    "inference_calls.body"
-                    if layout == "whole"
-                    else "(select body from bodies where bodies.inference_call_id=inference_calls.inference_call_id)"
-                )
-                for i, f in positions.items():
-                    expr = f"int4send(inference_calls.{f}_bytes) || inference_calls.{f}"
-                    if combined:
-                        expr = (
-                            f"{header} || {body}"
-                            if i == min(positions)
-                            else "null::bytea"
-                        )
-                    cols[i] = literal_column("(" + expr + ")").label(f)
-                stmt = stmt.with_only_columns(*cols, maintain_column_froms=True)
+        if not native and positions:
+            header = " || ".join(f"int4send(inference_calls.{f}_bytes)" for f in FIELDS)
+            body = (
+                "inference_calls.body"
+                if layout == "whole"
+                else "(select body from bodies where bodies.inference_call_id=inference_calls.inference_call_id)"
+            )
+            for i, f in positions.items():
+                expr = f"int4send(inference_calls.{f}_bytes) || inference_calls.{f}"
+                if combined:
+                    expr = (
+                        f"{header} || {body}" if i == min(positions) else "null::bytea"
+                    )
+                cols[i] = literal_column("(" + expr + ")").label(f)
+            stmt = stmt.with_only_columns(*cols, maintain_column_froms=True)
         return stmt.execution_options(payload_positions=positions), multi, params
 
     @event.listens_for(engine, "after_cursor_execute")

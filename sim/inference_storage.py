@@ -16,10 +16,10 @@ from pathlib import Path
 
 import zstandard as zstd
 from sediment_core import FactStore
-from sediment_core.postgres_schema import inference_calls
 from sediment_core.postgres_migrations import upgrade_database
+from sediment_core.postgres_schema import inference_calls
 from sediment_core.store import INFERENCE_CALL_ROW_BYTES_LIMIT as LIMIT
-from sqlalchemy import create_engine, event, Table, MetaData
+from sqlalchemy import MetaData, Table, create_engine, event
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import make_url
 
@@ -104,6 +104,13 @@ def configure(engine, layout):
                 sql(f"alter table inference_calls add {name} bytea not null")
                 sql(f"alter table inference_calls alter {name} set storage external")
 
+    install_writer(engine, layout)
+
+
+def install_writer(engine, layout):
+    if layout in ("pglz", "lz4"):
+        return
+    combined = layout in ("whole", "split")
     physical = Table("inference_calls", MetaData(), autoload_with=engine)
 
     # Rebuild just the receipt INSERT against the reflected experiment table.

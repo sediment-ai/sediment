@@ -6,14 +6,17 @@ import ctypes
 import hashlib
 import json
 import platform
+import random
 import subprocess
 import tempfile
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
 from itertools import islice
 from pathlib import Path
+from threading import Event
 
 from sediment_core import FactStore
 from sediment_core.evidence import EvidenceReadError, EvidenceReference
@@ -32,7 +35,14 @@ from sqlalchemy import create_engine
 from .capacity_capture import ORG
 from .capacity_storage import FIELDS, training_fixture
 from .capacity_workload import START
-from .inference_storage import LAYOUTS, configure, fixture
+from .inference_storage import (
+    LAYOUTS,
+    configure,
+    fixture,
+    install_writer,
+    latency,
+    supports_lz4,
+)
 from .report_capacity import reports
 from .storage_scope import adapt, unrelated
 
@@ -64,6 +74,7 @@ def server(root, source=None):
                     "--auth-host=reject",
                 ],
                 check=True,
+                stderr=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
             )
         else:
@@ -83,7 +94,7 @@ def server(root, source=None):
         try:
             url = f"postgresql+psycopg://postgres@localhost/postgres?host={tmp}"
             engine = create_engine(
-                url, hide_parameters=True, pool_size=1, max_overflow=0, pool_timeout=2
+                url, hide_parameters=True, pool_size=2, max_overflow=0, pool_timeout=2
             )
             try:
                 with engine.connect() as conn:
@@ -217,7 +228,40 @@ def stats(engine):
         )
 
 
-def probe(engine, layout, root, target, context_sid, path, compressed):
+def relation_files(conn):
+    return dict(
+        conn.exec_driver_sql("""
+        with heaps as (select oid, reltoastrelid from pg_class
+            where oid in ('inference_calls'::regclass,to_regclass('bodies'))),
+        files as (select oid,'heap' kind from heaps union all
+            select reltoastrelid,'toast' from heaps)
+        select pg_relation_filenode(oid),kind from files
+        union all select pg_relation_filenode(indexrelid),kind||'_index'
+        from pg_index join files on indrelid=files.oid
+    """).all()
+    )
+
+
+def measured_io(log, offset, pid, files):
+    counters = Counter()
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            if not line.startswith(f"sed524 {pid} ".encode()):
+                continue
+            _, _, kind, *values = line.split()
+            if kind == b"decode":
+                counters["native_bytes"] += int(values[0])
+                counters["native_calls"] += 1
+            elif kind == b"io":
+                number, size = map(int, values)
+                counters[files.get(number, "other")] += size
+            else:
+                raise ValueError("unknown measurement")
+    return dict(counters)
+
+
+def probe(engine, layout, root, target, context_sid, path, compressed, log, files):
     with engine.connect() as conn:
         pid = conn.exec_driver_sql("select pg_backend_pid()").scalar_one()
     counts = Counter()
@@ -227,11 +271,20 @@ def probe(engine, layout, root, target, context_sid, path, compressed):
     for state in ("cold", "warm"):
         before = stats(engine)
         counts.clear()
+        offset = log.stat().st_size
         start = disk_bytes(pid)
         clock = time.perf_counter()
         response = read(store, root, target, context_sid, path)
         elapsed = time.perf_counter() - clock
         physical = disk_bytes(pid) - start
+        trace = measured_io(log, offset, pid, files)
+        relation = sum(
+            trace.get(k, 0) for k in ("heap", "heap_index", "toast", "toast_index")
+        )
+        if state == "cold" and not relation:
+            raise ValueError("missing relation counters: use instrumented PostgreSQL")
+        if relation + trace.get("other", 0) > physical:
+            raise ValueError("inconsistent disk counters")
         after = stats(engine)
         blocks = {k: after[k] - v for k, v in before.items()}
         requested = sum(counts[f] for f in FIELDS)
@@ -253,20 +306,25 @@ def probe(engine, layout, root, target, context_sid, path, compressed):
             result_size = response["streamed"]
         if path == "publish":
             result_size = sum(f["bytes"] for f in response["files"].values())
+        expanded = trace.get("native_bytes", 0) + (
+            counts["decompressed"] if layout not in ("pglz", "lz4") else 0
+        )
         results[state] = dict(
+            trace=trace,
+            relation_bytes=relation,
+            relation_per_requested=relation / requested if requested else None,
+            expanded=expanded,
             seconds=elapsed,
             blocks=blocks,
             physical=physical,
             requested=requested,
             disk_per_requested=physical / requested if requested else None,
-            decoded_per_requested=counts["decompressed"] / requested
-            if requested
-            else None,
+            decoded_per_requested=expanded / requested if requested else None,
             counters=dict(counts),
             sha256=hashlib.sha256(data).hexdigest(),
             result_bytes=result_size,
             disk_per_result=physical / result_size,
-            decoded_per_result=counts["decompressed"] / result_size,
+            decoded_per_result=expanded / result_size,
         )
         if path in ("context", "publish", "refusal"):
             results[state]["detail"] = response
@@ -279,10 +337,87 @@ def probe(engine, layout, root, target, context_sid, path, compressed):
     return results
 
 
+def contention(engine, layout, calls, root):
+    """Replay a fixed random sequence alone and during committed tool calls."""
+    first = calls[0]
+    targets = random.Random(535).choices(
+        [c for c in calls if c.session_id == first.session_id and c.output_messages],
+        k=128,
+    )
+    store = FactStore(engine)
+    install_writer(engine, layout)
+    adapt(engine, layout, Counter())
+    stop = Event()
+    ready = Event()
+    commits = []
+
+    def write():
+        i = 0
+        while not stop.is_set():
+            fact = first.model_copy(
+                update={
+                    "inference_call_id": f"write-{i}",
+                    "model_call_id": f"write-{i}",
+                    "session_id": f"writer-{i // 50}",
+                }
+            )
+            if not store.store_inference_call(fact):
+                raise ValueError("lost insert")
+            commits.append(time.perf_counter())
+            ready.set()
+            i += 1
+        return i
+
+    def batch():
+        samples = []
+        digest = hashlib.sha256()
+        for target in targets:
+            start = time.perf_counter()
+            item = read(store, root, target, None, "output")
+            samples.append(time.perf_counter() - start)
+            digest.update(canonical_json_bytes(item))
+        return samples, digest.hexdigest()
+
+    idle, expected = batch()
+    samples = []
+    with ThreadPoolExecutor(1) as pool:
+        writer = pool.submit(write)
+        try:
+            writer.add_done_callback(lambda _: ready.set())
+            if not ready.wait(timeout=10):
+                raise ValueError("writer failed to start")
+            if writer.done():
+                writer.result()
+            start = time.perf_counter()
+            while len(samples) < 256 or time.perf_counter() - start < 10:
+                times, actual = batch()
+                if actual != expected or writer.done():
+                    raise ValueError("overlap read mismatch")
+                samples.extend(times)
+            end = time.perf_counter()
+        finally:
+            stop.set()
+        writer.result()
+        writes = sum(start <= t <= end for t in commits)
+        elapsed = end - start
+    if writes < 2:
+        raise ValueError("no concurrent commits")
+    return dict(
+        idle=latency(idle),
+        busy=latency(samples),
+        reads=len(samples),
+        writes=writes,
+        seconds=elapsed,
+        sha256=expected,
+    )
+
+
 def measure(layout, large):
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         root = Path(tmp)
         with server(root) as (engine, _):
+            if layout == "lz4" and not supports_lz4(engine):
+                return None
             configure(engine, layout)
             store = FactStore(engine)
             calls = list(islice(fixture("large"), 100) if large else fixture("smoke"))
@@ -298,6 +433,7 @@ def measure(layout, large):
                 isolation_level="AUTOCOMMIT"
             ) as conn:
                 conn.exec_driver_sql("vacuum analyze")
+                files = relation_files(conn)
                 if layout in ("pglz", "lz4"):
                     fields = ",".join(f"pg_column_compression({f})" for f in FIELDS)
                     for key, *flags in conn.exec_driver_sql(
@@ -318,29 +454,49 @@ def measure(layout, large):
         if large:
             paths.append("refusal")
         for path in paths:
-            with server(root, root / "seed") as (engine, _):
+            with server(root, root / "seed") as (engine, data):
                 result[path] = probe(
-                    engine, layout, root, target, sid, path, compressed
+                    engine,
+                    layout,
+                    root,
+                    target,
+                    sid,
+                    path,
+                    compressed,
+                    data.parent / "log",
+                    files,
                 )
-        return result
+        with server(root, root / "seed") as (engine, _):
+            overlap = contention(engine, layout, calls, root)
+        return result, overlap
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--large", action="store_true")
+    parser.add_argument("--rotation", type=int, choices=range(len(LAYOUTS)), default=0)
     args = parser.parse_args()
     if platform.system() != "Darwin":
         parser.error("requires macOS and APFS")
     results = {}
-    for layout in LAYOUTS:
-        results[layout] = measure(layout, args.large)
-        for path, states in results[layout].items():
+    stress = {}
+    order = LAYOUTS[args.rotation :] + LAYOUTS[: args.rotation]
+    for layout in order:
+        run = measure(layout, args.large)
+        if run is None:
+            continue
+        results[layout], stress[layout] = run
+        print(layout, flush=True)
+    for layout, paths in results.items():
+        for path, states in paths.items():
             if any(
                 states["cold"][key] != results["pglz"][path]["cold"][key]
                 for key in ("sha256", "requested")
             ):
                 raise ValueError(f"{layout} {path} mismatch")
+        if stress[layout]["sha256"] != stress["pglz"]["sha256"]:
+            raise ValueError("contention mismatch")
     args.output.write_text(
         json.dumps(
             dict(
@@ -349,6 +505,8 @@ def main():
                 ).strip(),
                 large=args.large,
                 layouts=results,
+                order=list(results),
+                contention=stress,
             ),
             sort_keys=True,
             indent=2,
