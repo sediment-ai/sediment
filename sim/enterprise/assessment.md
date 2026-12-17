@@ -61,7 +61,17 @@ updates including 25,323 HOT. Three autovacuums and five autoanalyzes
 ran. Estimated dead tuples peaked at 234 in samples and ended at 67 before
 explicit vacuum. PostgreSQL statistics lag the independent ledger.
 
-This is one bounded duration. The 5,000-engineer average-rate hypothesis
+A [60-second capture control](results/minutecapture.json) and
+[60-second mixed repeat](results/minutemixed.json) had the same request
+digest and 137 Sessions each. Both stored all 5,220 calls, one in drain
+(12 and 11 ms respectively). Capture p50/p95/p99 were 12/104/247 ms.
+Mixed measured 13/90/240 ms. Across 232 captures overlapping 11 exports,
+p95 reached 210 ms. Overall p95 moved in the opposite direction from
+the ten-second comparison. The near-identical API CPU totals (38.3 and
+38.7 seconds) and variable tails warrant repeated controlled trials.
+The repeat confirms that 87/s is feasible for this fixture over minutes.
+
+This is one bounded five-minute run. The 5,000-engineer average-rate hypothesis
 cleared this screen, while burst and retention requirements remain open.
 
 ## Capture screens
@@ -189,6 +199,15 @@ p95 was 51.5 ms. Sampled staging was 20.03 MB and destination 160.61 MB.
 One DPO pair and zero SFT rows matched offline. The ten-call mixed control
 produced one of each. The weekly result gives no positive SFT coverage.
 
+The [24-week reduced control](results/history.json) selected exactly
+300 of 7,200 full calls (three Sessions per week). The report took
+141 ms, bundle cycle 15.47 s, staging sample 15.85 MB and destination
+105.61 MB. One DPO pair and zero SFT rows reopened exactly. 192 of
+200 arrivals overlapped export. This run overlapped local suite work,
+so treat its timings as descriptive only. Separately the scoped
+regression passed with 50,001 unrelated metadata calls and 60 full
+calls. Older million-call evidence remains metadata-only.
+
 The 100-Session weekly selection over 240,000 full calls is UNTESTED.
 The combined plan needs 418.52 GB before reserve, roughly 401 GB beyond
 local free space. Provision a dedicated host with at least 514 GiB free
@@ -281,3 +300,17 @@ scale the short restore timings into recovery promises.
   calibrate real developer activity or all cross-window identity collisions.
   Repository evidence is sparse. No private prompts or customer data
   were used.
+
+
+## Readiness
+
+| Scope | Classification | Boundary |
+|---|---|---|
+| 1–100/s capture screens, two 120/s screens | GREEN | Five seconds each, small samples at lower rates |
+| 87/s mixed | GREEN | Five minutes and a one-minute repeat, six lanes, ten-call selection |
+| 87/s at 16 writer slots | RED | One latency failure, variable active count |
+| 130–200/s capture, 2× to 10× bursts, 30/s large | RED | Latency or admission failure |
+| 100, 500, 1,000 and 2,500 engineers | AMBER | Average rates appear feasible, day and bursts unqualified |
+| 5,000 engineers | AMBER average, RED burst | Average demonstrated for minutes only, burst failed |
+| 10,000 engineers | RED for this traffic model | 174/s screen dropped arrivals |
+| 24-week weekly export | AMBER | Three Sessions/week passed, 100 untested |

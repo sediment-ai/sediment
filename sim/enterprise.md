@@ -50,6 +50,12 @@ uv run python -m sim.enterprise --mode mixed --weeks 4 --weekly 5 --turns 100 --
 uv run python -m sim.reliability --profile smoke --output recovery.json
 ```
 
+For the minute repeats use the comparison loop with duration 60,
+setup 600 and modes capture and mixed. For the finer sweep run rates
+120 and 130 twice each with the five-second settings. For a single
+lane use `--sessions 1`. Run 2× and 5× using 174/s for five seconds
+and 435/s for two seconds with 16 writers and no extra retries.
+
 Use `--held` for the repeatable-read control, `--metadata 50001` for
 unrelated empty calls and `--size 512` or `--size 20480` for content
 sensitivity. See `--help` and each result's manifest for exact settings.

@@ -22,6 +22,9 @@
 
 ### Added
 
+- Measure scheduled capture, concurrent reads, weekly exports and recovery
+  with the opt-in [PostgreSQL qualification runner](sim/enterprise.md) (#539).
+
 - Measure Session-local compression, batched reads, recovery and
   sustained capture across checkpoints with the
   [PostgreSQL packing experiment](sim/trace-packing.md) (#525).
