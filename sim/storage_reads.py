@@ -21,6 +21,7 @@ from threading import Event
 from sediment_core import FactStore
 from sediment_core.evidence import EvidenceReadError, EvidenceReference
 from sediment_core.postgres_migrations import upgrade_database
+from sediment_core.postgres_schema import inference_calls
 from sediment_derive.mirror import MirrorManager
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import (
@@ -31,9 +32,8 @@ from sediment_export.derived_bundle import (
     write_derived_bundle,
 )
 from sqlalchemy import Select, create_engine, event
-from sqlalchemy.sql.elements import ColumnClause, TextClause
+from sqlalchemy.sql.elements import ColumnClause, TableValuedColumn, TextClause
 from sqlalchemy.sql.functions import FunctionElement
-from sediment_core.postgres_schema import inference_calls
 
 from .capacity_capture import ORG
 from .capacity_storage import FIELDS, training_fixture
@@ -293,7 +293,7 @@ def check_metadata_projection(conn, cursor, sql, params, context, many):
                 and any(args[0] is inference_calls.c[f] for f in FIELDS)
             ):
                 continue
-        if isinstance(node, TextClause):
+        if isinstance(node, (TextClause, TableValuedColumn)):
             raise ValueError(error)
         if isinstance(node, ColumnClause):
             if node.is_literal and node.name == "1":
