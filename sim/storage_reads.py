@@ -308,19 +308,28 @@ def check_metadata_projection(conn, cursor, sql, params, context, many):
 
 
 def check_native_trace(layout, path, state, counts, trace):
-    if layout not in ("pglz", "lz4"):
-        return
-    expected = counts.get("decompressed", 0)
-    actual = trace.get("native_bytes", 0)
+    """Reconcile full-field fetches plus the pinned PG 17.12 startup control."""
+    expected_calls = expected_bytes = 0
+    if layout in ("pglz", "lz4"):
+        expected_calls = counts.get("compressed_fields", 0)
+        expected_bytes = counts.get("decompressed", 0)
+        if path in ("input", "full", "session", "publish") and not (
+            expected_calls and expected_bytes
+        ):
+            raise ValueError("missing compressed control")
+    # Calibrated on the three layouts without native payload compression.
+    # Requalify the control on a server or query change. Never infer it
+    # from the trace under test, which could have dropped events.
+    if state == "cold":
+        startup = (4, 8754) if path in ("model", "publish") else (2, 4896)
+        expected_calls += startup[0]
+        expected_bytes += startup[1]
     calls = trace.get("native_calls", 0)
-    if path in ("input", "full", "session", "publish") and not expected:
-        raise ValueError("missing compressed control")
-    # Cold starts can decode additional catalog data. Warm fixture reads
-    # must match the independently measured compressed field lengths.
+    size = trace.get("native_bytes", 0)
     if (
-        (actual > 0) != (calls > 0)
-        or actual < expected
-        or (state == "warm" and actual != expected)
+        type(calls) is not int
+        or type(size) is not int
+        or (calls, size) != (expected_calls, expected_bytes)
     ):
         raise ValueError("native decoder mismatch")
 

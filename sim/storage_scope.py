@@ -136,11 +136,10 @@ def adapt(engine, layout, counts, compressed=None):
                 if compressed is not None:
                     if layout in ("pglz", "lz4"):
                         flags = compressed[row[names.index("inference_call_id")]]
-                        counts["decompressed"] += sum(
-                            len(x)
-                            for f, x in zip(fields, data, strict=True)
-                            if flags[f]
-                        )
+                        for field, value in zip(fields, data, strict=True):
+                            if flags[field]:
+                                counts["compressed_fields"] += 1
+                                counts["decompressed"] += len(value)
                     else:
                         counts["decompressed"] += sum(map(len, data)) + (
                             12 if combined else 0
