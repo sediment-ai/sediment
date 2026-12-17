@@ -61,7 +61,31 @@ fresh, in fixed order, on a dedicated cluster for the physical runs.
 Other checks ran on the same machine. Treat absolute times and especially
 tails as noisy. These single runs cannot rank close results.
 
-## Large control
+## Integrated physical repeat
+
+After merging 89161f4, I repeated all five 300-call populations at
+8d0882531788bcf14fe9be5c150c5c66616e438d. The [second run](inference-storage/large-integrated.json.gz)
+matched the first run's payload digests, requested, returned and processed
+bytes and row counts for all six content probes. A grew one 8 KiB page
+less. B–E matched exactly. The repeat had less competing host work.
+Use it for the integrated comparison. The detailed first run below
+retains the original accounting and shows timing variability.
+
+| Layout | Growth MB | WAL MB | Calls/s | Insert p95 / p99 ms | Metadata / full / output p95 ms | Dump MB | Dump / restore s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A pglz | 135.823 | 140.113 | 12.49 | 215 / 252 | 1.23 / 3.68 / 0.178 | 80.887 | 4.43 / 3.64 |
+| B LZ4 | 120.955 | 124.793 | 13.76 | 197 / 229 | 1.20 / 1.92 / 0.148 | 80.887 | 4.30 / 1.55 |
+| C fields | 75.440 | 77.896 | 14.01 | 192 / 224 | 1.25 / 1.92 / 0.150 | 81.609 | 3.13 / 0.61 |
+| D whole | 40.108 | 41.406 | 14.26 | 188 / 223 | 1.15 / 1.21 / 1.202 | 43.106 | 1.65 / 0.35 |
+| E split | 40.198 | 41.589 | 14.35 | 185 / 221 | 1.20 / 1.18 / 1.167 | 43.079 | 1.70 / 0.35 |
+
+C clears the large direct probe budgets. Its weaker small-call,
+archive and scoped results still argue for comparison with #525
+before committing to a permanent core format. D and E again exceed
+the output budget by a wide margin. Their relative timing reversed.
+There is no repeatable latency advantage for a second relation.
+
+## First large control
 
 The 300-call physical run times serial FactStore receipts after fixture
 generation. It includes Basic redaction of the already sanitized control,
