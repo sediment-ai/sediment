@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Opt-in PG17 backend termination and immediate restart on owned socket clusters."""
 
+import argparse
 import json
 import subprocess
-import sys
 import tempfile
 import time
 from collections import Counter
@@ -192,8 +192,12 @@ def recovery(root, *, recent=False):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--recent", action="store_true")
+    args = parser.parse_args()
     with (
-        Path(sys.argv[1]).open("x") as out,
+        args.output.open("x") as out,
         tempfile.TemporaryDirectory(dir="/tmp") as tmp,
     ):
-        json.dump(recovery(Path(tmp), recent="--recent" in sys.argv[2:]), out)
+        json.dump(recovery(Path(tmp), recent=args.recent), out)

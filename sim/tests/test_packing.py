@@ -8,9 +8,12 @@ import pytest
 from sediment_core import FactStore
 from sediment_core.store import OperationalReportLimitExceeded
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 
+from sim.capacity_storage import history, training_fixture
+from sim.storage_reads import publish
 from sim.inference_storage import fixture, pack, unpack
-from sim.packing import HEADER, batch, decode, drain, encode, setup
+from sim.packing import CUTOFF, HEADER, batch, decode, drain, encode, setup
 from sim.storage_scope import adapt
 
 
@@ -123,7 +126,8 @@ def test_publication(postgres_database_factory, layout, monkeypatch):
         engine.dispose()
 
 
-def test_scoped_reader(postgres_database_factory, monkeypatch):
+@pytest.mark.parametrize("recent", [False, True])
+def test_scoped_reader(postgres_database_factory, monkeypatch, recent):
     monkeypatch.setenv("SEDIMENT_ORG_ID", "testorg")
     monkeypatch.setenv("SEDIMENT_DEV_MODE", "true")
     monkeypatch.setenv("SEDIMENT_DATABASE_URL", "postgresql://localhost/unused")
@@ -134,7 +138,7 @@ def test_scoped_reader(postgres_database_factory, monkeypatch):
 
     engine = create_engine(postgres_database_factory(), hide_parameters=True)
     try:
-        setup(engine)
+        setup(engine, recent=recent)
         store = FactStore(engine)
         a, b, *_, other = list(fixture("smoke"))
         foreign = a.model_copy(
@@ -142,9 +146,9 @@ def test_scoped_reader(postgres_database_factory, monkeypatch):
         )
         for fact in (a, b, other, foreign):
             assert store.store_inference_call(fact)
-        assert drain(engine, "G") == 4
+        assert drain(engine, "G", recent=recent, minimum=CUTOFF) == 4
         counts = Counter()
-        adapt(engine, "G", counts)
+        adapt(engine, "G", counts, recent=recent, batched=True)
         monkeypatch.setattr(query.settings, "org_id", a.org_id)
         monkeypatch.setattr(query.settings, "retrieval_session_ids", [a.session_id])
         monkeypatch.setattr(query.settings, "retrieval_session_id", None)
@@ -258,3 +262,101 @@ def test_qualification_archive():
             with pytest.raises(AssertionError):
                 validate_probe(trial, "G", "session", 44)
             target[key] = before
+
+
+def test_split_receipt_and_cutoff(postgres_database_factory):
+    engine = create_engine(postgres_database_factory(), hide_parameters=True)
+    try:
+        setup(engine, recent=True)
+        store = FactStore(engine)
+        # [] plus {"x":""} is ten serialized bytes.
+        small, eligible = [
+            f.model_copy(update={"raw": {"x": "a" * (size - 10)}})
+            for f, size in zip(history(2), (CUTOFF - 1, CUTOFF), strict=True)
+        ]
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "alter table recent add constraint refuse check(false)"
+            )
+        with pytest.raises(IntegrityError):
+            store.store_inference_call(eligible)
+        with engine.begin() as conn:
+            for table in ("inference_calls", "sessions", "inference_call_aliases"):
+                assert (
+                    conn.exec_driver_sql(f"select count(*) from {table}").scalar() == 0
+                )
+            conn.exec_driver_sql("alter table recent drop constraint refuse")
+        assert store.store_inference_call(small)
+        with ThreadPoolExecutor(2) as pool:
+            assert sorted(
+                pool.map(store.store_inference_call, [eligible, eligible])
+            ) == [False, True]
+        with engine.connect() as conn:
+            assert (
+                conn.exec_driver_sql(
+                    "select inference_call_id from recent"
+                ).scalar_one()
+                == eligible.inference_call_id
+            )
+        adapt(engine, "G", Counter(), recent=True, batched=True)
+        with store.read_snapshot() as old:
+            expected = [small, eligible]
+            assert old.read_inference_calls(small.org_id) == expected
+            assert drain(engine, "G", recent=True, minimum=CUTOFF) == 1
+            assert old.read_inference_calls(small.org_id) == expected
+            assert store.read_inference_calls(small.org_id) == expected
+        assert not store.store_inference_call(eligible)
+        with engine.connect() as conn:
+            assert conn.exec_driver_sql("select count(*) from recent").scalar() == 0
+        assert drain(engine, "G", recent=True, minimum=CUTOFF) == 0
+    finally:
+        engine.dispose()
+
+
+def test_split_batch_and_publication(postgres_database_factory, tmp_path):
+    engine = create_engine(postgres_database_factory(), hide_parameters=True)
+    try:
+        setup(engine, recent=True)
+        store = FactStore(engine)
+        calls = list(islice(fixture("smoke"), 10))
+        for f in calls:
+            assert store.store_inference_call(f)
+        first = calls[0]
+        training_fixture(store, first, tmp_path, 1)
+        counts = Counter()
+        adapt(engine, "G", counts, recent=True, batched=True)
+        expected = publish(store, tmp_path)
+
+        def pack_one():
+            with engine.begin() as conn:
+                assert (
+                    batch(
+                        conn,
+                        "G",
+                        1,
+                        recent=True,
+                        minimum=CUTOFF,
+                        session=first.session_id,
+                    )
+                    == 1
+                )
+
+        for _ in range(8):
+            pack_one()
+        counts.clear()
+        assert store.read_session_inference_calls(first.org_id, first.session_id) == [
+            f.model_copy(update={"raw": {}}) for f in calls
+        ]
+        assert counts["blocks"] == counts["frames_fetched"] == 8
+        assert counts["queries"] == 4
+        assert publish(store, tmp_path) == expected
+        # A missing recent row must not turn into an empty field.
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "delete from recent where inference_call_id=%s",
+                (calls[-1].inference_call_id,),
+            )
+        with pytest.raises(ValueError, match="invalid payload block"):
+            store.read_session_inference_calls(first.org_id, first.session_id)
+    finally:
+        engine.dispose()

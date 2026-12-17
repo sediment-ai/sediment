@@ -268,7 +268,12 @@ def trial(engine, data, groups, mode, period):
             times = []
             counts.clear()
             for fact in random.Random(525).choices(
-                [v for j, v in enumerate(groups[0]) if j % 6 != 5], k=100
+                [
+                    v
+                    for j, v in enumerate(groups[0])
+                    if j % 6 != 5 and (path != "output" or v.output_messages)
+                ],
+                k=100,
             ):
                 t = clock()
                 read(view, data.parent, fact, fact.session_id, path)

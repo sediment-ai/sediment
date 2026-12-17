@@ -120,7 +120,7 @@ def contention(engine, layout, writer):
     return result
 
 
-def measure(admin, url, engine, profile, layout, target, root):
+def measure(admin, url, engine, profile, layout, target, root, minimum=0):
     store = FactStore(engine)
     base = sizes(engine)["total"]
     report = dict(profile=profile, layout=layout, target=target, empty=base)
@@ -168,9 +168,14 @@ def measure(admin, url, engine, profile, layout, target, root):
             isolation_level="REPEATABLE READ"
         ) as old:
             expected = digest(old, "pglz")
+            eligible = sql(
+                "select count(*) from inference_calls where input_messages_bytes::bigint + raw_bytes >= %s",
+                (minimum,),
+            ).scalar()
+            report.update(minimum=minimum, eligible=eligible)
             start = lsn()
             clock = time.perf_counter()
-            if drain(engine, layout, target) != len(times):
+            if drain(engine, layout, target, minimum=minimum) != eligible:
                 raise ValueError("backlog")
             report.update(
                 pack_s=time.perf_counter() - clock,
@@ -197,7 +202,7 @@ def measure(admin, url, engine, profile, layout, target, root):
             .one()
         )
         report["blast"] = sql(
-            "select max(n) from (select count(*) n from inference_calls group by bid) q"
+            "select max(n) from (select count(*) n from inference_calls where bid is not null group by bid) q"
         ).scalar()
     archive = root / "db.dump"
     report["dump_s"] = native(url, "pg_dump", "-Fc", "-f", archive)
@@ -237,7 +242,10 @@ def main():
     parser.add_argument(
         "--kib", type=int, choices=(256, 1024, 4096, 16384), default=4096
     )
+    parser.add_argument("--minimum", type=int, default=0, help="G input + raw bytes")
     args = parser.parse_args()
+    if args.minimum < 0 or (args.minimum and args.layout != "G"):
+        parser.error("a nonzero minimum requires Layout G and a positive byte count")
     admin = os.environ["SEDIMENT_TEST_DATABASE_URL"]
     with (
         args.output.open("x") as out,
@@ -255,6 +263,7 @@ def main():
                 args.layout,
                 args.kib * 1024,
                 Path(root),
+                minimum=args.minimum,
             )
             result["revision"] = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], text=True
