@@ -21,9 +21,9 @@
 
 Sediment is an open-source, self-hosted evidence store for coding agents.
 
-You can't tell which agent output developers kept, which commits it reached, or
-whether it passed CI. Sediment records model calls, code changes, developer
-decisions, and check results on your infrastructure, and links them.
+Record model calls, code changes, developer decisions, and check results on
+your own infrastructure. Connect them to measure agent performance, recover
+context, and build training datasets.
 
 ## Why Sediment?
 
@@ -50,17 +50,23 @@ attribution_rate    80.0%    60.0%   +20.0%  +0.442    -2.6%   +42.6%    1.69   
 
 ## Get started
 
-Install the CLI from PyPI with Python 3.12, then start the local server:
+Install the CLI from PyPI with Python 3.12.
 
 ```sh
 pipx install sediment-cli    # or: uv tool install sediment-cli
-sediment server
 ```
 
-`sediment server` needs host libraries: `libpq` and `openssl@3` with Homebrew,
-or `git ca-certificates libpq5 libxml2 libzstd1 liblz4-1 zlib1g` with `apt-get`
-on Debian and Ubuntu. The [installer](install.sh) adds them and the CLI for you:
-`curl -fsSL https://sediment.so/install.sh | sh`.
+Or use the [installer](install.sh) to set up the CLI and its dependencies.
+
+```sh
+curl -fsSL https://sediment.so/install.sh | sh
+```
+
+Start the local server.
+
+```sh
+sediment server
+```
 
 - [Run the five-minute demo](docs/quickstart.md).
 - [Set up local capture](docs/capture/local.md) for Claude Code, Codex, Cursor, pi or Copilot Chat.
