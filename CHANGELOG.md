@@ -19,6 +19,9 @@
 
 ### Added
 
+- Compare PostgreSQL payload layouts and scoped read costs with the
+  [Inference call storage benchmark](sim/inference-storage.md) (#524).
+
 - Check capture, replay and export recovery with the opt-in
   [PostgreSQL reliability qualification](sim/reliability.md) (#528).
 - Measure synthetic agent capture, PostgreSQL growth and scoped export
