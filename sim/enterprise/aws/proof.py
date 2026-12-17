@@ -4,7 +4,7 @@
 import json
 from datetime import datetime
 from .guard import check, REGION
-from .rescue import clean
+from .rescue import clean, timestamp
 
 
 def drill_proof(job, audit, pulse, trail, plan, actor):
@@ -69,6 +69,7 @@ def reconcile_deleted(cf, job, audit, plan, now):
         and job.get("inventory") == "absent"
         and clean(audit)
         and audit["status"] == "DELETE_COMPLETE"
+        and timestamp(audit["scans"][1]["at"]) <= now
         and audit["ownership"] == job["ownership"]
         and plan.get("reconcile_deleted") == arn
         and not plan.get("independent_review")
@@ -127,7 +128,7 @@ def reconcile_deleted(cf, job, audit, plan, now):
     job.update(
         stack=arn,
         inventory="DELETE_COMPLETE",
-        cleared=max(job["cleared"], audit["scans"][0]["at"]),
+        cleared=max(timestamp(job["cleared"]), timestamp(audit["scans"][0]["at"])),
         reconciled_failure=True,
         creation_event=created[0]["EventId"],
         deletion_event=deleted[0]["EventId"],

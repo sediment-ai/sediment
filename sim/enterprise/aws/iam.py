@@ -215,6 +215,15 @@ def policies(plan):
                 ],
             ),
             allow(
+                "kms:DescribeKey",
+                f"arn:aws:kms:{regional}:key/*",
+                **{
+                    "ForAnyValue:StringEquals": {
+                        "kms:ResourceAliases": "alias/aws/secretsmanager"
+                    }
+                },
+            ),
+            allow(
                 "secretsmanager:CreateSecret secretsmanager:TagResource",
                 managed_arn,
                 StringEquals={"aws:CalledViaLast": "rds.amazonaws.com"},

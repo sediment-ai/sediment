@@ -3,6 +3,7 @@
 
 import os
 import time
+from decimal import Decimal
 
 from .guard import REGION, check, identity
 from .audit import complete, inventory
@@ -22,12 +23,29 @@ def leases(table):
         options["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
+def timestamp(value):
+    """Normalize DynamoDB seconds without truncating malformed evidence."""
+    check(
+        (
+            type(value) is int
+            or (
+                isinstance(value, Decimal)
+                and value.is_finite()
+                and value == value.to_integral_value()
+            )
+        )
+        and 0 <= value <= 253402300799,
+        "invalid evidence timestamp",
+    )
+    return int(value)
+
+
 def clean(audit):
     scans = audit.get("scans", [])
     return (
         audit.get("status") in ("DELETE_COMPLETE", "absent")
         and len(scans) == 2
-        and scans[1]["at"] - scans[0]["at"] >= 60
+        and timestamp(scans[1]["at"]) - timestamp(scans[0]["at"]) >= 60
         and all(complete(s["counts"]) for s in scans)
     )
 
@@ -58,8 +76,8 @@ def reconcile(session, table, lease, now, notify, account, campaign):
     pulse = read(table, "pulse-" + run)
     if pulse:
         check(pulse["ownership"] == lease["ownership"], "foreign pulse")
-    deadline = min(lease["deadline"], lease["start"] + 43200)
-    stale = now - pulse.get("at", lease["start"]) > 150
+    deadline = min(timestamp(lease["deadline"]), timestamp(lease["start"]) + 43200)
+    stale = now - timestamp(pulse.get("at", lease["start"])) > 150
     stop = (
         previous.get("stop", False)
         or stale
@@ -103,7 +121,7 @@ def reconcile(session, table, lease, now, notify, account, campaign):
                     Ownership=lease["ownership"],
                     Run=run,
                     Campaign=campaign,
-                    Expiry=str(lease["deadline"]),
+                    Expiry=str(timestamp(lease["deadline"])),
                 ).items()
             ),
             "foreign recovery target",
@@ -152,7 +170,7 @@ def reconcile(session, table, lease, now, notify, account, campaign):
             )
     if (
         stop
-        and now >= lease.get("create_until", lease["start"])
+        and now >= timestamp(lease.get("create_until", lease["start"]))
         and (
             audit["status"] == "DELETE_COMPLETE"
             or (audit["status"] == "absent" and now > deadline)

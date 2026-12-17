@@ -12,7 +12,7 @@ from .hosts import drive
 from . import publication
 from .matrix import forecast, reduced
 from .proof import drill_proof, reconcile_deleted
-from .rescue import read, require_clear, clean
+from .rescue import read, require_clear, clean, timestamp
 
 from .audit import inventory, settle, complete
 from .guard import REGION, RATES, check, identity, load, reserve, save, tick
@@ -168,7 +168,7 @@ def independent(table, run, job, now):
         audit
         and audit["ownership"] == job["ownership"]
         and not audit["stop"]
-        and 0 <= now - audit["at"] < 120,
+        and 0 <= now - timestamp(audit["at"]) < 120,
         "secondary watchdog unavailable",
     )
     return audit
@@ -249,8 +249,8 @@ def repair(table, book, etag, plan, counts, now):
         and pulse["stop"]
         and pulse["stack"] is None
         and not pulse.get("receipt")
-        and job["deadline"] <= pulse["at"] <= now
-        and now - pulse["at"] < 120
+        and job["deadline"] <= timestamp(pulse["at"]) <= now
+        and now - timestamp(pulse["at"]) < 120
         and not read(table, "audit-" + run)
         and not read(table, "lease-" + run),
         "conflicting recovery evidence",
@@ -327,7 +327,8 @@ def operate(action, plan, config, evidence):
                 reconcile_deleted(cf, job, audit, plan, int(time.time()))
             check(
                 clean(audit)
-                and audit["scans"][0]["at"] >= job["create_until"]
+                and timestamp(audit["scans"][0]["at"]) >= job["create_until"]
+                and timestamp(audit["scans"][1]["at"]) <= int(time.time())
                 and audit.get("ownership") == job["ownership"]
                 and audit.get("stack") == job["stack"],
                 "missing independent inventories",
@@ -349,7 +350,7 @@ def operate(action, plan, config, evidence):
             if book.get("strategy") == "publication":
                 publication.review(job, plan)
             settle(book, run, counts, plan["actual_cents"], int(time.time()))
-            job["audits"] = [int(scan["at"]) for scan in audit["scans"]]
+            job["audits"] = [timestamp(scan["at"]) for scan in audit["scans"]]
             save(s3, bucket, book, etag)
             return
         check(complete(counts), "region occupied")

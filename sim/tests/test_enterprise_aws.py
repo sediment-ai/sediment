@@ -1059,6 +1059,7 @@ def test_late_create_reopens_clean_audit(recovery):
 )
 def test_partial_creation_requires_reviewed_deleted_arn(recovery, case):
     from datetime import UTC, datetime
+    from decimal import Decimal
     from sim.enterprise.aws.proof import reconcile_deleted
 
     r = recovery
@@ -1066,6 +1067,8 @@ def test_partial_creation_requires_reviewed_deleted_arn(recovery, case):
     r.stack["StackStatus"] = "DELETE_COMPLETE"
     r.secondary(r.clock + 60)
     audit = r.secondary(r.clock + 120)
+    for scan in audit["scans"]:
+        scan["at"] = Decimal(scan["at"])
     plan = dict(r.plan, reconcile_deleted=r.arn, approved_until=r.clock + 300)
     plan.pop("independent_review")
     events = [
@@ -1100,6 +1103,10 @@ def test_partial_creation_requires_reviewed_deleted_arn(recovery, case):
         return
     reconcile_deleted(r.cf, r.job, audit, plan, r.clock + 130)
     settle(r.book, RUN, CLEAN, 0, r.clock + 130)
+    s3 = Mock()
+    save(s3, "bucket", r.book, "etag")
+    persisted = json.loads(s3.put_object.call_args.kwargs["Body"])["runs"][RUN]
+    assert type(persisted["cleared"]) is int and persisted["cleared"] == r.clock + 60
     assert r.job["reconciled_failure"] and r.job["charge"] >= 440
     assert not r.book.get("drill_passed") and not r.job.get("reviewed")
 
@@ -1163,3 +1170,47 @@ def test_git_trust_scoped_to_one_checkout(tmp_path):
     (root / "extra").touch()
     with pytest.raises(ValueError, match="dirty"):
         checked_head(root)
+
+
+def test_dynamodb_timestamp_validation():
+    from decimal import Decimal
+    from sim.enterprise.aws.rescue import timestamp
+
+    assert type(timestamp(Decimal("1797465600.00"))) is int
+    for value in (
+        True,
+        1.5,
+        -1,
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        Decimal("1797465600.5"),
+        "1",
+    ):
+        with pytest.raises(ValueError, match="timestamp"):
+            timestamp(value)
+
+
+def test_only_service_can_describe_default_password_key_during_build(scenario):
+    from datetime import datetime
+    from sim.enterprise.aws.iam import policies
+
+    _, plan = scenario
+    db = json.loads(TEMPLATE.read_text())["Resources"]["Database"]["Properties"]
+    assert db["ManageMasterUserPassword"] and "MasterUserSecret" not in db
+    grants = [
+        (name, rule)
+        for name, doc in policies(plan).items()
+        for rule in doc["Statement"]
+        if any(action.startswith("kms:") for action in rule["Action"])
+    ]
+    ((name, rule),) = grants
+    assert name == "service" and rule["Action"] == ["kms:DescribeKey"]
+    assert rule["Resource"] == f"arn:aws:kms:{REGION}:{ACCOUNT}:key/*"
+    condition = rule["Condition"]
+    assert condition["ForAnyValue:StringEquals"] == {
+        "kms:ResourceAliases": "alias/aws/secretsmanager"
+    }
+    assert (
+        datetime.fromisoformat(condition["DateLessThan"]["aws:CurrentTime"]).timestamp()
+        == plan["approved_until"] + 1800
+    )
