@@ -1,5 +1,5 @@
 {
-  "revision": "78a75ee2c792b731bf429bea0d9e705933652e3c",
+  "revision": "d2a8a321368d4a7cce12bb162ad6197c7ea07aff",
   "large": true,
   "layouts": {
     "pglz": {
@@ -9,7 +9,7 @@
         "returned": 25286,
         "records": 100,
         "output_messages": 25286,
-        "seconds": 0.13066937495023012,
+        "seconds": 0.13084112480282784,
         "sha256": "acd5667bd972eb9203b3c7a6c19adb370bc203c6ccecd7c42c9ff40f1acf06ac"
       },
       "dpo": {
@@ -21,7 +21,7 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.0219741249457,
+        "seconds": 1.7693642498925328,
         "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
       },
       "sft": {
@@ -33,19 +33,19 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.025292333215475,
+        "seconds": 1.7098938329145312,
         "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
       },
       "concurrent": {
-        "queries": 6,
-        "logical": 144985310,
-        "returned": 144985310,
-        "records": 100,
-        "input_messages": 144960024,
-        "output_messages": 25286,
-        "write_s": 0.2759455838240683,
-        "reads": 2,
-        "seconds": 0.44484491692855954,
+        "queries": 53,
+        "logical": 72492655,
+        "returned": 72492655,
+        "records": 50,
+        "input_messages": 72480012,
+        "output_messages": 12643,
+        "write_s": 0.18739658361300826,
+        "reads": 1,
+        "seconds": 0.21801545890048146,
         "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
       }
     },
@@ -56,7 +56,7 @@
         "returned": 25286,
         "records": 100,
         "output_messages": 25286,
-        "seconds": 0.14164870791137218,
+        "seconds": 0.17062483355402946,
         "sha256": "acd5667bd972eb9203b3c7a6c19adb370bc203c6ccecd7c42c9ff40f1acf06ac"
       },
       "dpo": {
@@ -68,7 +68,7 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 1.932695375289768,
+        "seconds": 1.8594326246529818,
         "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
       },
       "sft": {
@@ -80,19 +80,19 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.0354594998061657,
+        "seconds": 1.800191333051771,
         "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
       },
       "concurrent": {
-        "queries": 6,
+        "queries": 56,
         "logical": 144985310,
         "returned": 144985310,
         "records": 100,
         "input_messages": 144960024,
         "output_messages": 25286,
-        "write_s": 0.4095925409346819,
+        "write_s": 0.46932124998420477,
         "reads": 2,
-        "seconds": 0.45331445802003145,
+        "seconds": 0.48826625011861324,
         "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
       }
     },
@@ -103,7 +103,7 @@
         "returned": 20080,
         "records": 100,
         "output_messages": 25286,
-        "seconds": 0.2150351656600833,
+        "seconds": 0.2285617501474917,
         "sha256": "acd5667bd972eb9203b3c7a6c19adb370bc203c6ccecd7c42c9ff40f1acf06ac"
       },
       "dpo": {
@@ -115,7 +115,7 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.5548105831258,
+        "seconds": 1.987003750167787,
         "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
       },
       "sft": {
@@ -127,19 +127,19 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 1.9824462090618908,
+        "seconds": 2.052877416834235,
         "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
       },
       "concurrent": {
-        "queries": 6,
+        "queries": 56,
         "logical": 144985310,
         "returned": 21693992,
         "records": 100,
         "input_messages": 144960024,
         "output_messages": 25286,
-        "write_s": 0.3118872498162091,
+        "write_s": 0.2420097910799086,
         "reads": 2,
-        "seconds": 0.49420383386313915,
+        "seconds": 0.37344162492081523,
         "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
       }
     },
@@ -150,7 +150,7 @@
         "returned": 24847762,
         "records": 100,
         "output_messages": 25286,
-        "seconds": 0.498845084104687,
+        "seconds": 0.5129073751159012,
         "sha256": "acd5667bd972eb9203b3c7a6c19adb370bc203c6ccecd7c42c9ff40f1acf06ac"
       },
       "dpo": {
@@ -162,7 +162,7 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.525885541923344,
+        "seconds": 2.2561499173752964,
         "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
       },
       "sft": {
@@ -174,19 +174,19 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.4946953332982957,
+        "seconds": 2.0671661249361932,
         "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
       },
       "concurrent": {
-        "queries": 3,
+        "queries": 53,
         "logical": 145217929,
         "returned": 12423881,
         "records": 50,
         "input_messages": 72480012,
         "output_messages": 12643,
-        "write_s": 0.3248579576611519,
+        "write_s": 0.3481140420772135,
         "reads": 1,
-        "seconds": 0.343425374943763,
+        "seconds": 0.3765128329396248,
         "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
       }
     },
@@ -197,7 +197,7 @@
         "returned": 24847762,
         "records": 100,
         "output_messages": 25286,
-        "seconds": 0.3907435000874102,
+        "seconds": 0.49284166703000665,
         "sha256": "acd5667bd972eb9203b3c7a6c19adb370bc203c6ccecd7c42c9ff40f1acf06ac"
       },
       "dpo": {
@@ -209,7 +209,7 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.286175583023578,
+        "seconds": 3.6304377079941332,
         "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
       },
       "sft": {
@@ -221,19 +221,19 @@
         "input_messages": 144960024,
         "raw": 72725274,
         "rows": 1,
-        "seconds": 2.378699750173837,
+        "seconds": 3.1258762921206653,
         "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
       },
       "concurrent": {
-        "queries": 3,
+        "queries": 53,
         "logical": 145217929,
         "returned": 12423881,
         "records": 50,
         "input_messages": 72480012,
         "output_messages": 12643,
-        "write_s": 0.2784358751960099,
+        "write_s": 0.41070658387616277,
         "reads": 1,
-        "seconds": 0.33357304194942117,
+        "seconds": 0.5083462917245924,
         "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
       }
     }

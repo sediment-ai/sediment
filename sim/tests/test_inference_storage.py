@@ -2,15 +2,18 @@
 """Physical experiments use private databases because they change the schema."""
 
 import gzip
+import hashlib
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import zstandard as zstd
 from sediment_core import FactStore
 from sediment_core.evidence import EvidenceReadError
 from sediment_core.store import OperationalReportLimitExceeded
+from sediment_export.derived_bundle import canonical_json_bytes
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 
@@ -19,12 +22,14 @@ from sim.inference_storage import (
     FIELDS,
     LAYOUTS,
     LIMIT,
+    PROFILES,
     configure,
     decode,
     digest,
     fixture,
     join_fields,
     pack,
+    supports_lz4,
     unpack,
 )
 from sim.storage_reads import publish, read
@@ -32,6 +37,12 @@ from sim.storage_scope import adapt
 
 
 def test_bad_frames():
+    with pytest.raises(ValueError, match="empty storage record"):
+        pack(b"")
+    empty = b"S1" + zstd.ZstdCompressor(write_checksum=True).compress(b"")
+    for bad in (empty, empty[:-1], empty + b"x", empty[:-1] + bytes([empty[-1] ^ 1])):
+        with pytest.raises(ValueError, match="invalid storage record"):
+            unpack(bad, 0)
     frame = pack(b"private" * 10000)
     for bad in (
         None,
@@ -65,6 +76,8 @@ def test_boundaries():
 def test_physical_receipts(postgres_database_factory, layout, monkeypatch):
     engine = create_engine(postgres_database_factory(), hide_parameters=True)
     try:
+        if layout == "lz4" and not supports_lz4(engine):
+            pytest.skip("PostgreSQL built without LZ4")
         configure(engine, layout)
         store = FactStore(engine)
         first = next(fixture("smoke"))
@@ -78,6 +91,14 @@ def test_physical_receipts(postgres_database_factory, layout, monkeypatch):
         )
         counts = Counter()
         adapt(engine, layout, counts)
+        if layout == "pglz":
+            with (
+                engine.connect() as conn,
+                pytest.raises(ValueError, match="unexpected payload projection"),
+            ):
+                conn.exec_driver_sql(
+                    "SELECT inference_calls.output_messages AS unused FROM inference_calls"
+                )
         key = (first.org_id, "inference_calls", first.inference_call_id)
         assert store.read_inference_calls("different") == []
         assert store.read_inference_calls(first.org_id) == [first]
@@ -144,6 +165,8 @@ def test_scoped_evidence_and_published_files(postgres_database_factory, tmp_path
         root.mkdir()
         engine = create_engine(postgres_database_factory(), hide_parameters=True)
         try:
+            if layout == "lz4" and not supports_lz4(engine):
+                continue
             configure(engine, layout)
             store = FactStore(engine)
             for call in calls:
@@ -192,43 +215,180 @@ def test_scoped_evidence_and_published_files(postgres_database_factory, tmp_path
             engine.dispose()
 
 
-@pytest.mark.parametrize("profile", ["smoke", "large"])
-def test_recorded_read_trials(profile):
-    root = Path(__file__).parents[1]
-    prior = json.loads((root / "export-staging.json").read_bytes())["capacity"][
+ROOT = Path(__file__).parents[1]
+ARCHIVES = ROOT / "inference-storage"
+# Pin observations that cannot be recomputed from the returned data, including
+# raw backend counters. Regenerate only after reviewing a new qualification.
+OBSERVATIONS = {
+    "large": "f7ea0d9421ea4b5de4d01c6022625bc2eb3c318c9c1be9c2e803ef58764356a0",
+    "smoke": "2d1325fc388adfc24ed347a59a6909d396d6bf4c8416a18141862659240a70a9",
+}
+
+
+def test_historical_controls():
+    expected = {
+        "reads-large.json": "21c998263d9616b859ab5b2012d24a2a1f04d0c0ef3732d36eabee45d61e39b4",
+        "reads-smoke.json": "ed2e62edad155b6d736aacead2937ecc17d66d206a9708bc752adab4ac83d480",
+    }
+    for name, sha in expected.items():
+        data = gzip.decompress((ARCHIVES / (name + ".gz")).read_bytes())
+        assert hashlib.sha256(data).hexdigest() == sha
+
+
+def validate_result(result, layout, name, reference, prior):
+    counts = result["counters"]
+    requested = sum(counts.get(field, 0) for field in FIELDS)
+    for field in (*FIELDS, "records"):
+        assert counts.get(field, 0) == reference["counters"].get(field, 0)
+    assert requested == result["requested"] == reference["requested"]
+    assert result["sha256"] == reference["sha256"]
+    size = result["result_bytes"]
+    assert size == reference["result_bytes"] > 0
+    trace = result["trace"]
+    assert all(type(value) is int and value >= 0 for value in trace.values())
+    relation = sum(
+        trace.get(k, 0) for k in ("heap", "heap_index", "toast", "toast_index")
+    )
+    assert relation == result["relation_bytes"]
+    physical = result["physical"]
+    assert physical >= relation + trace.get("other", 0)
+    expanded = trace.get("native_bytes", 0)
+    if layout not in ("pglz", "lz4"):
+        decoded = counts.get("logical", 0)
+        if layout in ("whole", "split"):
+            decoded += 12 * counts.get("records", 0)
+        assert decoded == counts.get("decompressed", 0)
+        expanded += decoded
+    assert expanded == result["expanded"]
+    assert result["disk_per_result"] == physical / size
+    assert result["decoded_per_result"] == expanded / size
+    for key, value in (
+        ("disk", physical),
+        ("decoded", expanded),
+        ("relation", relation),
+    ):
+        assert result[key + "_per_requested"] == (
+            value / requested if requested else None
+        )
+    if name in ("metadata", "refusal"):
+        assert requested == counts.get("records", 0) == 0
+        assert result["blocks"]["toast"] == result["blocks"]["toast_hits"] == 0
+        assert trace.get("toast", 0) == trace.get("toast_index", 0) == 0
+    else:
+        assert requested > 0
+    if name in ("publish", "context", "refusal"):
+        detail = result["detail"]
+        assert (
+            hashlib.sha256(canonical_json_bytes(detail)).hexdigest() == result["sha256"]
+        )
+        assert detail == reference["detail"]
+        if name == "context":
+            assert detail["streamed"] == size
+        if name == "publish":
+            files = detail["files"]
+            assert files["manifest.json"]["sha256"] == prior["manifest_sha256"]
+            assert {k: v["bytes"] for k, v in files.items()} == prior["published"]
+            assert sum(prior["published"].values()) == size
+            assert detail["training"] == {
+                "dpo": {"sha256": prior["offline_sha256"], "rows": 1, "skips": {}},
+                "sft": {
+                    "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc",
+                    "rows": 1,
+                    "skips": {"explicit_reject": 1},
+                },
+            }
+
+
+def validate_trials(profile, trials):
+    prior = json.loads((ROOT / "export-staging.json").read_bytes())["capacity"][
         profile
     ]["final"]["export"]["replay"]
-    archive = root / "inference-storage" / f"reads-{profile}.json.gz"
-    trials = json.loads(gzip.decompress(archive.read_bytes()))
-    assert len(trials) == 3
-    control = trials[0]["layouts"]["pglz"]
+    # Independent pre-audit semantic control. Ignore its old timing and I/O model.
+    control = json.loads(
+        gzip.decompress((ARCHIVES / f"reads-{profile}.json.gz").read_bytes())
+    )[0]["layouts"]["pglz"]
+    paths = {
+        "metadata",
+        "input",
+        "output",
+        "full",
+        "session",
+        "context",
+        "model",
+        "publish",
+    }
+    if profile == "large":
+        paths.add("refusal")
+    assert len(trials) == len(LAYOUTS)
+    for i, trial in enumerate(trials):
+        assert trial["large"] is (profile == "large")
+        assert trial["order"] == list(LAYOUTS[i:] + LAYOUTS[:i])
+        assert set(trial["layouts"]) == set(trial["contention"]) == set(LAYOUTS)
+        for layout, results in trial["layouts"].items():
+            stress = trial["contention"][layout]
+            assert stress["sha256"] == trials[0]["contention"]["pglz"]["sha256"]
+            assert stress["seconds"] >= 10 and stress["writes"] >= 2
+            assert stress["reads"] >= 256 and stress["reads"] % 128 == 0
+            assert results.keys() == paths
+            for name, pair in results.items():
+                assert pair.keys() == {"cold", "warm"}
+                assert pair["cold"]["relation_bytes"] > 0
+                assert pair["warm"]["counters"] == pair["cold"]["counters"]
+                for result in pair.values():
+                    validate_result(result, layout, name, control[name]["cold"], prior)
+
+
+@pytest.mark.parametrize("profile", ["smoke", "large"])
+def test_recorded_read_trials(profile):
+    data = gzip.decompress((ARCHIVES / f"audit-reads-{profile}.json.gz").read_bytes())
+    validate_trials(profile, json.loads(data))
+    assert hashlib.sha256(data).hexdigest() == OBSERVATIONS[profile]
+
+
+@pytest.mark.parametrize("mutation", ["path", "physical", "ratio", "sft"])
+def test_reject_modified_observations(mutation):
+    trials = json.loads(
+        gzip.decompress((ARCHIVES / "audit-reads-smoke.json.gz").read_bytes())
+    )
     for trial in trials:
-        assert set(trial["layouts"]) == set(LAYOUTS)
         for paths in trial["layouts"].values():
-            assert paths.keys() == control.keys()
-            for name, pair in paths.items():
-                assert pair["cold"]["physical"] > 0
-                for state in ("cold", "warm"):
-                    result = pair[state]
-                    assert result["sha256"] == control[name]["cold"]["sha256"]
-                    assert result["requested"] == control[name]["cold"]["requested"]
-                    if name in ("metadata", "refusal"):
-                        assert (
-                            result["blocks"]["toast"]
-                            == result["blocks"]["toast_hits"]
-                            == 0
-                        )
-                        assert result["counters"].get("records", 0) == 0
-                    if name == "publish":
-                        files = result["detail"]["files"]
-                        assert files == control["publish"]["cold"]["detail"]["files"]
-                        assert (
-                            files["manifest.json"]["sha256"] == prior["manifest_sha256"]
-                        )
-                        assert {k: v["bytes"] for k, v in files.items()} == prior[
-                            "published"
-                        ]
-                        assert (
-                            result["detail"]["training"]["dpo"]["sha256"]
-                            == prior["offline_sha256"]
-                        )
+            if mutation == "path":
+                del paths["context"]
+            elif mutation == "physical":
+                paths["output"]["cold"]["physical"] = 1
+            elif mutation == "ratio":
+                paths["output"]["cold"]["disk_per_requested"] = 1
+            else:
+                paths["publish"]["cold"]["detail"]["training"]["sft"]["sha256"] = (
+                    "0" * 64
+                )
+    with pytest.raises(AssertionError):
+        validate_trials("smoke", trials)
+
+
+def test_physical_audit():
+    data = gzip.decompress((ARCHIVES / "physical-audit.json.gz").read_bytes())
+    profiles = json.loads(data)
+    assert profiles.keys() == PROFILES.keys()
+    for name, run in profiles.items():
+        previous = json.loads(
+            gzip.decompress((ARCHIVES / f"{name}.json.gz").read_bytes())
+        )
+        assert set(run["layouts"]) == set(LAYOUTS)
+        for layout, row in run["layouts"].items():
+            control = previous["layouts"][layout]
+            assert row["payload_sha256"] == control["payload_sha256"]
+            assert row["calls"] == control["calls"]
+            assert row["reads"].keys() == control["reads"].keys()
+            for path in row["reads"].keys() - {"plan"}:
+                for key in (
+                    "requested",
+                    "logical_processed",
+                    "returned_content",
+                    "rows",
+                ):
+                    assert row["reads"][path][key] == control["reads"][path][key]
+    assert (
+        hashlib.sha256(data).hexdigest()
+        == "eda18e442e01cd5e6ead5a9bbda21c87471c8b9e29e62d0c77afb9be33fbc8c2"
+    )
