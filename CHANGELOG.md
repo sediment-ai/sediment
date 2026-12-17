@@ -14,6 +14,9 @@
 
 ### Fixed
 
+- [Training exports](docs/exports/training-data.md#build-a-bundle) discard
+  private staging if a partial write cannot be rolled back (#536).
+
 - Scoped training selection allows 50,000 Sessions. Session ids use that
   call budget instead of the 30,000 composite-key limit (#521).
 

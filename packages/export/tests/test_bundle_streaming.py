@@ -3,8 +3,12 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime
+import errno
+import json
 import os
+from pathlib import Path
 import tracemalloc
+from unittest.mock import Mock
 
 import pytest
 
@@ -492,32 +496,147 @@ def test_writer_preflights_reader_quota_including_manifest(tmp_path):
     assert list(tmp_path.iterdir()) == [source]
 
 
-def test_compressed_append_recovers_after_partial_disk_write(tmp_path, monkeypatch):
-    import errno
-    from pathlib import Path
+def _fail_append(monkeypatch, records, row, *, rollback=None, close_error=False):
+    original = Path.open
+    failure = OSError(errno.ENOSPC, "write failed")
 
+    def fail(path, mode, *args, **kwargs):
+        if path != records.path:
+            return original(path, mode, *args, **kwargs)
+        if mode == "r+b" and rollback == "reopen":
+            raise OSError(errno.EIO, "reopen failed")
+        handle = original(path, mode, *args, **kwargs)
+        if mode == "ab":
+            write = handle.write
+
+            def partial(chunk):
+                write(chunk[: len(chunk) // 2])
+                raise failure
+
+            handle.write = partial
+            if close_error:
+                close = handle.close
+
+                def fail_close():
+                    close()
+                    raise OSError(errno.EIO, "close failed")
+
+                handle.close = fail_close
+        elif mode == "r+b" and rollback == "truncate":
+            handle.truncate = Mock(side_effect=OSError(errno.EIO, "truncate failed"))
+        return handle
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "open", fail)
+        with pytest.raises(OSError) as error:
+            records.append(row)
+    assert error.value is failure
+    return failure
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_compressed_append_recovers_after_partial_disk_write(
+    tmp_path, monkeypatch, private
+):
     call = _session_capacity_bundle(raw_bytes=32768).inference_calls[0]
     with implementation.BundleRecordStore(
-        private=True, temporary_parent=tmp_path
+        private=private, temporary_parent=tmp_path
     ) as stage:
         records = stage.records("inference_calls")
         records.append(call)
-        size = records.path.stat().st_size
-        original = Path.open
-
-        def fail(path, mode, *args, **kwargs):
-            if path == records.path and mode == "ab":
-                with original(path, mode) as handle:
-                    handle.write(b"partial")
-                raise OSError(errno.ENOSPC, "disk full")
-            return original(path, mode, *args, **kwargs)
-
-        with monkeypatch.context() as scoped:
-            scoped.setattr(Path, "open", fail)
-            with pytest.raises(OSError) as error:
-                records.append(call)
-            assert error.value.errno == errno.ENOSPC
+        before = records.path.read_bytes()
+        size = len(before)
+        _fail_append(monkeypatch, records, call)
+        assert records.path.read_bytes() == before
         assert records.path.stat().st_size == stage._bytes == size
         records.append(call)
+        assert stage._bytes == 2 * size
         assert tuple(records.seal()) == (call, call)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("compress", [False, True])
+@pytest.mark.parametrize("rollback", ["truncate", "reopen"])
+def test_failed_rollback_disables_shared_stage(
+    tmp_path, monkeypatch, compress, rollback
+):
+    from sediment_export._record_storage import RecordStore, packed_record
+
+    def store():
+        return RecordStore(
+            limits=implementation.BundleLimits(),
+            capacity_error=implementation.BundleCapacityError,
+            validation_error=implementation.BundleValidationError,
+            temporary_parent=tmp_path,
+            compress=compress,
+        )
+
+    def rows(stage, name):
+        return stage.records(
+            name,
+            encode=lambda row: row.body["text"].encode(),
+            decode=lambda data, _: ExportRow("train", {"text": data.decode()}),
+        )
+
+    previous = ExportRow("train", {"text": "previous"})
+    data = b"x" * 65536
+    pending = ExportRow("train", {"text": data.decode()})
+    frame = packed_record(data) if compress else data
+    assert (len(frame) < len(data)) == compress
+    destination = tmp_path / "rows.jsonl"
+    write_jsonl([previous], destination, split_enabled=False)
+    published = destination.read_bytes()
+    with store() as stage:
+        records = rows(stage, "records")
+        records.append(previous)
+        sibling = rows(stage, "sibling")
+        sibling.extend([previous, pending])
+        sibling.seal()
+        started = iter(sibling)
+        assert next(started) == previous
+        initial = stage._bytes
+        assert initial == 2 * len(b"previous") + len(frame)
+        assert sibling.encoded_bytes == len(b"previous") + len(data)
+        committed = records._spans.copy()
+        finished = iter(sibling)
+        assert next(finished) == previous
+        assert next(finished) == pending
+        failure = _fail_append(
+            monkeypatch,
+            records,
+            pending,
+            rollback=rollback,
+            close_error=rollback == "reopen",
+        )
+        assert records.path.stat().st_size == len(b"previous") + len(frame) // 2
+        assert records._spans == committed
+        assert records._stored == records._bytes == len(b"previous")
+        assert stage._bytes == initial + len(frame)
+        assert (
+            failure.__notes__[-1]
+            == "Private record rollback failed. Discard the stage."
+        )
+        for operation in (
+            lambda: records.append(previous),
+            records.seal,
+            lambda: rows(stage, "new"),
+            lambda: sibling[0],
+            lambda: next(started),
+            lambda: next(finished),
+            lambda: records.capture_jsonl(destination, None),
+            lambda: write_jsonl(sibling, destination, split_enabled=False),
+        ):
+            with pytest.raises(ValueError, match="unusable"):
+                operation()
+        assert destination.read_bytes() == published
+    assert stage.closed and stage._bytes == 0
+    assert list(tmp_path.iterdir()) == [destination]
+    with store() as fresh:
+        retry = rows(fresh, "records")
+        retry.extend([previous, pending])
+        assert tuple(retry.seal()) == (previous, pending)
+        write_jsonl(retry, destination, split_enabled=False)
+    assert [json.loads(line) for line in destination.read_bytes().splitlines()] == [
+        previous.body,
+        pending.body,
+    ]

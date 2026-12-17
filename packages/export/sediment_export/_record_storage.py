@@ -11,6 +11,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, NamedTuple, TypeVar, cast
 
@@ -55,6 +56,7 @@ class RecordStore:
         self._records: dict[str, StagedRecords[object]] = {}
         self._bytes = 0
         self.closed = False
+        self._failed = False
 
     def __enter__(self) -> RecordStore:
         return self
@@ -65,6 +67,7 @@ class RecordStore:
     def close(self) -> None:
         self.closed = True
         self._temporary.cleanup()
+        self._bytes = 0
         if self._lock is not None:
             _stage_lock(self.directory).unlink(missing_ok=True)
             os.close(self._lock)
@@ -90,8 +93,11 @@ class RecordStore:
     def _check_open(self) -> None:
         if self.closed:
             raise ValueError("bundle record store is closed")
+        if self._failed:
+            raise ValueError("bundle record store is unusable after failed rollback")
 
     def _reserve(self, size: int) -> None:
+        self._check_open()
         if self._bytes + size > self.limits.max_staging_bytes:
             raise self._capacity_error("bundle staging exceeds byte budget")
         self._bytes += size
@@ -104,6 +110,22 @@ def packed_record(data: bytes) -> bytes:
         if len(packed) < len(data):
             return packed
     return data
+
+
+@contextmanager
+def _append_handle(path: Path) -> Iterator[BinaryIO]:
+    """Keep a write failure primary if flushing during close also fails."""
+    handle = path.open("ab")
+    try:
+        yield handle
+    except BaseException as error:
+        try:
+            handle.close()
+        except BaseException:
+            error.add_note("Closing the private record file also failed.")
+        raise
+    else:
+        handle.close()
 
 
 class _Span(NamedTuple):
@@ -138,6 +160,7 @@ class StagedRecords(Sequence[_T]):
         return len(self._spans)
 
     def _read_span(self, seq: int, handle: BinaryIO) -> _T:
+        self._owner._check_open()
         span = self._spans[seq]
         handle.seek(span.offset)
         data = handle.read(span.stored)
@@ -172,6 +195,8 @@ class StagedRecords(Sequence[_T]):
         with self.path.open("rb") as handle:
             for seq in order:
                 yield self._read_span(seq, handle)
+            # The consumer may have invalidated a sibling after the last yield.
+            self._owner._check_open()
 
     def record_bytes(self, index: int) -> int:
         self._owner._check_open()
@@ -196,17 +221,25 @@ class StagedRecords(Sequence[_T]):
         if compress:
             data = packed_record(data)
         span = _Span(self._stored, len(data), size, hashlib.sha256(data).digest())
-        self._owner._reserve(span.stored)
+        reserved = False
         try:
-            with self.path.open("ab") as handle:
-                handle.write(data)
-        except BaseException:
-            self._owner._bytes -= span.stored
+            with _append_handle(self.path) as handle:
+                self._owner._reserve(span.stored)
+                reserved = True
+                if handle.write(data) != span.stored:
+                    raise OSError("incomplete private record write")
+        except BaseException as error:
+            if not reserved:
+                raise
             try:
                 with self.path.open("r+b") as handle:
                     handle.truncate(span.offset)
-            except OSError:
-                pass
+            except BaseException:
+                # Unindexed bytes may remain. Keep the charge until disposal.
+                self._owner._failed = True
+                error.add_note("Private record rollback failed. Discard the stage.")
+            else:
+                self._owner._bytes -= span.stored
             raise
         self._spans.append(span)
         self._stored += span.stored
@@ -224,6 +257,7 @@ class StagedRecords(Sequence[_T]):
 
     def capture_jsonl(self, source: Path, metadata: object) -> StagedRecords[_T]:
         """Stream, verify, and snapshot a JSONL member in one bounded pass."""
+        self._owner._check_open()
         if source.is_symlink() or not source.is_file():
             raise self._owner._validation_error(f"{source.name} is not a regular file")
         if source.stat().st_size != metadata.bytes:
