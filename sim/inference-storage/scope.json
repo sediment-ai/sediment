@@ -1,0 +1,241 @@
+{
+  "revision": "672b5ec780f93db91e26d10c72f56e5bf12082f3",
+  "large": false,
+  "layouts": {
+    "pglz": {
+      "model": {
+        "queries": 31,
+        "logical": 5020,
+        "returned": 5020,
+        "records": 20,
+        "output_messages": 5020,
+        "seconds": 0.09385583270341158,
+        "sha256": "2ab39d429340586f72a0e24f9de2ef2138a1924ac40229d423f992b80228aa4d"
+      },
+      "dpo": {
+        "queries": 35,
+        "logical": 1510020,
+        "returned": 1510020,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.11560466699302197,
+        "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
+      },
+      "sft": {
+        "queries": 35,
+        "logical": 1510020,
+        "returned": 1510020,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.10499625001102686,
+        "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
+      },
+      "concurrent": {
+        "queries": 39,
+        "logical": 6284681,
+        "returned": 6284681,
+        "records": 130,
+        "input_messages": 6252051,
+        "output_messages": 32630,
+        "write_s": 0.08575616590678692,
+        "reads": 13,
+        "seconds": 0.08926895773038268,
+        "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
+      }
+    },
+    "lz4": {
+      "model": {
+        "queries": 31,
+        "logical": 5020,
+        "returned": 5020,
+        "records": 20,
+        "output_messages": 5020,
+        "seconds": 0.11728012515231967,
+        "sha256": "2ab39d429340586f72a0e24f9de2ef2138a1924ac40229d423f992b80228aa4d"
+      },
+      "dpo": {
+        "queries": 35,
+        "logical": 1510020,
+        "returned": 1510020,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.11954324971884489,
+        "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
+      },
+      "sft": {
+        "queries": 35,
+        "logical": 1510020,
+        "returned": 1510020,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.10801466694101691,
+        "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
+      },
+      "concurrent": {
+        "queries": 39,
+        "logical": 6284681,
+        "returned": 6284681,
+        "records": 130,
+        "input_messages": 6252051,
+        "output_messages": 32630,
+        "write_s": 0.09808479202911258,
+        "reads": 13,
+        "seconds": 0.10034704208374023,
+        "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
+      }
+    },
+    "fields": {
+      "model": {
+        "queries": 31,
+        "logical": 5020,
+        "returned": 3914,
+        "records": 20,
+        "output_messages": 5020,
+        "seconds": 0.09182662516832352,
+        "sha256": "2ab39d429340586f72a0e24f9de2ef2138a1924ac40229d423f992b80228aa4d"
+      },
+      "dpo": {
+        "queries": 35,
+        "logical": 1510020,
+        "returned": 301907,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.12863070890307426,
+        "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
+      },
+      "sft": {
+        "queries": 35,
+        "logical": 1510020,
+        "returned": 301907,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.12403741711750627,
+        "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
+      },
+      "concurrent": {
+        "queries": 33,
+        "logical": 5317807,
+        "returned": 1027070,
+        "records": 110,
+        "input_messages": 5290197,
+        "output_messages": 27610,
+        "write_s": 0.1617002091370523,
+        "reads": 11,
+        "seconds": 0.16242179227992892,
+        "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
+      }
+    },
+    "whole": {
+      "model": {
+        "queries": 31,
+        "logical": 2048146,
+        "returned": 230954,
+        "records": 20,
+        "output_messages": 5020,
+        "seconds": 0.09823737479746342,
+        "sha256": "2ab39d429340586f72a0e24f9de2ef2138a1924ac40229d423f992b80228aa4d"
+      },
+      "dpo": {
+        "queries": 35,
+        "logical": 3072219,
+        "returned": 346431,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.12936404207721353,
+        "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
+      },
+      "sft": {
+        "queries": 35,
+        "logical": 3072219,
+        "returned": 346431,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.11687579192221165,
+        "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
+      },
+      "concurrent": {
+        "queries": 33,
+        "logical": 11264803,
+        "returned": 1270247,
+        "records": 110,
+        "input_messages": 5290197,
+        "output_messages": 27610,
+        "write_s": 0.10141866700723767,
+        "reads": 11,
+        "seconds": 0.105083417147398,
+        "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
+      }
+    },
+    "split": {
+      "model": {
+        "queries": 31,
+        "logical": 2048146,
+        "returned": 230954,
+        "records": 20,
+        "output_messages": 5020,
+        "seconds": 0.09682291699573398,
+        "sha256": "2ab39d429340586f72a0e24f9de2ef2138a1924ac40229d423f992b80228aa4d"
+      },
+      "dpo": {
+        "queries": 35,
+        "logical": 3072219,
+        "returned": 346431,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.12964929221197963,
+        "sha256": "faeecf2c6697a02f03aed4653e4184cee2746c84c03b9767e5435ac61cf4536f"
+      },
+      "sft": {
+        "queries": 35,
+        "logical": 3072219,
+        "returned": 346431,
+        "records": 30,
+        "output_messages": 7530,
+        "input_messages": 961854,
+        "raw": 540636,
+        "rows": 1,
+        "seconds": 0.11103020794689655,
+        "sha256": "c88d6025d558e5b4bd6c3d5210ea6c3f4447065ece96d03d80364b3746b363dc"
+      },
+      "concurrent": {
+        "queries": 39,
+        "logical": 13312949,
+        "returned": 1501201,
+        "records": 130,
+        "input_messages": 6252051,
+        "output_messages": 32630,
+        "write_s": 0.10340783419087529,
+        "reads": 13,
+        "seconds": 0.10785312484949827,
+        "sha256": "1c34f88707b55e6104c4eb20e71ffa3d33e414b71ef689a15fad0640d0ac58cb"
+      }
+    }
+  }
+}

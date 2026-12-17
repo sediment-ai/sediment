@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sediment_core import FactStore
+from sediment_core.store import OperationalReportLimitExceeded
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 
@@ -56,7 +57,7 @@ def test_boundaries():
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
-def test_physical_receipts(postgres_database_factory, layout):
+def test_physical_receipts(postgres_database_factory, layout, monkeypatch):
     engine = create_engine(postgres_database_factory(), hide_parameters=True)
     try:
         configure(engine, layout)
@@ -70,15 +71,31 @@ def test_physical_receipts(postgres_database_factory, layout):
         assert not store.store_inference_call(
             first.model_copy(update={"inference_call_id": "other"})
         )
-        adapt(engine, layout, Counter())
+        counts = Counter()
+        adapt(engine, layout, counts)
         key = (first.org_id, "inference_calls", first.inference_call_id)
         assert store.read_inference_calls("different") == []
         assert store.read_inference_calls(first.org_id) == [first]
-        store.quarantine_fact(*key, reason="storage test")
+        with store.read_snapshot() as snapshot:
+            assert snapshot.read_inference_calls(first.org_id) == [first]
+            store.quarantine_fact(*key, reason="storage test")
+            assert snapshot.read_inference_calls(first.org_id) == [first]
         assert not store.store_inference_call(first)
         assert store.read_inference_calls(first.org_id) == []
         store.release_fact(*key, reason="storage test")
         assert store.read_inference_calls(first.org_id) == [first]
+        counts.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr("sediment_core.store.INFERENCE_CALL_ROW_BYTES_LIMIT", 1)
+            with pytest.raises(
+                OperationalReportLimitExceeded, match="encoded content bytes"
+            ):
+                list(
+                    store.iter_inference_calls_by_ids(
+                        first.org_id, {first.inference_call_id}
+                    )
+                )
+            assert counts["records"] == 0
         with engine.begin() as conn:
             conn.exec_driver_sql(
                 "alter table inference_call_aliases add constraint fail_insert check (false) not valid"
