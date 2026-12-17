@@ -28,9 +28,9 @@ def deliver(a, env, body, key, index, outage=None):
             res.fact_id == key and res.stored == (res.reason == "gateway_stored"),
             "incorrect receipt",
         )
-    if (
-        (a.interrupt or getattr(a, "kill_worker", False))
-        and res.reason in ("retryable_http", "transport_failure")
+    if (a.interrupt or getattr(a, "kill_worker", False)) and res.reason in (
+        "retryable_http",
+        "transport_failure",
     ):
         outage.enqueue(index, key, request)
     return res.reason

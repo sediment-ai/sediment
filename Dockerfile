@@ -59,4 +59,4 @@ ENV PATH="/app/.venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin
     LANG=C.UTF-8 \
     SEDIMENT_MIRROR_PATH=/data/mirror
 EXPOSE 8000
-CMD ["uvicorn", "sediment_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "sediment_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

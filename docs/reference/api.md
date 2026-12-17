@@ -829,7 +829,7 @@ Status codes:
 
 ## GET /health
 
-`{"status": "ok", "version": "<api version>"}`.
+`{"status": "ok", "version": "<api version>"}`. Liveness only: with multiple Uvicorn workers any one healthy child can answer, so this does not prove every worker process is ready.
 
 **Auth:** None — the liveness probe is unauthenticated.
 

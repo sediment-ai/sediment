@@ -409,9 +409,7 @@ def check_workers(r):
         len(rows) == a["workers"] + int(a["kill_worker"])
         and all(
             0 < row["connections"] <= per_process
-            and (
-                "checkout_peak" not in row or 0 <= row["checkout_peak"] <= per_process
-            )
+            and ("checkout_peak" not in row or 0 <= row["checkout_peak"] <= per_process)
             and row["responses"]
             and row["checkout_ms"]["n"]
             and row["cpu_s"] > 0

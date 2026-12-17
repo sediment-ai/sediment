@@ -2,9 +2,15 @@
 
 **Two workers with 3 pooled connections and 2 overflow each are the
 smallest tested configuration that passed repeated 174/s screens.**
-Use this as the next staging candidate. Keep the default unchanged.
-Neither sustained gate ran. These results do not establish an engineer
-count. Retain PostgreSQL TEXT and native TOAST and leave #526 deferred.
+Use this as an **opt-in staging** candidate only. Keep the single-process
+5+5 default and managed `sediment server` pin to one worker until the
+sustained 87/s × 900 s and 174/s × 300 s gates below pass. Neither
+sustained gate ran. These results do not establish an engineer count.
+Retain PostgreSQL TEXT and native TOAST and leave #526 deferred.
+
+For multi-worker deployments that refresh mirrors, sticky-route forge
+webhooks so one process owns each repository, or keep a single worker
+while mirrors are enabled. Push coalescing stays process-local.
 
 ## Five-minute comparison
 
@@ -32,10 +38,14 @@ when sizing for contention. There was no CPU isolation.
 
 The steady and peak rows are ten-second mixed runs at 87/s and 174/s
 with two workers at 3+2. The remaining controls use that same configuration.
-The table reports per-PID response starts, sampled peak request connections,
-new receipts/s before the deadline, unique calls after reconciliation,
-driver drops, scheduled ack latency, outstanding work at the deadline,
-and direct drain. Drops have no latency sample.
+The table reports per-PID response starts, **sampled** peak request
+connections (a lower bound from twenty `pg_stat_activity` windows; short
+spikes may be missed), new receipts/s before the deadline, unique calls
+after reconciliation, driver drops, scheduled ack latency, outstanding
+work at the deadline, and direct drain. Newer runs also record exact
+in-process checkout peaks. Response share can be uneven across PIDs;
+qualification requires participation, not balance. Drops have no latency
+sample.
 
 | Run | Responses by worker | Peak DB | New/s | Verified | Drops | p95 / p99 ms | Pending | Drain ms | Direct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -132,11 +142,16 @@ queueing, pre-ping and connection creation, including startup. Each PID has
 a cumulative CPU sample and a peak RSS sample. Parent and helper costs are
 in the process tree. CPU for a killed PID ends at its last sample.
 PostgreSQL counts come from the runtime role, tagged by PID, at twenty
-window boundaries plus idle, before and after samples. Short spikes may be
-missed. The observer uses a separate connection. The controls pool handles
-setup, snapshots, fixed reads, reports and exports. These run directly
-against the store, so the API's second pool stays idle. The capture caps
-of ten and twelve imply full API ceilings of twenty and twenty-four.
+window boundaries plus idle, before and after samples. Those sampled peaks
+are lower bounds; short spikes may be missed. Each child also records an
+exact in-process checkout peak across both engines. The observer uses a
+separate connection. The controls pool handles setup, snapshots, fixed
+reads, reports and exports. Those controls still run directly against the
+store, so published screens leave the API query/mirror pool mostly idle,
+but `check_workers` budgets the full dual-engine ceiling
+(`workers × 2 × (pool + overflow)`) so a true dual-engine run does not
+falsely fail. The capture caps of ten and twelve imply full API ceilings
+of twenty and twenty-four.
 
 A direct pass requires the [existing checks](../enterprise.md), including
 99% in-window throughput, full reconciliation, zero drops or refusals,

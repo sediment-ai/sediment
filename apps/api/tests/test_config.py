@@ -289,9 +289,28 @@ def test_pool_defaults_and_zero_overflow(monkeypatch):
         ("MAX_OVERFLOW", "-1"),
         ("POOL_SIZE", "1.5"),
         ("MAX_OVERFLOW", "many"),
+        ("POOL_SIZE", "101"),
+        ("MAX_OVERFLOW", "101"),
     ],
 )
 def test_invalid_api_pool_environment(monkeypatch, key, value):
     monkeypatch.setenv("SEDIMENT_API_" + key, value)
     with pytest.raises(ValidationError, match="api_" + key.lower()):
         Settings(_env_file=None, org_id="acme", dev_mode=True)
+
+
+def test_api_pool_accepts_postgres_grounded_ceiling(monkeypatch):
+    monkeypatch.setenv("SEDIMENT_API_POOL_SIZE", "100")
+    monkeypatch.setenv("SEDIMENT_API_MAX_OVERFLOW", "100")
+    config = Settings(_env_file=None, org_id="acme", dev_mode=True)
+    assert (config.api_pool_size, config.api_max_overflow) == (100, 100)
+
+
+def test_container_image_pins_one_uvicorn_worker():
+    from pathlib import Path
+
+    dockerfile = Path(__file__).resolve().parents[3] / "Dockerfile"
+    command = next(
+        line for line in dockerfile.read_text().splitlines() if line.startswith("CMD ")
+    )
+    assert '"--workers", "1"' in command
