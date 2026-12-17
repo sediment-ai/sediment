@@ -198,7 +198,9 @@ class Cluster:
 
 
 @contextmanager
-def private_cluster(root, duration, report):
+def private_cluster(
+    root, duration, report, *, tree_bytes=2 * 1024**3, rss_bytes=2 * 1024**3
+):
     gib = 1024**3
     require(
         shutil.disk_usage(root).free > (6 if duration >= 3600 else 3) * gib
@@ -211,8 +213,8 @@ def private_cluster(root, duration, report):
 
     report["limits"] = dict(
         seconds=duration + 180,
-        tree_bytes=2 * gib,
-        rss_bytes=2 * gib,
+        tree_bytes=tree_bytes,
+        rss_bytes=rss_bytes,
         reserve_bytes=2 * gib,
     )
 
@@ -244,7 +246,7 @@ def private_cluster(root, duration, report):
                     continue
             report["peak_tree_bytes"] = max(used, report.get("peak_tree_bytes", 0))
             report["peak_tree_rss"] = max(rss, report.get("peak_tree_rss", 0))
-            if used > 2 * gib or rss > 2 * gib:
+            if used > tree_bytes or rss > rss_bytes:
                 report["limit_exceeded"] = True
                 os.kill(os.getpid(), signal.SIGINT)
                 return

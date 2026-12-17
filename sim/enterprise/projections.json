@@ -1,0 +1,459 @@
+{
+  "source": "archive.json",
+  "hours": 8,
+  "days": 22,
+  "burst": 10,
+  "wal_hours": 1,
+  "rows": [
+    {
+      "status": "PROJECTED",
+      "usage": "light",
+      "engineers": 100,
+      "calls": 10000,
+      "average_s": 0.3472222222222222,
+      "burst_s": 3.4722222222222223,
+      "daily_bytes": {
+        "total": 297266023,
+        "indexes": 6026299,
+        "wal": 305076046,
+        "toast_with_indexes": 280505379,
+        "http": 509119218,
+        "input_messages": 447609966,
+        "output_messages": 2470644,
+        "raw": 500463885,
+        "archive_with_seed": 149749701
+      },
+      "retained_bytes": {
+        "30": 6539852506,
+        "90": 19619557517,
+        "365": 79568205487
+      },
+      "wal_window_bytes": 38134506
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "light",
+      "engineers": 500,
+      "calls": 50000,
+      "average_s": 1.7361111111111112,
+      "burst_s": 17.36111111111111,
+      "daily_bytes": {
+        "total": 1486330115,
+        "indexes": 30131494,
+        "wal": 1525380230,
+        "toast_with_indexes": 1402526897,
+        "http": 2545596092,
+        "input_messages": 2238049828,
+        "output_messages": 12353218,
+        "raw": 2502319425,
+        "archive_with_seed": 748748506
+      },
+      "retained_bytes": {
+        "30": 32699262529,
+        "90": 98097787586,
+        "365": 397841027433
+      },
+      "wal_window_bytes": 190672529
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "light",
+      "engineers": 1000,
+      "calls": 100000,
+      "average_s": 3.4722222222222223,
+      "burst_s": 34.72222222222222,
+      "daily_bytes": {
+        "total": 2972660230,
+        "indexes": 60262989,
+        "wal": 3050760460,
+        "toast_with_indexes": 2805053793,
+        "http": 5091192184,
+        "input_messages": 4476099655,
+        "output_messages": 24706437,
+        "raw": 5004638851,
+        "archive_with_seed": 1497497011
+      },
+      "retained_bytes": {
+        "30": 65398525057,
+        "90": 196195575172,
+        "365": 795682054866
+      },
+      "wal_window_bytes": 381345057
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "light",
+      "engineers": 2500,
+      "calls": 250000,
+      "average_s": 8.680555555555555,
+      "burst_s": 86.80555555555556,
+      "daily_bytes": {
+        "total": 7431650575,
+        "indexes": 150657471,
+        "wal": 7626901149,
+        "toast_with_indexes": 7012634483,
+        "http": 12727980460,
+        "input_messages": 11190249138,
+        "output_messages": 61766092,
+        "raw": 12511597126,
+        "archive_with_seed": 3743742529
+      },
+      "retained_bytes": {
+        "30": 163496312644,
+        "90": 490488937931,
+        "365": 1989205137165
+      },
+      "wal_window_bytes": 953362644
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "light",
+      "engineers": 5000,
+      "calls": 500000,
+      "average_s": 17.36111111111111,
+      "burst_s": 173.61111111111111,
+      "daily_bytes": {
+        "total": 14863301149,
+        "indexes": 301314943,
+        "wal": 15253802299,
+        "toast_with_indexes": 14025268966,
+        "http": 25455960920,
+        "input_messages": 22380498276,
+        "output_messages": 123532184,
+        "raw": 25023194253,
+        "archive_with_seed": 7487485057
+      },
+      "retained_bytes": {
+        "30": 326992625287,
+        "90": 980977875862,
+        "365": 3978410274330
+      },
+      "wal_window_bytes": 1906725287
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "light",
+      "engineers": 10000,
+      "calls": 1000000,
+      "average_s": 34.72222222222222,
+      "burst_s": 347.22222222222223,
+      "daily_bytes": {
+        "total": 29726602299,
+        "indexes": 602629885,
+        "wal": 30507604598,
+        "toast_with_indexes": 28050537931,
+        "http": 50911921839,
+        "input_messages": 44760996552,
+        "output_messages": 247064368,
+        "raw": 50046388506,
+        "archive_with_seed": 14974970115
+      },
+      "retained_bytes": {
+        "30": 653985250575,
+        "90": 1961955751724,
+        "365": 7956820548659
+      },
+      "wal_window_bytes": 3813450575
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "standard",
+      "engineers": 100,
+      "calls": 50000,
+      "average_s": 1.7361111111111112,
+      "burst_s": 17.36111111111111,
+      "daily_bytes": {
+        "total": 1486330115,
+        "indexes": 30131494,
+        "wal": 1525380230,
+        "toast_with_indexes": 1402526897,
+        "http": 2545596092,
+        "input_messages": 2238049828,
+        "output_messages": 12353218,
+        "raw": 2502319425,
+        "archive_with_seed": 748748506
+      },
+      "retained_bytes": {
+        "30": 32699262529,
+        "90": 98097787586,
+        "365": 397841027433
+      },
+      "wal_window_bytes": 190672529
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "standard",
+      "engineers": 500,
+      "calls": 250000,
+      "average_s": 8.680555555555555,
+      "burst_s": 86.80555555555556,
+      "daily_bytes": {
+        "total": 7431650575,
+        "indexes": 150657471,
+        "wal": 7626901149,
+        "toast_with_indexes": 7012634483,
+        "http": 12727980460,
+        "input_messages": 11190249138,
+        "output_messages": 61766092,
+        "raw": 12511597126,
+        "archive_with_seed": 3743742529
+      },
+      "retained_bytes": {
+        "30": 163496312644,
+        "90": 490488937931,
+        "365": 1989205137165
+      },
+      "wal_window_bytes": 953362644
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "standard",
+      "engineers": 1000,
+      "calls": 500000,
+      "average_s": 17.36111111111111,
+      "burst_s": 173.61111111111111,
+      "daily_bytes": {
+        "total": 14863301149,
+        "indexes": 301314943,
+        "wal": 15253802299,
+        "toast_with_indexes": 14025268966,
+        "http": 25455960920,
+        "input_messages": 22380498276,
+        "output_messages": 123532184,
+        "raw": 25023194253,
+        "archive_with_seed": 7487485057
+      },
+      "retained_bytes": {
+        "30": 326992625287,
+        "90": 980977875862,
+        "365": 3978410274330
+      },
+      "wal_window_bytes": 1906725287
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "standard",
+      "engineers": 2500,
+      "calls": 1250000,
+      "average_s": 43.40277777777778,
+      "burst_s": 434.02777777777777,
+      "daily_bytes": {
+        "total": 37158252874,
+        "indexes": 753287356,
+        "wal": 38134505747,
+        "toast_with_indexes": 35063172414,
+        "http": 63639902299,
+        "input_messages": 55951245690,
+        "output_messages": 308830460,
+        "raw": 62557985632,
+        "archive_with_seed": 18718712644
+      },
+      "retained_bytes": {
+        "30": 817481563218,
+        "90": 2452444689655,
+        "365": 9946025685824
+      },
+      "wal_window_bytes": 4766813218
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "standard",
+      "engineers": 5000,
+      "calls": 2500000,
+      "average_s": 86.80555555555556,
+      "burst_s": 868.0555555555555,
+      "daily_bytes": {
+        "total": 74316505747,
+        "indexes": 1506574713,
+        "wal": 76269011494,
+        "toast_with_indexes": 70126344828,
+        "http": 127279804598,
+        "input_messages": 111902491379,
+        "output_messages": 617660920,
+        "raw": 125115971264,
+        "archive_with_seed": 37437425287
+      },
+      "retained_bytes": {
+        "30": 1634963126437,
+        "90": 4904889379310,
+        "365": 19892051371648
+      },
+      "wal_window_bytes": 9533626437
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "standard",
+      "engineers": 10000,
+      "calls": 5000000,
+      "average_s": 173.61111111111111,
+      "burst_s": 1736.111111111111,
+      "daily_bytes": {
+        "total": 148633011494,
+        "indexes": 3013149425,
+        "wal": 152538022989,
+        "toast_with_indexes": 140252689655,
+        "http": 254559609195,
+        "input_messages": 223804982759,
+        "output_messages": 1235321839,
+        "raw": 250231942529,
+        "archive_with_seed": 74874850575
+      },
+      "retained_bytes": {
+        "30": 3269926252874,
+        "90": 9809778758621,
+        "365": 39784102743295
+      },
+      "wal_window_bytes": 19067252874
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "heavy",
+      "engineers": 100,
+      "calls": 200000,
+      "average_s": 6.944444444444445,
+      "burst_s": 69.44444444444444,
+      "daily_bytes": {
+        "total": 5945320460,
+        "indexes": 120525977,
+        "wal": 6101520920,
+        "toast_with_indexes": 5610107586,
+        "http": 10182384368,
+        "input_messages": 8952199310,
+        "output_messages": 49412874,
+        "raw": 10009277701,
+        "archive_with_seed": 2994994023
+      },
+      "retained_bytes": {
+        "30": 130797050115,
+        "90": 392391150345,
+        "365": 1591364109732
+      },
+      "wal_window_bytes": 762690115
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "heavy",
+      "engineers": 500,
+      "calls": 1000000,
+      "average_s": 34.72222222222222,
+      "burst_s": 347.22222222222223,
+      "daily_bytes": {
+        "total": 29726602299,
+        "indexes": 602629885,
+        "wal": 30507604598,
+        "toast_with_indexes": 28050537931,
+        "http": 50911921839,
+        "input_messages": 44760996552,
+        "output_messages": 247064368,
+        "raw": 50046388506,
+        "archive_with_seed": 14974970115
+      },
+      "retained_bytes": {
+        "30": 653985250575,
+        "90": 1961955751724,
+        "365": 7956820548659
+      },
+      "wal_window_bytes": 3813450575
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "heavy",
+      "engineers": 1000,
+      "calls": 2000000,
+      "average_s": 69.44444444444444,
+      "burst_s": 694.4444444444445,
+      "daily_bytes": {
+        "total": 59453204598,
+        "indexes": 1205259770,
+        "wal": 61015209195,
+        "toast_with_indexes": 56101075862,
+        "http": 101823843678,
+        "input_messages": 89521993103,
+        "output_messages": 494128736,
+        "raw": 100092777011,
+        "archive_with_seed": 29949940230
+      },
+      "retained_bytes": {
+        "30": 1307970501149,
+        "90": 3923911503448,
+        "365": 15913641097318
+      },
+      "wal_window_bytes": 7626901149
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "heavy",
+      "engineers": 2500,
+      "calls": 5000000,
+      "average_s": 173.61111111111111,
+      "burst_s": 1736.111111111111,
+      "daily_bytes": {
+        "total": 148633011494,
+        "indexes": 3013149425,
+        "wal": 152538022989,
+        "toast_with_indexes": 140252689655,
+        "http": 254559609195,
+        "input_messages": 223804982759,
+        "output_messages": 1235321839,
+        "raw": 250231942529,
+        "archive_with_seed": 74874850575
+      },
+      "retained_bytes": {
+        "30": 3269926252874,
+        "90": 9809778758621,
+        "365": 39784102743295
+      },
+      "wal_window_bytes": 19067252874
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "heavy",
+      "engineers": 5000,
+      "calls": 10000000,
+      "average_s": 347.22222222222223,
+      "burst_s": 3472.222222222222,
+      "daily_bytes": {
+        "total": 297266022989,
+        "indexes": 6026298851,
+        "wal": 305076045977,
+        "toast_with_indexes": 280505379310,
+        "http": 509119218391,
+        "input_messages": 447609965517,
+        "output_messages": 2470643678,
+        "raw": 500463885057,
+        "archive_with_seed": 149749701149
+      },
+      "retained_bytes": {
+        "30": 6539852505747,
+        "90": 19619557517241,
+        "365": 79568205486590
+      },
+      "wal_window_bytes": 38134505747
+    },
+    {
+      "status": "PROJECTED",
+      "usage": "heavy",
+      "engineers": 10000,
+      "calls": 20000000,
+      "average_s": 694.4444444444445,
+      "burst_s": 6944.444444444444,
+      "daily_bytes": {
+        "total": 594532045977,
+        "indexes": 12052597701,
+        "wal": 610152091954,
+        "toast_with_indexes": 561010758621,
+        "http": 1018238436782,
+        "input_messages": 895219931034,
+        "output_messages": 4941287356,
+        "raw": 1000927770115,
+        "archive_with_seed": 299499402299
+      },
+      "retained_bytes": {
+        "30": 13079705011494,
+        "90": 39239115034483,
+        "365": 159136410973180
+      },
+      "wal_window_bytes": 76269011494
+    }
+  ]
+}

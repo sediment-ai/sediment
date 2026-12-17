@@ -20,7 +20,16 @@
 - Scoped training selection allows 50,000 Sessions. Session ids use that
   call budget instead of the 30,000 composite-key limit (#521).
 
+- [Enterprise screening](sim/enterprise.md) bounds post-window acknowledgment
+  tails, records cancelled dispatch, requires a positive seed SFT control for
+  weekly mixed runs, and labels DB-direct background reads (#539).
+
 ### Added
+
+- Measure scheduled capture, concurrent reads, weekly exports and recovery
+  with the opt-in [PostgreSQL qualification runner](sim/enterprise.md).
+  Run the sender separately with `--isolated` and check repeated
+  five-minute trials against an HTTP control (#539).
 
 - Measure Session-local compression, batched reads, recovery and
   sustained capture across checkpoints with the
