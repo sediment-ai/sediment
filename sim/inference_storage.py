@@ -16,9 +16,11 @@ from pathlib import Path
 
 import zstandard as zstd
 from sediment_core import FactStore
+from sediment_core.postgres_schema import inference_calls
 from sediment_core.postgres_migrations import upgrade_database
 from sediment_core.store import INFERENCE_CALL_ROW_BYTES_LIMIT as LIMIT
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, Table, MetaData
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import make_url
 
 from scripts.release_rehearsal import scratch_database
@@ -41,6 +43,8 @@ LAYOUTS = ("pglz", "lz4", "fields", "whole", "split")
 
 
 def pack(data):
+    if not data:
+        raise ValueError("empty storage record")
     if len(data) > LIMIT:
         raise ValueError("oversized record")
     return b"S1" + zstd.ZstdCompressor(level=3, write_checksum=True).compress(data)
@@ -48,7 +52,7 @@ def pack(data):
 
 def unpack(frame, size):
     error = "invalid storage record"
-    if not frame or not frame.startswith(b"S1") or not 0 <= size <= LIMIT:
+    if not frame or not frame.startswith(b"S1") or not 0 < size <= LIMIT:
         raise ValueError(error)
     try:
         params = zstd.get_frame_parameters(frame[2:])
@@ -67,6 +71,13 @@ def join_fields(values):
     return struct.pack(">III", *map(len, values)) + b"".join(values)
 
 
+def supports_lz4(engine):
+    with engine.connect() as conn:
+        return conn.exec_driver_sql(
+            "select 'lz4' = any(enumvals) from pg_settings where name='default_toast_compression'"
+        ).scalar_one()
+
+
 def configure(engine, layout):
     combined = layout in ("whole", "split")
     with engine.begin() as conn:
@@ -81,7 +92,7 @@ def configure(engine, layout):
             return
         for name in FIELDS:
             sql(
-                f"alter table inference_calls drop {name}, add {name}_bytes integer not null check ({name}_bytes between 0 and {LIMIT})"
+                f"alter table inference_calls drop {name}, add {name}_bytes integer not null check ({name}_bytes between 1 and {LIMIT})"
             )
         if layout == "split":
             sql(
@@ -93,41 +104,38 @@ def configure(engine, layout):
                 sql(f"alter table inference_calls add {name} bytea not null")
                 sql(f"alter table inference_calls alter {name} set storage external")
 
-    # Adapt only the benchmark engine's final INSERT. Keep the actual receipt,
-    # conflict handling, redaction, Session and alias writes in FactStore.
-    @event.listens_for(engine, "before_cursor_execute", retval=True)
-    def encode(conn, cursor, statement, params, context, many):
-        if not statement.startswith("INSERT INTO inference_calls "):
-            return statement, params
-        params = params.copy()
-        values = []
-        for name in FIELDS:
-            data = params.pop(name).encode()
-            values.append(data)
-            params[name + "_bytes"] = len(data)
-            statement = statement.replace(
-                f"%({name})s::VARCHAR", f"%({name}_bytes)s::INTEGER"
-            ).replace(f", {name}", f", {name}_bytes")
-        if layout == "split":
-            context.record = (params["inference_call_id"], pack(join_fields(values)))
-        else:
-            records = (
-                {"body": join_fields(values)}
-                if combined
-                else dict(zip(FIELDS, values, strict=True))
-            )
-            for key, value in records.items():
-                params[key] = pack(value)
-                statement = statement.replace(") VALUES", f", {key}) VALUES").replace(
-                    ") ON CONFLICT", f", %({key})b) ON CONFLICT"
-                )
-        return statement, params
+    physical = Table("inference_calls", MetaData(), autoload_with=engine)
 
-    @event.listens_for(engine, "after_cursor_execute")
-    def separate(conn, cursor, statement, params, context, many):
-        if hasattr(context, "record") and cursor.rowcount:
-            with cursor.connection.cursor() as other:
-                other.execute("insert into bodies values (%s,%b)", context.record)
+    # Rebuild just the receipt INSERT against the reflected experiment table.
+    @event.listens_for(engine, "before_execute", retval=True)
+    def encode(conn, stmt, multi, params, options):
+        if not stmt.is_insert or stmt.table.name != "inference_calls":
+            return stmt, multi, params
+        values = stmt.compile(dialect=engine.dialect).params
+        if multi or params or set(values) != set(inference_calls.c.keys()):
+            raise ValueError("unsupported receipt insert")
+        data = [values.pop(f).encode() for f in FIELDS]
+        values.update({f + "_bytes": len(v) for f, v in zip(FIELDS, data, strict=True)})
+        statement = (
+            insert(physical)
+            .on_conflict_do_nothing()
+            .returning(physical.c.inference_call_id)
+        )
+        if layout == "split":
+            statement = statement.execution_options(
+                body_record=(values["inference_call_id"], pack(join_fields(data)))
+            )
+        elif combined:
+            values["body"] = pack(join_fields(data))
+        else:
+            values.update({f: pack(v) for f, v in zip(FIELDS, data, strict=True)})
+        return statement, [], values
+
+    @event.listens_for(engine, "after_execute")
+    def separate(conn, stmt, multi, params, opts, result):
+        record = stmt.get_execution_options().get("body_record")
+        if record and result.rowcount:
+            conn.exec_driver_sql("insert into bodies values (%s,%b)", record)
 
 
 def fixture(profile):
@@ -238,7 +246,7 @@ def decode(layout, fields, row):
             for x, n in zip(row[len(fields) :], row[: len(fields)], strict=True)
         )
     lengths = row[:3]
-    if any(n < 0 for n in lengths):
+    if any(n <= 0 for n in lengths):
         raise ValueError("invalid lengths")
     record = unpack(row[3], sum(lengths) + 12)
     if struct.unpack(">III", record[:12]) != tuple(lengths):
@@ -251,7 +259,8 @@ def digest(conn, layout):
     cols, join = projection(layout, FIELDS)
     sha = hashlib.sha256()
     with conn.execution_options(yield_per=4).exec_driver_sql(
-        f"select inference_call_id,{cols} from inference_calls{join} order by inference_call_id"
+        f"select inference_call_id,{cols} from inference_calls{join} order by inference_call_id",
+        execution_options={"storage_digest": True},
     ) as rows:
         for key, *row in rows:
             sha.update(key.encode())
@@ -463,6 +472,9 @@ def main():
                 upgrade_database(url)
                 engine = create_engine(url, hide_parameters=True)
                 try:
+                    if layout == "lz4" and not supports_lz4(engine):
+                        report["unavailable"] = ["lz4"]
+                        continue
                     results = measure(
                         admin, url, engine, args.profile, layout, Path(root)
                     )

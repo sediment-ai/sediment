@@ -24,61 +24,107 @@ from sediment_export.derived_bundle import (
     build_derived_bundle_context,
     canonical_json_bytes,
 )
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, literal_column, Select
+
+from sediment_core.postgres_schema import inference_calls
 
 from scripts.release_rehearsal import scratch_database
 
 from .capacity_capture import ORG
 from .capacity_storage import FIELDS, history, training_fixture
 from .capacity_workload import START
-from .inference_storage import LAYOUTS, configure, decode, fixture
+from .inference_storage import LAYOUTS, configure, decode, fixture, supports_lz4
 from .report_capacity import reports
 
 
 def adapt(engine, layout, counts, compressed=None):
-    """Only handle direct columns and octet_length in this fixture's projections."""
+    """Transform typed SQLAlchemy projections, audit independent libpq origins."""
+    combined = layout in ("whole", "split")
+    native = layout in ("pglz", "lz4")
+    with engine.connect() as conn:
+        origins = {
+            (oid, num): name
+            for oid, num, name in conn.exec_driver_sql("""
+        select attrelid,attnum,attname from pg_attribute
+        where attrelid in ('inference_calls'::regclass,to_regclass('bodies'))
+          and not attisdropped and attname in ('input_messages','output_messages','raw','body')""")
+        }
 
-    @event.listens_for(engine, "before_cursor_execute", retval=True)
-    def project(conn, cursor, sql, params, context, many):
-        if not sql.startswith(("SELECT", "WITH")):
-            return sql, params
-        counts["queries"] += 1
-        for name in FIELDS:
-            if layout not in ("pglz", "lz4"):
-                sql = sql.replace(
-                    f"octet_length(inference_calls.{name})",
-                    f"inference_calls.{name}_bytes",
-                )
-        select, _, rest = sql.partition("FROM")
-        fields = [
-            f
+    if not native:
+
+        class ProjectionCompiler(engine.dialect.statement_compiler):
+            def visit_function(self, func, **kw):
+                if func.name == "octet_length":
+                    col = next(iter(func.clauses))
+                    if any(col is inference_calls.c[f] for f in FIELDS):
+                        return f"inference_calls.{col.name}_bytes"
+                return super().visit_function(func, **kw)
+
+        engine.dialect.statement_compiler = ProjectionCompiler
+        engine.clear_compiled_cache()
+
+    @event.listens_for(engine, "before_execute", retval=True)
+    def project(conn, stmt, multi, params, opts):
+        if not isinstance(stmt, Select):
+            return stmt, multi, params
+        cols = list(stmt.selected_columns)
+        positions = {
+            i: f
+            for i, col in enumerate(cols)
             for f in FIELDS
-            if f"inference_calls.{f}," in select
-            or select.rstrip().endswith("inference_calls." + f)
-        ]
-        if not fields:
-            return sql, params
-        combined = layout in ("whole", "split")
-        if combined:
-            header = " || ".join(f"int4send(inference_calls.{f}_bytes)" for f in FIELDS)
-            body = (
-                "inference_calls.body"
-                if layout == "whole"
-                else "(select body from bodies where bodies.inference_call_id=inference_calls.inference_call_id)"
-            )
-            for i, f in reversed(list(enumerate(fields))):
-                expr = f"{header} || {body}" if i == 0 else "null::bytea"
-                select = select.replace(f"inference_calls.{f}", f"({expr}) as {f}")
-        elif layout == "fields":
-            for f in fields:
-                select = select.replace(
-                    f"inference_calls.{f}",
-                    f"(int4send(inference_calls.{f}_bytes) || inference_calls.{f}) as {f}",
+            if col is inference_calls.c[f]
+        }
+        if not native:
+            if positions:
+                header = " || ".join(
+                    f"int4send(inference_calls.{f}_bytes)" for f in FIELDS
                 )
+                body = (
+                    "inference_calls.body"
+                    if layout == "whole"
+                    else "(select body from bodies where bodies.inference_call_id=inference_calls.inference_call_id)"
+                )
+                for i, f in positions.items():
+                    expr = f"int4send(inference_calls.{f}_bytes) || inference_calls.{f}"
+                    if combined:
+                        expr = (
+                            f"{header} || {body}"
+                            if i == min(positions)
+                            else "null::bytea"
+                        )
+                    cols[i] = literal_column("(" + expr + ")").label(f)
+                stmt = stmt.with_only_columns(*cols, maintain_column_froms=True)
+        return stmt.execution_options(payload_positions=positions), multi, params
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def observe(conn, cursor, sql, params, context, many):
+        if not cursor.description or context.execution_options.get("storage_digest"):
+            return
+        counts["queries"] += 1
+        pg = cursor.pgresult
+        actual = {
+            i: origins[pg.ftable(i), pg.ftablecol(i)]
+            for i in range(pg.nfields)
+            if (pg.ftable(i), pg.ftablecol(i)) in origins
+        }
+        positions = (
+            context.compiled.statement.get_execution_options().get(
+                "payload_positions", {}
+            )
+            if context.compiled
+            else {}
+        )
+        if actual != (positions if native else {}):
+            raise ValueError("unexpected payload projection")
+        if not positions:
+            return
+        fields = list(positions.values())
+        indices = list(positions)
 
         def factory(cur):
             names = [c.name for c in cur.description]
-            indices = [names.index(f) for f in fields]
+            if [names[i] for i in indices] != fields:
+                raise ValueError("unexpected result columns")
 
             def convert(row):
                 values = list(row)
@@ -117,7 +163,6 @@ def adapt(engine, layout, counts, compressed=None):
             return convert
 
         cursor.row_factory = factory
-        return select + "FROM" + rest, params
 
 
 def unrelated(engine, store, layout):
@@ -225,6 +270,8 @@ def main():
             upgrade_database(url)
             engine = create_engine(url, hide_parameters=True)
             try:
+                if layout == "lz4" and not supports_lz4(engine):
+                    continue
                 results[layout] = run(engine, layout, Path(tmp), args.large)
                 for key, value in results[layout].items():
                     if value["sha256"] != results["pglz"][key]["sha256"]:
