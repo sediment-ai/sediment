@@ -16,8 +16,13 @@ Keep [ADR 0012](../docs/adr/0012-postgresql-fact-store.md) and Alembic
 scan. Compression across fields saves substantial space but makes a
 common output projection expensive. Splitting the same frame into a
 second table buys no additional metadata pages on the large control.
-Keep the existing FactStore interface through #525. No change to Policy,
-grants, retention, the sender or the v5 bundle.
+Keep the existing FactStore interface through #525.
+The [cold and warm trials](#cold-and-warm-qualification) strengthen the
+case for independent output access. Carry C forward as the selective
+baseline alongside A and the whole-call size control D. In particular,
+test output separately from compressed input plus raw before considering
+a permanent codec. No combined layout earns a migration on these results.
+Policy, grants, retention, the sender and the v5 bundle stay unchanged.
 
 ## Reproduce
 
@@ -281,6 +286,146 @@ correctness checks, without a guaranteed overlap duration or throughput
 claim. The JSON counts SELECTs in the adapter, while capacity counts
 all statements.
 
+## Cold and warm qualification
+
+Run [the read benchmark](storage_reads.py) on macOS with an APFS
+temporary volume and PostgreSQL 17 with LZ4. It creates its own
+socket-only clusters in private temporary directories. It doesn't
+use a configured database URL or flush host caches. Run the same
+commands three times to reproduce the medians.
+
+```sh
+for trial in 1 2 3
+do
+  uv run python -m sim.storage_reads "/tmp/reads-smoke-$trial.json"
+  uv run python -m sim.storage_reads --large "/tmp/reads-large-$trial.json"
+done
+```
+
+Each trial builds all five layouts from scratch at 1cb96fa. Smoke
+loads six ten-call Sessions. Large loads the first two 50-call Sessions
+from the large control. Both add 50,001 earlier calls and select Session
+zero for training. After VACUUM ANALYZE and a clean shutdown, each
+path starts a new server on its own APFS clone. Its first execution
+is cold for application relations. The next executes immediately on
+the same backend. Connection setup and a statistics query precede
+both reads. This isolates new file identities and empty PostgreSQL
+buffers without controlling SSD firmware caches.
+
+**Physical bytes** are deltas of the backend's Darwin
+[ri_diskio_bytesread](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h)
+counter with parallel query workers disabled. They include catalog,
+index and read-ahead traffic charged to the backend. They exclude
+client files, Git, export staging and other processes. A small lookup
+can incur substantial startup I/O. Separately, the runner forces
+[PostgreSQL statistics](https://www.postgresql.org/docs/17/monitoring-stats.html)
+to flush and measures call and body heap, index and TOAST block reads
+and TOAST hits. A PostgreSQL block read can hit the OS cache. Never
+add it to backend disk bytes.
+
+**Requested bytes** sum the canonical field bytes required by each
+FactStore projection, including rereads. A one-part evidence lookup
+requests one serialized side. For comparison, the aggregate also
+reports ratios to canonical result bytes, streamed item lines or
+published files. **Decompressed bytes** count validated Zstandard
+frame output including internal lengths. For native text, estimate
+decompressed bytes from the projected field length when
+`pg_column_compression` on that specific row and column identified
+a codec. This measures expansion at the field boundary. PostgreSQL
+doesn't expose internal decoder invocations. Zero means no compressed
+content needed expansion. Ratios to an empty projection are null.
+
+### Large Session results
+
+The first number in each cell is median cold disk KiB. The second is
+decompressed bytes per requested field byte. A dash means no content
+was requested. The next table separates disk amplification from decoding.
+
+| Path | Requested bytes | A | B | C | D | E |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Metadata | 0 | 472 / – | 472 / – | 488 / – | 456 / – | 472 / – |
+| Input | 2,174,845 | 1,552 / 1.000 | 1,552 / 1.000 | 1,088 / 1.000 | 1,600 / 2.002 | 1,696 / 2.002 |
+| Output | 253 | 464 / 0.000 | 464 / 0.000 | 560 / 1.000 | 1,600 / 17,207.593 | 1,696 / 17,207.593 |
+| Full | 4,353,509 | 2,024 / 1.000 | 1,976 / 1.000 | 1,336 / 1.000 | 1,512 / 1.000 | 1,608 / 1.000 |
+| Session | 72,492,655 | 31,416 / 1.000 | 30,672 / 1.000 | 20,216 / 1.000 | 15,368 / 2.003 | 15,480 / 2.003 |
+| Context | 27,735,508 | 12,568 / 1.000 | 8,336 / 1.000 | 4,752 / 1.000 | 2,976 / 2.008 | 3,088 / 2.008 |
+| Refusal | 0 | 592 / – | 608 / – | 624 / – | 576 / – | 592 / – |
+| Model | 25,286 | 1,424 / 0.000 | 1,392 / 0.000 | 1,456 / 1.000 | 16,264 / 11,486.082 | 16,320 / 11,486.082 |
+| Publish | 217,723,227 | 40,000 / 1.000 | 40,520 / 1.000 | 23,872 / 1.000 | 14,520 / 2.001 | 16,336 / 2.001 |
+
+Median cold backend disk bytes per requested field byte
+
+| Layout | Input | Output | Full call | Typed Session | Context | Model | Publication |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A pglz | 0.731 | 1,878.008 | 0.476 | 0.444 | 0.464 | 57.667 | 0.188 |
+| B LZ4 | 0.731 | 1,878.008 | 0.465 | 0.433 | 0.308 | 56.371 | 0.191 |
+| C fields | 0.512 | 2,266.561 | 0.314 | 0.286 | 0.175 | 58.963 | 0.112 |
+| D whole | 0.753 | 6,475.889 | 0.356 | 0.217 | 0.110 | 658.639 | 0.068 |
+| E split | 0.799 | 6,864.443 | 0.378 | 0.219 | 0.114 | 660.906 | 0.077 |
+
+Median cold / warm wall time in milliseconds, including domain parsing
+and, for publication, both online and offline training projections
+
+| Layout | Metadata | Output part | Context | Model | Publication |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A pglz | 8.53 / 2.19 | 7.64 / 1.29 | 192.67 / 160.57 | 113.80 / 83.27 | 7,256.28 / 7,085.50 |
+| B LZ4 | 8.46 / 1.86 | 9.99 / 1.44 | 166.36 / 144.67 | 112.48 / 87.31 | 6,988.95 / 6,954.06 |
+| C fields | 9.11 / 2.11 | 9.44 / 1.53 | 181.33 / 128.88 | 127.95 / 91.80 | 7,026.40 / 6,935.10 |
+| D whole | 7.63 / 1.98 | 13.70 / 5.07 | 143.80 / 129.41 | 351.26 / 317.75 | 7,048.28 / 6,967.86 |
+| E split | 8.40 / 2.01 | 16.19 / 5.48 | 145.55 / 128.70 | 306.59 / 271.44 | 6,972.77 / 6,963.14 |
+
+Warm median disk reads were zero in every cell. Of 255 immediate
+repeats, 254 recorded zero backend disk bytes. One C publication
+recorded 7,065,600 bytes despite zero call heap, index or TOAST
+block reads and 4,523 TOAST hits. Its source is unresolved. Keep
+that observation in the results and avoid attributing all backend
+traffic to payloads. Decompressed bytes were unchanged on warm reads.
+
+D reduced cold publication reads by 64% from A. That advantage largely
+disappeared in elapsed time because publication also does client work.
+The model report went the other direction. D read 11.4 times as much
+from disk and took 318 ms warm versus 83 ms for A. C cut cold
+publication reads by 40% while keeping model disk reads close to A.
+It remains the strongest alternative when independent access matters.
+The repeat count does not qualify the p95 thresholds for adoption.
+
+### What the projections cost
+
+The [smoke trials](inference-storage/reads-smoke.json.gz) and
+[large trials](inference-storage/reads-large.json.gz) contain every
+counter and digest. The three trials per profile ran in fixed layout
+order on a shared machine. Use timings as directional evidence only.
+These paired observations don't establish latency percentiles.
+
+- **Metadata.** Each scoped summary returned 10 or 50 calls with zero
+  decoded records and zero payload TOAST reads or hits. Even a cold
+  metadata request needs indexes and catalogs. A shared-buffer miss
+  alone doesn't prove that a prompt was read.
+- **Targeted evidence.** `read_evidence_parts` requested message zero,
+  part zero on each side of the last selected call. The large input
+  side used 2,174,845 bytes to return a 1,358-byte canonical response.
+  The output side used 253 bytes for a 383-byte response. A and B
+  served output inline without decompression. D and E expanded
+  4,353,521 bytes each. Even smoke expanded 242,588 bytes for a
+  250-byte output side. The test quarantines that call and checks
+  that a subsequent request fails before decoding.
+- **Incremental context.** `stream_context_source` streamed the last
+  fixture Session in one snapshot. The consumer hashed each item and
+  discarded it. All layouts returned 98 parts on smoke and 3,594 on
+  large. Scanning the larger training Session instead refused
+  72,495,055 bytes against the 67,108,864-byte cap, before fetching
+  any content. The integration test also checks that Quarantine
+  removes the hidden call from the stream. These are FactStore
+  measurements, excluding HTTP authorization and ranking.
+- **Published v5 evidence.** Each run wrote a new bundle, hashed all
+  seven files including the manifest, reopened it and compared ordered
+  DPO and SFT row hashes and skips to the live projections. Every
+  layout, temperature and trial produced identical files per fixture.
+  Smoke published 1,218,855 bytes. Large published 153,132,082 bytes.
+  Both manifest hashes and every file length also match the integrated
+  [#532 controls](export-staging.json). Publication timing includes
+  private file operations. The backend disk counter excludes them.
+
 ## Decision and migration boundary
 
 - A retains independent projections and native length checks with no
@@ -350,8 +495,8 @@ All 40 populations matched after restore, including 62,923,567 bytes
 in one call and 262,003,756 bytes in one Session. Both use deliberately
 compressible input. Peak client high water reached 1.31 GB in the edge process including fixture construction. The 100-call Session p95 was 9.22, 10.65, 12.24,
 9.89 and 7.21 ms in A–E order. C's apparent regression and D's sparse
-read cost warrant dedicated alternating-order trials. Test cold caches,
-larger random samples, noisy neighbors and sustained open-loop arrivals
+read cost warrant dedicated alternating-order trials. Test larger random
+samples, noisy neighbors and sustained open-loop arrivals
 before using any tail as a service objective.
 
 The first large physical run started at e3d841a on 6066a9a. PR #532 merged
@@ -377,8 +522,9 @@ A logical dump restored all 94 cutoff calls, excluding the two later
 acknowledgments as expected. Capture resumed. Observed recovery time
 was 473 ms with a 141 ms gap. This exercises A. B–E have cold restores,
 duplicate races, alias-failure rollback, tenant filtering, Quarantine
-and release checks, repeatable reads across Quarantine and budget refusal before decode. No claim of production parity for role provisioning,
-granted API evidence, crash recovery, bundle publication or upgrades
+and release checks, repeatable reads across Quarantine and budget
+refusal before decode. No claim of production parity for role provisioning,
+granted API evidence, crash recovery, interrupted publication or upgrades
 on the experimental schemas. Those remain mandatory before adoption.
 
 ## Handoff

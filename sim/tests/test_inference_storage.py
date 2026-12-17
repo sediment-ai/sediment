@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Physical experiments use private databases because they change the schema."""
 
+import gzip
+import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from sediment_core import FactStore
+from sediment_core.evidence import EvidenceReadError
 from sediment_core.store import OperationalReportLimitExceeded
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 
-from sim.storage_scope import adapt
-
+from sim.capacity_storage import training_fixture
 from sim.inference_storage import (
     FIELDS,
     LAYOUTS,
@@ -24,6 +27,8 @@ from sim.inference_storage import (
     pack,
     unpack,
 )
+from sim.storage_reads import publish, read
+from sim.storage_scope import adapt
 
 
 def test_bad_frames():
@@ -128,3 +133,102 @@ def test_physical_receipts(postgres_database_factory, layout, monkeypatch):
                     digest(conn, layout)
     finally:
         engine.dispose()
+
+
+def test_scoped_evidence_and_published_files(postgres_database_factory, tmp_path):
+
+    calls = list(fixture("smoke"))[:10]
+    reference = None
+    for layout in LAYOUTS:
+        root = tmp_path / layout
+        root.mkdir()
+        engine = create_engine(postgres_database_factory(), hide_parameters=True)
+        try:
+            configure(engine, layout)
+            store = FactStore(engine)
+            for call in calls:
+                assert store.store_inference_call(call)
+            training_fixture(store, calls[0], root, 1)
+            counts = Counter()
+            adapt(engine, layout, counts)
+            target = calls[-1]
+            sid = target.session_id
+            assert len(read(store, root, target, sid, "metadata")) == 10
+            assert not counts["records"]
+            result = {}
+            for path in ("output", "input", "context"):
+                counts.clear()
+                result[path] = read(store, root, target, sid, path)
+                assert not counts["raw"]
+                if path == "context":
+                    assert counts["records"] == 10
+                else:
+                    assert counts["records"] == 1
+                    assert result[path].items[0].reference.side == path
+                    assert (
+                        counts[path + "_messages"]
+                        == counts["input_messages"] + counts["output_messages"]
+                    )
+            result["bundle"] = publish(store, root)
+            if reference is None:
+                reference = result
+            assert result == reference
+            store.quarantine_fact(
+                target.org_id,
+                "inference_calls",
+                target.inference_call_id,
+                reason="test",
+            )
+            counts.clear()
+            with pytest.raises(EvidenceReadError, match="evidence_unavailable"):
+                read(store, root, target, sid, "output")
+            assert not counts["records"]
+            assert (
+                read(store, root, target, sid, "context")["parts"]
+                < result["context"]["parts"]
+            )
+            assert counts["records"] == 9
+        finally:
+            engine.dispose()
+
+
+@pytest.mark.parametrize("profile", ["smoke", "large"])
+def test_recorded_read_trials(profile):
+    root = Path(__file__).parents[1]
+    prior = json.loads((root / "export-staging.json").read_bytes())["capacity"][
+        profile
+    ]["final"]["export"]["replay"]
+    archive = root / "inference-storage" / f"reads-{profile}.json.gz"
+    trials = json.loads(gzip.decompress(archive.read_bytes()))
+    assert len(trials) == 3
+    control = trials[0]["layouts"]["pglz"]
+    for trial in trials:
+        assert set(trial["layouts"]) == set(LAYOUTS)
+        for paths in trial["layouts"].values():
+            assert paths.keys() == control.keys()
+            for name, pair in paths.items():
+                assert pair["cold"]["physical"] > 0
+                for state in ("cold", "warm"):
+                    result = pair[state]
+                    assert result["sha256"] == control[name]["cold"]["sha256"]
+                    assert result["requested"] == control[name]["cold"]["requested"]
+                    if name in ("metadata", "refusal"):
+                        assert (
+                            result["blocks"]["toast"]
+                            == result["blocks"]["toast_hits"]
+                            == 0
+                        )
+                        assert result["counters"].get("records", 0) == 0
+                    if name == "publish":
+                        files = result["detail"]["files"]
+                        assert files == control["publish"]["cold"]["detail"]["files"]
+                        assert (
+                            files["manifest.json"]["sha256"] == prior["manifest_sha256"]
+                        )
+                        assert {k: v["bytes"] for k, v in files.items()} == prior[
+                            "published"
+                        ]
+                        assert (
+                            result["detail"]["training"]["dpo"]["sha256"]
+                            == prior["offline_sha256"]
+                        )
