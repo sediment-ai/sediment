@@ -29,6 +29,11 @@ The 8 GiB scratch limit covers their stored lengths. Before publishing a v5
 bundle, Sediment checks that a fresh offline snapshot fits that allowance.
 The destination needs room for the complete uncompressed bundle, which can
 be larger. Publication renames the completed sibling directory in place.
+
+If Sediment cannot roll back a partial write, it stops using the entire
+private stage. Resolve the storage error and rerun the command to start
+with fresh staging.
+
 A disk error can leave a private directory after a forced stop. Check the
 destination before retrying and remove abandoned siblings only when you
 know the writer has stopped.
