@@ -19,6 +19,9 @@
 
 ### Added
 
+- Measure Session-local compression, relocation and recovery with the
+  [PostgreSQL packing experiment](sim/trace-packing.md) (#525).
+
 - Compare PostgreSQL payload layouts and scoped read costs with the
   [Inference call storage benchmark](sim/inference-storage.md) (#524).
 
