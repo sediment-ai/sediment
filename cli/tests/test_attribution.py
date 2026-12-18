@@ -3446,3 +3446,30 @@ def test_transcript_fallback_is_independent_of_agent_repository(tmp_path):
     hook["command"] = "python3 -m sediment_cli.transcript --agent claude-code || true"
     settings.write_text(json.dumps(config))
     assert check() == capture.DOCTOR_FAIL
+
+
+def test_snapshot_reuses_existing_marker_generations(tmp_path, monkeypatch):
+    generation = "11111111-2222-3333-4444-555555555555"
+    row = dict(tool="codex", session_id="current", generation=generation)
+    path = tmp_path / attribution.MARKER_FILENAME
+    path.write_text(json.dumps(row) + "\n")
+    monkeypatch.setattr(attribution, "uuid4", lambda: pytest.fail("unexpected UUID"))
+    assert attribution._markers(tmp_path) == {("codex", "current"): generation}
+
+
+def test_cursor_probes_duplicate_workspace_paths_once(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path / "repo")
+    payload = _native_cursor_payload(repo)
+    payload["workspace_roots"] = [str(repo)] * 10
+    payload["tool_input"]["path"] = "cursor_native.py"
+    original = attribution._git_dir
+    probes = []
+
+    def lookup(path):
+        probes.append(path)
+        return original(path)
+
+    monkeypatch.setattr(attribution, "_git_dir", lookup)
+    attribution.cmd_mark("cursor", payload)
+    assert marker_file(repo).exists()
+    assert probes == [repo.resolve()]

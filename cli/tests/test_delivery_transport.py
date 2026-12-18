@@ -1993,3 +1993,87 @@ def test_independent_connections_can_progress_together(delivery, monkeypatch):
             ]
             assert all(job.result().status == "acknowledged" for job in pending)
         assert sorted(body for _, body, _ in received) == [b"first", b"second"]
+
+
+def test_status_readers_do_not_claim_worker_lock(delivery, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    queue = tmp_path / "queue"
+    req = delivery.prepare_request("events", "http://127.0.0.1:9", b"payload")
+    assert delivery.enqueue(req, queue).status == "queued"
+    reading, resume = threading.Event(), threading.Event()
+    connect = sqlite3.connect
+
+    def pause(sql):
+        if "SELECT reason" in sql and not reading.is_set():
+            reading.set()
+            resume.wait(5)
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(pause)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(delivery.status, queue)
+        try:
+            assert reading.wait(3)
+            assert not delivery.status(queue)["worker_running"]
+            assert not delivery.replay(queue, env={})["worker_busy"]
+        finally:
+            resume.set()
+        assert not first.result()["worker_running"]
+
+
+def test_deep_buffer_path_keeps_descriptor_usage_bounded(tmp_path):
+    queue = tmp_path.joinpath(*(["p"] * 36))
+    code = """
+import os, resource
+from sediment_cli import delivery
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard))
+req = delivery.prepare_request("events", "http://localhost:9", b"body")
+path = os.environ["SEDIMENT_DELIVERY_DIR"]
+assert delivery.enqueue(req, path).status == "queued"
+assert delivery.status(path)["pending"] == 1
+"""
+    result = _process(code, {"SEDIMENT_DELIVERY_DIR": str(queue)})
+    assert result.returncode == 0, result.stderr
+
+
+def test_watch_reports_storage_disappearing_at_startup(delivery, tmp_path, monkeypatch):
+    def vanished(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(delivery.os, "mkdir", vanished)
+    result = delivery.watch(tmp_path / "queue")
+    assert result["error"] == "storage_unavailable"
+
+
+def test_replay_distinguishes_missing_directory_from_empty_buffer(delivery, tmp_path):
+    path = tmp_path / "missing"
+    with pytest.raises(FileNotFoundError):
+        delivery.replay(path)
+    path.mkdir(mode=0o700)
+    assert delivery.replay(path)["attempted"] == 0
+    assert not list(path.iterdir())
+
+
+def test_enqueue_capacity_does_not_load_other_payloads(delivery, tmp_path, monkeypatch):
+    queue = tmp_path / "queue"
+    endpoint = "http://localhost:9"
+    large = delivery.prepare_request("events", endpoint, bytes(1024 * 1024))
+    assert delivery.enqueue(large, queue).status == "queued"
+    connect = sqlite3.connect
+
+    def bounded(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        # A metadata-only count can read the length without materializing the BLOB.
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 65536)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", bounded)
+    small = delivery.prepare_request("events", endpoint, b"{}")
+    assert delivery.enqueue(small, queue).status == "queued"
+    assert delivery.status(queue)["active_bytes"] == len(large.body) + len(small.body)
