@@ -43,7 +43,10 @@ sediment login https://sediment-api.example.com --capture
 After `capture credential enrolled for`, confirm the server and organization.
 Login saves the token in `~/.sediment/config.json` (mode `0600`) and
 preserves any operator login. If `SEDIMENT_URL` selects another server,
-unset it before continuing. For unattended setup, supply the URL and
+login warns on stderr. Unset the variable before continuing. If your script
+closes stderr, login still saves the token but you won't see the warning.
+
+For unattended setup, supply the URL and
 pipe one token from your secret manager to
 `sediment login --capture --with-token --server HTTPS_URL`.
 Keep tokens out of command arguments.

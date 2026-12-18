@@ -378,14 +378,26 @@ def test_capture_only_login_points_to_setup_not_operator_reads(
     assert INGEST not in login.out + login.err + failure.err
 
 
-def test_login_warns_when_an_override_selects_another_server(
-    app_transport, monkeypatch, capsys
+@pytest.mark.parametrize("stderr", ["redirected", "missing", "closed"])
+def test_login_override_warning_stays_on_available_stderr(
+    app_transport, monkeypatch, capsys, stderr
 ):
     monkeypatch.setenv("SEDIMENT_URL", "https://other.example")
     monkeypatch.setattr(sys, "stdin", io.StringIO(OPERATOR + "\n"))
+    if stderr == "missing":
+        monkeypatch.setattr(sys, "stderr", None)
+    elif stderr == "closed":
+        stream = io.StringIO()
+        stream.close()
+        monkeypatch.setattr(sys, "stderr", stream)
     assert cli.main(["login", "https://testserver", "--with-token"]) == 0
-    warning = capsys.readouterr().err
-    assert "SEDIMENT_URL" in warning and OPERATOR not in warning
+    assert api_client.read_config()["current"] == "https://testserver"
+    output = capsys.readouterr()
+    assert "logged in to https://testserver" in output.out
+    assert "SEDIMENT_URL" not in output.out
+    assert OPERATOR not in output.out + output.err
+    if stderr == "redirected":
+        assert "SEDIMENT_URL overrides this login" in output.err
 
 
 @pytest.mark.parametrize(

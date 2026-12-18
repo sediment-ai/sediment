@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- [Login](docs/capture/local.md) keeps the `SEDIMENT_URL` override warning
+  on stderr, including when redirected. Closing stderr no longer sends the
+  warning to stdout or causes login to fail after saving credentials.
 - [Delivery replay](docs/capture/local.md#preserve-prepared-payloads-through-outages)
   retries brief conflicts with status checks and reports database access
   errors. A failed DNS thread start no longer blocks later sends.

@@ -928,6 +928,8 @@ def cmd_login(
 
 
 def _login_next(url: str, *, capture: bool, local_demo: bool) -> None:
+    if sys.stderr is None or sys.stderr.closed:
+        return
     if "SEDIMENT_URL" in os.environ and norm_url(os.environ["SEDIMENT_URL"]) != url:
         print(
             ui.warn_line(
