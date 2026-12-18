@@ -19,25 +19,20 @@ _PALETTE = {
 _ATTRS = {"bold": "\x1b[1m", "dim": "\x1b[2m"}
 _RESET = "\x1b[0m"
 
-# Approved 28-column by 14-row conversion of the Sediment knot mark.
-# Keep this text in step with sediment-site's terminal response.
+# Compact Sediment knot, two vertical pixels per terminal cell.
 _LOGO = "\n".join(
     f"  {line}"
     for line in (
-        "  ▄████▄  ▄▄████▄  ▄▄████▄",
-        "▄███▀▀▀ ▄███▀▀▀▀ ▄███▀▀▀███▄",
-        "███   ▄█████▄  ▄█████▄   ███",
-        "▀██▄▄███▀▀▀██████▀▀▀███▄ ▀██",
-        " ▀█████      ▀▀▀     ████▄",
-        " ▄ ▀███▄            ▄██████",
-        "███  ▀███          ▄██▀  ███",
-        "███  ▄███          ▀██▄  ███",
-        " ██████▀            ▀███▄ ▀▀",
-        "  ▀████      ▄▄      █████▄",
-        "▄█▄ ▀███▄▄▄██████▄▄▄███▀▀██▄",
-        "███   ▀█████▀  ▀█████▀   ███",
-        "▀███▄▄▄███▀ ▄▄▄▄███▀ ▄▄▄███▀",
-        "  ▀████▀▀  ▀████▀▀  ▀████▀",
+        " ▄███▄ ▄████ ▄▄███▄",
+        "██▀  ▄███  ▄███  ▀██",
+        "▀█▄▄██▀▀████▀▀██▄ ▀█",
+        " ▀███▄         ███▄",
+        "██ ▀██        ██▀▀██",
+        "██▄▄██        ██▄ ██",
+        " ▀███         ▀███▄",
+        "█▄ ▀██▄▄████▄▄██▀▀█▄",
+        "██▄  ███▀  ███▀  ▄██",
+        " ▀███▀▀ ████▀ ▀███▀",
     )
 )
 
@@ -108,12 +103,12 @@ def style(text: str, *names: str, stream: TextIO | None = None) -> str:
 
 
 def version_banner(version: str) -> str | None:
-    """Render the knot and version when stdout supports the complete banner."""
-    if not on() or shutil.get_terminal_size().columns < 30:
+    """Render the version and knot when stdout supports the complete banner."""
+    if not on() or shutil.get_terminal_size().columns < 22:
         return None
     if not _encodable(_LOGO, sys.stdout):
         return None
-    return f"\n{_LOGO}\n\n  {style(version, 'bold')}\n\n"
+    return f"\n  {style(version, 'bold')}\n\n{_LOGO}\n\n"
 
 
 def glyph(char: str, name: str, stream: TextIO | None = None) -> str:
@@ -124,12 +119,40 @@ def glyph(char: str, name: str, stream: TextIO | None = None) -> str:
     return f"{style(char, name, stream=stream)} "
 
 
+def heading(text: str) -> str:
+    return style(text, "bold")
+
+
+def number(value: int) -> str:
+    return f"{value:,}" if on() else str(value)
+
+
+def path(value: object) -> str:
+    text = str(value)
+    home = os.path.expanduser("~/")
+    if home != "/" and text.startswith(home) and on():
+        return "~/" + text[len(home) :]
+    return text
+
+
+def success(message: str) -> str:
+    return glyph("  ✓", "phosphor") + message
+
+
+def next_step(command: str, stream: TextIO | None = None) -> str:
+    return glyph("  →", "sandstone", stream) + style(
+        command, "sandstone", stream=stream
+    )
+
+
 def error_line(msg: str) -> str:
     return _diagnostic("✗", "error:", "iron-oxide", msg)
 
 
-def fail(message: str, code: int = 1) -> int:
+def fail(message: str, code: int = 1, *, hint: str = "") -> int:
     print(error_line(message), file=sys.stderr)
+    if hint and on(sys.stderr):
+        print(next_step(hint, sys.stderr), file=sys.stderr)
     return code
 
 
@@ -139,6 +162,8 @@ def warn_line(msg: str) -> str:
 
 def _diagnostic(mark: str, label: str, color: str, msg: str) -> str:
     prefix = glyph(mark, color, sys.stderr) + style(label, color, stream=sys.stderr)
+    if on(sys.stderr):
+        msg = msg.replace("\n", "\n    ")
     return f"{prefix} {msg}"
 
 
@@ -155,7 +180,11 @@ def style_help(text: str, stream: TextIO | None = None) -> str:
             and (line.endswith(":") or line.startswith("Usage:"))
         ):
             listing = not line.lower().startswith("usage:")
-            lines[i] = style(line, "bleached", "bold", stream=stream)
+            lines[i] = style(line, "bold", stream=stream)
+        elif line.startswith("    sediment ") or (
+            listing and line.startswith("  sediment ")
+        ):
+            lines[i] = next_step(line.strip(), stream)
         elif listing and line.startswith("  ") and line[2:3].strip():
             cell, gap, rest = line[2:].partition("  ")
             lines[i] = "  " + style(cell, "sandstone", stream=stream) + gap + rest
@@ -171,7 +200,7 @@ def banner(title: str, subtitle: str) -> None:
         style("▬" * 10, color) for color in ("bleached", "sandstone", "ochre")
     )
     print()
-    print(f"  {style(title, 'bleached', 'bold')}  {style(subtitle, 'dim')}")
+    print(f"  {heading(title)}  {style(subtitle, 'dim')}")
     print(f"  {bands}")
     print()
 

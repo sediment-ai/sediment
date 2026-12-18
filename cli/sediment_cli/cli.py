@@ -306,7 +306,7 @@ def cmd_db_provision(database: str | None, print_sql: bool) -> None:
         return
     ui.note("Provisioning roles and upgrading the schema...")
     _provision(os.getenv("SEDIMENT_BOOTSTRAP_DATABASE_URL"), roles, os.environ)
-    print("database roles provisioned and schema upgraded")
+    print(ui.success("database roles provisioned and schema upgraded"))
 
 
 _database_option = click.option(
@@ -360,7 +360,7 @@ def cmd_db_check(database_url: str | None) -> None:
         "table grants"
     )
     if not result.failures:
-        print(f"{heading}: passed ({schema})")
+        print(ui.success(f"{heading}: passed ({schema})"))
         return
     print(f"{heading}: {schema}")
     for failure in result.failures:
@@ -376,23 +376,37 @@ def _print_facts(raw: object) -> None:
     data = validate_response(_Inventory, raw)
     from sediment_core import FactTable
 
-    width = max(len(table.value) for table in FactTable) if sys.stdout.isatty() else 20
-    print(ui.style(f"{'table':<{width}} {'total':>7} {'visible':>8}", "dim"))
-    print(f"{'sessions':<{width}} {data.sessions:>7} {'-':>8}")
-    for table in FactTable:
-        if (counts := data.tables.get(table.value)) is None:
-            print(f"{table.value:<{width}} {'unavailable':>7} {'unavailable':>8}")
-            continue
-        head = f"{table.value:<{width}} {counts.total:>7}"
-        visible = f"{counts.visible:>8}"
-        if counts.total == 0:
-            print(ui.style(f"{head} {visible}", "dim"))
-        elif counts.visible < counts.total:
-            # Facts hidden from derivations — the number an operator scans for.
-            print(f"{head} {ui.style(visible, 'sandstone')}")
+    rows = {table.value: data.tables.get(table.value) for table in FactTable}
+    revision = ui.styled_revision(data.quarantine_revision)
+    if ui.on():
+        row = "  {:<28} {:>12} {:>12}".format
+        footer = f"\n  Quarantine revision  {revision}"
+        if not data.sessions and all(c and not c.total for c in rows.values()):
+            print("  No Facts recorded yet.")
+            rows.clear()
         else:
-            print(f"{head} {visible}")
-    print(f"quarantine_revision: {ui.styled_revision(data.quarantine_revision)}")
+            print(ui.heading(row("Facts", "Total", "Visible")))
+            print(row("Sessions", ui.number(data.sessions), "-"))
+        rows = {
+            k.replace("_", " ").capitalize().replace("Ci ", "CI "): v
+            for k, v in rows.items()
+        }
+    else:
+        width = max(map(len, rows)) if sys.stdout.isatty() else 20
+        row = f"{{:<{width}}} {{:>7}} {{:>8}}".format
+        footer = f"quarantine_revision: {revision}"
+        print(row("table", "total", "visible"))
+        print(row("sessions", data.sessions, "-"))
+    for label, counts in rows.items():
+        if not counts:
+            print(ui.style(row(label, "unavailable", "unavailable"), "dim"))
+            continue
+        visible = ui.number(counts.visible)
+        line = row(label, ui.number(counts.total), visible)
+        if counts.visible < counts.total:
+            line = line.removesuffix(visible) + ui.style(visible, "sandstone")
+        print(line if counts.total else ui.style(line, "dim"))
+    print(footer)
     if data.sessions == 0:
         ui.note("No Sessions stored. Check the organization and capture setup.")
     if any(item.visible < item.total for item in data.tables.values()):
@@ -563,7 +577,10 @@ def cmd_demo(force: bool) -> None:
         print("Both Facts were duplicates. Replaying the demo leaves counts unchanged.")
     print()
     _print_facts(get_json("/v1/facts"))
-    print("\nVerified both synthetic Facts. Agent settings are unchanged.")
+    print(
+        "\n"
+        + ui.success("Verified both synthetic Facts. Agent settings are unchanged.")
+    )
     ui.note(
         "For real agent capture, review sediment install --help in your Git repository."
     )
@@ -762,9 +779,11 @@ def _startup_instructions(
     url = shlex.quote(f"http://{address}:{port or 'PORT'}")
     ui.banner("sediment", f"v{__version__}")
     if generated:
-        print(f"Generated server credentials in {env_file}")
+        print(f"Generated server credentials in {ui.path(env_file)}")
     else:
-        print(f"Using credentials from {env_file} and explicit environment overrides")
+        print(
+            f"Using credentials from {ui.path(env_file)} and explicit environment overrides"
+        )
     print(
         "Starting the API. Wait for 'Uvicorn running on' before using another terminal."
     )
@@ -778,7 +797,11 @@ def _startup_instructions(
     elif not port:
         print("Use the assigned port in the server log for login.")
     else:
-        print(f"Next:  sediment login {url}")
+        print(
+            ui.next_step(f"sediment login {url}")
+            if ui.on()
+            else f"Next:  sediment login {url}"
+        )
         if not external:
             print("       sediment demo")
     print(
@@ -917,9 +940,12 @@ def cmd_login(
             )
     cfg.update(current=url, servers=servers)
     write_config(cfg)
-    print(
-        f"{ui.glyph('✓', 'phosphor')}{action} {url} (org {ui.printable_text(me['org_id'])})"
-    )
+    org = ui.printable_text(me["org_id"])
+    if ui.on():
+        print(ui.success(f"{action.capitalize()} {ui.heading(url)}"))
+        print(f"\n    Organization   {org}\n    Credentials    ~/.sediment/config.json")
+    else:
+        print(f"{action} {url} (org {org})")
     _login_next(
         url,
         capture=capture,
@@ -972,7 +998,7 @@ def cmd_logout(server: str | None) -> None:
         cfg["current"] = None
     write_config(cfg)
     org_id = ui.printable_text(removed.get("org_id"))
-    print(f"{ui.glyph('✓', 'phosphor')}logged out of {url} (org {org_id})")
+    print(ui.success(f"logged out of {url} (org {org_id})"))
 
 
 def _guide_ref() -> str:
@@ -1172,7 +1198,9 @@ def main(argv: list[str] | None = None) -> int:
         return ui.fail("Interrupted. Check the result before retrying.", code=130)
     except click.UsageError as exc:
         return _usage_error(exc)
-    except (ClientError, OSError, ValueError) as exc:
+    except ClientError as exc:
+        return ui.fail(str(exc), hint=exc.hint)
+    except (OSError, ValueError) as exc:
         return ui.fail(str(exc))
     except RuntimeError as exc:
         # Loading migration errors imports Alembic even for help and hooks.

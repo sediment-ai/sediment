@@ -170,7 +170,7 @@ def _visibility_command(
             else:
                 store.release_fact(org, table, fact_id, reason=reason)
                 message = f"released {table}/{fact_id}"
-        print(ui.glyph("✓", "phosphor") + ui.printable_text(message))
+        print(ui.success(ui.printable_text(message)))
         ui.note(
             f"Audit entry recorded for org {org}. Check sediment quarantine-log --tail 1."
         )
@@ -206,11 +206,15 @@ def quarantine_log(tail: int, full: bool) -> None:
     if len(shown) < total:
         print(
             ui.style(
-                f"... showing last {len(shown)} of {total} rows (--all for all)",
+                f"... showing last {ui.number(len(shown))} of {ui.number(total)} rows (--all for all)",
                 "dim",
             )
         )
-    print(f"{total} rows; quarantine_revision: {revision}")
+    if ui.on():
+        history = f"{ui.number(total)} rows" if total else "No Quarantine history"
+        print(f"  {history}    Quarantine revision {revision}")
+    else:
+        print(f"{total} rows; quarantine_revision: {revision}")
 
 
 @operator_command(
@@ -289,10 +293,10 @@ def quarantine_inference_calls(
         )
     if apply:
         ui.note("Check the audit entries with sediment quarantine-log.")
-        print(f"{ui.glyph('✓', 'phosphor')}quarantined {count} model-call facts")
+        print(ui.success(f"quarantined {ui.number(count)} model-call facts"))
     else:
         print(
-            f"{count} model-call facts would be quarantined "
+            f"{ui.number(count)} model-call facts would be quarantined "
             + ui.style("(dry run; add --apply)", "sandstone")
         )
     print(f"org: {org}  scope: {ui.printable_text(scope)}")
@@ -369,23 +373,39 @@ def derive(
     ):
         ui.note("Writing bundle files and computing digests...")
         digests = write_bundle_with_digests(bundle, out)
-        print(f"{ui.glyph('✓', 'phosphor')}wrote {out}")
-        print(f"attributed completions: {len(bundle.attributed_completions)}")
-        print(f"rollouts: {len(bundle.rollouts)}")
-        print(f"referenced inference calls: {len(bundle.inference_calls)}")
-        print(f"skipped: {dict(bundle.skipped)}")
-        print(f"excluded: {dict(bundle.excluded)}")
-        print(f"fragmented: {dict(bundle.fragmented)}")
-        print(f"policy digest: {bundle.policy.digest}")
-        print(f"as of: {bundle.as_of.isoformat() if bundle.as_of else 'none'}")
+        print(ui.success(f"wrote {ui.path(out)}"))
+        _summary(
+            attributed_completions=len(bundle.attributed_completions),
+            rollouts=len(bundle.rollouts),
+            referenced_inference_calls=len(bundle.inference_calls),
+            skipped=dict(bundle.skipped),
+            excluded=dict(bundle.excluded),
+            fragmented=dict(bundle.fragmented),
+            policy_digest=bundle.policy.digest,
+            as_of=bundle.as_of.isoformat() if bundle.as_of else "none",
+        )
     ui.note("Review the bundle manifest, then see sediment export --help.")
     for name, digest in digests.items():
-        print(f"sha256: {name} {digest}")
+        print(ui.style(f"sha256: {name} {digest}", "dim"))
     if sample:
         for name in ("attributed_completions.jsonl", "rollouts.jsonl"):
             with (out / name).open(encoding="utf-8") as handle:
                 for line in islice(handle, sample):
                     print(f"sample {name}: {line}", end="")
+
+
+def _summary(*, sep: str = "\n", **fields: object) -> None:
+    labels = {key.replace("_", " "): value for key, value in fields.items()}
+    if ui.on():
+        from .reports._common import render
+
+        render({key.capitalize(): value for key, value in labels.items()}, "  ")
+    else:
+        print(sep.join(f"{key}: {value}" for key, value in labels.items()))
+
+
+def _rows(label: str, count: int, skipped: dict[str, int]) -> None:
+    _summary(sep="  ", **{label: count}, skipped=skipped)
 
 
 def _print_written(written: Mapping[str, int]) -> None:
@@ -395,12 +415,14 @@ def _print_written(written: Mapping[str, int]) -> None:
         )
         print(
             ui.style(
-                "nothing written (empty projections leave existing files untouched)",
+                "  No rows to write. Existing files are unchanged."
+                if ui.on()
+                else "nothing written (empty projections leave existing files untouched)",
                 "dim",
             )
         )
     for path, count in written.items():
-        print(f"{ui.glyph('✓', 'phosphor')}wrote {path} ({count} rows)")
+        print(ui.success(f"wrote {ui.path(path)} ({ui.number(count)} rows)"))
 
 
 @click.group(
@@ -498,8 +520,10 @@ def _training(
                 canonical_skipped=projection.skipped,
             )
             written = summary["written"]
-            print(f"compatibility profile: {profile}")
-            print(f"dataset diagnostics: {summary['diagnostics']}")
+            _summary(
+                compatibility_profile=profile,
+                dataset_diagnostics=summary["diagnostics"],
+            )
         else:
             result = write_jsonl(
                 projection.rows,
@@ -509,8 +533,7 @@ def _training(
             )
             written = result.written
         label = "pairs" if objective == "dpo" else "samples"
-        count_str = ui.style(str(len(projection.rows)), "bleached", "bold")
-        print(f"{label} projected: {count_str}  skipped: {dict(projection.skipped)}")
+        _rows(f"{label} projected", len(projection.rows), dict(projection.skipped))
         _print_written(written)
 
 
@@ -592,21 +615,20 @@ def rlvr(
                 profile_name,
                 load_consumer_settings(consumer_config),
             )
-            print(f"compatibility profile: {profile_name}")
-            print(f"rows: {summary['rows']}  skipped: {summary['skipped']}")
-            print(f"canonical skipped: {summary['canonical_skipped']}")
-            print(f"fragmented: {summary['fragmented']}")
-            print(f"dataset diagnostics: {summary['diagnostics']}")
+            _summary(compatibility_profile=profile_name)
+            _rows("rows", summary["rows"], summary["skipped"])
+            _summary(
+                canonical_skipped=summary["canonical_skipped"],
+                fragmented=summary["fragmented"],
+                dataset_diagnostics=summary["diagnostics"],
+            )
             _print_written(summary["written"])
             return
         summary = export_rlvr_from_bundle(bundle, mirrors, out, target=target)
-    print(f"rollouts derived: {ui.style(str(summary['rollouts']), 'bleached', 'bold')}")
-    print(f"task rows: {summary['task_rows']}  skipped: {summary['task_skipped']}")
-    print(
-        f"rollout rows: {summary['rollout_rows']}  "
-        f"skipped: {summary['rollout_skipped']}"
-    )
-    print(f"fragmented: {summary['fragmented']}")
+    _summary(rollouts_derived=summary["rollouts"])
+    _rows("task rows", summary["task_rows"], summary["task_skipped"])
+    _rows("rollout rows", summary["rollout_rows"], summary["rollout_skipped"])
+    _summary(fragmented=summary["fragmented"])
     _print_written(summary["written"])
 
 
@@ -628,7 +650,6 @@ def recovery(out: Path, recipe: Literal["recovery_ci"]) -> None:
     projection = project_recovery(derivation.pairs, inference_calls, fraction)
     rows = recovery_to_export_rows(projection.rows)
     result = write_jsonl(rows, out / "recovery.jsonl", split_enabled=fraction > 0)
-    pairs = ui.style(str(len(derivation.pairs)), "bleached", "bold")
-    print(f"pairs derived: {pairs}  skipped: {dict(derivation.skipped)}")
-    print(f"recovery rows: {len(projection.rows)}  skipped: {dict(projection.skipped)}")
+    _rows("pairs derived", len(derivation.pairs), dict(derivation.skipped))
+    _rows("recovery rows", len(projection.rows), dict(projection.skipped))
     _print_written(result.written)

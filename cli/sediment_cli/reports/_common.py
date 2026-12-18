@@ -17,34 +17,43 @@ from sediment_core.postgres_engine import DatabaseOperationError
 from sediment_derive import MirrorManager
 from sediment_export import ExportRow, write_jsonl
 
+from .. import ui
 from .._commands import flag, operator_command
-from ..ui import note, printable_text, style
+
+
+def _cell(value: object) -> str:
+    if type(value) is int:
+        return f"{value:,}"
+    if isinstance(value, (dict, list, tuple)) and not value:
+        return "None"
+    return ui.printable_text(value)
 
 
 def render(value: object, indent: str = "") -> None:
     """Render nested records with aligned columns for short, uniform rows."""
+    cell = _cell if ui.on() else ui.printable_text
     if isinstance(value, dict):
-        items = ((printable_text(key) + ":", item) for key, item in value.items())
+        items = ((ui.printable_text(key) + ":", item) for key, item in value.items())
     elif isinstance(value, (list, tuple)):
-        if _table(value, indent):
+        if _table(value, indent, cell):
             return
         items = (("-", item) for item in value)
     else:
-        print(indent + printable_text(value))
+        print(indent + cell(value))
         return
     for label, item in items:
         if isinstance(item, (dict, list, tuple)) and (item or label == "-"):
-            print(indent + (style(label, "bold") if not indent else label))
+            print(indent + ui.heading(label))
             render(item, indent + "  ")
         else:
-            print(indent + label, printable_text(item))
+            print(indent + label, cell(item))
 
 
-def _table(value: Sequence[object], indent: str) -> bool:
+def _table(value: Sequence[object], indent: str, cell: Callable[[object], str]) -> bool:
     if not value or not isinstance(value[0], dict) or not value[0]:
         return False
     keys = list(value[0])
-    rows = [list(map(printable_text, keys))]
+    rows = [list(map(ui.printable_text, keys))]
     for row in value:
         if (
             not isinstance(row, dict)
@@ -52,16 +61,21 @@ def _table(value: Sequence[object], indent: str) -> bool:
             or any(isinstance(v, (dict, list, tuple)) for v in row.values())
         ):
             return False
-        rows.append(list(map(printable_text, row.values())))
+        rows.append(list(map(cell, row.values())))
     widths = [max(map(len, col)) for col in zip(*rows, strict=True)]
-    width = shutil.get_terminal_size().columns if sys.stdout.isatty() else 100
-    if sum(widths) + 2 * len(keys) + len(indent) > width:
+    styled = ui.on()
+    limit = shutil.get_terminal_size().columns if styled or sys.stdout.isatty() else 100
+    if sum(widths) + 2 * len(keys) + len(indent) > limit:
         return False
-    for index, cells in enumerate(rows):
+    align = [
+        str.rjust if styled and type(item) in (int, float) else str.ljust
+        for item in value[0].values()
+    ]
+    for cells in rows:
         line = "  ".join(
-            v.ljust(w) for v, w in zip(cells, widths, strict=True)
+            pad(v, w) for v, w, pad in zip(cells, widths, align, strict=True)
         ).rstrip()
-        print(indent + (line if index else style(line, "bold")))
+        print(indent + (ui.heading(line) if cells is rows[0] else line))
     return True
 
 
@@ -139,7 +153,7 @@ def report(
                 if mirror_path is not None:
                     options["mirrors"] = MirrorManager(mirror_path)
                 if not as_json:
-                    note(f"Reading {name} report for org {org}...")
+                    ui.note(f"Reading {name} report for org {org}...")
                 result = generate(_read(name, database_url, org), **options)
             except (ValueError, click.ClickException) as exc:
                 click.echo(f"error: {exc}", err=True)
@@ -149,12 +163,12 @@ def report(
                 indent = None if json_only else 2
                 print(dumps(payload, sort_keys=json_only, indent=indent, default=str))
             else:
-                print(f"org: {printable_text(org)}")
+                margin = "  " if ui.on() else ""
+                print(margin + ui.heading(f"org: {ui.printable_text(org)}"))
                 if "since_days" in options:
-                    print(
-                        f"window: last {days} day(s)" if days else "window: all history"
-                    )
-                render(payload)
+                    window = f"last {days} day(s)" if days else "all history"
+                    print(margin + f"window: {window}")
+                render(payload, margin)
                 if name == "model" and isinstance(rows := payload.get("rows"), list):
                     _model_summary(rows)
             return _write_rows(result) if isinstance(result, WithRows) else 0

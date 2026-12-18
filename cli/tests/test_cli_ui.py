@@ -94,7 +94,7 @@ def test_version_renders_compact_logo_and_installed_version(
     monkeypatch, capsys, truecolor
 ) -> None:
     _clean_env(monkeypatch)
-    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("COLUMNS", "22")
     if truecolor:
         monkeypatch.setenv("COLORTERM", "truecolor")
 
@@ -105,11 +105,10 @@ def test_version_renders_compact_logo_and_installed_version(
     plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
     lines = plain.splitlines()
     art = [line for line in lines if any(char in line for char in "█▀▄")]
-    assert len(art) == 14
-    assert max(map(len, art)) == 30  # 28-column mark plus left margin.
-    assert art[0] == "    ▄████▄  ▄▄████▄  ▄▄████▄"
-    assert art[-1] == "    ▀████▀▀  ▀████▀▀  ▀████▀"
-    assert lines[-2:] == [f"  {__version__}", ""]
+    assert lines[:3] == ["", f"  {__version__}", ""]
+    assert lines[3:-1] == art
+    assert len(art) == 10
+    assert max(map(len, art)) == 22  # 20-column mark plus left margin.
     assert "sediment" not in plain
     assert capsys.readouterr().err == ""
 
@@ -117,7 +116,7 @@ def test_version_renders_compact_logo_and_installed_version(
 @pytest.mark.parametrize("mode", ["pipe", "no-color", "dumb", "ascii", "narrow"])
 def test_version_preserves_plain_output(monkeypatch, capsys, mode) -> None:
     _clean_env(monkeypatch)
-    monkeypatch.setenv("COLUMNS", "29" if mode == "narrow" else "80")
+    monkeypatch.setenv("COLUMNS", "21" if mode == "narrow" else "80")
     if mode == "no-color":
         monkeypatch.setenv("NO_COLOR", "")
     if mode == "dumb":
@@ -191,3 +190,44 @@ def test_terminal_fact_totals_line_up_for_long_table_names(monkeypatch):
     _print_facts({"tables": counts, "sessions": 1, "quarantine_revision": 0})
     rows = tty.getvalue().splitlines()[1:-1]
     assert len({line.index("1") for line in rows}) == 1
+
+
+def test_fact_inventory_formats_only_complete_empty_results(monkeypatch):
+    from click import unstyle
+    from sediment_cli.cli import _print_facts
+    from sediment_core import FactTable
+
+    _clean_env(monkeypatch)
+    stream = _Tty()
+    monkeypatch.setattr(sys, "stdout", stream)
+    tables = {table.value: {"total": 0, "visible": 0} for table in FactTable}
+    inventory = {"tables": tables, "sessions": 0, "quarantine_revision": 0}
+    _print_facts(inventory)
+    assert "No Facts recorded" in stream.getvalue()
+    assert "sediment demo" not in stream.getvalue()
+    stream.seek(0)
+    stream.truncate()
+    tables.pop("pushes")
+    tables["ci_outcomes"] = {"total": 12500, "visible": 12499}
+    _print_facts(inventory)
+    text = unstyle(stream.getvalue())
+    assert "No Facts" not in text and "unavailable" in text
+    assert "CI outcomes" in text and "12,500" in text and "12,499" in text
+
+
+def test_quarantine_footer_on_ascii_terminal(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from sediment_cli import store
+
+    _clean_env(monkeypatch)
+    db = Mock()
+    db.read_quarantine_log.return_value = []
+    db.quarantine_revision.return_value = 0
+    monkeypatch.setattr(store, "_store", lambda _: nullcontext((db, "acme", None)))
+    output = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(output, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdout", output)
+    assert main(["quarantine-log", "--all"]) == 0
+    output.flush()
+    assert b"No Quarantine history" in output.buffer.getvalue()
