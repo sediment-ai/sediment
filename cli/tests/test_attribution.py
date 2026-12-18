@@ -3473,3 +3473,17 @@ def test_cursor_probes_duplicate_workspace_paths_once(tmp_path, monkeypatch):
     attribution.cmd_mark("cursor", payload)
     assert marker_file(repo).exists()
     assert probes == [repo.resolve()]
+
+
+@pytest.mark.parametrize("bad", [b'{"session_id":"private', b"private\xff"])
+def test_mark_diagnoses_unreadable_input_without_echoing_it(tmp_path, bad):
+    result = subprocess.run(
+        [SEDIMENT, "mark", "--tool", "codex"],
+        input=bad,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert b"mark failed" in result.stderr
+    assert b"private" not in result.stderr

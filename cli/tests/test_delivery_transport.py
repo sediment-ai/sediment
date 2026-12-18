@@ -258,6 +258,7 @@ def test_private_directory_and_entries_are_required(delivery, tmp_path):
     (safe / "foreign").symlink_to(tmp_path / "unrelated")
     assert delivery.enqueue(request, safe).reason == "unsafe_storage"
     assert not (tmp_path / "unrelated").exists()
+    assert not (safe / delivery.DB_FILENAME).exists()
 
 
 def test_capacity_declines_without_evicting_entries(delivery, tmp_path, monkeypatch):
@@ -2077,3 +2078,44 @@ def test_enqueue_capacity_does_not_load_other_payloads(delivery, tmp_path, monke
     small = delivery.prepare_request("events", endpoint, b"{}")
     assert delivery.enqueue(small, queue).status == "queued"
     assert delivery.status(queue)["active_bytes"] == len(large.body) + len(small.body)
+
+
+def test_replay_reports_failed_checkpoint_without_resending(
+    delivery, tmp_path, monkeypatch, capsys
+):
+    def io_failure(db):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    queue = tmp_path / "queue"
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        req = delivery.prepare_request("events", url, b"private")
+        assert delivery.enqueue(req, queue).status == "queued"
+        monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", url)
+        monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "token")
+        monkeypatch.setattr(delivery, "_checkpoint", io_failure)
+        assert delivery.run(str(queue), ("replay", False, False)) == 1
+        summary = json.loads(capsys.readouterr().out)
+        assert summary["error"] == "storage_unavailable"
+        assert summary["acknowledged"] == 1
+        assert delivery.status(queue)["receipts"] == {"events_delivered": 1}
+        assert delivery.replay(queue)["attempted"] == 0
+        assert len(received) == 1
+
+
+def test_busy_dns_does_not_start_another_resolver(delivery, monkeypatch):
+    request = delivery.prepare_request("events", "http://localhost:9", b"{}")
+    env = {"SEDIMENT_OTLP_ENDPOINT": request.destination, "SEDIMENT_INGEST_TOKEN": "t"}
+    monkeypatch.setattr(delivery, "HTTP_TIMEOUT_SECONDS", 0.05)
+
+    def unavailable(thread):
+        raise RuntimeError("thread creation failed")
+
+    monkeypatch.setattr(threading.Thread, "start", unavailable)
+    assert delivery.send_once(request, env=env).reason == "transport_failure"
+    assert not delivery._DNS_LOCK.locked()
+
+    monkeypatch.setattr(
+        threading.Thread, "start", lambda _: pytest.fail("resolver already active")
+    )
+    with delivery._DNS_LOCK:
+        assert delivery.send_once(request, env=env).reason == "transport_failure"

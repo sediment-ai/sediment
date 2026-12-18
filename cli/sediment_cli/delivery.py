@@ -310,18 +310,22 @@ def _connect(target: SplitResult, deadline: float) -> socket.socket:
 
     def resolve() -> None:
         # Only DNS can outlive the caller. No request or credential enters this thread.
-        with suppress(OSError, ValueError):
-            _require(_DNS_LOCK.acquire(timeout=remaining()))
-            try:
+        try:
+            with suppress(OSError, ValueError):
                 _require(remaining())
                 addresses.extend(
                     socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
                 )
-            finally:
-                _DNS_LOCK.release()
+        finally:
+            _DNS_LOCK.release()
 
     resolver = threading.Thread(target=resolve, daemon=True)
-    resolver.start()
+    _require(_DNS_LOCK.acquire(timeout=remaining()))
+    try:
+        resolver.start()
+    except RuntimeError:
+        _DNS_LOCK.release()
+        raise
     resolver.join(remaining())
     _require(not resolver.is_alive())
     for family, kind, proto, _, address in addresses:
@@ -463,6 +467,12 @@ def _tx(db: DB) -> Generator[None]:
         yield
 
 
+def _check_file(fd: int, name: str) -> None:
+    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    private = info.st_mode == stat.S_IFREG | 0o600 and info.st_nlink <= 1
+    _require(private and info.st_uid == os.getuid(), _UNSAFE)
+
+
 @contextmanager
 def _private_dir(directory: Directory, create: bool) -> Generator[tuple[Path, int]]:
     path = Path(directory)
@@ -495,16 +505,15 @@ def _private_dir(directory: Directory, create: bool) -> Generator[tuple[Path, in
             _require(safe, _UNSAFE)
         info = os.fstat(fd)
         _require(info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o700, _UNSAFE)
+        for name in os.listdir(fd):
+            with suppress(FileNotFoundError):
+                _check_file(fd, name)
         if create:
             with suppress(FileExistsError):
                 new = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW
                 os.close(os.open(DB_FILENAME, new, 0o600, dir_fd=fd))
                 os.fsync(fd)
-        for name in os.listdir(fd):
-            with suppress(FileNotFoundError):
-                file = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                private = file.st_mode == stat.S_IFREG | 0o600 and file.st_nlink <= 1
-                _require(private and file.st_uid == uid, _UNSAFE)
+            _check_file(fd, DB_FILENAME)
         yield Path("/", *parts, DB_FILENAME), fd
     finally:
         os.close(fd)
@@ -547,7 +556,7 @@ def _checkpoint(db: DB) -> None:
     _require(not db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], _BUSY)
 
 
-def _scrub(db: DB) -> None:
+def _scrub(db: DB) -> dict[str, str]:
     # Once committed, a scrub failure can never authorize direct fallback.
     try:
         db.execute("PRAGMA busy_timeout=0")
@@ -556,7 +565,11 @@ def _scrub(db: DB) -> None:
         finally:
             db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     except _ERRORS as exc:
-        logger.warning("delivery_checkpoint reason=%s", _failure(exc))
+        reason = _failure(exc)
+        logger.warning("delivery_checkpoint reason=%s", reason)
+        if reason != _BUSY:
+            return {"error": reason}
+    return {}
 
 
 def _prune(db: DB, now: float) -> None:
@@ -759,11 +772,12 @@ def _batch(db: DB, env: Env, blocked: set[str], stop: threading.Event) -> _Summa
             deleted |= result.status not in ("pending", "blocked")
             if result.status in counts:
                 counts[result.status] += 1
+    summary: _Summary = {**_EMPTY, **counts}
     if deleted:
         with _tx(db):
             _prune(db, time.time())
-        _scrub(db)
-    return {**_EMPTY, **counts}
+        summary.update(_scrub(db))
+    return summary
 
 
 def replay(

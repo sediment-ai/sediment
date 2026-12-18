@@ -725,7 +725,7 @@ def cmd_login(url: str, capture: bool, with_token: bool) -> None:
         raise ValueError(
             f"{expected} authority required for this login; {hint[me['authority']]}"
         )
-    cfg = read_config()
+    cfg = read_config(for_update=True)
     servers = saved_servers(cfg)
     entry = servers.setdefault(url, {})
     entry["org_id"] = me["org_id"]
@@ -760,7 +760,7 @@ def cmd_login(url: str, capture: bool, with_token: bool) -> None:
 @cli.command("logout", help="Remove saved credentials")
 @click.option("--server", help="server URL to log out of (default: current)")
 def cmd_logout(server: str | None) -> None:
-    cfg = read_config()
+    cfg = read_config(for_update=True)
     servers = saved_servers(cfg)
     url = norm_url(server) if server else cfg.get("current")
     if not isinstance(url, str) or url not in servers:

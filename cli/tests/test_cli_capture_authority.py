@@ -353,3 +353,38 @@ def test_retrieval_credential_cannot_enroll_or_replace_operator_login(
     assert cli.main(args) == 1
     assert "authority required" in capsys.readouterr().err
     assert api_client.read_config() == original
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        None,
+        b'{"token":"private"',
+        b'{"token":"private\xff"}',
+        b"[]",
+        b'{"servers":[]}',
+        b'{"servers":{"x":{"token":"private"}},"servers":{}}',
+    ],
+)
+def test_login_never_replaces_unreadable_config(
+    app_transport, monkeypatch, capsys, damaged
+):
+    path = api_client.CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = damaged or b'{"servers":{"x":{"token":"private"}}}'
+    path.write_bytes(original)
+    if damaged is None:
+        read = type(path).read_text
+
+        def unreadable(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("private")
+            return read(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(path), "read_text", unreadable)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(OPERATOR + "\n"))
+    assert cli.main(["login", "https://testserver", "--with-token"]) == 1
+    assert path.read_bytes() == original
+    error = capsys.readouterr().err
+    assert "config.json" in error
+    assert "private" not in error and OPERATOR not in error

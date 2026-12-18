@@ -265,7 +265,11 @@ def _cursor_repo(data: Event) -> tuple[Path, Path]:
 def cmd_mark(tool: str, cursor: Event | None = None) -> int:
     directory = None
     try:
-        data = cursor if cursor is not None else json.load(sys.stdin)
+        data = (
+            cursor
+            if cursor is not None
+            else json.loads(sys.stdin.read().encode() or b"{}")
+        )
         sid = (
             data["conversation_id"]
             if cursor
@@ -294,6 +298,8 @@ def cmd_mark(tool: str, cursor: Event | None = None) -> int:
         elif cursor:
             detail = f"{reason or 'bad'} repository directory; Attribution mark skipped"
             print(f"sediment-cursor-hook: {detail}", file=sys.stderr)
+        elif isinstance(exc, (OSError, ValueError, RecursionError)):
+            print("sediment-attribution: mark failed (invalid input)", file=sys.stderr)
     return 0
 
 
