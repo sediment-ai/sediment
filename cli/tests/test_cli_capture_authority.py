@@ -386,3 +386,38 @@ def test_login_warns_when_an_override_selects_another_server(
     assert cli.main(["login", "https://testserver", "--with-token"]) == 0
     warning = capsys.readouterr().err
     assert "SEDIMENT_URL" in warning and OPERATOR not in warning
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        None,
+        b'{"token":"private"',
+        b'{"token":"private\xff"}',
+        b"[]",
+        b'{"servers":[]}',
+        b'{"servers":{"x":{"token":"private"}},"servers":{}}',
+    ],
+)
+def test_login_never_replaces_unreadable_config(
+    app_transport, monkeypatch, capsys, damaged
+):
+    path = api_client.CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = damaged or b'{"servers":{"x":{"token":"private"}}}'
+    path.write_bytes(original)
+    if damaged is None:
+        read = type(path).read_text
+
+        def unreadable(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("private")
+            return read(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(path), "read_text", unreadable)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(OPERATOR + "\n"))
+    assert cli.main(["login", "https://testserver", "--with-token"]) == 1
+    assert path.read_bytes() == original
+    error = capsys.readouterr().err
+    assert "config.json" in error
+    assert "private" not in error and OPERATOR not in error

@@ -893,7 +893,7 @@ def cmd_login(
         raise ValueError(
             f"{expected} authority required for this login; {hint[me['authority']]}"
         )
-    cfg = read_config()
+    cfg = read_config(for_update=True)
     servers = saved_servers(cfg)
     entry = servers.setdefault(url, {})
     entry["org_id"] = me["org_id"]
@@ -958,7 +958,7 @@ def _login_next(url: str, *, capture: bool, local_demo: bool) -> None:
 )
 @click.option("--server", help="server URL to log out of (default: current)")
 def cmd_logout(server: str | None) -> None:
-    cfg = read_config()
+    cfg = read_config(for_update=True)
     servers = saved_servers(cfg)
     url = norm_url(server) if server else cfg.get("current")
     if not isinstance(url, str) or url not in servers:

@@ -121,6 +121,10 @@ Quit Cursor, then run `cursor .`. Hooks in `~/.cursor/hooks.json` read
 successful Agent `Write` records an implicit accept. Failed writes and
 accepted Tab edits only mark the Session. Use the conversation ID to verify it.
 
+When the hook needs workspace roots to locate an edit, it checks distinct
+paths in the order Cursor supplies them. An invalid root stops the search.
+If the roots point to different repositories, the hook skips the Session mark.
+
 ### pi
 
 Use pi 0.84.1+ with Node 24.5–24.x or 22.20–22.x. Check the extension in
@@ -209,6 +213,9 @@ callbacks. Check native telemetry, Cursor hooks and webhooks separately.
 - Run `sediment delivery replay --watch` as the sender under a supervisor.
   In a foreground test, press Ctrl+C to stop after the current request.
   LiteLLM runs its own worker. Refresh worker credentials after rotation.
+- Replay retries brief conflicts with status checks for up to two seconds.
+  If it reports `worker_busy`, another worker owns the buffer. If it reports
+  `storage_busy`, retry after the competing operation finishes.
 - Check `pending`, `blocked` and `worker_running` in the JSON from
   `sediment delivery status`. If `sediment doctor` shows `best_effort`,
   buffering is disabled. If the buffer reports a storage error, repair

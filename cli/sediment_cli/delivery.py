@@ -310,18 +310,22 @@ def _connect(target: SplitResult, deadline: float) -> socket.socket:
 
     def resolve() -> None:
         # Only DNS can outlive the caller. No request or credential enters this thread.
-        with suppress(OSError, ValueError):
-            _require(_DNS_LOCK.acquire(timeout=remaining()))
-            try:
+        try:
+            with suppress(OSError, ValueError):
                 _require(remaining())
                 addresses.extend(
                     socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
                 )
-            finally:
-                _DNS_LOCK.release()
+        finally:
+            _DNS_LOCK.release()
 
     resolver = threading.Thread(target=resolve, daemon=True)
-    resolver.start()
+    _require(_DNS_LOCK.acquire(timeout=remaining()))
+    try:
+        resolver.start()
+    except Exception:
+        _DNS_LOCK.release()
+        raise
     resolver.join(remaining())
     _require(not resolver.is_alive())
     for family, kind, proto, _, address in addresses:
@@ -463,10 +467,14 @@ def _tx(db: DB) -> Generator[None]:
         yield
 
 
+def _check_file(fd: int, name: str) -> None:
+    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    private = info.st_mode == stat.S_IFREG | 0o600 and info.st_nlink <= 1
+    _require(private and info.st_uid == os.getuid(), _UNSAFE)
+
+
 @contextmanager
-def _open_db(
-    directory: Directory, *, create: bool, read_only: bool = False
-) -> Generator[tuple[DB, int]]:
+def _private_dir(directory: Directory, create: bool) -> Generator[tuple[Path, int]]:
     path = Path(directory)
     _require(path.is_absolute() and ".." not in path.parts, _UNSAFE)
     parts = list(path.parts[1:])
@@ -477,34 +485,54 @@ def _open_db(
             parts.insert(0, "private")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     uid = os.getuid()
-    with ExitStack() as resources:
-        fd = os.open("/", flags)
-        resources.callback(os.close, fd)
+    fd = os.open("/", flags)
+    try:
         for part in parts:
-            if create:
+            parent = fd
+            try:
+                fd = os.open(part, flags, dir_fd=parent)
+            except FileNotFoundError:
+                if not create:
+                    raise
                 with suppress(FileExistsError):
-                    os.mkdir(part, 0o700, dir_fd=fd)
-                    os.fsync(fd)
-            fd = os.open(part, flags, dir_fd=fd)
-            resources.callback(os.close, fd)
+                    os.mkdir(part, 0o700, dir_fd=parent)
+                    os.fsync(parent)
+                fd = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
             info = os.fstat(fd)
             sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
             safe = info.st_uid in (0, uid) and (sticky or not info.st_mode & 0o022)
             _require(safe, _UNSAFE)
         info = os.fstat(fd)
         _require(info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o700, _UNSAFE)
+        for name in os.listdir(fd):
+            with suppress(FileNotFoundError):
+                _check_file(fd, name)
         if create:
             with suppress(FileExistsError):
                 new = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW
                 os.close(os.open(DB_FILENAME, new, 0o600, dir_fd=fd))
                 os.fsync(fd)
-        for name in os.listdir(fd):
-            with suppress(FileNotFoundError):
-                file = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                private = file.st_mode == stat.S_IFREG | 0o600 and file.st_nlink <= 1
-                _require(private and file.st_uid == uid, _UNSAFE)
-        target = Path("/", *parts, DB_FILENAME)
-        target.lstat()
+            _check_file(fd, DB_FILENAME)
+        yield Path("/", *parts, DB_FILENAME), fd
+    finally:
+        os.close(fd)
+
+
+class _EmptyBuffer(FileNotFoundError):
+    """The private directory exists, but no sender has initialized the database."""
+
+
+@contextmanager
+def _open_db(
+    directory: Directory, *, create: bool, read_only: bool = False
+) -> Generator[tuple[DB, int]]:
+    with _private_dir(directory, create) as (target, fd), ExitStack() as resources:
+        if not create:
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                raise _EmptyBuffer from None
         uri = target.as_uri() + ("?mode=ro" if read_only else "?mode=rw")
         timeout = BUSY_TIMEOUT_MS / 1000
         db = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
@@ -523,7 +551,7 @@ def _open_db(
             if fresh:
                 db.executescript(_SCHEMA)
         elif fresh:
-            raise FileNotFoundError
+            raise _EmptyBuffer
         yield db, fd
 
 
@@ -531,7 +559,7 @@ def _checkpoint(db: DB) -> None:
     _require(not db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], _BUSY)
 
 
-def _scrub(db: DB) -> None:
+def _scrub(db: DB) -> dict[str, str]:
     # Once committed, a scrub failure can never authorize direct fallback.
     try:
         db.execute("PRAGMA busy_timeout=0")
@@ -540,7 +568,11 @@ def _scrub(db: DB) -> None:
         finally:
             db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     except _ERRORS as exc:
-        logger.warning("delivery_checkpoint reason=%s", _failure(exc))
+        reason = _failure(exc)
+        logger.warning("delivery_checkpoint reason=%s", reason)
+        if reason != _BUSY:
+            return {"error": reason}
+    return {}
 
 
 def _prune(db: DB, now: float) -> None:
@@ -581,7 +613,10 @@ def _insert_entry(db: DB, req: DeliveryRequest, now: float) -> Disposition:
         if row == (req.channel, req.destination, req.body, req.captured_at):
             return Disposition(did, "queued", "already_buffered")
         return Disposition(did, "declined", "identity_conflict")
-    usage = "SELECT count(body),total(length(body)) FROM deliveries"
+    # count(body) materializes every payload while holding the writer lock.
+    usage = (
+        "SELECT count(*),total(length(body)) FROM deliveries WHERE completed_at IS NULL"
+    )
     count, size = db.execute(usage).fetchone()
     if count >= MAX_ACTIVE_ENTRIES or size + len(req.body) > MAX_ACTIVE_BYTES:
         result = Disposition(did, "declined", "buffer_full")
@@ -634,14 +669,27 @@ def deliver(request: DeliveryRequest, *, env: Env | None = None) -> Disposition:
     return replace(send_once(request, env=env), fallback_reason=reason)
 
 
-def _busy(fd: int) -> bool:
+def _worker_running(fd: int) -> bool:
     import fcntl
 
-    # Closing the directory descriptor releases the worker lock.
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    return False
+
+
+def _claim_worker(fd: int) -> bool:
+    import fcntl
+
     with suppress(BlockingIOError):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    # Only an exclusive owner blocks a shared probe. Retry a reader collision.
+    if _worker_running(fd):
         return False
-    return True
+    raise DeliveryError(_BUSY)
 
 
 def status(directory: Directory) -> _Status:
@@ -651,20 +699,22 @@ def status(directory: Directory) -> _Status:
     out.update(pending=0, pending_bytes=0, blocked=0, blocked_bytes=0)
     out.update(active_bytes=0, oldest_pending_age_seconds=None)
     receipts = "SELECT reason,count(*) FROM deliveries WHERE completed_at IS NOT NULL GROUP BY reason"
-    usage = """SELECT status,count(*),sum(length(body)),min(enqueued_at)
-             FROM deliveries WHERE completed_at IS NULL GROUP BY status"""
+    # Grouping by status can put the entire BLOB into SQLite's sort records.
+    usage = """SELECT count(*),coalesce(sum(length(body)),0),min(enqueued_at)
+               FROM deliveries WHERE completed_at IS NULL AND status=?"""
     try:
         with _open_db(directory, create=False, read_only=True) as (db, fd):
             db.execute("BEGIN")
-            out["worker_running"] = _busy(fd)
             out["receipts"] = dict(db.execute(receipts))
             active = 0
-            for state, n, size, oldest in db.execute(usage):
+            for state in ("pending", "blocked"):
+                n, size, oldest = db.execute(usage, (state,)).fetchone()
                 active += size
                 out[state], out[state + "_bytes"] = n, size
-                if state == "pending":
+                if state == "pending" and oldest is not None:
                     out["oldest_pending_age_seconds"] = max(0.0, time.time() - oldest)
             out["active_bytes"] = active
+            out["worker_running"] = _worker_running(fd)
     except FileNotFoundError:
         pass
     except sqlite3.Error as exc:
@@ -735,11 +785,12 @@ def _batch(db: DB, env: Env, blocked: set[str], stop: threading.Event) -> _Summa
             deleted |= result.status not in ("pending", "blocked")
             if result.status in counts:
                 counts[result.status] += 1
+    summary: _Summary = {**_EMPTY, **counts}
     if deleted:
         with _tx(db):
             _prune(db, time.time())
-        _scrub(db)
-    return {**_EMPTY, **counts}
+        summary.update(_scrub(db))
+    return summary
 
 
 def replay(
@@ -763,7 +814,7 @@ def watch(
     source = os.environ if env is None else env
     try:
         with _open_db(directory, create=not once) as (db, fd):
-            if _busy(fd):
+            if not _retry(partial(_claim_worker, fd), 1):
                 return dict(result, worker_busy=True)
             query = "SELECT delivery_id FROM deliveries WHERE status='blocked'"
             # A deliberate retry only covers the initial blocked backlog.
@@ -776,7 +827,7 @@ def watch(
                 except _ERRORS as exc:
                     result = _worker_error(exc)
                 stop.wait(1)
-    except FileNotFoundError:
+    except _EmptyBuffer:
         return result
     except _ERRORS as exc:
         if once:
