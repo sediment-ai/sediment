@@ -19,25 +19,20 @@ _PALETTE = {
 _ATTRS = {"bold": "\x1b[1m", "dim": "\x1b[2m"}
 _RESET = "\x1b[0m"
 
-# Approved 28-column by 14-row conversion of the Sediment knot mark.
-# Keep this text in step with sediment-site's terminal response.
+# Compact Sediment knot, two vertical pixels per terminal cell.
 _LOGO = "\n".join(
     f"  {line}"
     for line in (
-        "  ▄████▄  ▄▄████▄  ▄▄████▄",
-        "▄███▀▀▀ ▄███▀▀▀▀ ▄███▀▀▀███▄",
-        "███   ▄█████▄  ▄█████▄   ███",
-        "▀██▄▄███▀▀▀██████▀▀▀███▄ ▀██",
-        " ▀█████      ▀▀▀     ████▄",
-        " ▄ ▀███▄            ▄██████",
-        "███  ▀███          ▄██▀  ███",
-        "███  ▄███          ▀██▄  ███",
-        " ██████▀            ▀███▄ ▀▀",
-        "  ▀████      ▄▄      █████▄",
-        "▄█▄ ▀███▄▄▄██████▄▄▄███▀▀██▄",
-        "███   ▀█████▀  ▀█████▀   ███",
-        "▀███▄▄▄███▀ ▄▄▄▄███▀ ▄▄▄███▀",
-        "  ▀████▀▀  ▀████▀▀  ▀████▀",
+        " ▄███▄ ▄████ ▄▄███▄",
+        "██▀  ▄███  ▄███  ▀██",
+        "▀█▄▄██▀▀████▀▀██▄ ▀█",
+        " ▀███▄         ███▄",
+        "██ ▀██        ██▀▀██",
+        "██▄▄██        ██▄ ██",
+        " ▀███         ▀███▄",
+        "█▄ ▀██▄▄████▄▄██▀▀█▄",
+        "██▄  ███▀  ███▀  ▄██",
+        " ▀███▀▀ ████▀ ▀███▀",
     )
 )
 
@@ -108,12 +103,12 @@ def style(text: str, *names: str, stream: TextIO | None = None) -> str:
 
 
 def version_banner(version: str) -> str | None:
-    """Render the knot and version when stdout supports the complete banner."""
-    if not on() or shutil.get_terminal_size().columns < 30:
+    """Render the version and knot when stdout supports the complete banner."""
+    if not on() or shutil.get_terminal_size().columns < 22:
         return None
     if not _encodable(_LOGO, sys.stdout):
         return None
-    return f"\n{_LOGO}\n\n  {style(version, 'bold')}\n\n"
+    return f"\n  {style(version, 'bold')}\n\n{_LOGO}\n\n"
 
 
 def glyph(char: str, name: str, stream: TextIO | None = None) -> str:

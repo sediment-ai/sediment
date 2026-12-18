@@ -94,7 +94,7 @@ def test_version_renders_compact_logo_and_installed_version(
     monkeypatch, capsys, truecolor
 ) -> None:
     _clean_env(monkeypatch)
-    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("COLUMNS", "22")
     if truecolor:
         monkeypatch.setenv("COLORTERM", "truecolor")
 
@@ -105,11 +105,10 @@ def test_version_renders_compact_logo_and_installed_version(
     plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
     lines = plain.splitlines()
     art = [line for line in lines if any(char in line for char in "█▀▄")]
-    assert len(art) == 14
-    assert max(map(len, art)) == 30  # 28-column mark plus left margin.
-    assert art[0] == "    ▄████▄  ▄▄████▄  ▄▄████▄"
-    assert art[-1] == "    ▀████▀▀  ▀████▀▀  ▀████▀"
-    assert lines[-2:] == [f"  {__version__}", ""]
+    assert lines[:3] == ["", f"  {__version__}", ""]
+    assert lines[3:-1] == art
+    assert len(art) == 10
+    assert max(map(len, art)) == 22  # 20-column mark plus left margin.
     assert "sediment" not in plain
     assert capsys.readouterr().err == ""
 
@@ -117,7 +116,7 @@ def test_version_renders_compact_logo_and_installed_version(
 @pytest.mark.parametrize("mode", ["pipe", "no-color", "dumb", "ascii", "narrow"])
 def test_version_preserves_plain_output(monkeypatch, capsys, mode) -> None:
     _clean_env(monkeypatch)
-    monkeypatch.setenv("COLUMNS", "29" if mode == "narrow" else "80")
+    monkeypatch.setenv("COLUMNS", "21" if mode == "narrow" else "80")
     if mode == "no-color":
         monkeypatch.setenv("NO_COLOR", "")
     if mode == "dumb":
