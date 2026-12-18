@@ -334,6 +334,10 @@ jobs:
         run: |
           set -euo pipefail
           release_args=(--draft=false)
+          notes=".github/release-notes/$GITHUB_REF_NAME.md"
+          if [[ -s "$notes" ]]; then
+            release_args+=(--notes-file "$notes")
+          fi
           if [[ "$GITHUB_REF_NAME" =~ rc[0-9]+$ ]]; then
             release_args+=(--prerelease --latest=false)
           else
