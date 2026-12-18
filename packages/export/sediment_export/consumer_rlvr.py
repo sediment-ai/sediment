@@ -39,22 +39,12 @@ from .compatibility import (
 from .jsonl import ExportRow
 from .staged_rows import ExportRowStore
 from .trainer import (
-    TRAINER_SKIP_REASONS,
     TrainerMappingError,
     tool_result_text,
     validate_training_representation,
 )
 
 logger = logging.getLogger("sediment.export.consumer_rlvr")
-
-NEMO_PROFILE_SKIP_REASONS = (
-    *TRAINER_SKIP_REASONS,
-    "missing_reward",
-    "inference_call_absent",
-    "inference_call_identity_mismatch",
-    "model_absent",
-    "model_conflict",
-)
 
 
 class NemoResponseSettings(BaseModel):
