@@ -15,6 +15,7 @@ import secrets
 import signal
 import socket
 import sqlite3
+import ssl
 import stat
 import sys
 import threading
@@ -25,7 +26,7 @@ from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
-from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPResponse
 from pathlib import Path
 from typing import Literal, Self, cast
 from urllib.parse import SplitResult, unquote, urlsplit
@@ -298,27 +299,45 @@ def _configuration(req: DeliveryRequest, env: Env) -> str:
     return _credential(req.channel, env)
 
 
-def _connect(conn: HTTPConnection, deadline: float) -> socket.socket:
-    # DNS may outlive the deadline. Only a completed handshake hands off a socket.
-    ready: socket.socket | None = None
+def _connect(target: SplitResult, deadline: float) -> socket.socket:
+    host = _require(target.hostname)
+    secure = target.scheme == "https"
+    port = target.port or (443 if secure else 80)
+    addresses: list[tuple[int, int, int, str, tuple[object, ...]]] = []
 
-    def connect() -> None:
-        nonlocal ready
-        with suppress(OSError, HTTPException, ValueError):
-            _require(_DNS_LOCK.acquire(timeout=max(0, deadline - time.monotonic())))
+    def remaining() -> float:
+        return max(0, deadline - time.monotonic())
+
+    def resolve() -> None:
+        # Only DNS can outlive the caller. No request or credential enters this thread.
+        with suppress(OSError, ValueError):
+            _require(_DNS_LOCK.acquire(timeout=remaining()))
             try:
-                _require(time.monotonic() < deadline)
-                conn.connect()
-                ready = conn.sock
+                _require(remaining())
+                addresses.extend(
+                    socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                )
             finally:
                 _DNS_LOCK.release()
-                if time.monotonic() >= deadline:
-                    conn.close()
 
-    worker = threading.Thread(target=connect, daemon=True)
-    worker.start()
-    worker.join(max(0, deadline - time.monotonic()))
-    return _require(ready)
+    resolver = threading.Thread(target=resolve, daemon=True)
+    resolver.start()
+    resolver.join(remaining())
+    _require(not resolver.is_alive())
+    for family, kind, proto, _, address in addresses:
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(_require(remaining()))
+            sock.connect(address)
+            if secure:
+                ctx = ssl.create_default_context()
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                sock.settimeout(_require(remaining()))
+                return ctx.wrap_socket(sock, server_hostname=host)
+            return sock
+        except (OSError, ValueError):
+            sock.close()
+    raise OSError
 
 
 def _ack(req: DeliveryRequest, response: HTTPResponse) -> Disposition:
@@ -360,15 +379,13 @@ def _ack(req: DeliveryRequest, response: HTTPResponse) -> Disposition:
 
 def _send_prepared(request: DeliveryRequest, token: str) -> Disposition:
     p = urlsplit(request.destination)
-    cls = HTTPSConnection if p.scheme == "https" else HTTPConnection
-
     deadline = time.monotonic() + HTTP_TIMEOUT_SECONDS
     with (
         suppress(OSError, HTTPException, ValueError, RuntimeError),
-        closing(cls(p.netloc, timeout=HTTP_TIMEOUT_SECONDS)) as conn,
+        closing(HTTPConnection(p.netloc, timeout=HTTP_TIMEOUT_SECONDS)) as conn,
         ExitStack() as stack,
     ):
-        transport = conn.sock = _connect(conn, deadline)
+        transport = conn.sock = _connect(p, deadline)
 
         def interrupt() -> None:
             with suppress(OSError):
@@ -378,6 +395,7 @@ def _send_prepared(request: DeliveryRequest, token: str) -> Disposition:
         stack.callback(timer.cancel)
         timer.start()
         headers = {
+            "Host": p.netloc,
             "Content-Type": "application/json",
             "User-Agent": "sediment-delivery/1",
             "Authorization": f"Bearer {token}",

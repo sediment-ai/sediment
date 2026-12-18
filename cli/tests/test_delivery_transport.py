@@ -1946,21 +1946,50 @@ def test_checkpoint_fault_after_commit_never_triggers_direct_send(
 
 
 def test_incomplete_tls_handshake_never_sends_credentials(delivery, monkeypatch):
-    import socket
     import ssl
-    from http.client import HTTPSConnection
+    from http.client import HTTPConnection
 
-    sent = []
+    handshakes = []
 
-    def fail_handshake(connection):
-        connection.sock, peer = socket.socketpair()
-        peer.close()
+    def fail_handshake(context, sock, *, server_hostname):
+        handshakes.append(server_hostname)
         raise ssl.SSLError("handshake failed")
 
-    monkeypatch.setattr(HTTPSConnection, "connect", fail_handshake)
-    monkeypatch.setattr(HTTPSConnection, "request", lambda *args: sent.append(args))
-    endpoint = "https://example.invalid"
-    request = delivery.prepare_request("events", endpoint, b"private")
-    env = {"SEDIMENT_OTLP_ENDPOINT": endpoint, "SEDIMENT_INGEST_TOKEN": "token"}
-    assert delivery.send_once(request, env=env).reason == "transport_failure"
-    assert not sent
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", fail_handshake)
+    monkeypatch.setattr(
+        HTTPConnection, "request", lambda *args: pytest.fail("sent before TLS")
+    )
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        endpoint = url.replace("http:", "https:")
+        request = delivery.prepare_request("events", endpoint, b"private")
+        env = {"SEDIMENT_OTLP_ENDPOINT": endpoint, "SEDIMENT_INGEST_TOKEN": "token"}
+        assert delivery.send_once(request, env=env).reason == "transport_failure"
+        assert handshakes == ["127.0.0.1"]
+        assert not received
+
+
+def test_independent_connections_can_progress_together(delivery, monkeypatch):
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    rendezvous = threading.Barrier(2, timeout=3)
+    connect = socket.socket.connect
+
+    def simultaneous(sock, address):
+        rendezvous.wait()
+        return connect(sock, address)
+
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        monkeypatch.setattr(socket.socket, "connect", simultaneous)
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = [
+                pool.submit(
+                    delivery.send_once,
+                    delivery.prepare_request("events", url, body),
+                    env=env,
+                )
+                for body in (b"first", b"second")
+            ]
+            assert all(job.result().status == "acknowledged" for job in pending)
+        assert sorted(body for _, body, _ in received) == [b"first", b"second"]
