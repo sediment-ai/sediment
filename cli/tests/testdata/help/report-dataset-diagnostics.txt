@@ -3,12 +3,6 @@ Usage: sediment report dataset-diagnostics [OPTIONS]
   DPO/SFT dataset diagnostics.
 
 Options:
-  --dpo-recipe [dpo_human|dpo_outcome]
-                                  DPO evidence recipe (default: dpo_human)
-  --sft-recipe [sft_curated|sft_verified]
-                                  SFT evidence recipe (default: sft_curated)
-  --max-examples INTEGER          maximum examples per diagnostics section
-                                  (default: 5)
   --json                          Emit the canonical JSON artifact.
   --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
                                   required]
@@ -16,4 +10,9 @@ Options:
                                   SEDIMENT_DATABASE_URL]
   --mirror-path TEXT              Base directory for git mirrors.  [env var:
                                   SEDIMENT_MIRROR_PATH; default: ./mirrors]
+  --max-examples INTEGER          Maximum examples per section (default 5).
+  --sft-recipe [sft_curated|sft_verified]
+                                  SFT evidence recipe (default: sft_curated)
+  --dpo-recipe [dpo_human|dpo_outcome]
+                                  DPO evidence recipe (default: dpo_human)
   -h, --help                      Show this message and exit.

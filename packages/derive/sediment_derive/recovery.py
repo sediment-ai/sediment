@@ -91,6 +91,7 @@ from datetime import UTC, datetime
 from typing import Literal, assert_never
 
 from sediment_core import CIOutcome, CIResult, FactStore, NonEmptyId
+from sediment_core.store import FactReader
 
 from .attribution import AttributionPolicy, AttributionSource, derive_attributions
 from .repository_context import resolve_derivation_context
@@ -240,7 +241,7 @@ def derive_recovery_pairs(
 
 
 def derive_recovery_result(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: str,
     policy: RecoveryPolicy | None = None,

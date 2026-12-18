@@ -1,13 +1,12 @@
 Usage: sediment derive [OPTIONS]
 
-  materialize a reviewed canonical derivation bundle
+  Build a training bundle from live Facts
 
 Options:
-  --out TEXT     new bundle directory  [required]
-  --policy TEXT  strict derivation policy TOML file
+  --out PATH     new bundle directory  [required]
+  --policy PATH  Derivation policy TOML file.
   --since TEXT   inclusive RFC 3339 completion time
   --until TEXT   exclusive RFC 3339 completion time
-  --users USER   space-separated user IDs (default: every user in the
-                 organization)
-  --sample N     print the first N canonical rows after writing
+  --users USER   User IDs separated by spaces (default all).
+  --sample N     Print the first N rows per output.
   -h, --help     Show this message and exit.

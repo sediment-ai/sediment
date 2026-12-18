@@ -1,8 +1,8 @@
 Usage: sediment export recovery [OPTIONS]
 
-  recovery.jsonl — red-to-green CI-transition recovery pairs
+  Write failing and passing CI commit pairs to recovery.jsonl.
 
 Options:
-  --out TEXT              output directory  [required]
-  --recipe [recovery_ci]  evidence recipe  [default: recovery_ci]
+  --out PATH              Output directory  [required]
+  --recipe [recovery_ci]  Evidence recipe  [default: recovery_ci]
   -h, --help              Show this message and exit.

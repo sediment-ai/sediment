@@ -5,6 +5,5 @@ Usage: sediment delivery replay [OPTIONS]
 Options:
   --directory TEXT  private buffer (default: SEDIMENT_DELIVERY_DIR)
   --watch           supervise replay until stopped
-  --retry-blocked   retry blocked payloads once; stop the existing worker
-                    first
+  --retry-blocked   Retry blocked requests once after stopping the worker.
   -h, --help        Show this message and exit.

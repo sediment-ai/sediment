@@ -1,6 +1,6 @@
 Usage: sediment logout [OPTIONS]
 
-  remove stored credentials
+  Remove saved credentials
 
 Options:
   --server TEXT  server URL to log out of (default: current)

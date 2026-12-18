@@ -16,6 +16,9 @@ curl -fsSL https://sediment.so/install.sh | sh
 The installer sets up `uv`, Python 3.12, the CLI and PostgreSQL libraries.
 Follow any `PATH` instructions in both terminals.
 
+Run `sediment --help` for a list of commands by task. Use
+`sediment <command> --help` for options and examples.
+
 ## 2. Start a local server
 
 Use two terminals without `SEDIMENT_*` overrides. Start the server in the first.

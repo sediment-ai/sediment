@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import json
-import math
 import os
-import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import TypeAdapter
+import click
+from pydantic import BaseModel, TypeAdapter
 from sediment_core import (
     EVIDENCE_INVENTORY_LIMIT,
     EVIDENCE_REQUEST_BYTES_LIMIT,
@@ -23,50 +25,21 @@ from sediment_core import (
     validate_evidence_references,
 )
 
-from .client import ClientError, read_evidence
-
-
-def _object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def _finite_float(value):
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError("non-finite JSON number")
-    return result
-
-
-def _reject_constant(value):
-    raise ValueError("non-finite JSON number")
-
-
-def _decode(content: bytes):
-    return json.loads(
-        content.decode("utf-8"),
-        object_pairs_hook=_object,
-        parse_float=_finite_float,
-        parse_constant=_reject_constant,
-    )
-
+from ._commands import OperatorGroup, path_option
+from .client import ClientError, publish_private, read_evidence
+from .delivery import strict_json
 
 _NON_EMPTY_ID_ADAPTER: TypeAdapter[NonEmptyId] = TypeAdapter(NonEmptyId)
-_SCHEMA_VERSION_ADAPTER: TypeAdapter[EvidenceSchemaVersion] = TypeAdapter(
-    EvidenceSchemaVersion
-)
-_REFERENCES_ADAPTER: TypeAdapter[tuple[EvidenceReference, ...]] = TypeAdapter(
-    tuple[EvidenceReference, ...]
-)
-_RESPONSE_ADAPTERS: dict[type, TypeAdapter] = {
-    EvidenceInventory: TypeAdapter(EvidenceInventory),
-    EvidenceManifest: TypeAdapter(EvidenceManifest),
-    EvidenceRead: TypeAdapter(EvidenceRead),
-}
+
+
+class _Selection(BaseModel, extra="forbid"):
+    schema_version: EvidenceSchemaVersion
+    references: tuple[EvidenceReference, ...]
+
+
+_INVENTORY = TypeAdapter(EvidenceInventory)
+_MANIFEST = TypeAdapter(EvidenceManifest)
+_READ = TypeAdapter(EvidenceRead)
 
 
 def _selection(path: Path) -> tuple[EvidenceReference, ...]:
@@ -74,15 +47,11 @@ def _selection(path: Path) -> tuple[EvidenceReference, ...]:
         content = source.read(EVIDENCE_REQUEST_BYTES_LIMIT + 1)
     if len(content) > EVIDENCE_REQUEST_BYTES_LIMIT:
         raise ClientError("evidence selection exceeds the 64 KiB limit")
-    value = _decode(content)
-    if not isinstance(value, dict) or set(value) != {"schema_version", "references"}:
-        raise ValueError("invalid selection envelope")
-    _SCHEMA_VERSION_ADAPTER.validate_python(value["schema_version"])
-    references = _REFERENCES_ADAPTER.validate_python(value["references"])
-    return validate_evidence_references(references)
+    selection = _Selection.model_validate(strict_json(content.decode("utf-8")))
+    return validate_evidence_references(selection.references)
 
 
-def _unchanged(source, canonical) -> bool:
+def _unchanged(source: object, canonical: object) -> bool:
     """Reject default-filled or normalized wire data without another part schema."""
     if isinstance(canonical, datetime):
         return isinstance(source, str) and datetime.fromisoformat(source) == canonical
@@ -101,11 +70,14 @@ def _unchanged(source, canonical) -> bool:
     return type(source) is type(canonical) and source == canonical
 
 
-def _response(content: bytes, shape):
-    adapter = _RESPONSE_ADAPTERS[shape]
-    source = _decode(content)
+def _response[T: EvidenceInventory | EvidenceManifest | EvidenceRead](
+    content: bytes, adapter: TypeAdapter[T], session_id: str
+) -> T:
+    source = strict_json(content.decode("utf-8"))
     result = adapter.validate_python(source)
-    if not _unchanged(source, adapter.dump_python(result)):
+    if result.session_id != session_id or not _unchanged(
+        source, adapter.dump_python(result)
+    ):
         raise ValueError("noncanonical evidence response")
     return result
 
@@ -140,72 +112,73 @@ def _manifest(result: EvidenceManifest, inference_call_id: NonEmptyId) -> None:
                 raise ValueError("inconsistent part reference")
 
 
-def _publish(destination: Path, content: bytes) -> None:
-    """Hard-link a complete private sibling file without replacing a destination."""
-    fd, name = tempfile.mkstemp(prefix=".sediment-evidence-", dir=destination.parent)
-    temporary = Path(name)
+@contextmanager
+def _session(session_id: str) -> Generator[NonEmptyId]:
+    """Never expose evidence or server validation details in an error."""
     try:
-        with os.fdopen(fd, "wb") as output:
-            os.fchmod(output.fileno(), 0o600)
-            output.write(content)
-            output.flush()
-            os.fsync(output.fileno())
-        os.link(temporary, destination)
-    finally:
-        temporary.unlink()
-
-
-def command(
-    operation: str,
-    session_id: str,
-    *,
-    inference_call_id: str | None = None,
-    references: str | None = None,
-    output: str | None = None,
-) -> int:
-    """Run a remote evidence operation without opening the FactStore."""
-    try:
-        session_id = _NON_EMPTY_ID_ADAPTER.validate_python(session_id)
-        params = {"session_id": session_id}
-        if operation == "inventory":
-            content = read_evidence("/query/evidence", params=params)
-            result = _response(content, EvidenceInventory)
-            _inventory(result)
-        elif operation == "inspect":
-            params["inference_call_id"] = _NON_EMPTY_ID_ADAPTER.validate_python(
-                inference_call_id
-            )
-            content = read_evidence("/query/evidence/manifest", params=params)
-            result = _response(content, EvidenceManifest)
-            _manifest(result, params["inference_call_id"])
-        else:
-            destination = Path(output)
-            if os.path.lexists(destination):
-                raise ClientError("evidence output already exists")
-            references = _selection(Path(references))
-            body = json.dumps(
-                {
-                    "schema_version": 1,
-                    "session_id": session_id,
-                    "references": _REFERENCES_ADAPTER.dump_python(references),
-                },
-                ensure_ascii=True,
-                allow_nan=False,
-                separators=(",", ":"),
-            ).encode("ascii")
-            content = read_evidence("/query/evidence/read", body=body)
-            result = _response(content, EvidenceRead)
-            if tuple(item.reference for item in result.items) != references:
-                raise ValueError("incomplete selection")
-        if result.session_id != session_id:
-            raise ValueError("Session mismatch")
-        if operation == "fetch":
-            _publish(destination, content)
-            print(f"{destination}: {len(result.items)} items")
-        else:
-            print(content.decode("ascii"))
-        return 0
-    except ClientError:
-        raise
+        yield _NON_EMPTY_ID_ADAPTER.validate_python(session_id)
     except (OSError, ValueError, TypeError, RecursionError):
         raise ClientError("evidence input, response, or output is invalid") from None
+
+
+@click.group(
+    cls=OperatorGroup,
+    help="Inspect a Session or fetch selected evidence",
+    epilog="Example  sediment evidence inventory sediment-demo",
+)
+def evidence() -> None:
+    pass
+
+
+@evidence.command(
+    "inventory", help="print a complete bounded Session inventory as JSON"
+)
+@click.argument("session_id", metavar="SESSION")
+def inventory(session_id: str) -> None:
+    with _session(session_id) as session:
+        content = read_evidence("/query/evidence", params={"session_id": session})
+        _inventory(_response(content, _INVENTORY, session))
+        print(content.decode("ascii"))
+
+
+@evidence.command("inspect", help="print one Inference call's part manifest as JSON")
+@click.argument("session_id", metavar="SESSION")
+@click.argument("inference_call_id", metavar="INFERENCE_CALL")
+def inspect(session_id: str, inference_call_id: str) -> None:
+    with _session(session_id) as session:
+        call_id = _NON_EMPTY_ID_ADAPTER.validate_python(inference_call_id)
+        params = {"session_id": session, "inference_call_id": call_id}
+        content = read_evidence("/query/evidence/manifest", params=params)
+        _manifest(_response(content, _MANIFEST, session), call_id)
+        print(content.decode("ascii"))
+
+
+@evidence.command("fetch", help="write exact selected parts to a private local packet")
+@click.argument("session_id", metavar="SESSION")
+@path_option(
+    "--references",
+    required=True,
+    help="Selection JSON v1, up to 64 KiB and 1–32 references.",
+)
+@path_option("--output", required=True, help="New private packet file (0600).")
+def fetch(session_id: str, references: Path, output: Path) -> None:
+    with _session(session_id) as session:
+        if os.path.lexists(output):
+            raise ClientError("evidence output already exists")
+        selected = _selection(references)
+        body = json.dumps(
+            {
+                "schema_version": 1,
+                "session_id": session,
+                "references": list(map(asdict, selected)),
+            },
+            ensure_ascii=True,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("ascii")
+        content = read_evidence("/query/evidence/read", body=body)
+        result = _response(content, _READ, session)
+        if tuple(item.reference for item in result.items) != selected:
+            raise ValueError("incomplete selection")
+        publish_private(output, content, replace=False)
+        print(f"{output}: {len(result.items)} items")

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import select
+import stat
 import subprocess
 import sys
 import threading
@@ -215,9 +216,8 @@ def test_doctor_does_not_create_marker_state(tmp_path):
     repo = h.make_repo(tmp_path / "repo")
     before = set(h.git_dir(repo).iterdir())
     mod = h.capture
-    findings = []
-    mod._doctor_markers(findings, "repo", repo)
-    assert findings == [(mod.DOCTOR_OK, "markers[repo]", "no unconsumed markers")]
+    finding = mod._doctor_markers("repo", h.git_dir(repo))
+    assert finding == (mod.DOCTOR_OK, "markers[repo]", "no unconsumed markers")
     assert set(h.git_dir(repo).iterdir()) == before
 
 
@@ -229,10 +229,9 @@ def test_doctor_reports_refreshed_generation_as_pending(tmp_path):
         finish(process, resume)
     before = h.marker_file(repo).read_bytes()
     mod = h.capture
-    findings = []
-    mod._doctor_markers(findings, "repo", repo)
-    assert findings[0][0] == mod.DOCTOR_INFO
-    assert "pending generation" in findings[0][2]
+    finding = mod._doctor_markers("repo", h.git_dir(repo))
+    assert finding[0] == mod.DOCTOR_INFO
+    assert "pending generation" in finding[2]
     assert h.marker_file(repo).read_bytes() == before
 
 
@@ -322,10 +321,14 @@ def test_directory_sync_failure_reports_unconfirmed_complete_state(
     mark(repo)
     mod = h.attribution
 
-    def fail(directory):
-        raise OSError("private payload")
+    fsync = os.fsync
 
-    monkeypatch.setattr(mod, "_sync_directory", fail)
+    def fail(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("private payload")
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail)
     monkeypatch.chdir(repo)
     if cleanup:
         assert mod.cmd_stamp() == 0

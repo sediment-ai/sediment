@@ -3,7 +3,7 @@ Usage: sediment evidence fetch [OPTIONS] SESSION
   write exact selected parts to a private local packet
 
 Options:
-  --references PATH  version 1 selection JSON (64 KiB; 1–32 distinct
-                     references)  [required]
-  --output PATH      packet destination (0600; must not exist)  [required]
+  --references PATH  Selection JSON v1, up to 64 KiB and 1–32 references.
+                     [required]
+  --output PATH      New private packet file (0600).  [required]
   -h, --help         Show this message and exit.

@@ -1,6 +1,6 @@
 Usage: sediment evidence [OPTIONS] COMMAND [ARGS]...
 
-  read selected Session evidence with operator authority
+  Inspect a Session or fetch selected evidence
 
 Options:
   -h, --help  Show this message and exit.
@@ -9,3 +9,5 @@ Commands:
   fetch      write exact selected parts to a private local packet
   inspect    print one Inference call's part manifest as JSON
   inventory  print a complete bounded Session inventory as JSON
+
+  Example  sediment evidence inventory sediment-demo

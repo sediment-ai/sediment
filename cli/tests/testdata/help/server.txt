@@ -1,10 +1,13 @@
 Usage: sediment server [OPTIONS]
 
-  run a local API server with managed PostgreSQL
+  Start a local server with managed PostgreSQL
 
 Options:
-  --host TEXT
-  --port INTEGER
+  --host TEXT     [default: 127.0.0.1]
+  --port INTEGER  [default: 8000]
   --root TEXT     server data, PostgreSQL binaries, credentials, and logs
                   (default: ~/.sediment/server)
   -h, --help      Show this message and exit.
+
+  In another terminal, run sediment login http://127.0.0.1:8000 if you use the
+  default address.

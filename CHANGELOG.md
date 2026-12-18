@@ -8,6 +8,18 @@
   IDs with 50,000 Session IDs without exceeding PostgreSQL's parameter limit.
   Alias lookups and inserts also use array parameters (#551).
 
+### Changed
+
+- [CLI help](docs/reference/cli.md) groups commands by task, shows a local
+  quickstart, and suggests corrections for mistyped commands and reports.
+  The CLI loads database and training modules only when needed.
+- The CLI checks server responses before displaying Fact counts and commit
+  details. Malformed responses produce a short error without printing the
+  response body.
+- Login and logout replace `~/.sediment/config.json` atomically so a failed
+  write keeps the previous credentials intact. They refuse to replace a
+  symbolic link.
+
 ## 1.1.0 — 2026-12-17
 
 ### Training bundle upgrade

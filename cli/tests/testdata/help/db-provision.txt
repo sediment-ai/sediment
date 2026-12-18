@@ -6,8 +6,7 @@ Usage: sediment db provision [OPTIONS]
   SEDIMENT_OPERATOR_ROLE name the roles. Stop services before provisioning.
 
 Options:
-  --print-sql      print the SQL that an administrator runs to provision the
-                   roles instead, without connecting
-  --database TEXT  database for --print-sql (default: the database in
-                   SEDIMENT_MIGRATOR_DATABASE_URL or SEDIMENT_DATABASE_URL)
+  --print-sql      Print provisioning SQL without connecting.
+  --database TEXT  Database for --print-sql. Defaults to the migrator or
+                   runtime database.
   -h, --help       Show this message and exit.

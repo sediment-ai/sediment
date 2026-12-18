@@ -1,6 +1,6 @@
 Usage: sediment release [OPTIONS] TABLE FACT_ID
 
-  release one quarantined fact by id
+  Restore one quarantined Fact
 
 Options:
   --reason TEXT  [required]

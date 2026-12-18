@@ -1,6 +1,6 @@
 Usage: sediment guide [OPTIONS]
 
-  print the agent guide for operators and developers
+  Read the operator and developer guide
 
 Options:
   -h, --help  Show this message and exit.

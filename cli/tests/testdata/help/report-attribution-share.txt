@@ -4,13 +4,6 @@ Usage: sediment report attribution-share [OPTIONS]
   a trailing baseline window.
 
 Options:
-  --target-margin FLOAT           target CI half-width in raw proportion
-                                  points for the decline verdict's min-cases
-                                  gate, e.g. 0.1 for +/-10pp (worst-case p=0.5
-                                  planner)  [required]
-  --window-days INTEGER           current window width in days (default: 7)
-  --baseline-window-days INTEGER  trailing baseline window width in days
-                                  (default: 28)
   --json                          Emit the canonical JSON artifact.
   --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
                                   required]
@@ -18,4 +11,8 @@ Options:
                                   SEDIMENT_DATABASE_URL]
   --mirror-path TEXT              Base directory for git mirrors.  [env var:
                                   SEDIMENT_MIRROR_PATH; default: ./mirrors]
+  --baseline-window-days INTEGER  Previous window in days (default 28).
+  --window-days INTEGER           Current window in days (default 7).
+  --target-margin FLOAT           CI half-width as a proportion, e.g. 0.1 for
+                                  ±10 points.  [required]
   -h, --help                      Show this message and exit.

@@ -1943,3 +1943,24 @@ def test_checkpoint_fault_after_commit_never_triggers_direct_send(
         assert delivery.status(queue)["pending"] == 1
         assert "delivery_checkpoint reason=storage_unavailable" in caplog.text
         assert not received
+
+
+def test_incomplete_tls_handshake_never_sends_credentials(delivery, monkeypatch):
+    import socket
+    import ssl
+    from http.client import HTTPSConnection
+
+    sent = []
+
+    def fail_handshake(connection):
+        connection.sock, peer = socket.socketpair()
+        peer.close()
+        raise ssl.SSLError("handshake failed")
+
+    monkeypatch.setattr(HTTPSConnection, "connect", fail_handshake)
+    monkeypatch.setattr(HTTPSConnection, "request", lambda *args: sent.append(args))
+    endpoint = "https://example.invalid"
+    request = delivery.prepare_request("events", endpoint, b"private")
+    env = {"SEDIMENT_OTLP_ENDPOINT": endpoint, "SEDIMENT_INGEST_TOKEN": "token"}
+    assert delivery.send_once(request, env=env).reason == "transport_failure"
+    assert not sent

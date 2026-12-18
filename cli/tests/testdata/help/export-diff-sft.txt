@@ -1,10 +1,11 @@
 Usage: sediment export diff-sft [OPTIONS]
 
-  diff_sft.jsonl — per-commit, per-file training rows
+  Write per-file commit changes to diff_sft.jsonl.
 
 Options:
-  --out TEXT                      output directory  [required]
+  --out PATH                      Output directory  [required]
   --recipe [sft_curated|sft_verified]
-                                  evidence recipe  [default: sft_curated]
-  --from TEXT                     validated derived bundle directory
+                                  Evidence recipe  [default: sft_curated]
+  --from PATH                     Read a validated bundle instead of live
+                                  Facts
   -h, --help                      Show this message and exit.

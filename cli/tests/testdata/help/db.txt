@@ -1,6 +1,6 @@
 Usage: sediment db [OPTIONS] COMMAND [ARGS]...
 
-  provision database roles or inspect and upgrade the schema
+  Manage database roles and schema
 
 Options:
   -h, --help  Show this message and exit.

@@ -1,6 +1,6 @@
 Usage: sediment delivery [OPTIONS] COMMAND [ARGS]...
 
-  Deliver prepared gateway and events requests.
+  Inspect or replay buffered requests.
 
 Options:
   -h, --help  Show this message and exit.

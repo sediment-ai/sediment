@@ -1,15 +1,14 @@
 Usage: sediment export rlvr [OPTIONS]
 
-  export one explicit RLVR target
+  Write RLVR tasks and rollouts for one target.
 
 Options:
-  --out TEXT                      output directory  [required]
-  --from TEXT                     validated derived bundle directory
+  --out PATH                      Output directory  [required]
+  --from PATH                     Read a validated bundle instead of live
+                                  Facts
   --target [sediment|swe-bench|nemo-gym]
-                                  explicit consumer contract  [required]
-  --consumer-config TEXT          JSON task and response configuration for the
-                                  selected profile
+                                  Consumer contract  [required]
+  --consumer-config TEXT          Task and response settings as JSON.
   --profile [swe-bench-tasks-v1|nemo-gym-rollouts-v1]
-                                  exact optional consumer compatibility
-                                  profile
+                                  Consumer compatibility profile
   -h, --help                      Show this message and exit.

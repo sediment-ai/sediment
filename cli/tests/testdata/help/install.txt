@@ -1,33 +1,16 @@
 Usage: sediment install [OPTIONS] [REPO]
 
-  install hooks for a repo
+  Enable capture for REPO and detected agents.
 
 Options:
-  --no-agents           skip user-level hooks for Claude Code, Codex, Cursor,
-                        and pi
-  --transcripts         opt in to the SessionEnd transcript extractor: ships
-                        applied edit text and observed file text to the ingest
-                        endpoint, plus the PreToolUse snapshot hook whose line
-                        hashes let it report how many lines something other
-                        than the agent changed; also enable pi Edit
-                        observations in the generated environment
-  --no-env              skip writing the agent telemetry env files and let
-                        Cursor hooks inherit capture settings from their
-                        process; by default install generates them from the
-                        `sediment login` config
-  --user-id TEXT        stamp OTEL_RESOURCE_ATTRIBUTES=user.id=<value> into
-                        the env files (per-developer attribution)
-  --codex-profile NAME  write a Codex telemetry profile with resolved login
-                        credentials (0600); preserve its model and unrelated
-                        settings
-  --fleet               emit the machine-wide MDM bundle instead of a per-repo
-                        install
-  --out DIR             fleet: emit the bundle to DIR (default: ./sediment-
-                        fleet)
-  --apply               fleet: provision this machine directly — bundle into
-                        --prefix, system gitconfig, Claude Code managed
-                        settings (needs privileges)
-  --prefix TEXT         fleet: absolute POSIX path where MDM installs the
-                        bundle; hooks reference the stamper there (default:
-                        /opt/sediment)
+  --no-agents           Skip hooks for Claude Code, Codex, Cursor, and pi.
+  --transcripts         Capture edits and observed file text.
+  --no-env              Skip environment files. Cursor inherits its settings.
+  --user-id TEXT        Set user.id in OTEL_RESOURCE_ATTRIBUTES.
+  --codex-profile NAME  Save Codex telemetry.
+  --fleet               Prepare a machine-wide MDM bundle.
+  --out DIR             Fleet output (default ./sediment-fleet).
+  --apply               Provision Git and Claude settings system-wide
+                        (privileged).
+  --prefix TEXT         Absolute fleet install path (default /opt/sediment).
   -h, --help            Show this message and exit.

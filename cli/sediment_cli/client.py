@@ -1,24 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-HTTP client seam for the remote CLI verbs.
-
-Client verbs speak HTTP through this module; only ``server`` and explicit
-local mode open the fact store.  Credentials resolve from environment
-overrides (``SEDIMENT_URL``, ``SEDIMENT_SESSION_TOKEN``) else the current
-entry in ``~/.sediment/config.json``.  The two failure modes an operator
-actually hits map to clean one-line errors: a rejected token (401) and an
-unreachable server (connection refused) — never a traceback.
-"""
+"""Authenticated operator requests and local login configuration."""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 import httpx
-from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, EVIDENCE_RESPONSE_BYTES_LIMIT
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from . import __version__, ui, version_skew_advice
 from .delivery import is_loopback_host as is_loopback_host
@@ -41,7 +34,7 @@ class ClientError(Exception):
         *,
         status: int | None = None,
         diagnostic: str = "unreadable response",
-    ):
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.diagnostic = f"HTTP {status}" if status else diagnostic
@@ -81,29 +74,50 @@ def read_config() -> dict[str, object]:
     Unknown keys are preserved by callers so hand-authored settings survive.
     """
     try:
-        raw = CONFIG_PATH.read_text(encoding="utf-8")
-    except OSError:
-        return {}
-    try:
-        cfg = json.loads(raw)
-    except ValueError:
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
     return cfg if isinstance(cfg, dict) else {}
 
 
+def saved_servers(config: dict[str, object]) -> dict[str, dict[str, object]]:
+    servers = config.get("servers") or {}
+    if not isinstance(servers, dict) or not all(
+        isinstance(v, dict) for v in servers.values()
+    ):
+        raise ClientError("invalid servers in ~/.sediment/config.json")
+    return servers
+
+
+def publish_private(path: Path, content: bytes, *, replace: bool) -> None:
+    """Publish complete 0600 files. A hard link keeps evidence create-only."""
+    fd, name = tempfile.mkstemp(prefix=".sediment-", dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            os.fchmod(output.fileno(), 0o600)
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        if replace:
+            os.replace(temporary, path)
+        else:
+            os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_private_config(path: Path, content: str) -> None:
+    if path.is_symlink():
+        raise ValueError(
+            "refusing to replace a symbolic link with private configuration"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    publish_private(path, content.encode("utf-8"), replace=True)
+
+
 def write_config(cfg: dict[str, object]) -> None:
-    """Write the config at 0600 — it holds a bearer token.  Created with
-    ``O_CREAT`` + mode so it never exists for a moment at the default umask
-    (0644)."""
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps(cfg, indent=2) + "\n"
-    fd = os.open(CONFIG_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    # O_CREAT's mode applies only at creation: a pre-existing file (the
-    # stamper's hand-authored auto_install_remotes config) keeps its old
-    # mode, so re-assert 0600 now that a token is landing in it.
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(data)
+    write_private_config(CONFIG_PATH, json.dumps(cfg, indent=2) + "\n")
 
 
 def current_server() -> tuple[str, object] | None:
@@ -128,213 +142,174 @@ def resolve_credentials() -> tuple[str, str]:
         if isinstance(token, str) and token:
             return url, token
     raise ClientError(
-        "not logged in — run sediment login",
+        "not logged in — run sediment login <url>",
         diagnostic="not logged in; run sediment login",
     )
 
 
-def _url(base_url: str, path: str) -> str:
-    return f"{base_url}/{path.lstrip('/')}"
+_AUTH_ERRORS = {
+    401: "not logged in / token rejected — run sediment login <url>",
+    403: "operator authority required — run sediment login with an operator token",
+}
 
 
 def _request(
-    method: str,
-    base_url: str,
-    token: str,
     path: str,
     *,
-    body: object = None,
+    login: tuple[str, str] | None = None,
+    content: bytes | None = None,
+    params: dict[str, str] | None = None,
     limit: int | None = None,
+    evidence: bool = False,
 ) -> httpx.Response:
-    base_url = validate_server_url(base_url)
+    """Login probes supplied credentials. Other calls use operator credentials."""
+    base, token = login or resolve_credentials()
+    url = f"{validate_server_url(base)}/{path.lstrip('/')}"
+
     if any(ord(c) < 32 or ord(c) == 127 for c in token):
         raise ClientError("invalid credential")
     headers = {"Authorization": f"Bearer {token}"}
     if limit is not None:
-        headers.update(
-            {"User-Agent": "sediment-doctor/1", "Accept-Encoding": "identity"}
-        )
+        headers["Accept-Encoding"] = "identity"
+    if content is not None or evidence:
+        headers["Content-Type"] = "application/json"
+    elif limit:
+        headers["User-Agent"] = "sediment-doctor/1"
+    timeout = httpx.Timeout(_TIMEOUT_SECONDS, read=40 if evidence else _TIMEOUT_SECONDS)
+    method = "GET" if content is None else "POST"
     try:
         with (
             _http() as http,
             http.stream(
                 method,
-                _url(base_url, path),
+                url,
                 headers=headers,
-                json=body,
-                follow_redirects=False,
-            ) as resp,
+                params=params,
+                content=content,
+                timeout=timeout,
+            ) as response,
         ):
-            if limit is None:
-                resp.read()
-                return resp
-            if resp.headers.get("Content-Encoding", "identity").lower() != "identity":
-                raise ClientError("unexpected response encoding")
-            data = bytearray()
-            for chunk in resp.iter_bytes():
-                if len(data) + len(chunk) > limit:
-                    raise ClientError("server response too large")
-                data.extend(chunk)
-            return httpx.Response(resp.status_code, content=bytes(data))
-    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
+            status = response.status_code
+            if not login and status in _AUTH_ERRORS:
+                raise ClientError(_AUTH_ERRORS[status], status=status)
+            if evidence and status != 200:
+                raise ClientError(f"evidence server error ({status})")
+            result = _read(response, limit)
+            if status >= 300:
+                detail = (
+                    "that's not a valid token"
+                    if status == 401
+                    else _error_detail(result)
+                )
+                raise ClientError(detail, status=status)
+            return result
+
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
         raise ClientError(
             "is the server running? sediment server or docker compose up",
             diagnostic="unreachable",
-        ) from exc
+        ) from None
+
+
+def _read(response: httpx.Response, limit: int | None) -> httpx.Response:
+    if limit is None:
+        response.read()
+        return response
+    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+        raise ClientError("unexpected response encoding")
+    data = bytearray()
+    for chunk in response.iter_bytes():
+        if len(data) + len(chunk) > limit:
+            raise ClientError("server response too large")
+        data.extend(chunk)
+    return httpx.Response(response.status_code, content=bytes(data))
+
+
+_REPOSITORY_ERRORS = {
+    "repository_selector_ambiguous": "provide repository provider, host, and ID",
+    "repository_evidence_limit": "complete repository evidence exceeds the read limit",
+}
 
 
 def _error_detail(resp: httpx.Response) -> str:
-    # A non-2xx body is whatever the far end sent: valid JSON that is a list
-    # or a scalar has no ``.get``, and the module promises never a traceback.
     try:
-        body = resp.json()
+        match resp.json():
+            case {"detail": str(detail)}:
+                return ui.printable_text(detail)
+            case {"detail": {"reason": str(reason)}} if reason in _REPOSITORY_ERRORS:
+                return f"{reason}: {_REPOSITORY_ERRORS[reason]}"
     except (ValueError, RecursionError):
-        body = None
-    detail = body.get("detail") if isinstance(body, dict) else None
-    if isinstance(detail, dict):
-        reason = detail.get("reason")
-        messages = {
-            "repository_selector_ambiguous": "repository_selector_ambiguous: provide repository provider, host, and ID",
-            "repository_evidence_limit": "repository_evidence_limit: complete repository evidence exceeds the read limit",
-        }
-        if isinstance(reason, str) and reason in messages:
-            return messages[reason]
-    return (
-        ui.printable_text(detail)
-        if isinstance(detail, str)
-        else f"server error ({resp.status_code})"
-    )
+        pass
+    return f"server error ({resp.status_code})"
 
 
-def probe_me(base_url: str, token: str) -> dict[str, object]:
-    """GET /v1/me with explicit credentials — the ``sediment login``
-    validation call.  A 401 here is a wrong token ("that's not a valid
-    token"), distinct from the verb path's rejected-token message."""
-    resp = _request("GET", base_url, token, "/v1/me", limit=8192)
-    if resp.status_code == 401:
-        raise ClientError("that's not a valid token", status=401)
-    if resp.status_code >= 300:
-        raise ClientError(_error_detail(resp), status=resp.status_code)
+class Identity(TypedDict):
+    authority: Literal["operator", "ingest", "retrieval"]
+    client_id: Annotated[str, Field(min_length=1)]
+    org_id: Annotated[str, Field(min_length=1)]
+    version: NotRequired[object]
+
+
+_IDENTITY = TypeAdapter(Identity)
+
+
+def probe_me(base_url: str, token: str) -> Identity:
+    resp = _request("/v1/me", login=(base_url, token), limit=8192)
+
     try:
-        identity = resp.json()
-        if (
-            not isinstance(identity, dict)
-            or identity.get("authority") not in {"operator", "ingest", "retrieval"}
-            or not isinstance(identity.get("client_id"), str)
-            or not identity["client_id"]
-            or not isinstance(identity.get("org_id"), str)
-            or not identity["org_id"]
-        ):
-            raise ValueError
+        return _IDENTITY.validate_python(resp.json(), strict=True)
     except (ValueError, TypeError, RecursionError):
         raise ClientError(
             "server did not confirm credential authority; upgrade the API before login"
         ) from None
-    return identity
 
 
-def _request_json(
-    method: str, path: str, *, body: object = None, limit: int | None = None
-) -> object:
-    base_url, token = resolve_credentials()
-    resp = _request(method, base_url, token, path, body=body, limit=limit)
-    if resp.status_code == 401:
-        raise ClientError(
-            "not logged in / token rejected — run sediment login", status=401
-        )
-    if resp.status_code == 403:
-        raise ClientError(
-            "operator authority required — run sediment login with an operator token",
-            status=403,
-        )
-    if resp.status_code >= 300:
-        raise ClientError(_error_detail(resp), status=resp.status_code)
+def _decode(response: httpx.Response) -> object:
     try:
-        return resp.json()
+        return response.json()
     except (ValueError, RecursionError):
         raise ClientError("invalid JSON response from server") from None
 
 
 def get_json(path: str, *, limit: int | None = None) -> object:
-    """GET ``path`` with resolved credentials; returns the parsed JSON body.
-    Raises ``ClientError`` with the actionable message on the two operator
-    failure modes (401, connection refused) and any other non-2xx."""
-    return _request_json("GET", path, limit=limit)
+    return _decode(_request(path, limit=limit))
 
 
 def post_json(path: str, body: object) -> object:
-    """POST ``body`` to ``path`` with resolved credentials; returns the parsed
-    JSON body.  Same failure mapping as :func:`get_json` — the ingest doors
-    answer 200 with a skip reason rather than an error, so a non-2xx here is
-    a real problem."""
-    return _request_json("POST", path, body=body)
+    data = json.dumps(
+        body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode()
+    return _decode(_request(path, content=data))
 
 
 def read_evidence(
     path: str, *, params: dict[str, str] | None = None, body: bytes | None = None
 ) -> bytes:
     """Read one complete bounded evidence response with operator credentials."""
+    from sediment_core import (
+        EVIDENCE_REQUEST_BYTES_LIMIT,
+        EVIDENCE_RESPONSE_BYTES_LIMIT,
+    )
+
     if body is not None and len(body) > EVIDENCE_REQUEST_BYTES_LIMIT:
         raise ClientError("evidence request exceeds the 64 KiB limit")
-    base_url, token = resolve_credentials()
-    try:
-        with (
-            _http() as http,
-            http.stream(
-                "GET" if body is None else "POST",
-                _url(base_url, path),
-                params=params,
-                content=body,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    "Accept-Encoding": "identity",
-                },
-                timeout=httpx.Timeout(_TIMEOUT_SECONDS, read=40.0),
-            ) as response,
-        ):
-            if response.status_code == 401:
-                raise ClientError(
-                    "not logged in / token rejected — run sediment login", status=401
-                )
-            if response.status_code == 403:
-                raise ClientError(
-                    "operator authority required — run sediment login with an operator token"
-                )
-            if response.status_code != 200:
-                raise ClientError(f"evidence server error ({response.status_code})")
-            if (
-                response.headers.get("Content-Encoding", "identity").lower()
-                != "identity"
-            ):
-                raise ClientError("evidence response must use identity encoding")
-            content = bytearray()
-            for chunk in response.iter_bytes():
-                if len(content) + len(chunk) > EVIDENCE_RESPONSE_BYTES_LIMIT:
-                    raise ClientError("evidence response exceeds the 1 MiB limit")
-                content.extend(chunk)
-            return bytes(content)
-    except httpx.HTTPError:
-        raise ClientError(
-            "evidence request failed; check the server connection"
-        ) from None
+    return _request(
+        path,
+        params=params,
+        content=body,
+        limit=EVIDENCE_RESPONSE_BYTES_LIMIT,
+        evidence=True,
+    ).content
 
 
 def current_url() -> str:
-    """The resolved server URL, for a verb that has to reason about *which*
-    server it is about to write to."""
-    base_url, _ = resolve_credentials()
-    return base_url
+    return resolve_credentials()[0]
 
 
 _version_checked = False
 
 
 def maybe_warn_version_skew() -> None:
-    """Warn once per process when the server's version differs from this
-    client's, printing the exact command that installs the server's version.
-    A failed or unreadable probe is silent — the verb's own request will
-    surface the real error."""
     global _version_checked
     if _version_checked:
         return
@@ -343,8 +318,19 @@ def maybe_warn_version_skew() -> None:
         me = get_json("/v1/me")
     except (ClientError, ValueError):
         return
-    if not isinstance(me, dict):
-        return
-    advice = version_skew_advice(me.get("version"), __version__)
+    advice = (
+        version_skew_advice(me.get("version"), __version__)
+        if isinstance(me, dict)
+        else None
+    )
     if advice:
         print(ui.warn_line(advice), file=sys.stderr)
+
+
+def validate_response[T: BaseModel](schema: type[T], data: object) -> T:
+    try:
+        return schema.model_validate(data, strict=True)
+    except ValidationError:
+        raise ClientError(
+            "Invalid response from the server. Check the server version."
+        ) from None

@@ -1,6 +1,6 @@
 Usage: sediment quarantine [OPTIONS] TABLE FACT_ID
 
-  quarantine one fact by id
+  Hide one Fact from derivations
 
 Options:
   --reason TEXT  [required]

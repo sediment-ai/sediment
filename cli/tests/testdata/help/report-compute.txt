@@ -3,12 +3,12 @@ Usage: sediment report compute [OPTIONS]
   Compare Session completion time across final Compute allocations.
 
 Options:
-  --since-days INTEGER  window Compute allocations (and their Session timings)
-                        to the last N days by capture time; default: all
-                        history
-  --rows-out FILE       write one Session compute timing per line to FILE as
-                        JSONL
   --json                Emit the canonical JSON artifact.
   --org TEXT            Organization ID.  [env var: SEDIMENT_ORG_ID; required]
   --database-url TEXT   PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
+  --rows-out FILE       write one Session compute timing per line to FILE as
+                        JSONL
+  --since-days INTEGER  window Compute allocations (and their Session timings)
+                        to the last N days by capture time; default: all
+                        history
   -h, --help            Show this message and exit.

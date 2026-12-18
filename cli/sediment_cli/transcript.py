@@ -1,69 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Sediment transcript extractor — the session-end edit observation client.
+"""Best-effort SessionEnd and PreToolUse hooks for Claude Code, Codex and pi.
 
-Runs as the harness's session-end hook (Claude Code and Codex SessionEnd; the
-pi shim invokes it with ``--agent pi`` on session_shutdown): reads the hook
-payload on stdin, parses the session transcript (JSONL at
-``transcript_path``), and ships a native JSON batch to
-``POST <endpoint>/v1/events`` — one ``edit_observation`` event per *applied*
-edit tool call:
-
-  - ``applied_text`` is the ``new_string``, Write ``content``, MultiEdit part
-    ``new_string``, or NotebookEdit cell ``new_source`` that the tool applied.
-  - ``observed_file_text`` is the file content at session end (``""`` when
-    the file is gone), or the addressed notebook cell's source for NotebookEdit
-    (``""`` when the cell is gone).
-
-No scoring happens here. Which edit retention metric to use is a server-side
-derivation decision (``sediment_derive.survival``); the client ships
-the pair, not a number, so the metric stays re-derivable over all history.
-
-A second entry point, ``sediment transcript snapshot``, runs as a
-PreToolUse hook and records line hashes around each edit call so the
-session-end pass can report how many lines something *other* than the agent
-changed (``external_lines_added``/``external_lines_removed``). See
-the external-delta section below for why the transcript cannot supply that
-on its own. Whether an external change was a human, a formatter, or a
-rebase is a server-side judgment; the client ships counts, not intent.
-
-Privacy contract (normative — tested): the payload contains ONLY model output
-and the state of files the agent itself edited. Concretely: the AI-authored
-text of applied edits (also captured as the completion at the gateway), the
-session-end state of those files (the near-commit state the mirror captures), line
-counts for changes the agent did not make, and the AI-authored text of edits
-the developer refused. Retry linkage adds call identifiers, the file path, and
-the edit-tool name. No prompts, correction text, conversation, Read/tool
-results, environment, duplicate attempt text, or raw transcript leaves the
-machine.
-
-One of those is not a duplicate of another seam: a refused proposal on a
-harness that does not route through the gateway is captured here and nowhere
-else. It is still model output, never the developer's own work.
-
-Best-effort: always exits 0. A missed session only means the signal degrades
-to the attribution backstop (notes/jaccard) — it must never break the agent.
-
-Harness seam: per-agent parsers (``_PARSERS``) extract edits from
-each harness's session-file shape; everything downstream — pair-building,
-the size cap, the privacy contract, the POST — is shared. Each record
-carries an ``agent`` attribute (an ``AgentHarness`` enum value) so the
-server attributes the pair without per-agent event names.
-
-Environment:
-
-  SEDIMENT_OTLP_ENDPOINT   ingest base URL — required; deliberately NO
-                           OTEL_EXPORTER_OTLP_ENDPOINT fallback. Any standard
-                           collector accepts POST /v1/logs, so inheriting the
-                           machine's generic telemetry config would silently
-                           ship edit text pairs to whatever third-party
-                           collector it happens to export to.
-  SEDIMENT_INGEST_TOKEN    bearer token (falls back to an Authorization header
-                           in OTEL_EXPORTER_OTLP_HEADERS — safe, because it is
-                           only ever sent to the explicit endpoint above)
-  OTEL_RESOURCE_ATTRIBUTES ``user.id`` is forwarded when present (parity with
-                           the agents' own telemetry identity)
-
-Unset endpoint = not opted in: the hook exits 0 without reading anything.
+Only an explicit SEDIMENT_OTLP_ENDPOINT enables extraction. Never fall back to
+a generic telemetry collector. Send only authored edits, observations of those
+files, refused proposals and retry metadata. Prompts, tool results, correction
+text and the transcript itself stay local. Scoring belongs to Derivations.
 """
 
 from __future__ import annotations
@@ -80,8 +21,10 @@ import sys
 import time
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal, TypeGuard
 
 from . import delivery
 
@@ -108,7 +51,7 @@ def _trail(msg: str) -> None:
     print(f"sediment-transcript: {msg}", file=sys.stderr)
 
 
-def _iter_jsonl(path: Path):
+def _iter_jsonl(path: Path) -> Iterator[dict]:
     """Yield parsed JSONL entries, tolerating junk lines."""
     try:
         # JSONL is LF-framed. Unicode separators inside JSON strings are content.
@@ -267,83 +210,63 @@ def _notebook_observed_cell_text(notebook_text: str | None, edit: dict) -> str |
 def _claude_edit_parts(
     name: str, tool_input: dict, tool_use_id: str, nanos: int
 ) -> list[dict]:
-    """Expand one tool_use into zero or more observation-shaped call dicts."""
+    path = tool_input.get(
+        "notebook_path" if name == _NOTEBOOK_EDIT_TOOL else "file_path"
+    )
+    if not isinstance(path, str) or not path:
+        return []
+    base = {
+        "tool_use_id": tool_use_id,
+        "tool_name": name,
+        "file_path": path,
+        "time_unix_nano": nanos,
+    }
     if name in _EDIT_TOOLS:
-        field = _EDIT_TOOLS[name]
-        file_path = tool_input.get("file_path")
-        text = tool_input.get(field)
-        if not (isinstance(file_path, str) and file_path and isinstance(text, str)):
-            return []
+        text = tool_input.get(_EDIT_TOOLS[name])
+        return [{**base, "applied_text": text}] if isinstance(text, str) else []
+    if name == _MULTI_EDIT_TOOL and isinstance(edits := tool_input.get("edits"), list):
         return [
-            {
-                "tool_use_id": tool_use_id,
-                "tool_name": name,
-                "file_path": file_path,
-                "applied_text": text,
-                "time_unix_nano": nanos,
-            }
+            {**base, "applied_text": part["new_string"], "edit_part_index": index}
+            for index, part in enumerate(edits)
+            if isinstance(part, dict) and isinstance(part.get("new_string"), str)
         ]
-    if name == _MULTI_EDIT_TOOL:
-        file_path = tool_input.get("file_path")
-        edits = tool_input.get("edits")
-        if not (isinstance(file_path, str) and file_path and isinstance(edits, list)):
+    if name != _NOTEBOOK_EDIT_TOOL:
+        return []
+    mode = tool_input.get("edit_mode") or "replace"
+    cell = tool_input.get("cell_id")
+    source = tool_input.get("new_source")
+    if (
+        mode not in ("insert", "replace", "delete")
+        or (cell is not None and not isinstance(cell, str))
+        or (mode != "insert" and not cell)
+    ):
+        return []
+    if not isinstance(source, str):
+        if mode != "delete":
             return []
-        parts: list[dict] = []
-        for index, part in enumerate(edits):
-            if not isinstance(part, dict):
-                continue
-            text = part.get("new_string")
-            if not isinstance(text, str):
-                continue
-            parts.append(
-                {
-                    "tool_use_id": tool_use_id,
-                    "tool_name": name,
-                    "file_path": file_path,
-                    "applied_text": text,
-                    "time_unix_nano": nanos,
-                    "edit_part_index": index,
-                }
-            )
-        return parts
-    if name == _NOTEBOOK_EDIT_TOOL:
-        notebook_path = tool_input.get("notebook_path")
-        new_source = tool_input.get("new_source")
-        if not (isinstance(notebook_path, str) and notebook_path):
-            return []
-        edit_mode = tool_input.get("edit_mode") or "replace"
-        if not isinstance(edit_mode, str):
-            return []
-        if edit_mode not in {"replace", "insert", "delete"}:
-            return []
-        cell_id = tool_input.get("cell_id")
-        if cell_id is not None and not isinstance(cell_id, str):
-            return []
-        if edit_mode in {"replace", "delete"} and not (
-            isinstance(cell_id, str) and cell_id
-        ):
-            return []
-        if edit_mode == "delete":
-            applied = new_source if isinstance(new_source, str) else ""
-        elif isinstance(new_source, str):
-            applied = new_source
-        else:
-            return []
-        return [
-            {
-                "tool_use_id": tool_use_id,
-                "tool_name": name,
-                "file_path": notebook_path,
-                "applied_text": applied,
-                "time_unix_nano": nanos,
-                "cell_id": cell_id,
-                "edit_mode": edit_mode,
-            }
-        ]
-    return []
+        source = ""
+    return [{**base, "applied_text": source, "cell_id": cell, "edit_mode": mode}]
 
 
-def _record_result(results, key, nanos, status):
+type _Status = Literal["ok", "reject", "error"]
+type _Result = tuple[int, _Status]
+
+
+def _claude_status(entry: dict, block: dict) -> _Status:
+    if not block.get("is_error"):
+        return "ok"
+    return "reject" if _is_user_reject(entry, block) else "error"
+
+
+type _Attempt = tuple[str, dict, tuple[tuple[str, ...], int]]
+
+
+def _record_result[K](
+    results: dict[K, _Result],
+    key: K,
+    nanos: int | None,
+    status: _Status,
+) -> None:
     # Undated results sorted last in the original transcript. Contradictory
     # results at the same time prove neither application nor a human refusal.
     stamp = nanos if nanos is not None else 2**63 - 1
@@ -354,17 +277,19 @@ def _record_result(results, key, nanos, status):
         results[key] = (stamp, "error")
 
 
-def _parse_claude_transcript(entries, session_id: str | None):
+def _parse_claude_transcript(
+    entries: Iterable[dict], session_id: str | None
+) -> tuple[list[dict], list[dict], list[dict]]:
     """Read each entry once. Retain edit parts, outcomes and retry metadata only.
 
     Resumed sessions embed older history. Missing session stamps are allowed
     for observations, but every component of a retry needs an explicit stamp.
     """
     calls = []
-    outcome = {}
-    results = {}
-    attempts = []
-    corrections = defaultdict(list)
+    outcome: dict[str, _Result] = {}
+    results: dict[tuple[str, str], _Result] = {}
+    attempts: list[_Attempt] = []
+    corrections: defaultdict[str, list[int]] = defaultdict(list)
     for entry in entries:
         line_sid = entry.get("sessionId")
         if (
@@ -378,54 +303,33 @@ def _parse_claude_transcript(entries, session_id: str | None):
         if sid and nanos and _has_user_text(entry):
             corrections[sid].append(nanos)
         message = entry.get("message")
-        if not isinstance(message, dict):
+        if not isinstance(message, dict) or not isinstance(
+            content := message.get("content"), list
+        ):
             continue
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        message_ids = None
+        # Break ties between simultaneous messages while retaining block order.
+        ids = tuple(
+            item["id"]
+            for item in content
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        )
         for position, block in enumerate(content):
-            if not isinstance(block, dict):
-                continue
-            if entry.get("type") == "assistant" and block.get("type") == "tool_use":
-                name = block.get("name")
-                if not isinstance(name, str):
-                    continue
-                tool_input = block.get("input")
-                tool_use_id = block.get("id")
-                if not (
-                    isinstance(tool_input, dict)
-                    and isinstance(tool_use_id, str)
-                    and tool_use_id
-                    and nanos
-                ):
-                    continue
-                parts = _claude_edit_parts(name, tool_input, tool_use_id, nanos)
-                calls.extend(parts)
-                if sid and name in _EDIT_TOOLS and parts:
-                    # Simultaneous messages need a stable tie-break, but calls
-                    # in a single message follow the author's block order.
-                    if message_ids is None:
-                        message_ids = tuple(
-                            item["id"]
-                            for item in content
-                            if isinstance(item, dict)
-                            and isinstance(item.get("id"), str)
-                        )
-                    attempts.append((sid, parts[0], (message_ids, position)))
-            elif entry.get("type") == "user" and block.get("type") == "tool_result":
-                tool_use_id = block.get("tool_use_id")
-                if not isinstance(tool_use_id, str):
-                    continue
-                if not block.get("is_error"):
-                    status = "ok"
-                elif _is_user_reject(entry, block):
-                    status = "reject"
-                else:
-                    status = "error"
-                _record_result(outcome, tool_use_id, nanos, status)
-                if sid:
-                    _record_result(results, (sid, tool_use_id), nanos, status)
+            match entry.get("type"), block:
+                case "assistant", {
+                    "type": "tool_use",
+                    "name": str(name),
+                    "input": dict(inputs),
+                    "id": str(key),
+                } if key and nanos:
+                    parts = _claude_edit_parts(name, inputs, key, nanos)
+                    calls.extend(parts)
+                    if sid and name in _EDIT_TOOLS and parts:
+                        attempts.append((sid, parts[0], (ids, position)))
+                case "user", {"type": "tool_result", "tool_use_id": str(key)}:
+                    status = _claude_status(entry, block)
+                    _record_result(outcome, key, nanos, status)
+                    if sid:
+                        _record_result(results, (sid, key), nanos, status)
     edits = []
     refused = {}
     for call in calls:
@@ -438,7 +342,7 @@ def _parse_claude_transcript(entries, session_id: str | None):
     return edits, _refusals(refused), _retry_links(attempts, results, corrections)
 
 
-def _refusals(refused):
+def _refusals(refused: dict[str, list[dict]]) -> list[dict]:
     rejected = []
     for parts in refused.values():
         first = parts[0]
@@ -483,7 +387,11 @@ def _has_user_text(entry: dict) -> bool:
     )
 
 
-def _retry_links(attempts, results, corrections):
+def _retry_links(
+    attempts: list[_Attempt],
+    results: dict[tuple[str, str], _Result],
+    corrections: defaultdict[str, list[int]],
+) -> list[dict]:
     """Find the first accepted call strictly after a developer correction.
 
     Only timestamp and identifier indexes need ordering. A successful result
@@ -526,15 +434,19 @@ def _retry_links(attempts, results, corrections):
     return links
 
 
-def extract_edits(entries, session_id: str | None = None) -> list[dict]:
+def extract_edits(entries: Iterable[dict], session_id: str | None = None) -> list[dict]:
     return _parse_claude_transcript(entries, session_id)[0]
 
 
-def extract_rejected_edits(entries, session_id: str | None = None) -> list[dict]:
+def extract_rejected_edits(
+    entries: Iterable[dict], session_id: str | None = None
+) -> list[dict]:
     return _parse_claude_transcript(entries, session_id)[1]
 
 
-def extract_retry_linkages(entries, session_id: str | None = None) -> list[dict]:
+def extract_retry_linkages(
+    entries: Iterable[dict], session_id: str | None = None
+) -> list[dict]:
     return _parse_claude_transcript(entries, session_id)[2]
 
 
@@ -543,7 +455,6 @@ def extract_retry_linkages(entries, session_id: str | None = None) -> list[dict]
 # (the upstream pi session format). Edit tools are "edit" ({path, edits:
 # [{oldText, newText}]}) and "write" ({path, content}); results are
 # role="toolResult" messages keyed by toolCallId.
-_PI_EDIT_TOOLS = {"edit", "write"}
 _PI_PARENT_MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -667,7 +578,7 @@ def _pi_owned_entries(entries: list[dict], source_path: Path | None) -> list[dic
     return owned
 
 
-def _absolute_directory(value: object) -> bool:
+def _absolute_directory(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and "\0" not in value and Path(value).is_absolute()
 
 
@@ -698,27 +609,50 @@ def _joined_additions(spans: list) -> str | None:
     return "\n".join(spans)
 
 
-def _pi_applied_text(name: str, arguments: dict) -> str | None:
-    """The AI-authored text of a pi edit/write call, or None if unobservable."""
-    if name == "write":
-        content = arguments.get("content")
-        return content if isinstance(content, str) else None
-    # edit: the authored text is the replacement spans. ponytail: multi-span
-    # calls join newTexts with newlines — span-vs-file pairing is the same
-    # posture as Claude's new_string; the upgrade path, if precision floors
-    # show it matters, is reconstructing the post-edit file from the
-    # toolResult's details.patch (a standard unified diff).
-    edits = arguments.get("edits")
-    if not isinstance(edits, list) or not edits:
-        return None
-    texts = [e.get("newText") for e in edits if isinstance(e, dict)]
-    if len(texts) != len(edits):
-        return None
-    return _joined_additions(texts)
+def _pi_applied_text(name: str, arguments: object) -> str | None:
+    match name, arguments:
+        case "write", {"content": str(content)}:
+            return content
+        case "edit", {"edits": list(edits)} if edits:
+            return _joined_additions(
+                [
+                    edit.get("newText") if isinstance(edit, dict) else None
+                    for edit in edits
+                ]
+            )
+    return None
+
+
+def _pi_edits(
+    content: list[object], cwd: object, nanos: int
+) -> Iterator[dict[str, object]]:
+    for block in content:
+        match block:
+            case {
+                "type": "toolCall",
+                "name": str(name),
+                "id": str(key),
+                "arguments": {"path": str(path)} as args,
+            } if key and path:
+                text = _pi_applied_text(name, args)
+                if (
+                    text is not None
+                    and (resolved := _pi_edit_path(path, cwd)) is not None
+                ):
+                    yield {
+                        "tool_use_id": key,
+                        "tool_name": name,
+                        "file_path": resolved,
+                        "applied_text": text,
+                        "time_unix_nano": nanos,
+                    }
 
 
 def extract_edits_pi(
-    entries, session_id: str | None = None, *, source_path: Path | None = None
+    entries: Iterable[dict],
+    session_id: str | None = None,
+    *,
+    source_path: Path | None = None,
 ) -> list[dict]:
     """Applied edit/write tool calls from pi session-file entries.
 
@@ -741,57 +675,19 @@ def extract_edits_pi(
     edits: list[dict] = []
     ok: set[str] = set()
     for entry in entries:
-        entry_type = entry.get("type")
-        if entry_type == "session":
-            continue
-        if entry_type != "message":
-            continue
-        message = entry.get("message")
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role")
-        if role == "assistant":
-            content = message.get("content")
-            if not isinstance(content, list):
-                continue
-            nanos = _ms_nanos(message.get("timestamp"))
-            for block in content:
-                if not isinstance(block, dict) or block.get("type") != "toolCall":
-                    continue
-                name = block.get("name")
-                if name not in _PI_EDIT_TOOLS:
-                    continue
-                arguments = block.get("arguments")
-                if not isinstance(arguments, dict):
-                    continue
-                file_path = arguments.get("path")
-                text = _pi_applied_text(name, arguments)
-                tool_use_id = block.get("id")
-                if not (
-                    isinstance(file_path, str)
-                    and file_path
-                    and isinstance(text, str)
-                    and isinstance(tool_use_id, str)
-                    and tool_use_id
-                    and nanos
-                ):
-                    continue
-                file_path = _pi_edit_path(file_path, cwd)
-                if file_path is None:
-                    continue
-                edits.append(
-                    {
-                        "tool_use_id": tool_use_id,
-                        "tool_name": name,
-                        "file_path": file_path,
-                        "applied_text": text,
-                        "time_unix_nano": nanos,
-                    }
-                )
-        elif role == "toolResult" and not message.get("isError"):
-            tool_use_id = message.get("toolCallId")
-            if isinstance(tool_use_id, str):
-                ok.add(tool_use_id)
+        match entry:
+            case {
+                "type": "message",
+                "message": {"role": "assistant", "content": list(content)} as message,
+            }:
+                nanos = _ms_nanos(message.get("timestamp"))
+                if nanos:
+                    edits.extend(_pi_edits(content, cwd, nanos))
+            case {
+                "type": "message",
+                "message": {"role": "toolResult", "toolCallId": str(key)} as message,
+            } if not message.get("isError"):
+                ok.add(key)
     return [e for e in edits if e["tool_use_id"] in ok]
 
 
@@ -820,9 +716,9 @@ def _codex_added_text(unified_diff: str) -> str | None:
                 return None
             saw_hunk = True
             continue
-        if not saw_hunk and line.startswith(("diff --git ", "index ", "--- ", "+++ ")):
-            continue
-        if line == "\\ No newline at end of file" and saw_hunk:
+        if (
+            not saw_hunk and line.startswith(("diff --git ", "index ", "--- ", "+++ "))
+        ) or (line == "\\ No newline at end of file" and saw_hunk):
             continue
         if not saw_hunk or not line:
             return None
@@ -848,23 +744,14 @@ def _codex_shell_file_sections(
 ) -> list[tuple[str, str, list[str]]] | None:
     """Split a V4A body into ``(kind, path, body_lines)`` per file marker."""
     sections: list[tuple[str, str, list[str]]] = []
-    kind = path = None
-    body: list[str] = []
     for line in patch[1:-1]:
-        file_header = re.fullmatch(r"\*\*\* (Add|Update|Delete) File: (.+)", line)
-        if file_header is not None:
-            if kind is not None:
-                sections.append((kind, path, body))
-            kind, path = file_header.groups()
-            body = []
-            continue
-        if kind is None:
+        if header := re.fullmatch(r"\*\*\* (Add|Update|Delete) File: (.+)", line):
+            sections.append((header[1], header[2], []))
+        elif sections:
+            sections[-1][2].append(line)
+        else:
             return None
-        body.append(line)
-    if kind is None:
-        return None
-    sections.append((kind, path, body))
-    return sections
+    return sections or None
 
 
 def _codex_shell_file_text(
@@ -879,35 +766,26 @@ def _codex_shell_file_text(
     if kind == "Delete":
         _trail("unsupported_patch_kind: deletion has no authored proposal")
         return None
-    identity_path = path
     read_path = path
     if kind == "Update" and body and body[0].startswith("*** Move to: "):
         read_path = body.pop(0).removeprefix("*** Move to: ")
+    if (kind == "Update" and not body) or not path or not read_path:
+        _trail("malformed_patch: missing patch body or path")
+        return None
     additions = []
-    # The first Update hunk may start with change lines without an @@ header.
-    in_hunk = kind == "Add" or bool(body)
     for index, line in enumerate(body):
-        if kind == "Update" and (line == "@@" or line.startswith("@@ ")):
-            in_hunk = True
-        elif in_hunk and line.startswith("+"):
+        if line.startswith("+"):
             additions.append(line[1:])
-        elif (
-            kind == "Update" and in_hunk and (line.startswith((" ", "-")) or line == "")
-        ) or (
-            kind == "Update"
-            and in_hunk
-            and index > 0
-            and line == "*** End of File"
-            and index == len(body) - 1
+        elif kind == "Update" and (
+            line in ("", "@@")
+            or line.startswith(("@@ ", " ", "-"))
+            or (line == "*** End of File" and index == len(body) - 1 and index > 0)
         ):
             continue
         else:
             _trail("malformed_patch: unsupported patch body")
             return None
-    if not in_hunk or not identity_path or not read_path:
-        _trail("malformed_patch: missing patch body or path")
-        return None
-    return identity_path, read_path, _joined_additions(additions)
+    return path, read_path, "\n".join(additions)
 
 
 def _codex_shell_patch(command: str) -> list[tuple[str, str, str]] | None:
@@ -1085,7 +963,7 @@ def _codex_entry_edits(
     entry: dict,
     transcript_session: object,
     outputs: dict[str, list[object]],
-) -> tuple[str, str, int, object, list[tuple[str, str, str]]] | None:
+) -> tuple[str, str, int, dict | None, list[tuple[str, str, str]]] | None:
     """Parse one Codex transcript entry into ``(call_id, tool_name, nanos, arguments, file_edits)``."""
     payload = entry.get("payload")
     if not isinstance(payload, dict):
@@ -1168,7 +1046,9 @@ def _codex_entry_edits(
     return None
 
 
-def extract_edits_codex(entries, session_id: str | None = None) -> list[dict]:
+def extract_edits_codex(
+    entries: Iterable[dict], session_id: str | None = None
+) -> list[dict]:
     """Extract successful native changes and supported shell patches.
 
     One parent tool-call id can touch several files. Each authored file becomes
@@ -1578,34 +1458,16 @@ def _observed_text_for_edit(
 
 
 def build_pairs(
-    entries,
+    entries: Iterable[dict],
     session_id: str | None = None,
     *,
     agent: str,
     source_path: Path | None = None,
 ) -> list[dict]:
-    """Extract applied edits, attach observed file states, enforce the size cap.
+    """A missing observation window invalidates external counts for that file.
 
-    Each pair also carries its external-delta counts when the
-    PreToolUse snapshots cover that call; a call with no usable window
-    simply omits them.
-
-    Counts ship per file under one rule: **every** applied Edit or Write on
-    that file must both have a window and ship a pair. The server sums a
-    file's windows forward from each edit, so the shipped windows have to
-    tile the file's whole timeline. Any hole and the remaining counts
-    understate by an unknown amount, or — worse — swallow the agent's own
-    next edit and report it as somebody else's work. MultiEdit attaches a
-    window when one exists and is otherwise transparent (so a CLI upgrade
-    before the PreToolUse matcher is re-installed does not hole Edit/Write
-    counts). NotebookEdit observations never carry external counts and never
-    hole a file's windows.
-
-    A hole is anything that costs one applied file-edit its window or its
-    pair: a missing or unreadable PreToolUse snapshot, an edit whose post
-    state was unpredictable, an unreadable observed file state, an oversized
-    side. Each of those is invisible to the server, so the honest move is to
-    drop the file's counts here. Other files in the session keep theirs.
+    Edit and Write windows must tile the whole timeline. MultiEdit contributes
+    when available and NotebookEdit never participates.
     """
     edits = (
         extract_edits_pi(entries, session_id, source_path=source_path)
@@ -1615,7 +1477,7 @@ def build_pairs(
     return _pair_edits(edits, session_id)
 
 
-def _pair_edits(edits, session_id):
+def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
     observed_file_states = _observed_file_states(edits)
     file_edit_ids = {
         edit["tool_use_id"] for edit in edits if edit["tool_name"] in _FILE_EDIT_TOOLS
@@ -1774,7 +1636,9 @@ def _endpoint() -> str | None:
         return None
 
 
-def _prepare_requests(url: str, payload: dict):
+def _prepare_requests(
+    url: str, payload: dict
+) -> tuple[list[tuple[delivery.DeliveryRequest, int]], int]:
     """Pack this client's independent events, encoding each event once.
 
     Preserve the same JSON encoding as Cursor, including envelope and separators.
@@ -1786,7 +1650,7 @@ def _prepare_requests(url: str, payload: dict):
     chunk = bytearray()
     count = oversized = 0
 
-    def finish():
+    def finish() -> None:
         body = prefix + chunk + suffix
         prepared.append((delivery.prepare_request("events", url, body), count))
         chunk.clear()
@@ -1812,27 +1676,9 @@ def _publish(url: str, payload: dict) -> bool:
     """Attempt each prepared request once and report publication by unit."""
     candidates = Counter(event["kind"] for event in payload["events"])
     prepared, oversized = _prepare_requests(url, payload)
-    summary = {
-        "candidate_records": {
-            "edit_observations": candidates[EVENT_NAME],
-            "rejected_edits": candidates[REJECTED_EVENT_NAME],
-            "retry_linkages": candidates[RETRY_LINKAGE_EVENT_NAME],
-        },
-        "prepared_requests": len(prepared),
-        "prepared_records": sum(count for _, count in prepared),
-        "queued_requests": 0,
-        "queued_records": 0,
-        "acknowledged_requests": 0,
-        "acknowledged_records": 0,
-        "unsuccessful_requests": {},
-        "unsuccessful_records": {},
-        "record_too_large": oversized,
-        "unsubmitted_requests": 0,
-        "unsubmitted_records": 0,
-        "delivery_mode": "buffered"
-        if os.environ.get("SEDIMENT_DELIVERY_DIR")
-        else "best_effort",
-    }
+    attempts: Counter[str] = Counter()
+    counts: Counter[str] = Counter()
+    remaining = []
     for index, (request, records) in enumerate(prepared):
         try:
             result = delivery.deliver(request)
@@ -1849,21 +1695,36 @@ def _publish(url: str, payload: dict) -> bool:
             # Exception text can contain payloads or credentials. These reasons
             # describe the boundary only; the attempted request isn't a suffix.
             status = "io_error" if isinstance(exc, OSError) else "publication_error"
-            summary["unsubmitted_requests"] = len(prepared) - index - 1
-            summary["unsubmitted_records"] = sum(
-                count for _, count in prepared[index + 1 :]
-            )
-        if status in {"queued", "acknowledged"}:
-            summary[f"{status}_requests"] += 1
-            summary[f"{status}_records"] += records
-        else:
-            for unit, count in (("requests", 1), ("records", records)):
-                failures = summary[f"unsuccessful_{unit}"]
-                failures[status] = failures.get(status, 0) + count
-        if summary["unsubmitted_requests"]:
+            remaining = prepared[index + 1 :]
+        attempts[status] += 1
+        counts[status] += records
+        if remaining:
             break
-    complete = not (oversized or summary["unsuccessful_requests"])
-    summary["outcome"] = "complete" if complete else "partial"
+    queued = attempts.pop("queued", 0)
+    acknowledged = attempts.pop("acknowledged", 0)
+    complete = not (oversized or attempts)
+    summary = {
+        "candidate_records": {
+            "edit_observations": candidates[EVENT_NAME],
+            "rejected_edits": candidates[REJECTED_EVENT_NAME],
+            "retry_linkages": candidates[RETRY_LINKAGE_EVENT_NAME],
+        },
+        "prepared_requests": len(prepared),
+        "prepared_records": sum(count for _, count in prepared),
+        "queued_requests": queued,
+        "queued_records": counts.pop("queued", 0),
+        "acknowledged_requests": acknowledged,
+        "acknowledged_records": counts.pop("acknowledged", 0),
+        "unsuccessful_requests": attempts,
+        "unsuccessful_records": counts,
+        "record_too_large": oversized,
+        "unsubmitted_requests": len(remaining),
+        "unsubmitted_records": sum(count for _, count in remaining),
+        "delivery_mode": "buffered"
+        if os.environ.get("SEDIMENT_DELIVERY_DIR")
+        else "best_effort",
+        "outcome": "complete" if complete else "partial",
+    }
     _trail("emission_summary " + json.dumps(summary, sort_keys=True))
     if not complete:
         _trail(
@@ -1873,7 +1734,7 @@ def _publish(url: str, payload: dict) -> bool:
     return complete
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         exit_on_error=False,
         allow_abbrev=False,
@@ -1912,19 +1773,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except SystemExit:
         return 0
-    return run(args)
+    return run(args.agent, args.snapshot)
 
 
-def run(args) -> int:
+def run(
+    agent: Literal["claude-code", "codex", "pi"], snapshot: Literal["snapshot"] | None
+) -> int:
     try:
         url = _endpoint()
         if url is None:
             return 0
-        agent = args.agent
         hook = json.loads(sys.stdin.read() or "{}")
         if not isinstance(hook, dict):
             return 0
-        if args.snapshot:  # positional: the PreToolUse hook
+        if snapshot:  # positional: the PreToolUse hook
             cmd_snapshot(hook)
             return 0
         session_id = hook.get("session_id")

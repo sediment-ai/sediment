@@ -4,6 +4,5 @@ Usage: sediment delivery enqueue [OPTIONS]
 
 Options:
   --directory TEXT   private buffer (default: SEDIMENT_DELIVERY_DIR)
-  --fallback-direct  allow one best-effort send when buffering is disabled or
-                     storage fails
+  --fallback-direct  Try sending once if the buffer is unavailable.
   -h, --help         Show this message and exit.

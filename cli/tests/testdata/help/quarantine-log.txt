@@ -1,8 +1,8 @@
 Usage: sediment quarantine-log [OPTIONS]
 
-  the org's quarantine history
+  Show Quarantine history
 
 Options:
-  --tail INTEGER  rows shown (default 20)
-  --all           show the full history
+  --tail INTEGER  Number of recent actions  [default: 20]
+  --all           Show the full history
   -h, --help      Show this message and exit.
