@@ -14,8 +14,11 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
+from typing import Never
 
 VERSION = "17.12.0"
 _PACKAGES = {
@@ -43,7 +46,7 @@ _EXTERNAL = (
 
 
 @contextmanager
-def private_file(path: Path, flags: int):
+def private_file(path: Path, flags: int) -> Generator[int]:
     """Open an owned regular file without following links or waiting on a FIFO."""
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
@@ -61,7 +64,7 @@ def private_file(path: Path, flags: int):
 
 
 @contextmanager
-def server_root(root: Path):
+def server_root(root: Path) -> Generator[None]:
     """Hold one root for the entire API and PostgreSQL lifetime."""
     if os.name != "posix":
         raise ValueError("sediment server requires macOS or Linux")
@@ -88,8 +91,30 @@ def server_root(root: Path):
             signal.signal(signal.SIGTERM, previous)
 
 
-def _interrupt(signum, frame):
+def _interrupt(signum: int, frame: FrameType | None) -> Never:
     raise KeyboardInterrupt
+
+
+def _homebrew_ssl() -> Path:
+    try:
+        prefix = subprocess.run(
+            ["brew", "--prefix", "openssl@3"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+        host_ssl = Path(prefix) / "lib"
+        if not host_ssl.is_absolute() or not all(
+            (host_ssl / name).is_file()
+            for name in ("libssl.3.dylib", "libcrypto.3.dylib")
+        ):
+            raise ValueError
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError(
+            "managed PostgreSQL requires Homebrew openssl@3; install the quickstart prerequisites, then retry"
+        ) from None
+    return host_ssl
 
 
 def _install_postgres(root: Path) -> Path:
@@ -101,26 +126,7 @@ def _install_postgres(root: Path) -> Path:
     target, checksum = package
     name = f"postgresql-{VERSION}-{target}"
     destination = root / name
-    host_ssl = None
-    if platform.system() == "Darwin":
-        try:
-            prefix = subprocess.run(
-                ["brew", "--prefix", "openssl@3"],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            ).stdout.strip()
-            host_ssl = Path(prefix) / "lib"
-            if not host_ssl.is_absolute() or not all(
-                (host_ssl / name).is_file()
-                for name in ("libssl.3.dylib", "libcrypto.3.dylib")
-            ):
-                raise ValueError
-        except (OSError, ValueError, subprocess.SubprocessError):
-            raise ValueError(
-                "managed PostgreSQL requires Homebrew openssl@3; install the quickstart prerequisites, then retry"
-            ) from None
+    host_ssl = _homebrew_ssl() if platform.system() == "Darwin" else None
     if destination.is_symlink():
         raise ValueError("PostgreSQL installation must be a regular private directory")
     if destination.exists():
@@ -161,7 +167,9 @@ def _install_postgres(root: Path) -> Path:
         try:
             with tarfile.open(archive, mode="r:gz") as bundle:
 
-                def installed_file(member, path):
+                def installed_file(
+                    member: tarfile.TarInfo, path: str
+                ) -> tarfile.TarInfo | None:
                     # Use maintained host OpenSSL; never install the archive's
                     # copied libraries. Ordinary loader paths follow the two
                     # links below, including initdb's shell-launched children.
@@ -201,11 +209,51 @@ def _stop(process: subprocess.Popen) -> None:
             process.wait()
 
 
+def _initialize(
+    binaries: Path, data: Path, password: str, environment: dict[str, str], log_fd: int
+) -> None:
+    root = data.parent
+    log = root / "postgres.log"
+    print(f"Creating PostgreSQL database in {data}")
+    with tempfile.TemporaryDirectory(prefix=".postgres-init-", dir=root) as temporary:
+        staging = Path(temporary)
+        password_file = staging / "password"
+        with private_file(password_file, os.O_CREAT | os.O_WRONLY) as fd:
+            os.write(fd, password.encode() + b"\n")
+        initializer = subprocess.Popen(
+            [
+                str(binaries / "initdb"),
+                "-D",
+                str(staging / "data"),
+                "--username=sediment_bootstrap",
+                f"--pwfile={password_file}",
+                "--auth=scram-sha-256",
+                "--encoding=UTF8",
+                "--locale=C",
+            ],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fd,
+            stderr=log_fd,
+            start_new_session=True,
+        )
+        try:
+            if initializer.wait(timeout=60):
+                raise ValueError(f"PostgreSQL initialization failed; see {log}")
+        except subprocess.TimeoutExpired:
+            raise ValueError(
+                f"PostgreSQL initialization timed out; see {log}"
+            ) from None
+        finally:
+            _stop(initializer)
+        (staging / "data").rename(data)
+
+
 @contextmanager
-def managed_postgres(root: Path, password: str):
+def managed_postgres(root: Path, password: str) -> Generator[str]:
     """Yield a bootstrap URL while an owned loopback PostgreSQL process runs."""
-    from sqlalchemy.engine import URL
     from sediment_core.postgres_engine import DatabaseOperationError, configure_libpq
+    from sqlalchemy.engine import URL
 
     if os.geteuid() == 0:
         raise ValueError(f"managed PostgreSQL must run as a non-root user. {_EXTERNAL}")
@@ -238,41 +286,7 @@ def managed_postgres(root: Path, password: str):
     log = root / "postgres.log"
     with private_file(log, os.O_CREAT | os.O_WRONLY | os.O_APPEND) as log_fd:
         if not data.exists():
-            print(f"Creating PostgreSQL database in {data}")
-            with tempfile.TemporaryDirectory(
-                prefix=".postgres-init-", dir=root
-            ) as temporary:
-                staging = Path(temporary)
-                password_file = staging / "password"
-                with private_file(password_file, os.O_CREAT | os.O_WRONLY) as fd:
-                    os.write(fd, password.encode() + b"\n")
-                initializer = subprocess.Popen(
-                    [
-                        str(binaries / "initdb"),
-                        "-D",
-                        str(staging / "data"),
-                        "--username=sediment_bootstrap",
-                        f"--pwfile={password_file}",
-                        "--auth=scram-sha-256",
-                        "--encoding=UTF8",
-                        "--locale=C",
-                    ],
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log_fd,
-                    stderr=log_fd,
-                    start_new_session=True,
-                )
-                try:
-                    if initializer.wait(timeout=60):
-                        raise ValueError(f"PostgreSQL initialization failed; see {log}")
-                except subprocess.TimeoutExpired:
-                    raise ValueError(
-                        f"PostgreSQL initialization timed out; see {log}"
-                    ) from None
-                finally:
-                    _stop(initializer)
-                (staging / "data").rename(data)
+            _initialize(binaries, data, password, environment, log_fd)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]

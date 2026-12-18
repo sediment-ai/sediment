@@ -1010,6 +1010,14 @@ def write_derived_bundle(
     bundle: DerivedBundle, destination: Path, *, limits: BundleLimits | None = None
 ) -> Path:
     """Write a private bundle atomically without replacing a destination."""
+    write_bundle_with_digests(bundle, destination, limits=limits)
+    return destination
+
+
+def write_bundle_with_digests(
+    bundle: DerivedBundle, destination: Path, *, limits: BundleLimits | None = None
+) -> dict[str, str]:
+    """Publish once and return the SHA-256 digests computed during the write."""
     if destination.exists():
         raise FileExistsError(
             f"derived bundle destination already exists: {destination}"
@@ -1099,7 +1107,10 @@ def write_derived_bundle(
             )
         temporary.rename(destination)
         _fsync_directory(destination.parent)
-    return destination
+    return {
+        "manifest.json": hashlib.sha256(manifest_bytes).hexdigest(),
+        **{path: file_meta[key][2] for key, path in _ARTIFACT_FILES.items()},
+    }
 
 
 def read_derived_bundle(

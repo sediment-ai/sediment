@@ -2,41 +2,49 @@ Usage: sediment [OPTIONS] COMMAND [ARGS]...
 
   A self-hosted evidence store for coding agents.
 
+  # Start a local server
+  sediment server
+
+  # In another terminal
+  sediment login http://127.0.0.1:8000
+  sediment demo
+  sediment facts
+
 Options:
   --version   Show the installed version.
   -h, --help  Show this message and exit.
 
 Commands:
-  commit                      pretty-print attributions for a commit
-  db                          provision database roles or inspect and upgrade
-                              the schema
-  delivery                    Deliver prepared gateway and events requests.
-  demo                        plant one synthetic session so facts is non-zero
-  derive                      materialize a reviewed canonical derivation
-                              bundle
-  doctor                      check capture configuration or verify one
-                              captured Session
-  evidence                    read selected Session evidence with operator
-                              authority
-  export                      Run an export projection.
-  facts                       fact counts per table (remote; --database-url
-                              for direct)
-  guide                       print the agent guide for operators and
-                              developers
-  install                     install hooks and telemetry for a repo
-  login                       store credentials for a server
-  logout                      remove stored credentials
-  mirror-gc                   remove mirrors past push retention (dry-run;
-                              --apply deletes)
-  quarantine                  quarantine one fact by id
-  quarantine-inference-calls  bulk-quarantine inference calls by filter (dry-
-                              run by default)
-  quarantine-log              the org's quarantine history
-  release                     release one quarantined fact by id
-  report                      Read-only reports.
-  server                      run a local API server with managed PostgreSQL
-  stamp                       send pending Session markers for HEAD as commit
-                              observations
-  transcript                  Read one hook event on stdin: a JSON object with
-                              session_id and transcript_path.
-  uninstall                   remove hooks from a repo
+  server  Start a local server with managed PostgreSQL
+  login   Connect to a server
+  demo    Send a synthetic Session and check its Facts
+  facts   Show stored and visible Fact counts
+  guide   Read the operator and developer guide
+  logout  Remove saved credentials
+
+Capture:
+  install     Set up capture for a Git repository
+  doctor      Check capture settings or verify one Session
+  uninstall   Remove capture hooks from a repository
+  stamp       Resend pending Session markers for HEAD
+  transcript  Recover observations from a transcript
+  delivery    Inspect or replay buffered requests.
+
+Investigate:
+  commit    Inspect a commit and its CI outcomes
+  evidence  Inspect or fetch Session evidence
+  report    Measure outcomes and training data quality
+
+Train:
+  derive  Build a training bundle from live Facts
+  export  Write training data from live Facts or a bundle
+
+Maintain:
+  db                          Manage database roles and schema
+  mirror-gc                   Preview expired Mirrors. Use --apply to delete
+  quarantine                  Hide one Fact from derivations
+  quarantine-inference-calls  Preview or apply a bulk Quarantine
+  quarantine-log              Show Quarantine history
+  release                     Restore one quarantined Fact
+
+  Run sediment COMMAND --help for options and examples.

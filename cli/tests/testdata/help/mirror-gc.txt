@@ -3,8 +3,8 @@ Usage: sediment mirror-gc [OPTIONS]
   Reclaim bare mirrors for repos with no recent Push activity.
 
 Options:
-  --retention-days INTEGER  days of no Push before a mirror is eligible for
-                            removal  [default: 90]
+  --retention-days INTEGER  Days without Push activity before removal.
+                            [default: 90]
   --apply                   actually delete eligible mirrors (default: dry-
                             run, print only)
   --json                    Emit the canonical JSON artifact.

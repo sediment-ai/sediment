@@ -1,31 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""DPO/SFT dataset diagnostics.
 
-sediment report dataset-diagnostics --org acme-corp
-sediment report dataset-diagnostics --org acme-corp --json
-"""
-
-from __future__ import annotations
-
-import sys
 from dataclasses import asdict
 
 import click
+from sediment_derive import MirrorManager
 from sediment_export import DPOPolicy, SFTPolicy
-from sediment_export.dataset_diagnostics import (
-    generate_dataset_diagnostics,
-)
+from sediment_export.dataset_diagnostics import generate_dataset_diagnostics
+from sediment_export.dpo import DPORecipeId
+from sediment_export.sft import SFTRecipeId
 
-from .._commands import operator_command
-from ._common import Report, entrypoint, run_report
-
-
-def _validate(args):
-    if args.max_examples < 0:
-        raise ValueError("--max-examples must be >= 0")
+from .._commands import entrypoint
+from ._common import Payload, Source, report
 
 
-@operator_command("dataset-diagnostics", help="DPO/SFT dataset diagnostics.")
 @click.option(
     "--dpo-recipe",
     default="dpo_human",
@@ -39,26 +26,34 @@ def _validate(args):
     help="SFT evidence recipe (default: sft_curated)",
 )
 @click.option(
-    "--max-examples",
-    default=5,
-    type=int,
-    help="maximum examples per diagnostics section (default: 5)",
+    "--max-examples", default=5, help="Maximum examples per section (default 5)."
 )
-@run_report(validate=_validate)
-def command(store, mirrors, org_id, args):
-    report = generate_dataset_diagnostics(
-        store,
-        mirrors,
-        org_id,
-        dpo_policy=DPOPolicy(recipe_id=args.dpo_recipe),
-        sft_policy=SFTPolicy(recipe_id=args.sft_recipe),
-        max_duplicate_examples=args.max_examples,
-    )
+@report("dataset-diagnostics")
+def command(
+    source: Source,
+    mirrors: MirrorManager,
+    dpo_recipe: DPORecipeId,
+    sft_recipe: SFTRecipeId,
+    max_examples: int,
+) -> Payload:
+    """DPO/SFT dataset diagnostics."""
+    if max_examples < 0:
+        raise ValueError("--max-examples must be >= 0")
 
-    return Report(asdict(report))
+    with source as (store, org):
+        result = generate_dataset_diagnostics(
+            store,
+            mirrors,
+            org,
+            dpo_policy=DPOPolicy(recipe_id=dpo_recipe),
+            sft_policy=SFTPolicy(recipe_id=sft_recipe),
+            max_duplicate_examples=max_examples,
+        )
+
+        return asdict(result)
 
 
 main = entrypoint(command)
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

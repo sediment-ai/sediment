@@ -1,6 +1,6 @@
 Usage: sediment quarantine-inference-calls [OPTIONS]
 
-  bulk-quarantine inference calls by filter (dry-run by default)
+  Preview filtered Inference calls. Use --apply to quarantine them.
 
 Options:
   --session-id TEXT

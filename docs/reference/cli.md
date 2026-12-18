@@ -74,7 +74,7 @@ Global options:
 
 ## sediment commit
 
-Pretty-print attributions for a commit. Supply the full 40- or 64-character SHA.
+Show Attribution, decisions, and CI outcomes for a full 40- or 64-character commit SHA.
 
 ```text
 sediment commit [OPTIONS] SHA
@@ -90,15 +90,15 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--repo` | — | observed repository name; ambiguous names require identity |
+| `--repo` | — | Repository name. Supply its identity if ambiguous. |
 | `--repository-provider` | — | forge provider (requires host and ID) (choices: `github`) |
 | `--repository-host` | — | forge hostname (requires provider and ID) |
-| `--repository-id` | — | provider repository ID (requires provider and host) |
-| `--as-of` | — | inclusive evidence boundary as an aware RFC 3339 timestamp |
+| `--repository-id` | — | Repository ID (requires provider and host). |
+| `--as-of` | — | Latest evidence time (RFC 3339 with offset). |
 
 ## sediment db
 
-provision database roles or inspect and upgrade the schema
+Manage database roles and schema
 
 ```text
 sediment db [OPTIONS] COMMAND [ARGS]...
@@ -130,8 +130,8 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--print-sql` | `false` | print the SQL that an administrator runs to provision the roles instead, without connecting |
-| `--database` | — | database for --print-sql (default: the database in SEDIMENT_MIGRATOR_DATABASE_URL or SEDIMENT_DATABASE_URL) |
+| `--print-sql` | `false` | Print provisioning SQL without connecting. |
+| `--database` | — | Database for --print-sql. Defaults to the migrator or runtime database. |
 
 ### sediment db status
 
@@ -163,7 +163,7 @@ Options:
 
 ## sediment delivery
 
-Deliver prepared gateway and events requests.
+Inspect or replay buffered requests.
 
 ```text
 sediment delivery [OPTIONS] COMMAND [ARGS]...
@@ -182,7 +182,7 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--directory` | — | private buffer (default: SEDIMENT_DELIVERY_DIR) |
-| `--fallback-direct` | `false` | allow one best-effort send when buffering is disabled or storage fails |
+| `--fallback-direct` | `false` | Try sending once if the buffer is unavailable. |
 
 ### sediment delivery replay
 
@@ -198,7 +198,7 @@ Options:
 |---|---|---|
 | `--directory` | — | private buffer (default: SEDIMENT_DELIVERY_DIR) |
 | `--watch` | `false` | supervise replay until stopped |
-| `--retry-blocked` | `false` | retry blocked payloads once; stop the existing worker first |
+| `--retry-blocked` | `false` | Retry blocked requests once after stopping the worker. |
 
 ### sediment delivery status
 
@@ -216,7 +216,7 @@ Options:
 
 ## sediment demo
 
-plant one synthetic session so facts is non-zero
+Send a synthetic Session and check its Facts
 
 ```text
 sediment demo [OPTIONS]
@@ -226,11 +226,11 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--force` | `false` | allow a non-loopback server (writes synthetic facts to it) |
+| `--force` | `false` | Allow synthetic Facts on a remote server. |
 
 ## sediment derive
 
-materialize a reviewed canonical derivation bundle
+Build a training bundle from live Facts
 
 ```text
 sediment derive [OPTIONS]
@@ -241,15 +241,15 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--out` | — | new bundle directory **(required)** |
-| `--policy` | — | strict derivation policy TOML file |
+| `--policy` | — | Derivation policy TOML file. |
 | `--since` | — | inclusive RFC 3339 completion time |
 | `--until` | — | exclusive RFC 3339 completion time |
-| `--users` | — | space-separated user IDs (default: every user in the organization) |
-| `--sample` | `0` | print the first N canonical rows after writing |
+| `--users` | — | User IDs separated by spaces (default all). |
+| `--sample` | `0` | Print the first N rows per output. |
 
 ## sediment doctor
 
-Check capture configuration or verify one captured Session. Pass repositories to include their Git hooks in the checks.
+Check capture and hooks. Try sediment doctor . --agent codex --session-id ID
 
 ```text
 sediment doctor [OPTIONS] [REPO]...
@@ -265,14 +265,14 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--agent` | — | verify this harness's installation and captured Session evidence (choices: `cursor`, `codex`, `pi`) |
-| `--session-id` | — | verify this exact Session with --agent and one REPO |
-| `--transcripts` | `false` | also require this harness's Edit observation and transcript opt-in |
-| `--inference-calls` | `false` | also require an Inference call in the selected Session |
+| `--agent` | — | Agent. (choices: `cursor`, `codex`, `pi`) |
+| `--session-id` | — | Session to verify with --agent and one REPO. |
+| `--transcripts` | `false` | Require Edit observations and transcript opt-in. |
+| `--inference-calls` | `false` | Require a captured Inference call. |
 
 ## sediment evidence
 
-read selected Session evidence with operator authority
+Inspect a Session or fetch selected evidence
 
 ```text
 sediment evidence [OPTIONS] COMMAND [ARGS]...
@@ -296,8 +296,8 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--references` | — | version 1 selection JSON (64 KiB; 1–32 distinct references) **(required)** |
-| `--output` | — | packet destination (0600; must not exist) **(required)** |
+| `--references` | — | Selection JSON v1, up to 64 KiB and 1–32 references. **(required)** |
+| `--output` | — | New private packet file (0600). **(required)** |
 
 ### sediment evidence inspect
 
@@ -330,7 +330,7 @@ Arguments:
 
 ## sediment export
 
-Run an export projection.
+Export training data from live Facts or a reviewed bundle.
 
 ```text
 sediment export [OPTIONS] COMMAND [ARGS]...
@@ -338,7 +338,7 @@ sediment export [OPTIONS] COMMAND [ARGS]...
 
 ### sediment export diff-sft
 
-diff_sft.jsonl — per-commit, per-file training rows
+Write per-file commit changes to diff_sft.jsonl.
 
 ```text
 sediment export diff-sft [OPTIONS]
@@ -348,13 +348,13 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | output directory **(required)** |
-| `--recipe` | `sft_curated` | evidence recipe (choices: `sft_curated`, `sft_verified`) |
-| `--from` | — | validated derived bundle directory |
+| `--out` | — | Output directory **(required)** |
+| `--recipe` | `sft_curated` | Evidence recipe (choices: `sft_curated`, `sft_verified`) |
+| `--from` | — | Read a validated bundle instead of live Facts |
 
 ### sediment export dpo
 
-dpo.jsonl — chosen/rejected pairs
+Write chosen and rejected pairs to dpo.jsonl.
 
 ```text
 sediment export dpo [OPTIONS]
@@ -364,14 +364,14 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | output directory **(required)** |
-| `--recipe` | `dpo_human` | evidence recipe (choices: `dpo_human`, `dpo_outcome`) |
-| `--from` | — | validated derived bundle directory |
-| `--profile` | — | exact optional consumer compatibility profile (choices: `hf-trl-dpo-v2`, `fireworks-dpo-v2`) |
+| `--out` | — | Output directory **(required)** |
+| `--recipe` | `dpo_human` | Evidence recipe (choices: `dpo_human`, `dpo_outcome`) |
+| `--from` | — | Read a validated bundle instead of live Facts |
+| `--profile` | — | Consumer compatibility profile (choices: `hf-trl-dpo-v2`, `fireworks-dpo-v2`) |
 
 ### sediment export recovery
 
-recovery.jsonl — red-to-green CI-transition recovery pairs
+Write failing and passing CI commit pairs to recovery.jsonl.
 
 ```text
 sediment export recovery [OPTIONS]
@@ -381,12 +381,12 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | output directory **(required)** |
-| `--recipe` | `recovery_ci` | evidence recipe (choices: `recovery_ci`) |
+| `--out` | — | Output directory **(required)** |
+| `--recipe` | `recovery_ci` | Evidence recipe (choices: `recovery_ci`) |
 
 ### sediment export rlvr
 
-export one explicit RLVR target
+Write RLVR tasks and rollouts for one target.
 
 ```text
 sediment export rlvr [OPTIONS]
@@ -396,15 +396,15 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | output directory **(required)** |
-| `--from` | — | validated derived bundle directory |
-| `--target` | — | explicit consumer contract (choices: `sediment`, `swe-bench`, `nemo-gym`) **(required)** |
-| `--consumer-config` | — | JSON task and response configuration for the selected profile |
-| `--profile` | — | exact optional consumer compatibility profile (choices: `swe-bench-tasks-v1`, `nemo-gym-rollouts-v1`) |
+| `--out` | — | Output directory **(required)** |
+| `--from` | — | Read a validated bundle instead of live Facts |
+| `--target` | — | Consumer contract (choices: `sediment`, `swe-bench`, `nemo-gym`) **(required)** |
+| `--consumer-config` | — | Task and response settings as JSON. |
+| `--profile` | — | Consumer compatibility profile (choices: `swe-bench-tasks-v1`, `nemo-gym-rollouts-v1`) |
 
 ### sediment export sft
 
-sft.jsonl — supervised training targets
+Write supervised training targets to sft.jsonl.
 
 ```text
 sediment export sft [OPTIONS]
@@ -414,14 +414,14 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | output directory **(required)** |
-| `--recipe` | `sft_curated` | evidence recipe (choices: `sft_curated`, `sft_verified`) |
-| `--from` | — | validated derived bundle directory |
-| `--profile` | — | exact optional consumer compatibility profile (choices: `hf-trl-sft-v1`, `fireworks-sft-v1`) |
+| `--out` | — | Output directory **(required)** |
+| `--recipe` | `sft_curated` | Evidence recipe (choices: `sft_curated`, `sft_verified`) |
+| `--from` | — | Read a validated bundle instead of live Facts |
+| `--profile` | — | Consumer compatibility profile (choices: `hf-trl-sft-v1`, `fireworks-sft-v1`) |
 
 ## sediment facts
 
-fact counts per table (remote; --database-url for direct)
+Show stored and visible Fact counts
 
 ```text
 sediment facts [OPTIONS]
@@ -431,11 +431,11 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--database-url` | — | read PostgreSQL directly instead of the API (environment: `SEDIMENT_DATABASE_URL`) |
+| `--database-url` | — | Read PostgreSQL directly instead of the API (environment: `SEDIMENT_DATABASE_URL`) |
 
 ## sediment guide
 
-print the agent guide for operators and developers
+Read the operator and developer guide
 
 ```text
 sediment guide [OPTIONS]
@@ -443,7 +443,7 @@ sediment guide [OPTIONS]
 
 ## sediment install
 
-install hooks for a repo
+Enable capture for REPO and detected agents.
 
 ```text
 sediment install [OPTIONS] [REPO]
@@ -459,19 +459,19 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--no-agents` | `false` | skip user-level hooks for Claude Code, Codex, Cursor, and pi |
-| `--transcripts` | `false` | opt in to the SessionEnd transcript extractor: ships applied edit text and observed file text to the ingest endpoint, plus the PreToolUse snapshot hook whose line hashes let it report how many lines something other than the agent changed; also enable pi Edit observations in the generated environment |
-| `--no-env` | `false` | skip writing the agent telemetry env files and let Cursor hooks inherit capture settings from their process; by default install generates them from the `sediment login` config |
-| `--user-id` | — | stamp OTEL_RESOURCE_ATTRIBUTES=user.id=<value> into the env files (per-developer attribution) |
-| `--codex-profile` | — | write a Codex telemetry profile with resolved login credentials (0600); preserve its model and unrelated settings |
-| `--fleet` | `false` | emit the machine-wide MDM bundle instead of a per-repo install |
-| `--out` | — | fleet: emit the bundle to DIR (default: ./sediment-fleet) |
-| `--apply` | `false` | fleet: provision this machine directly — bundle into --prefix, system gitconfig, Claude Code managed settings (needs privileges) |
-| `--prefix` | — | fleet: absolute POSIX path where MDM installs the bundle; hooks reference the stamper there (default: /opt/sediment) |
+| `--no-agents` | `false` | Skip hooks for Claude Code, Codex, Cursor, and pi. |
+| `--transcripts` | `false` | Capture edits and observed file text. |
+| `--no-env` | `false` | Skip environment files. Cursor inherits its settings. |
+| `--user-id` | — | Set user.id in OTEL_RESOURCE_ATTRIBUTES. |
+| `--codex-profile` | — | Save Codex telemetry. |
+| `--fleet` | `false` | Prepare a machine-wide MDM bundle. |
+| `--out` | — | Fleet output (default ./sediment-fleet). |
+| `--apply` | `false` | Provision Git and Claude settings system-wide (privileged). |
+| `--prefix` | — | Absolute fleet install path (default /opt/sediment). |
 
 ## sediment login
 
-store verified operator credentials, or separate ingest credentials with --capture. Remote URLs must use HTTPS; HTTP is accepted only for localhost or a literal loopback IP address. A loopback URL enrolls both credentials sediment server generated in ~/.sediment/server/server.env; any other server prompts, or takes --with-token on stdin.
+Save an operator token or use --capture to enroll an ingest token. Use HTTPS for remote servers. On localhost or a loopback IP, login can use HTTP and enroll both tokens from ~/.sediment/server/server.env.
 
 ```text
 sediment login [OPTIONS] URL
@@ -487,12 +487,12 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--capture` | `false` | enroll an ingest credential for capture without replacing operator login |
-| `--with-token` | `false` | read the token from stdin instead of prompting (unattended) |
+| `--capture` | `false` | Save an ingest token and keep your operator login. |
+| `--with-token` | `false` | Read one token from stdin for unattended login. |
 
 ## sediment logout
 
-remove stored credentials
+Remove saved credentials
 
 ```text
 sediment logout [OPTIONS]
@@ -516,7 +516,7 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--retention-days` | `90` | days of no Push before a mirror is eligible for removal |
+| `--retention-days` | `90` | Days without Push activity before removal. |
 | `--apply` | `false` | actually delete eligible mirrors (default: dry-run, print only) |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
@@ -525,7 +525,7 @@ Options:
 
 ## sediment quarantine
 
-quarantine one fact by id
+Hide one Fact from derivations
 
 ```text
 sediment quarantine [OPTIONS] TABLE FACT_ID
@@ -546,7 +546,7 @@ Options:
 
 ## sediment quarantine-inference-calls
 
-bulk-quarantine inference calls by filter (dry-run by default)
+Preview filtered Inference calls. Use --apply to quarantine them.
 
 ```text
 sediment quarantine-inference-calls [OPTIONS]
@@ -565,7 +565,7 @@ Options:
 
 ## sediment quarantine-log
 
-the org's quarantine history
+Show Quarantine history
 
 ```text
 sediment quarantine-log [OPTIONS]
@@ -575,12 +575,12 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--tail` | `20` | rows shown (default 20) |
-| `--all` | `false` | show the full history |
+| `--tail` | `20` | Number of recent actions |
+| `--all` | `false` | Show the full history |
 
 ## sediment release
 
-release one quarantined fact by id
+Restore one quarantined Fact
 
 ```text
 sediment release [OPTIONS] TABLE FACT_ID
@@ -601,7 +601,7 @@ Options:
 
 ## sediment report
 
-Read-only reports. An empty result exits 0.
+Run a read-only report. An empty result exits 0.
 
 ```text
 sediment report [OPTIONS] COMMAND [ARGS]...
@@ -611,14 +611,14 @@ Reports:
 
 | Report | Description |
 |---|---|
-| [`model`](#sediment-report-model) | per-model attribution/CI/acceptance; --compare significance |
-| [`dataset-diagnostics`](#sediment-report-dataset-diagnostics) | export-side dataset health checks |
-| [`recovery-yield`](#sediment-report-recovery-yield) | recovery-pair yield by skip reason |
-| [`abandonment`](#sediment-report-abandonment) | sessions whose accepted edits never reached a commit |
-| [`attribution-share`](#sediment-report-attribution-share) | notes-attribution share and decline alert |
-| [`merge-retention`](#sediment-report-merge-retention) | attributed change retention through pull request merge |
-| [`compute`](#sediment-report-compute) | Session completion time by final Compute allocation |
-| [`lifecycle`](#sediment-report-lifecycle) | accepted-work progression, retention, attrition, and rework evidence |
+| [`model`](#sediment-report-model) | Compare per-model attribution/CI/acceptance |
+| [`dataset-diagnostics`](#sediment-report-dataset-diagnostics) | Check training data quality |
+| [`recovery-yield`](#sediment-report-recovery-yield) | Count recovery pairs and explain skips |
+| [`abandonment`](#sediment-report-abandonment) | Check commit observations for accepted edits |
+| [`attribution-share`](#sediment-report-attribution-share) | Check for a decline in Attribution coverage |
+| [`merge-retention`](#sediment-report-merge-retention) | Measure changes retained at merge |
+| [`compute`](#sediment-report-compute) | Compare Session times by Compute allocation |
+| [`lifecycle`](#sediment-report-lifecycle) | Review accepted work and rework as JSON |
 
 ### sediment report abandonment
 
@@ -632,11 +632,11 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--grace-horizon-days` | `14` | legacy horizon for policy compatibility; missing observations remain unknown |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
+| `--grace-horizon-days` | `14` | legacy horizon for policy compatibility; missing observations remain unknown |
 
 ### sediment report attribution-share
 
@@ -650,13 +650,13 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--target-margin` | — | target CI half-width in raw proportion points for the decline verdict's min-cases gate, e.g. 0.1 for +/-10pp (worst-case p=0.5 planner) **(required)** |
-| `--window-days` | `7` | current window width in days (default: 7) |
-| `--baseline-window-days` | `28` | trailing baseline window width in days (default: 28) |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
+| `--baseline-window-days` | `28` | Previous window in days (default 28). |
+| `--window-days` | `7` | Current window in days (default 7). |
+| `--target-margin` | — | CI half-width as a proportion, e.g. 0.1 for ±10 points. **(required)** |
 
 ### sediment report compute
 
@@ -670,11 +670,11 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--since-days` | — | window Compute allocations (and their Session timings) to the last N days by capture time; default: all history |
-| `--rows-out` | — | write one Session compute timing per line to FILE as JSONL |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
+| `--rows-out` | — | write one Session compute timing per line to FILE as JSONL |
+| `--since-days` | — | window Compute allocations (and their Session timings) to the last N days by capture time; default: all history |
 
 ### sediment report dataset-diagnostics
 
@@ -688,13 +688,13 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--dpo-recipe` | `dpo_human` | DPO evidence recipe (default: dpo_human) (choices: `dpo_human`, `dpo_outcome`) |
-| `--sft-recipe` | `sft_curated` | SFT evidence recipe (default: sft_curated) (choices: `sft_curated`, `sft_verified`) |
-| `--max-examples` | `5` | maximum examples per diagnostics section (default: 5) |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
+| `--max-examples` | `5` | Maximum examples per section (default 5). |
+| `--sft-recipe` | `sft_curated` | SFT evidence recipe (default: sft_curated) (choices: `sft_curated`, `sft_verified`) |
+| `--dpo-recipe` | `dpo_human` | DPO evidence recipe (default: dpo_human) (choices: `dpo_human`, `dpo_outcome`) |
 
 ### sediment report lifecycle
 
@@ -725,11 +725,11 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--rows-out` | — | write canonical merge-retention rows to FILE as JSONL |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
+| `--rows-out` | — | write canonical merge-retention rows to FILE as JSONL |
 
 ### sediment report model
 
@@ -743,12 +743,12 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--since-days` | — | window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most 50,000 calls |
-| `--compare` | — | two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error |
 | `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
+| `--compare` | — | two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error |
+| `--since-days` | — | window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most 50,000 calls |
 
 ### sediment report recovery-yield
 
@@ -769,7 +769,7 @@ Options:
 
 ## sediment server
 
-run a local API server with managed PostgreSQL
+Start a local server with managed PostgreSQL
 
 ```text
 sediment server [OPTIONS]
@@ -785,7 +785,7 @@ Options:
 
 ## sediment stamp
 
-Send this repository's pending Session markers for HEAD as session_commit_observation events to POST /v1/events through the delivery buffer, then clear the markers that it submitted. The post-commit hook runs this command after each commit. Run it yourself only to recover pending markers while HEAD is still the commit that the markers belong to. The command always exits 0, prints each failure on stderr, and logs it to ~/.sediment/attribution.log.
+Send session_commit_observation for pending Session markers only while HEAD is the original commit. This hook always exits 0. Check stderr and ~/.sediment/attribution.log for failures.
 
 ```text
 sediment stamp [OPTIONS]
@@ -793,7 +793,9 @@ sediment stamp [OPTIONS]
 
 ## sediment transcript
 
-Read one hook event on stdin: a JSON object with session_id and transcript_path. Extract the Session's Edit observations from that agent transcript, and send them to SEDIMENT_OTLP_ENDPOINT. For Claude Code, also send Rejected edits and Retry linkages. Use snapshot for the PreToolUse hook to cache line hashes around an edit. Agent session-end hooks run this command. Run it yourself to recover a Session that ended without its extractor. The command always exits 0 and reports problems on stderr. If SEDIMENT_OTLP_ENDPOINT is unset, it does nothing.
+Recover Edit observations from a Session that missed its end hook. Pass a JSON object with session_id and transcript_path on stdin. Claude Code also sends Rejected edits and Retry linkages.
+
+Set SEDIMENT_OTLP_ENDPOINT to enable delivery. The snapshot hook caches line hashes before an edit. Both hooks report failures on stderr and exit 0.
 
 ```text
 sediment transcript [OPTIONS] [snapshot]
@@ -809,11 +811,11 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--agent` | — | agent harness that wrote the transcript (choices: `claude-code`, `codex`, `pi`) **(required)** |
+| `--agent` | — | Agent that recorded the Session. (choices: `claude-code`, `codex`, `pi`) **(required)** |
 
 ## sediment uninstall
 
-remove hooks from a repo
+Remove hooks from a repository.
 
 ```text
 sediment uninstall [OPTIONS] [REPO]
@@ -829,4 +831,4 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--agents` | `false` | also remove user-level agent hooks, generated env, and managed Codex telemetry |
+| `--agents` | `false` | Remove agent hooks, environment files and Codex telemetry. |

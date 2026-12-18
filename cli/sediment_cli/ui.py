@@ -1,17 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-Terminal styling for the operator CLI, in the Sediment brand palette.
-
-Stdlib-only ANSI. Styling is gated per stream: on only for a TTY, never
-under ``NO_COLOR`` or ``TERM=dumb`` — piped output, tests, and CI read
-exactly the bytes they read before this module existed. Truecolor when
-``COLORTERM`` advertises it, 256-color approximations otherwise.
-
-The version banner prints the knot mark in the terminal's own text color,
-black and white like sediment.so. Other output retains the sandstone
-palette: phosphor means success, iron oxide means failure, and bleached is
-for headings. All colors are flat.
-"""
+"""TTY-only styling for the operator CLI."""
 
 from __future__ import annotations
 
@@ -61,10 +49,13 @@ def printable_text(value: object) -> str:
 
 def on(stream: TextIO | None = None) -> bool:
     """Whether *stream* (default stdout) gets styled output."""
-    stream = sys.stdout if stream is None else stream
-    if "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb":
-        return False
-    return hasattr(stream, "isatty") and stream.isatty()
+    stream = stream or sys.stdout
+    return (
+        "NO_COLOR" not in os.environ
+        and os.getenv("TERM") != "dumb"
+        and hasattr(stream, "isatty")
+        and stream.isatty()
+    )
 
 
 def _fg(name: str) -> str:
@@ -103,55 +94,41 @@ def glyph(char: str, name: str, stream: TextIO | None = None) -> str:
 
 
 def error_line(msg: str) -> str:
-    """The CLI's one stderr error shape: ``✗ error: <msg>`` styled on a
-    TTY, exactly ``error: <msg>`` piped — every verb routes through this so
-    the vocabulary and the bytes stay uniform."""
-    err = sys.stderr
-    label = glyph("✗", "iron-oxide", err) + style("error:", "iron-oxide", stream=err)
-    return f"{label} {msg}"
+    return _diagnostic("✗", "error:", "iron-oxide", msg)
+
+
+def fail(message: str, code: int = 1) -> int:
+    print(error_line(message), file=sys.stderr)
+    return code
 
 
 def warn_line(msg: str) -> str:
-    """The matching stderr warning shape: ``⚠ warning: <msg>`` styled on a
-    TTY, exactly ``warning: <msg>`` piped."""
-    err = sys.stderr
-    label = glyph("⚠", "sandstone", err) + style("warning:", "sandstone", stream=err)
-    return f"{label} {msg}"
+    return _diagnostic("⚠", "warning:", "sandstone", msg)
 
 
-# Listing sections of help output whose first cell (command / flag) gets the
-# accent; USAGE bodies and description text stay uncolored.
-_HELP_LISTINGS = frozenset(
-    {"COMMANDS:", "FORMATS:", "OPTIONS:", "ARGUMENTS:", "REPORTS:"}
-)
+def _diagnostic(mark: str, label: str, color: str, msg: str) -> str:
+    prefix = glyph(mark, color, sys.stderr) + style(label, color, stream=sys.stderr)
+    return f"{prefix} {msg}"
 
 
 def style_help(text: str, stream: TextIO | None = None) -> str:
-    """TTY-gated color pass over already-formatted help text: bold
-    headings, accent on the invocation cell of listing rows. Plain text
-    passes through untouched, so goldens and pipes never see codes."""
+    """Style Click headings and listing cells only on the destination TTY."""
     if not on(stream):
         return text
-    out: list[str] = []
+    lines = text.split("\n")
     listing = False
-    for line in text.splitlines():
+    for i, line in enumerate(lines):
         if (
             line
             and not line.startswith(" ")
-            and (
-                line.upper() in _HELP_LISTINGS
-                or line.startswith("Usage:")
-                or line == line.upper()
-            )
+            and (line.endswith(":") or line.startswith("Usage:"))
         ):
-            listing = line.upper() in _HELP_LISTINGS
-            out.append(style(line, "bleached", "bold", stream=stream))
-        elif listing and line.startswith("  ") and len(line) > 2 and line[2] != " ":
+            listing = not line.lower().startswith("usage:")
+            lines[i] = style(line, "bleached", "bold", stream=stream)
+        elif listing and line.startswith("  ") and line[2:3].strip():
             cell, gap, rest = line[2:].partition("  ")
-            out.append("  " + style(cell, "sandstone", stream=stream) + gap + rest)
-        else:
-            out.append(line)
-    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+            lines[i] = "  " + style(cell, "sandstone", stream=stream) + gap + rest
+    return "\n".join(lines)
 
 
 def banner(title: str, subtitle: str) -> None:
@@ -159,12 +136,20 @@ def banner(title: str, subtitle: str) -> None:
     TTY-only — a piped invocation prints no banner at all."""
     if not on():
         return
-    bands = (
-        style("▬" * 10, "bleached")
-        + style("▬" * 10, "sandstone")
-        + style("▬" * 10, "ochre")
+    bands = "".join(
+        style("▬" * 10, color) for color in ("bleached", "sandstone", "ochre")
     )
     print()
     print(f"  {style(title, 'bleached', 'bold')}  {style(subtitle, 'dim')}")
     print(f"  {bands}")
     print()
+
+
+def styled_revision(quarantine_revision: object) -> str:
+    """Render revision 0 quietly and later quarantine revisions prominently."""
+    revision = str(quarantine_revision)
+    return (
+        style(revision, "dim")
+        if revision == "0"
+        else style(revision, "sandstone", "bold")
+    )

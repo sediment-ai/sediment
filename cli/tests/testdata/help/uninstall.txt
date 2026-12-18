@@ -1,8 +1,7 @@
 Usage: sediment uninstall [OPTIONS] [REPO]
 
-  remove hooks from a repo
+  Remove hooks from a repository.
 
 Options:
-  --agents    also remove user-level agent hooks, generated env, and managed
-              Codex telemetry
+  --agents    Remove agent hooks, environment files and Codex telemetry.
   -h, --help  Show this message and exit.

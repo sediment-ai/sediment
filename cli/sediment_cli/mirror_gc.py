@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Mirror garbage collection operator CLI.
-
-Thin stdout wrapper over ``sediment_derive.gc.gc_mirrors`` — the reusable
-retention logic lives there; this script only reads args, supplies the one
-legitimate wall-clock read (``now``), and prints. Dry-run by default: pass
-``--apply`` to actually delete anything, since a removed mirror is not
-undone by anything short of a fresh clone.
-
-    sediment mirror-gc --org acme-corp
-    sediment mirror-gc --org acme-corp --retention-days 30 --apply
-    sediment mirror-gc --org acme-corp --json
-"""
+"""Preview or reclaim stale Git mirrors."""
 
 from __future__ import annotations
 
@@ -24,8 +13,8 @@ from sediment_core import normalize_org_id, one_shot_fact_store
 from sediment_derive import MirrorManager
 from sediment_derive.gc import MirrorGCPolicy, MirrorGCResult, gc_mirrors
 
-from ._commands import operator_command
-from .reports._common import entrypoint, storage_options
+from ._commands import entrypoint, flag, operator_command
+from .reports._common import storage_options
 
 
 def _result_dict(
@@ -70,16 +59,18 @@ def _print_table(results: list[MirrorGCResult], *, dry_run: bool) -> None:
     "--retention-days",
     default=MirrorGCPolicy().retention_days,
     show_default=True,
-    type=int,
-    help="days of no Push before a mirror is eligible for removal",
+    help="Days without Push activity before removal.",
 )
-@click.option(
-    "--apply",
-    is_flag=True,
-    help="actually delete eligible mirrors (default: dry-run, print only)",
-)
-@storage_options()
-def command(org, database_url, mirror_path, retention_days, apply, as_json) -> int:
+@flag("--apply", help="actually delete eligible mirrors (default: dry-run, print only)")
+@storage_options
+def command(
+    org: str,
+    database_url: str | None,
+    mirror_path: str,
+    retention_days: int,
+    apply: bool,
+    as_json: bool,
+) -> int:
     # Reject at the trust boundary, before FactStore or MirrorManager touch
     # anything: a zero/negative retention flips the cutoff into the future
     # and (with --apply) removes every mirror that has push history.

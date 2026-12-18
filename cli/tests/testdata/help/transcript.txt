@@ -1,15 +1,12 @@
 Usage: sediment transcript [OPTIONS] [snapshot]
 
-  Read one hook event on stdin: a JSON object with session_id and
-  transcript_path. Extract the Session's Edit observations from that agent
-  transcript, and send them to SEDIMENT_OTLP_ENDPOINT. For Claude Code, also
-  send Rejected edits and Retry linkages. Use snapshot for the PreToolUse hook
-  to cache line hashes around an edit. Agent session-end hooks run this
-  command. Run it yourself to recover a Session that ended without its
-  extractor. The command always exits 0 and reports problems on stderr. If
-  SEDIMENT_OTLP_ENDPOINT is unset, it does nothing.
+  Recover Edit observations from a Session that missed its end hook. Pass a
+  JSON object with session_id and transcript_path on stdin. Claude Code also
+  sends Rejected edits and Retry linkages.
+
+  Set SEDIMENT_OTLP_ENDPOINT to enable delivery. The snapshot hook caches line
+  hashes before an edit. Both hooks report failures on stderr and exit 0.
 
 Options:
-  --agent [claude-code|codex|pi]  agent harness that wrote the transcript
-                                  [required]
+  --agent [claude-code|codex|pi]  Agent that recorded the Session.  [required]
   -h, --help                      Show this message and exit.

@@ -7,6 +7,7 @@ Every test drives the real CLI against real git repos and real HTTP servers
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -671,8 +672,13 @@ def test_attribution_log_rotates_at_cap(
     assert json.loads(line)["session_id"] == "sess-1"
 
 
-def test_repo_slug_from_remote_covers_url_forms() -> None:
-    parse = attribution._repo_slug_from_remote
+def test_repo_slug_from_remote_covers_url_forms(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo", repo_slug="")
+
+    def parse(url: str) -> str | None:
+        git(repo, "config", "remote.origin.url", url)
+        return attribution._resolve_repo_slug(repo)
+
     assert parse("https://github.com/Acme/Repo.git") == "acme/repo"
     assert parse("git@github.com:acme/repo.git") == "acme/repo"
     assert parse("git@localhost:acme/repo.git") == "acme/repo"
@@ -895,7 +901,7 @@ def test_stamp_env_fills_delivery_dir_beside_a_process_endpoint(
     monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://from-process")
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     monkeypatch.delenv("SEDIMENT_DELIVERY_DIR", raising=False)
-    env = attribution._stamp_env()
+    env, _ = attribution._stamp_settings(make_repo(tmp_path / "repo"))
     assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-process"
     assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
     assert env["SEDIMENT_DELIVERY_DIR"] == "/from/file"
@@ -916,7 +922,7 @@ def test_stamp_env_keeps_process_delivery_dir_when_file_supplies_endpoint(
     monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", "/from/process")
-    env = attribution._stamp_env()
+    env, _ = attribution._stamp_settings(make_repo(tmp_path / "repo"))
     assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-file"
     assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
     assert env["SEDIMENT_DELIVERY_DIR"] == "/from/process"
@@ -1440,18 +1446,39 @@ def cursor_managed_install(tmp_path, monkeypatch, cursor_decision_endpoint):
         run_cli(["install", str(repo), "--no-agents", "--no-env"], cwd=repo).returncode
         == 0
     )
-    config = tmp_path / ".cursor" / "hooks.json"
+    config = Path.home() / ".cursor" / "hooks.json"
     config.parent.mkdir()
     environment = tmp_path / "capture env's.sh"
-    monkeypatch.setattr(mod, "_cursor_hooks_path", lambda: config)
-    monkeypatch.setattr(mod, "_sh_env_file", lambda: environment)
-    monkeypatch.setattr(mod, "_fish_env_file", lambda: tmp_path / "capture.fish")
-    mod._write_env_files(
-        mod._env_pairs(cursor_decision_endpoint, "cursor-token", "developer")
+    monkeypatch.setattr(attribution, "ENV_FILE", environment)
+    monkeypatch.setattr(
+        mod, "_capture_credentials", lambda: (cursor_decision_endpoint, "cursor-token")
     )
+    mod.cmd_install_env("developer")
     # A GUI process has neither the endpoint nor the credential from this file.
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     return mod, repo, config, environment
+
+
+def test_cursor_managed_hook_leaves_parent_credentials_intact(
+    cursor_managed_install, monkeypatch
+):
+    _, repo, _, environment = cursor_managed_install
+    inherited = {
+        "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:1",
+        "SEDIMENT_INGEST_TOKEN": "parent-token",
+        "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer parent-token",
+        "OTEL_RESOURCE_ATTRIBUTES": "user.id=parent",
+    }
+    for key, value in inherited.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps(_native_cursor_payload(repo)))
+    )
+    assert attribution.cmd_cursor_hook(str(environment)) == 0
+    [(_, auth, payload)] = _CursorDecisionCapture.requests
+    assert auth == "Bearer cursor-token"
+    assert payload["events"][0]["user_id"] == "developer"
+    assert {key: os.environ[key] for key in inherited} == inherited
 
 
 @pytest.mark.parametrize("stale_parent", [False, True])
@@ -1462,7 +1489,7 @@ def test_cursor_installed_hook_loads_managed_environment(
     if stale_parent:
         monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:1")
         monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "another-deployments-token")
-    mod._install_cursor_hooks()
+    mod._agents()[2].edit()
     command = json.loads(config.read_text())["hooks"]["postToolUse"][0]["command"]
 
     result = subprocess.run(
@@ -1481,15 +1508,15 @@ def test_cursor_installed_hook_loads_managed_environment(
     assert authorization == "Bearer cursor-token"
     assert marker_file(repo).exists()
     assert payload["events"][0]["user_id"] == "developer"
-    assert mod._doctor_cursor_hooks()[0] == mod.DOCTOR_OK
-    assert mod._doctor_capture_endpoint(required=True, cursor=True)[0] == mod.DOCTOR_OK
+    assert mod._agents()[2].check()[0] == mod.DOCTOR_OK
+    assert mod._doctor_capture_endpoint(managed=True, required=True)[0] == mod.DOCTOR_OK
 
 
 def test_cursor_no_env_reinstall_preserves_external_environment(cursor_managed_install):
     mod, repo, config, environment = cursor_managed_install
     original = environment.read_bytes()
-    mod._install_cursor_hooks()
-    mod._install_cursor_hooks(env=False)
+    mod._agents()[2].edit()
+    mod._agents()[2].edit(env=False)
     command = json.loads(config.read_text())["hooks"]["postToolUse"][0]["command"]
     assert command == mod._script_invocation("cursor-hook")
     assert environment.read_bytes() == original
@@ -1505,11 +1532,11 @@ def test_cursor_no_env_reinstall_preserves_external_environment(cursor_managed_i
     assert not _CursorDecisionCapture.requests
     assert "SEDIMENT_OTLP_ENDPOINT" in result.stderr
     assert marker_file(repo).exists()
-    assert mod._doctor_cursor_hooks()[0] == mod.DOCTOR_OK
+    assert mod._agents()[2].check()[0] == mod.DOCTOR_OK
     assert (
-        mod._doctor_capture_endpoint(required=True, cursor=True)[0] == mod.DOCTOR_FAIL
+        mod._doctor_capture_endpoint(managed=False, required=True)[0] == mod.DOCTOR_FAIL
     )
-    mod._install_cursor_hooks()
+    mod._agents()[2].edit()
     assert (
         "--env-file"
         in json.loads(config.read_text())["hooks"]["postToolUse"][0]["command"]
@@ -1523,7 +1550,7 @@ def test_cursor_managed_environment_failure_keeps_marker_and_reports(
     cursor_managed_install, bad_environment
 ):
     mod, repo, config, environment = cursor_managed_install
-    mod._install_cursor_hooks()
+    mod._agents()[2].edit()
     if bad_environment is None:
         environment.unlink()
     else:
@@ -1543,11 +1570,11 @@ def test_cursor_managed_environment_failure_keeps_marker_and_reports(
     assert "capture environment" in result.stderr
     assert "unterminated" not in result.stderr
     assert "sediment login --capture" in result.stderr
-    assert mod._doctor_cursor_hooks()[0] == mod.DOCTOR_FAIL
+    assert mod._agents()[2].check()[0] == mod.DOCTOR_FAIL
     # `--agent cursor` reports the environment once, in the capture endpoint row.
-    assert mod._doctor_cursor_hooks(capture=False)[0] == mod.DOCTOR_OK
+    assert mod._agents()[2].check(selected=True)[0] == mod.DOCTOR_OK
     assert (
-        mod._doctor_capture_endpoint(required=True, cursor=True)[0] == mod.DOCTOR_FAIL
+        mod._doctor_capture_endpoint(managed=True, required=True)[0] == mod.DOCTOR_FAIL
     )
 
 
@@ -1556,7 +1583,7 @@ def test_cursor_managed_environment_does_not_execute_shell(cursor_managed_instal
     target = repo / "must-not-exist"
     with environment.open("a") as stream:
         stream.write(f"export UNRELATED=$(touch {target})\n")
-    mod._install_cursor_hooks()
+    mod._agents()[2].edit()
     command = json.loads(config.read_text())["hooks"]["postToolUse"][0]["command"]
     result = subprocess.run(
         ["/bin/sh", "-c", command],
@@ -1573,7 +1600,7 @@ def test_cursor_managed_environment_does_not_execute_shell(cursor_managed_instal
 
 
 def test_cursor_managed_environment_never_borrows_inherited_credentials(
-    cursor_managed_install, monkeypatch
+    cursor_managed_install, monkeypatch, capsys
 ):
     mod, repo, config, environment = cursor_managed_install
     environment.write_text(
@@ -1590,7 +1617,7 @@ def test_cursor_managed_environment_never_borrows_inherited_credentials(
     monkeypatch.setenv(
         "OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer another-token"
     )
-    mod._install_cursor_hooks()
+    mod._agents()[2].edit()
     command = json.loads(config.read_text())["hooks"]["postToolUse"][0]["command"]
     result = subprocess.run(
         ["/bin/sh", "-c", command],
@@ -1605,8 +1632,17 @@ def test_cursor_managed_environment_never_borrows_inherited_credentials(
     assert "credentials_missing" in result.stderr
     assert "another" not in result.stderr
     assert (
-        mod._doctor_capture_endpoint(required=True, cursor=True)[0] == mod.DOCTOR_FAIL
+        mod._doctor_capture_endpoint(managed=True, required=True)[0] == mod.DOCTOR_FAIL
     )
+    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "https://example.org")
+    _respond(monkeypatch, b'{"found":false}')
+    assert (
+        mod.main(["doctor", str(repo), "--agent", "cursor", "--session-id", "test"])
+        == 1
+    )
+    output = capsys.readouterr().out
+    assert "FAIL  capture endpoint:" in output
+    assert "another-deployments-token" not in output
 
 
 @pytest.mark.parametrize(
@@ -1884,7 +1920,7 @@ def fleet_apply(
     system_gitconfig = tmp_path / "system-gitconfig"
     managed = tmp_path / "managed" / "managed-settings.json"
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(system_gitconfig))
-    monkeypatch.setattr(mod, "_managed_claude_settings_path", lambda: managed)
+    monkeypatch.setattr(mod, "_MANAGED", managed)
     return mod, prefix, system_gitconfig, managed
 
 
@@ -2269,6 +2305,21 @@ def test_doctor_reports_cursor_absent_healthy_malformed_and_stale(
     assert "does not exist" in findings(stale)["cursor hooks"]
 
 
+def test_doctor_reports_missing_cursor_bundle_without_rebuilding_it(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    repo = installed_repo(tmp_path, home)
+    bundle = home / ".sediment" / capture.HOOK_BUNDLE_FILENAME
+    bundle.unlink()
+
+    result = doctor(repo, home)
+
+    assert result.returncode == 1
+    assert "does not exist" in findings(result)["cursor hooks"]
+    assert not bundle.exists()
+
+
 def test_doctor_rejects_cursor_hook_with_obsolete_arguments(tmp_path: Path) -> None:
     home = tmp_path / "home"
     repo = installed_repo(tmp_path, home)
@@ -2318,7 +2369,7 @@ def test_cursor_install_write_failure_is_fail_soft(
         lambda _path, _data: (_ for _ in ()).throw(PermissionError("secret")),
     )
 
-    status = mod._install_cursor_hooks()
+    status = mod._agents()[2].edit()
 
     assert status == "skipped"
     warning = capsys.readouterr().err
@@ -2341,9 +2392,12 @@ def test_cursor_uninstall_write_failure_is_fail_soft(
         "version": 1,
         "hooks": {
             event: [
-                mod._cursor_hook_entry(mod._script_invocation("cursor-hook"), matcher)
+                dict(
+                    command=mod._script_invocation("cursor-hook"),
+                    **({"matcher": matcher} if matcher else {}),
+                )
             ]
-            for event, matcher in mod._CURSOR_HOOKS.items()
+            for event, matcher in attribution._CURSOR_HOOKS.items()
         },
     }
     path.write_text(json.dumps(original))
@@ -2354,7 +2408,7 @@ def test_cursor_uninstall_write_failure_is_fail_soft(
         lambda _path, _data: (_ for _ in ()).throw(PermissionError("secret")),
     )
 
-    removed = mod._remove_cursor_entries()
+    removed = mod._agents()[2].edit("remove") == "removed"
 
     assert removed is False
     assert json.loads(path.read_text()) == original
@@ -2417,11 +2471,9 @@ def test_doctor_finds_claude_entry_in_managed_settings(
             }
         )
     )
-    monkeypatch.setattr(mod, "_managed_claude_settings_path", lambda: managed)
+    monkeypatch.setattr(mod, "_MANAGED", managed)
     monkeypatch.setenv("HOME", str(home))
-    finding = mod._doctor_agent_hook(
-        "claude-code hook", mod._claude_settings_candidates(), "mark --tool claude-code"
-    )
+    finding = mod._agents()[0].check()
     assert finding[0] == mod.DOCTOR_OK
     assert str(managed) in finding[2]
 
@@ -2702,13 +2754,15 @@ def test_doctor_pi_missing_packaged_extension_fails(
     settings.parent.mkdir(parents=True)
     shim = tmp_path / "checkout" / "shims" / "pi"
     settings.write_text(json.dumps({"extensions": [str(shim)]}), encoding="utf-8")
-    monkeypatch.setattr(module, "_pi_settings_path", lambda: settings)
+    monkeypatch.setenv("HOME", str(tmp_path))
 
-    monkeypatch.setattr(module, "_pi_extension_dir", lambda: shim)
-    assert module._doctor_pi_extension()[0] == module.DOCTOR_OK
+    shim.mkdir(parents=True)
+    (shim / "index.ts").touch()
+    monkeypatch.setattr(module, "_PI_PATHS", (shim,))
+    assert module._agents()[3].check()[0] == module.DOCTOR_OK
 
-    monkeypatch.setattr(module, "_pi_extension_dir", lambda: None)
-    status, check, detail = module._doctor_pi_extension()
+    (shim / "index.ts").unlink()
+    status, check, detail = module._agents()[3].check()
     assert status == module.DOCTOR_FAIL
     assert check == "pi extension"
     assert "reinstall" in detail
@@ -2832,7 +2886,7 @@ def test_private_write_failure_preserves_original(
         monkeypatch.setattr(mod.os, operation, fail)
 
     with pytest.raises(error):
-        mod._write_0600(path, content)
+        mod.client.write_private_config(path, content)
 
     if existing:
         assert path.read_bytes() == original
@@ -2881,7 +2935,7 @@ def test_private_write_refuses_existing_symlink(tmp_path, target_exists):
     path.symlink_to(target)
 
     with pytest.raises(ValueError, match="symbolic link"):
-        mod._write_0600(path, "replacement")
+        mod.client.write_private_config(path, "replacement")
 
     assert path.is_symlink()
     assert path.readlink() == target
@@ -2964,13 +3018,13 @@ def test_codex_profile_edit_failure_keeps_user_content(
 
 
 def test_env_wiring_writes_0600_files_with_the_runbook_block(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ) -> None:
     mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path)
-    summary = mod.cmd_install_env("developer")
-    assert "restart running agent sessions" in summary
+    mod.cmd_install_env("developer")
+    assert "restart running agent sessions" in capsys.readouterr().out
     sh = tmp_path / ".sediment" / "env.sh"
     fish = tmp_path / ".config" / "fish" / "conf.d" / "sediment.fish"
     for f in (sh, fish):
@@ -2999,23 +3053,26 @@ def test_env_wiring_profile_block_is_idempotent(tmp_path, monkeypatch) -> None:
     assert content.startswith("# mine\n")
 
 
-def test_env_wiring_skips_when_not_logged_in(tmp_path, monkeypatch) -> None:
+def test_env_wiring_skips_when_not_logged_in(tmp_path, monkeypatch, capsys) -> None:
     mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
-    summary = mod.cmd_install_env(None)
-    assert "capture credential is absent" in summary
+    mod.cmd_install_env(None)
+    assert "capture credential is absent" in capsys.readouterr().out
     assert not (tmp_path / ".sediment" / "env.sh").exists()
 
 
-def test_unwire_env_removes_files_and_blocks(tmp_path, monkeypatch) -> None:
+def test_unwire_env_removes_files_and_blocks(tmp_path, monkeypatch, capsys) -> None:
     mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
     _login_config(tmp_path)
     profile = tmp_path / ".profile"
     profile.write_text("keep me\n")
     mod.cmd_install_env(None)
-    removed = mod._unwire_env()
-    assert len(removed) == 3  # env.sh, fish file, one profile block
+    repo = make_repo(tmp_path / "repo")
+    assert mod.main(["uninstall", str(repo), "--agents"]) == 0
+    output = capsys.readouterr().out
+    assert "env.sh" in output and "sediment.fish" in output and ".profile" in output
+    assert not (tmp_path / ".config/fish/conf.d/sediment.fish").exists()
     assert profile.read_text() == "keep me\n"
     assert not (tmp_path / ".sediment" / "env.sh").exists()
 
@@ -3065,9 +3122,10 @@ def test_doctor_session_observation_requires_the_current_repo(
 
     def check(body: bytes) -> tuple[str, str, str]:
         _respond(monkeypatch, body)
-        findings: list = []
-        mod._doctor_session_evidence(
-            findings, repo, "claude-code", "sess-doctor", False, False
+        findings = list(
+            mod._doctor_session_evidence(
+                repo, "claude-code", "sess-doctor", False, False
+            )
         )
         return _commit_observation_finding(findings)
 
@@ -3081,9 +3139,10 @@ def test_doctor_session_observation_requires_the_current_repo(
     unresolved = make_repo(tmp_path / "bare", repo_slug="")
     bare_sha = git(unresolved, "rev-parse", "HEAD")
     _respond(monkeypatch, _session_dossier("other/fork", bare_sha))
-    findings: list = []
-    mod._doctor_session_evidence(
-        findings, unresolved, "claude-code", "sess-doctor", False, False
+    findings = list(
+        mod._doctor_session_evidence(
+            unresolved, "claude-code", "sess-doctor", False, False
+        )
     )
     status, _check, detail = _commit_observation_finding(findings)
     assert status == mod.DOCTOR_OK
@@ -3098,9 +3157,7 @@ def test_doctor_server_ok_and_skew(tmp_path, monkeypatch) -> None:
         monkeypatch,
         b'{"org_id":"acme","version":"9.9.9","authority":"operator","client_id":"alice"}',
     )
-    findings: list = []
-    mod._doctor_server(findings)
-    [(status, check, detail)] = findings
+    status, check, detail = mod._doctor_server()
     assert check == "server[http://127.0.0.1:8000]"
     # The loaded module imports sediment_api's real version, which differs
     # from 9.9.9 → skew is info, never FAIL.
@@ -3128,7 +3185,7 @@ def test_doctor_prints_only_display_identity(
     _login_config(tmp_path)
     response = {"org_id": org_id, "authority": "operator", "client_id": "operator"}
     _respond(monkeypatch, json.dumps(response).encode())
-    mod.cmd_doctor([])
+    mod.main(["doctor"])
 
     output = capsys.readouterr()
     assert f"reachable, operator token valid (org {display})\n" in output.out
@@ -3145,9 +3202,7 @@ def test_doctor_server_unreachable_fails(tmp_path, monkeypatch) -> None:
         raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(client, "_transport", httpx.MockTransport(refuse))
-    findings: list = []
-    mod._doctor_server(findings)
-    [(status, _check, detail)] = findings
+    status, _check, detail = mod._doctor_server()
     assert status == mod.DOCTOR_FAIL
     assert "unreachable" in detail
 
@@ -3181,10 +3236,7 @@ def test_doctor_checks_capture_only_enrollment(tmp_path, monkeypatch, authority)
             {"org_id": "pilot", "authority": authority, "client_id": "alice"}
         ).encode(),
     )
-    findings = []
-    mod._doctor_server(findings)
-
-    [(status, check, detail)] = findings
+    status, check, detail = mod._doctor_server()
     assert check == f"server[{url}]"
     assert "private-capture-token" not in detail
     assert requests[0].headers["Authorization"] == "Bearer private-capture-token"
@@ -3275,10 +3327,7 @@ def test_doctor_rejects_an_unsafe_saved_url_before_urlopen(
         "_transport",
         httpx.MockTransport(lambda request: pytest.fail("opened an unsafe saved URL")),
     )
-    findings: list = []
-    mod._doctor_server(findings)
-
-    [(status, _check, detail)] = findings
+    status, _check, detail = mod._doctor_server()
     assert status == mod.DOCTOR_INFO
     assert "sediment login <url>" in detail
 
@@ -3317,8 +3366,7 @@ def test_doctor_rejects_redirect_without_opening_the_target(
     try:
         host, port = server.server_address
         _login_config(tmp_path, f"http://{host}:{port}")
-        findings: list = []
-        mod._doctor_server(findings)
+        status, _check, detail = mod._doctor_server()
     finally:
         server.shutdown()
         thread.join()
@@ -3327,7 +3375,6 @@ def test_doctor_rejects_redirect_without_opening_the_target(
     assert [path for path, _authorization in requests] == ["/v1/me"]
     assert requests[0][1] is not None
     assert requests[0][1].startswith("Bearer ")
-    [(status, _check, detail)] = findings
     assert status == mod.DOCTOR_FAIL
     assert "HTTP 302" in detail
 
@@ -3388,12 +3435,7 @@ def test_transcript_fallback_is_independent_of_agent_repository(tmp_path):
     assert result.returncode == 0, result.stderr
 
     def check():
-        return capture._doctor_agent_hook(
-            "transcript",
-            [settings],
-            " transcript --agent claude-code",
-            event="SessionEnd",
-        )[0]
+        return capture.Agent("claude-code", settings, "SessionEnd").check()[0]
 
     assert check() == capture.DOCTOR_OK
     hook["command"] = hook["command"].replace(

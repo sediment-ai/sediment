@@ -1,1652 +1,553 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Install, inspect, and remove local and fleet capture settings."""
+"""Install, inspect and remove capture."""
 
-from __future__ import annotations
-
-import importlib.resources
 import json
 import os
 import re
 import shlex
 import sys
-import tempfile
 import tomllib
 import urllib.parse
-import zipapp
 import zipfile
-from collections.abc import Callable, Iterator
-from datetime import datetime
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import suppress
+from tempfile import TemporaryDirectory
 from pathlib import Path
-from typing import Literal
-from uuid import uuid4
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Annotated, Literal, TypeGuard, TypedDict, NotRequired
 
 import click
-from pydantic import AwareDatetime, BaseModel, Field, StrictBool, StrictInt
+from pydantic import AwareDatetime, BaseModel, Field, StrictInt, TypeAdapter, ConfigDict
 
-from ._commands import operator_command
-from . import __version__ as _CLI_VERSION
-from . import attribution, client, delivery, ui, version_skew_advice
-from .attribution import (
-    _CAPTURE_FAILURE_REASONS,
-    _CURSOR_HOOKS,
-    HOOK_BLOCK_BEGIN,
-    MARKER_FILENAME,
-    _git,
-    _git_dir,
-    _hooks_dir,
-    _log_path,
-    _normalize_repo_slug,
-    _read_cursor_env,
-    _read_env_file,
-    _read_markers,
-    _resolve_repo_slug,
-    _sh_env_file,
-)
+from . import __version__, attribution as git, client, delivery, ui, version_skew_advice
+from ._commands import entrypoint, flag, operator_command
+from .cli import cli
 
+DOCTOR_FAIL, DOCTOR_INFO, DOCTOR_OK = "FAIL", "info", "ok"
+type Finding = tuple[Literal["FAIL", "info", "ok"], str, str]
+type Config = dict[str, object]
+
+
+class _Command(TypedDict):
+    command: str
+    matcher: NotRequired[str]
+
+
+_CURSOR_LIST = TypeAdapter(list[_Command])
+_PACKAGE = Path(__file__).resolve().parent
 HOOK_BUNDLE_FILENAME = "sediment-hooks.pyz"
-_HOOK_BUNDLE_MODULES = (
-    "attribution.py",
-    "delivery.py",
+HOOK_BLOCK_BEGIN = git.HOOK_BLOCK_BEGIN
+_MODULES = ("attribution.py", "delivery.py")
+_BLOCK = re.compile(rf"{HOOK_BLOCK_BEGIN}(.*?)# <<< sediment-attribution <<<\n?", re.S)
+_SHELL = re.compile(
+    r"^#!\s*(?:\S*/)?(?:env\s+(?:-\S+\s+)*(?:\S*/)?)?(?:ba|da|a|k|z)?sh(?:\s|$)"
 )
-HOOK_BLOCK_END = "# <<< sediment-attribution <<<"
-_HOOK_BLOCK_RE = re.compile(
-    re.escape(HOOK_BLOCK_BEGIN) + r"(.*?)" + re.escape(HOOK_BLOCK_END) + r"\n?",
-    re.DOTALL,
-)
-_REPO_HOOKS = (("post-commit", "stamp"),)
-_LEGACY_REPO_HOOKS = ("post-commit", "prepare-commit-msg", "pre-push")
-_SEDIMENT_EXE_RE = re.compile(
-    r'^"[^"]*/sediment(?:\.exe)?" (?:cursor-hook|mark|transcript)(?:\s|$)',
-    re.IGNORECASE,
-)
+_LEGACY = ("prepare-commit-msg", "pre-push")
 
-
-def _is_sediment_command(command: str) -> bool:
-    normalized = command.replace("\\", "/")
-    return (
-        HOOK_BUNDLE_FILENAME in normalized
-        or bool(_SEDIMENT_EXE_RE.match(normalized))
-        or " -m sediment_cli.transcript " in normalized
-    )
-
-
-def _package_source_bytes(filename: str) -> bytes:
-    return importlib.resources.files("sediment_cli").joinpath(filename).read_bytes()
-
-
-def build_hooks_zipapp(target: Path) -> Path:
-    """Build a standalone stdlib-only ``.pyz`` hook archive from ``sediment_cli``."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".sediment-hooks-") as staging:
-        pkg_dir = Path(staging) / "sediment_cli"
-        pkg_dir.mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "__init__.py").write_text(
-            "# SPDX-License-Identifier: AGPL-3.0-or-later\n"
-            f"__version__ = {json.dumps(_CLI_VERSION)}\n",
-            encoding="utf-8",
-        )
-        for name in _HOOK_BUNDLE_MODULES:
-            (pkg_dir / name).write_bytes(_package_source_bytes(name))
-        temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-        try:
-            zipapp.create_archive(
-                staging,
-                temporary,
-                interpreter="/usr/bin/env python3",
-                main="sediment_cli.attribution:main",
-                compressed=True,
-            )
-            temporary.chmod(0o755)
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
-    return target
-
-
-def _local_hook_bundle() -> Path:
-    """Return the user-local ``.pyz`` hook bundle, refreshing it from source."""
-    return build_hooks_zipapp(Path.home() / ".sediment" / HOOK_BUNDLE_FILENAME)
-
-
-# Claude Code tools whose use means "this session touched the repo" (edits and
-# shell — shell covers agent-run `git commit`). MultiEdit is gone in 2.x
-# clients but 1.x dispatches matchers by exact token, so keep it for them.
 CLAUDE_MATCHER = "Edit|MultiEdit|Write|NotebookEdit|Bash"
-
-
-def _error(message: str) -> None:
-    print(ui.error_line(message), file=sys.stderr)
+_MODULE = " -m sediment_cli.transcript "
+_STRICT = ConfigDict(strict=True, hide_input_in_errors=True)
+_OBJECT = TypeAdapter(dict[str, object], config=_STRICT)
+_LIST = TypeAdapter(list[object], config=_STRICT)
+_CLAUDE_DIR = "/Library/Application Support/ClaudeCode"
+_MANAGED = Path(_CLAUDE_DIR if sys.platform == "darwin" else "/etc/claude-code")
+_MANAGED /= "managed-settings.json"
+_PI_PATHS = (_PACKAGE / "_pi", _PACKAGE.parents[1] / "shims/pi")
+type Event = Literal["PostToolUse", "SessionEnd", "PreToolUse", "cursor", "pi"]
+type Edit = Literal["install", "remove"]
+type Action = Edit | Literal["check"]
+_EVENTS = {
+    "PostToolUse": ("hook", "mark --tool "),
+    "SessionEnd": ("transcript hook", "transcript --agent "),
+    "PreToolUse": ("snapshot hook", "transcript snapshot --agent "),
+    "cursor": ("hooks", ""),
+    "pi": ("extension", ""),
+}
+_LOGIN = "run sediment login <url> --capture --with-token"
+_DELIVERY = "SEDIMENT_DELIVERY_DIR"
+_PI = "SEDIMENT_PI_TRANSCRIPTS"
+_ENDPOINT = "SEDIMENT_OTLP_ENDPOINT"
+_INGEST = "SEDIMENT_INGEST_TOKEN"
+ENV_BLOCK_BEGIN = "# >>> sediment env >>>"
+_ENV_BLOCK = f"""{ENV_BLOCK_BEGIN}
+[ -f "$HOME/.sediment/env.sh" ] && . "$HOME/.sediment/env.sh"
+# <<< sediment env <<<
+"""
+_PROFILES = (".zprofile", ".profile", ".bashrc")
+_CODEX_OTEL_BEGIN = "# BEGIN SEDIMENT CODEX TELEMETRY"
+_CODEX_OTEL_END = "# END SEDIMENT CODEX TELEMETRY"
+_TABLE = re.compile(rf"^{_CODEX_OTEL_BEGIN}\n.*?^{_CODEX_OTEL_END}\n?", re.M | re.S)
+_TIME = TypeAdapter(AwareDatetime)
+_OWNED = re.compile(
+    r'sediment-hooks\.pyz| -m sediment_cli\.transcript |(?i:^"[^"]*/sediment(?:\.exe)?" (?:cursor-hook|mark|transcript)(?:\s|$))'
+)
 
 
 def _warn(message: str) -> None:
-    print(ui.warn_line(message), file=sys.stderr)
+    click.echo(ui.warn_line(message), err=True)
 
 
-def _skipped(message: str) -> str:
-    """Report a step skipped because what it wires is absent, and return the
-    installer's status word."""
-    print(ui.style(message, "dim", stream=sys.stderr), file=sys.stderr)
-    return "skipped"
+def _require(condition: object, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
 
 
-def _install_repo_hooks(hooks_dir: Path) -> list[str]:
-    """Install the post-commit hook block and clean legacy Git-notes hook blocks."""
-    installed = [
-        name
-        for name, sub in _REPO_HOOKS
-        if _install_hook_block(hooks_dir / name, _script_invocation(sub))
-    ]
-    for legacy in ("prepare-commit-msg", "pre-push"):
-        _remove_hook_block(hooks_dir / legacy)
-    return installed
+def _read(path: Path, default: str = "") -> str:
+    with suppress(FileNotFoundError):
+        return path.read_text(encoding="utf-8")
+    return default
 
 
-DOCTOR_FAIL = "FAIL"
-DOCTOR_OK = "ok"
-DOCTOR_INFO = "info"
-
-_SCRIPT_PATH_RE = re.compile(r'"([^"]*(?:sediment-hooks\.pyz|/sediment(?:\.exe)?))"')
-_DOCTOR_LOG_EVENTS = (
-    "unhooked-repo",
-    *_CAPTURE_FAILURE_REASONS,
-)
-
-Finding = tuple[str, str, str]
-
-
-def _hook_block_body(hook_file: Path) -> str | None:
-    """Our marked block's contents in ``hook_file``, or None when absent.
-
-    A missing file, a binary one, and a file whose block was deleted by hand
-    all read the same: absent. Callers pass the path under the hooks dir git
-    will actually execute (``_hooks_dir``), never a guessed one.
-    """
-    try:
-        content = hook_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    match = _HOOK_BLOCK_RE.search(content)
-    return match.group(1) if match else None
+def build_hooks_zipapp(target: Path) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    main = "from sediment_cli.attribution import main\nraise SystemExit(main())\n"
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        path = Path(tmp) / target.name
+        path.write_bytes(b"#!/usr/bin/env python3\n")
+        with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as app:
+            app.writestr("__main__.py", main)
+            app.writestr("sediment_cli/__init__.py", f"__version__ = {__version__!r}\n")
+            for name in _MODULES:
+                app.write(_PACKAGE / name, f"sediment_cli/{name}")
+        path.chmod(0o755)
+        path.replace(target)
+    return target
 
 
-def _referenced_script(block: str) -> Path | None:
-    """The stamper path a hook block or agent hook command invokes.
-
-    Both invocation builders quote it (``_script_invocation`` uses
-    ``sys.executable``, ``_fleet_invocation`` a PATH ``python3``), so one
-    quoted-path match covers per-repo and fleet installs alike.
-    """
-    match = _SCRIPT_PATH_RE.search(block)
-    return Path(match.group(1)) if match else None
-
-
-def _iter_hooks(blocks: list) -> Iterator[dict]:
-    """Every hook entry inside an agent config's event list. Shapes that are
-    not ours to read are skipped rather than raised on — a hand-edited config
-    must never crash install, uninstall, or doctor."""
-    for block in blocks:
-        if isinstance(block, dict) and isinstance(block.get("hooks"), list):
-            for hook in block["hooks"]:
-                if isinstance(hook, dict):
-                    yield hook
-
-
-def _agent_hook_commands(path: Path, event: str) -> list[str] | None:
-    """Our ``mark`` commands under ``event`` in an agent config.
-
-    ``[]`` means the file parsed and holds none of ours; None means the file
-    exists but cannot be trusted (unreadable, invalid JSON, wrong shape) —
-    a different finding than absent, and the same refusal ``install`` makes.
-    """
-    if not path.exists():
-        return []
-    config = _load_json(path)
-    if config is None:
-        return None
-    try:
-        blocks = _entries(_hooks(config), event)
-    except ValueError:
-        return None
-    return [
-        hook["command"]
-        for hook in _iter_hooks(blocks)
-        if isinstance(hook.get("command"), str)
-        and _is_sediment_command(hook["command"])
-    ]
-
-
-def _transcript_source_available(command: str) -> bool:
-    # Never execute an interpreter or shell command read from agent settings.
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return False
-    if (
-        len(words) < 6
-        or not words[0].startswith("PYTHONPATH=")
-        or words[2:6] != ["-P", "-S", "-m", "sediment_cli.transcript"]
-    ):
-        return False
-    package = Path(words[0].removeprefix("PYTHONPATH=")) / "sediment_cli"
-    python = Path(words[1])
-    return (
-        python.is_absolute()
-        and python.is_file()
-        and os.access(python, os.X_OK)
-        and package.is_absolute()
-        and all(
-            (package / name).is_file()
-            for name in ("__init__.py", "transcript.py", "delivery.py")
-        )
-    )
-
-
-def _doctor_agent_hook(
-    check: str,
-    paths: list[Path],
-    subcommand: str,
-    *,
-    event: str = "PostToolUse",
-    required: bool = True,
-) -> Finding:
-    """One finding for an agent hook entry that may live in several files.
-
-    Claude Code reads an MDM-managed file *and* the per-user one; either
-    carrying the entry means the agent marks. A file that does not parse is
-    reported as its own failure rather than counted as absent — that is the
-    state where ``install`` refuses to write and says nothing else.
-
-    An agent this machine does not have reports info, never FAIL —
-    ``install`` skips it on the same presence gate, and a doctor that goes
-    red for a Codex-less machine gets ignored (``_doctor_pi_extension``
-    already carries this rule).
-    """
-    if not any(path.parent.exists() for path in paths):
-        return (
-            DOCTOR_INFO,
-            check,
-            f"not detected ({paths[-1].parent} does not exist)",
-        )
-    searched = []
-    for path in paths:
-        commands = _agent_hook_commands(path, event)
-        if commands is None:
-            return (
-                DOCTOR_FAIL,
-                check,
-                f"{path} is not valid JSON — install refuses it",
-            )
-        matching = [
-            c
-            for c in commands
-            if subcommand in c.replace(" -m sediment_cli.transcript ", " transcript ")
-        ]
-        if matching:
-            command = matching[0]
-            if (
-                " -m sediment_cli.transcript " in command
-                and not _transcript_source_available(command)
-            ):
-                return (
-                    DOCTOR_FAIL,
-                    check,
-                    f"{path} has an unavailable transcript interpreter or package — re-run install --transcripts",
-                )
-            script = _referenced_script(command)
-            if script is not None and not script.exists():
-                return (
-                    DOCTOR_FAIL,
-                    check,
-                    f"{path} invokes {script}, which does not exist — "
-                    "re-run install to repoint it",
-                )
-            return (DOCTOR_OK, check, f"present in {path}")
-        searched.append(str(path))
-    if required:
-        return (
-            DOCTOR_FAIL,
-            check,
-            f"no '{subcommand}' entry in {' or '.join(searched)} — "
-            "sessions are never marked; run install",
-        )
-    return (
-        DOCTOR_INFO,
-        check,
-        f"not installed in {' or '.join(searched)} (opt in with --transcripts)",
-    )
-
-
-def _doctor_fleet(findings: list[Finding]) -> None:
-    """Check ``init.templateDir`` — the fleet's only stamping mechanism.
-
-    Reads the *effective* value rather than the system scope alone: a global
-    or repo-level override is what git will really use when cloning, and a
-    fleet check that misses the override reports a template that is not
-    actually in play.
-    """
-    template_dir = _git(["config", "--get", "init.templateDir"])
-    if not template_dir:
-        findings.append(
-            (
-                DOCTOR_INFO,
-                "fleet template",
-                "init.templateDir unset — not a fleet machine",
-            )
-        )
-        return
-    if not _is_our_template_dir(template_dir):
-        findings.append(
-            (
-                DOCTOR_FAIL,
-                "fleet template",
-                f"init.templateDir is {template_dir}, whose post-commit is not "
-                "sediment's — new clones will not stamp",
-            )
-        )
-        return
-    block = _hook_block_body(Path(template_dir) / "hooks" / "post-commit")
-    script = _referenced_script(block or "")
-    if script is None:
-        findings.append(
-            (
-                DOCTOR_FAIL,
-                "fleet template",
-                f"{template_dir} post-commit names no stamper script — "
-                "re-run install --fleet",
-            )
-        )
-        return
-    if not script.exists():
-        findings.append(
-            (
-                DOCTOR_FAIL,
-                "fleet template",
-                f"{template_dir} invokes {script}, which does not exist — "
-                "every clone stamps nothing",
-            )
-        )
-        return
-    try:
-        with zipfile.ZipFile(script) as archive:
-            differs = any(
-                archive.read(f"sediment_cli/{name}") != _package_source_bytes(name)
-                for name in _HOOK_BUNDLE_MODULES
-            )
-    except (OSError, KeyError, zipfile.BadZipFile) as exc:
-        findings.append(
-            (
-                DOCTOR_INFO,
-                "fleet template",
-                f"could not read {script} to compare revisions: {exc}",
-            )
-        )
-        return
-    if differs:
-        findings.append(
-            (
-                DOCTOR_INFO,
-                "fleet template",
-                f"{script} differs from the running package — "
-                "confirm which revision the fleet should be on",
-            )
-        )
-        return
-    findings.append((DOCTOR_OK, "fleet template", f"{template_dir} invokes {script}"))
-
-
-def _doctor_log(findings: list[Finding]) -> None:
-    """Summarize the attribution log's misses, and name the repos to re-run in.
-
-    Informational on purpose. These are historical events, and the live
-    checks above and below decide the exit code: failing on the log would
-    keep doctor red long after the cause was fixed, until someone deleted a
-    file. The value here is the pointer — an unhooked repo nobody passed to
-    doctor is otherwise invisible, which is exactly how it stayed hidden for
-    months.
-    """
-    path = _log_path()
-    counts: dict[str, int] = {}
-    repos: list[str] = []
-    stamps: list[datetime] = []
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        findings.append((DOCTOR_INFO, "attribution log", f"{path}: no events recorded"))
-        return
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict):
-            continue
-        event = entry.get("event")
-        if event not in _DOCTOR_LOG_EVENTS:
-            continue
-        counts[event] = counts.get(event, 0) + 1
-        # Parsed, not string-compared: the log is append-only UTC today, but
-        # a string max would silently mis-order the moment it is not.
-        try:
-            instant = datetime.fromisoformat(str(entry.get("at", "")))
-            if instant.tzinfo is not None:
-                stamps.append(instant)
-        except ValueError:
-            pass
-        git_dir = entry.get("git_dir")
-        if (
-            event == "unhooked-repo"
-            and isinstance(git_dir, str)
-            and git_dir not in repos
-        ):
-            repos.append(git_dir)
-    if not counts:
-        findings.append((DOCTOR_INFO, "attribution log", f"{path}: no misses recorded"))
-        return
-    summary = ", ".join(f"{count} {event}" for event, count in sorted(counts.items()))
-    latest = max(stamps, default=None)
-    detail = summary
-    if latest is not None:
-        detail += f" (most recent {latest.isoformat(timespec='seconds')})"
-    if repos:
-        detail += f"; unhooked: {', '.join(repos)} — pass these to doctor or install"
-    findings.append((DOCTOR_INFO, "attribution log", detail))
-
-
-def _doctor_hooks(findings: list[Finding], label: str, repo: Path) -> None:
-    """Check that the repository's post-commit hook carries a runnable block."""
-    hooks_dir = _hooks_dir(repo)
-    if hooks_dir is None:
-        findings.append(
-            (
-                DOCTOR_FAIL,
-                f"hooks[{label}]",
-                "cannot resolve the hooks dir git would run",
-            )
-        )
-        return
-    broken = []
-    for name, invocation in _REPO_HOOKS:
-        subcommand = invocation.split()[0]
-        block = _hook_block_body(hooks_dir / name)
-        if block is None:
-            broken.append(f"{name} missing")
-            continue
-        if subcommand not in block:
-            broken.append(f"{name} does not invoke {subcommand}")
-            continue
-        script = _referenced_script(block)
-        if script is None:
-            broken.append(f"{name} names no hook bundle or executable")
-        elif not script.exists():
-            broken.append(f"{name} invokes {script}, which does not exist")
-    if broken:
-        findings.append(
-            (
-                DOCTOR_FAIL,
-                f"hooks[{label}]",
-                f"{'; '.join(broken)} (in {hooks_dir}) — run install {repo}",
-            )
-        )
-        return
-    findings.append(
-        (DOCTOR_OK, f"hooks[{label}]", f"post-commit current in {hooks_dir}")
-    )
-
-
-def _doctor_markers(findings: list[Finding], label: str, repo: Path) -> None:
-    """Inspect pending generations without writing or guessing consumption."""
-    check = f"markers[{label}]"
-    git_dir = _git_dir(repo)
-    if git_dir is None:
-        return
-    markers = _read_markers(git_dir / MARKER_FILENAME)
-    if not markers:
-        findings.append((DOCTOR_OK, check, "no unconsumed markers"))
-        return
-    findings.append(
-        (
-            DOCTOR_INFO,
-            check,
-            f"{len(markers)} pending generation(s) — inspect the attribution log or delivery status before retrying; "
-            "marker timestamps do not establish consumption",
-        )
-    )
-
-
-def _doctor_pi_extension() -> Finding:
-    """The pi shim's registration finding.
-
-    pi is an opt-in second harness: a machine without it reports info, never
-    FAIL (a doctor that goes red for normal states gets ignored). pi present
-    but the shim unregistered is FAIL — those sessions are never marked.
-
-    Installed CLIs carry the same MIT extension as source checkouts.
-    """
-    path = _pi_settings_path()
-    if not path.parent.exists():
-        return (DOCTOR_INFO, "pi extension", "pi not detected (no ~/.pi/agent)")
-    config = _load_json(path)
-    if config is None:
-        return (
-            DOCTOR_FAIL,
-            "pi extension",
-            f"{path} is not valid JSON — install refuses it",
-        )
-    shim = _pi_extension_dir()
-    if shim is None:
-        return (
-            DOCTOR_FAIL,
-            "pi extension",
-            "extension files missing — reinstall sediment-cli, then run install",
-        )
-    extensions = config.get("extensions")
-    if isinstance(extensions, list) and str(shim) in extensions:
-        return (DOCTOR_OK, "pi extension", f"registered in {path}")
-    return (
-        DOCTOR_FAIL,
-        "pi extension",
-        f"not registered in {path} — pi sessions are never marked; run install",
-    )
-
-
-def _doctor_cursor_hooks(*, capture: bool = True) -> Finding:
-    path = _cursor_hooks_path()
-    if not path.parent.exists():
-        return (DOCTOR_INFO, "cursor hooks", "Cursor not detected (no ~/.cursor)")
-    config = _load_json(path)
-    if config is None:
-        return (
-            DOCTOR_FAIL,
-            "cursor hooks",
-            f"{path} is not valid JSON — install refuses it",
-        )
-    try:
-        hooks = _cursor_hooks(config)
-    except ValueError as exc:
-        return (DOCTOR_FAIL, "cursor hooks", f"{path} {exc}")
-    for event, matcher in _CURSOR_HOOKS.items():
-        entries = hooks.get(event, [])
-        ours = [entry for entry in entries if _is_cursor_hook(entry)]
-        if len(ours) != 1:
-            return (
-                DOCTOR_FAIL,
-                "cursor hooks",
-                f"{event} has {len(ours)} Sediment entries; run install",
-            )
-        script = _referenced_script(ours[0]["command"])
-        if script is not None and not script.exists():
-            return (
-                DOCTOR_FAIL,
-                "cursor hooks",
-                f"{path} invokes {script}, which does not exist — re-run install",
-            )
-        command = ours[0]["command"]
-        if command not in {
-            _cursor_hook_command(env=True),
-            _cursor_hook_command(env=False),
-        }:
-            return (
-                DOCTOR_FAIL,
-                "cursor hooks",
-                f"{event} has a stale command; run install",
-            )
-        if ours[0] != _cursor_hook_entry(command, matcher):
-            return (
-                DOCTOR_FAIL,
-                "cursor hooks",
-                f"{event} has a stale matcher or shape; run install",
-            )
-    # `--agent cursor` reports this in its own capture endpoint row.
-    status, _, detail = (
-        _doctor_capture_endpoint(cursor=True) if capture else (DOCTOR_OK, "", "")
-    )
-    if status == DOCTOR_FAIL:
-        return (status, "cursor hooks", detail)
-    return (DOCTOR_OK, "cursor hooks", f"present in {path}")
-
-
-def cmd_doctor(
-    repos: list[str],
-    agent: str | None = None,
-    session_id: str | None = None,
-    transcripts: bool = False,
-    inference_calls: bool = False,
-) -> int:
-    """One-shot client-side health check. Exits 1 when any check FAILs.
-
-    Exit codes: 0 every check passed (``info`` findings do not count), 1 at
-    least one FAIL, 2 bad arguments. Suitable for an
-    MDM-scheduled script: one line per finding on stdout, verdict in the
-    exit code.
-    """
-    findings: list[Finding] = []
-    for harness, paths in (
-        ("claude-code", _claude_settings_candidates()),
-        ("codex", [_codex_hooks_path()]),
-    ):
-        if agent is not None and agent != harness:
-            continue
-        findings.append(
-            _doctor_agent_hook(f"{harness} hook", paths, f"mark --tool {harness}")
-        )
-        findings.append(
-            _doctor_agent_hook(
-                f"{harness} transcript hook",
-                paths,
-                f" transcript --agent {harness}",
-                event="SessionEnd",
-                required=transcripts,
-            )
-        )
-        if harness == "claude-code":
-            findings.append(
-                _doctor_agent_hook(
-                    "claude-code snapshot hook",
-                    paths,
-                    " transcript snapshot --agent claude-code",
-                    event="PreToolUse",
-                    required=False,
-                )
-            )
-    if agent in (None, "cursor"):
-        findings.append(_doctor_cursor_hooks(capture=agent is None))
-    if agent in (None, "pi"):
-        findings.append(_doctor_pi_extension())
-    if agent is not None:
-        required_checks = {f"{agent} hook", "cursor hooks", "pi extension"}
-        if transcripts:
-            required_checks.add(f"{agent} transcript hook")
-        findings = [
-            (
-                DOCTOR_FAIL
-                if status == DOCTOR_INFO and check in required_checks
-                else status,
-                check,
-                detail,
-            )
-            for status, check, detail in findings
-        ]
-        if agent == "pi" and transcripts:
-            enabled = os.environ.get("SEDIMENT_PI_TRANSCRIPTS") == "1"
-            findings.append(
-                (
-                    DOCTOR_OK if enabled else DOCTOR_FAIL,
-                    "pi transcript opt-in",
-                    "enabled"
-                    if enabled
-                    else "set SEDIMENT_PI_TRANSCRIPTS=1 in the pi environment",
-                )
-            )
-    _doctor_fleet(findings)
-    _doctor_log(findings)
-    if agent is None:
-        _doctor_server(findings)
-    findings.append(
-        _doctor_capture_endpoint(
-            required=agent in ("cursor", "pi") or transcripts,
-            cursor=agent == "cursor",
-        )
-    )
-    findings.append(_doctor_delivery(os.environ.get("SEDIMENT_DELIVERY_DIR")))
-    for repo in repos:
-        path = Path(repo).resolve()
-        label = str(path)
-        if _git_dir(path) is None:
-            findings.append((DOCTOR_FAIL, f"repo[{label}]", "not a git work tree"))
-            continue
-        _doctor_hooks(findings, label, path)
-        _doctor_markers(findings, label, path)
-        if agent is not None and session_id is not None:
-            _doctor_session_evidence(
-                findings, path, agent, session_id, transcripts, inference_calls
-            )
-    width = max(len(status) for status, _, _ in findings)
-    for status, check, detail in findings:
-        # info stays neutral — phosphor is for passing checks only.
-        color = {DOCTOR_FAIL: "iron-oxide", DOCTOR_OK: "phosphor"}.get(status, "dim")
-        print(f"{ui.style(f'{status:<{width}}', color)}  {check}: {detail}")
-    failures = sum(1 for status, _, _ in findings if status == DOCTOR_FAIL)
-    if failures:
-        # Flush first: the two streams are separately buffered, so without
-        # this the verdict lands above the findings it summarizes whenever
-        # stdout is a pipe (the MDM-script case).
-        sys.stdout.flush()
-        verdict = ui.style(
-            f"{failures} check(s) failed.", "iron-oxide", stream=sys.stderr
-        )
-        print(f"\n{verdict}", file=sys.stderr)
-    return 1 if failures else 0
-
-
-def _venv_root_for(executable: Path) -> Path | None:
-    """Return the virtualenv root that owns ``executable``, if any."""
-    for root in (executable.parent.parent, executable.parent):
-        if (root / "pyvenv.cfg").is_file():
-            return root
-    return None
-
-
-def _sediment_executable() -> str | None:
-    """The selected ``sediment`` command, or None on a bare checkout.
-
-    Resolved at INSTALL time and embedded absolute: hook runtime PATH (a
-    Dock-launched agent, a bare git env) cannot be trusted to contain the
-    user's tool bin dir. Honor an explicitly invoked CLI, including a retained
-    source checkout. Bare scripts skip virtualenv shims that are not the
-    active interpreter's environment.
-    """
+def _script_invocation(command: str, prefix: str | None = None) -> str:
+    if prefix:
+        return f'python3 "{prefix}/{HOOK_BUNDLE_FILENAME}" {command} || true'
     invoked = Path(sys.argv[0]).absolute()
-    if invoked.name == "sediment" and invoked.is_file() and os.access(invoked, os.X_OK):
-        return str(invoked)
-    try:
-        active_prefix = Path(sys.prefix).resolve()
-    except OSError:
-        active_prefix = Path(sys.prefix)
-    for d in os.get_exec_path():
-        cand = Path(d) / "sediment"
-        if not (cand.is_file() and os.access(cand, os.X_OK)):
-            continue
-        try:
-            resolved = cand.resolve()
-        except OSError:
-            resolved = cand
-        owned = _venv_root_for(resolved)
-        if owned is not None:
-            try:
-                if owned.resolve() != active_prefix:
-                    continue
-            except OSError:
-                continue
-        return str(cand.absolute())
-    return None
+    candidates = (Path(p) / "sediment" for p in os.get_exec_path())
+    paths = (p for p in (invoked, *candidates) if p.name == "sediment" and p.is_file())
+    for exe in (p for p in paths if os.access(p, os.X_OK)):
+        folder = exe.resolve().parent
+        owners = (p for p in (folder.parent, folder) if (p / "pyvenv.cfg").is_file())
+        if exe == invoked or next(owners, None) in (None, Path(sys.prefix).resolve()):
+            return f'"{exe.absolute()}" {command} || true'
+    if command.startswith("transcript "):
+        root = shlex.quote(str(_PACKAGE.parent))
+        args = command.removeprefix("transcript ")
+        return f"PYTHONPATH={root} {shlex.quote(sys.executable)} -P -S -m sediment_cli.transcript {args} || true"
+    bundle = Path.home() / ".sediment" / HOOK_BUNDLE_FILENAME
+    if command == "stamp":
+        build_hooks_zipapp(bundle)
+    return f'"{sys.executable}" "{bundle}" {command} || true'
 
 
-def _repo_root_file(*relpath: str) -> Path | None:
-    """Resolve a checkout file by walking up from this module. Returns None
-    when installed from a wheel, where checkout-only assets are absent."""
-    here = Path(__file__).resolve()
-    for parent in here.parents[:5]:
-        cand = parent.joinpath(*relpath)
-        if cand.exists():
-            return cand
-    return None
-
-
-def _script_invocation(subcommand: str) -> str:
-    exe = _sediment_executable()
-    if exe:
-        return f'"{exe}" {subcommand} || true'
-    bundle = _local_hook_bundle()
-    return f'"{sys.executable}" "{bundle}" {subcommand} || true'
-
-
-# Interpreters whose scripts can safely receive an appended sh block. A
-# substring test would wrongly admit fish/pwsh (both contain "sh"), whose
-# syntax our block would break.
-_POSIX_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
-
-
-def _sh_compatible(content: str) -> bool:
-    """True if a hook script can safely receive an appended sh block."""
-    first = content.splitlines()[0] if content else ""
-    if not first.startswith("#!"):
-        return True  # git runs shebang-less hooks through sh
-    parts = first[2:].strip().split()
-    if not parts:
+def _install_hook_block(path: Path, command: str) -> bool:
+    text = None
+    with suppress(OSError, UnicodeError):
+        text = _read(path, "#!/bin/sh\n")
+    if text is None or (text.startswith("#!") and not _SHELL.match(text)):
+        _warn(f"{path} is not an sh script; install manually")
         return False
-    interpreter = Path(parts[0]).name
-    if interpreter == "env":
-        rest = [p for p in parts[1:] if not p.startswith("-")]  # skip env flags
-        interpreter = Path(rest[0]).name if rest else ""
-    return interpreter in _POSIX_SHELLS
-
-
-def _install_hook_block(hook_file: Path, command: str) -> bool:
-    """Insert/replace our marked block in a hook script, preserving the rest.
-
-    Refuses (returns False) when the existing hook is not an sh script —
-    appending sh to a python/binary hook would break every commit/push, the
-    one thing the stamper must never do.
-
-    The block saves the status it found and restores it after ``command``.
-    ``command`` ends in ``|| true``, so a Sediment failure cannot fail the
-    commit or push. The restore runs in a subshell: later hook commands still
-    run, and ``set -e`` doesn't treat the restored status as a block failure.
-    """
-    # The subshell restores the previous command's status without exiting the
-    # hook or leaking `__sediment_status`. `&& :` keeps that restored status
-    # from tripping `set -e` before later commands.
-    block = (
-        f"{HOOK_BLOCK_BEGIN}\n"
-        "(\n"
-        "    __sediment_status=$?\n"
-        f"    {command}\n"
-        '    exit "$__sediment_status"\n'
-        ") && :\n"
-        f"{HOOK_BLOCK_END}\n"
-    )
-    if hook_file.exists():
-        try:
-            content = hook_file.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            _warn(
-                f"{hook_file} is not a text hook script; "
-                "not modified — install this hook manually"
-            )
-            return False
-        if not _sh_compatible(content):
-            _warn(
-                f"{hook_file} is not an sh script; "
-                "not modified — install this hook manually"
-            )
-            return False
-        if _HOOK_BLOCK_RE.search(content):
-            # Replace via a function, not the string form: `block` embeds an
-            # absolute script path, so a literal `\` or a `\g`/`\1` sequence in
-            # it would be parsed as a replacement escape and raise re.error
-            # (breaks the re-install path on Windows paths like C:\…).
-            content = _HOOK_BLOCK_RE.sub(lambda _m: block, content)
-        else:
-            if content and not content.endswith("\n"):
-                content += "\n"
-            content += block
-    else:
-        content = f"#!/bin/sh\n{block}"
-    hook_file.parent.mkdir(parents=True, exist_ok=True)
-    hook_file.write_text(content, encoding="utf-8")
-    hook_file.chmod(hook_file.stat().st_mode | 0o755)
+    block = f"""{HOOK_BLOCK_BEGIN}
+(
+    __sediment_status=$?
+    {command}
+    exit "$__sediment_status"
+) && :
+# <<< sediment-attribution <<<
+"""
+    result, n = _BLOCK.subn(lambda _: block, text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    separator = "\n" if text and not text.endswith("\n") else ""
+    path.write_text(result if n else text + separator + block, encoding="utf-8")
+    path.chmod(path.stat().st_mode | 0o755)
     return True
 
 
-def _remove_hook_block(hook_file: Path) -> None:
-    if not hook_file.exists():
-        return
-    try:
-        content = hook_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return  # not a text hook we ever wrote to
-    hook_file.write_text(_HOOK_BLOCK_RE.sub("", content), encoding="utf-8")
-
-
-def _claude_settings_path() -> Path:
-    return Path.home() / ".claude" / "settings.json"
-
-
-def _codex_hooks_path() -> Path:
-    home = os.environ.get("CODEX_HOME")
-    return (Path(home) if home else Path.home() / ".codex") / "hooks.json"
-
-
-def _cursor_hooks_path() -> Path:
-    return Path.home() / ".cursor" / "hooks.json"
-
-
-def _pi_settings_path() -> Path:
-    return Path.home() / ".pi" / "agent" / "settings.json"
-
-
-def _pi_extension_dir() -> Path | None:
-    """Resolve the packaged MIT extension, or the editable checkout's shim."""
-    packaged = Path(__file__).resolve().parent / "_pi"
-    if (packaged / "index.ts").is_file():
-        return packaged
-    return _repo_root_file("shims", "pi")
-
-
-def _load_json(path: Path) -> dict | None:
-    """Load an agent config: {} for a missing file, None for one we must not
-    touch (unreadable, invalid JSON, or non-object top level).
-
-    The None path is load-bearing: writing back a default over a file that
-    merely failed to parse would destroy the user's settings.
-    """
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _write_json_atomic(path: Path, data: dict) -> None:
-    """Write via temp file + rename so a crash can't truncate the config."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".sediment-tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _is_our_hook(hook: dict) -> bool:
-    """True if this hook entry is one we installed (stamper or transcript
-    extractor). Tolerates a non-string ``command`` (a malformed-but-parseable
-    config): ``in`` against a non-str would raise TypeError and crash
-    install/uninstall — the best-effort installer must never do that."""
-    command = hook.get("command", "")
-    return isinstance(command, str) and _is_sediment_command(command)
-
-
-def _is_cursor_hook(hook: object) -> bool:
-    if not isinstance(hook, dict):
-        return False
-    command = hook.get("command")
-    return (
-        isinstance(command, str)
-        and "cursor-hook" in command
-        and _is_sediment_command(command)
-    )
-
-
-def _edit_config(
-    path: Path, label: str, edit: Callable[[dict], str], *, remove: bool = False
-) -> str:
-    """Validate and edit in memory. Publish only a complete change."""
-    action = "removed" if remove else "installed"
-    try:
-        config = _load_json(path)
-        if config is None:
-            raise ValueError("is not valid JSON")
-        result = edit(config)
-        if result in {"added", "updated", "removed"}:
-            _write_json_atomic(path, config)
-        return result
-    except (ValueError, OSError) as exc:
-        reason = type(exc).__name__ if isinstance(exc, OSError) else str(exc)
-        _warn(f"{path} {reason}; {label} NOT {action} — fix the file and re-run")
-        return "skipped"
-
-
-def _entries(config: dict, key: str) -> list:
-    entries = config.setdefault(key, [])
-    if not isinstance(entries, list):
-        raise ValueError(f"has a non-list {key}")
-    return entries
-
-
-def _hooks(config: dict) -> dict:
-    hooks = config.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        raise ValueError("has a non-object 'hooks' key")
-    return hooks
-
-
-def _install_agent_entry(
-    path: Path, block: dict, label: str, event: str = "PostToolUse"
-) -> str:
-    def upsert(config: dict) -> str:
-        blocks = _entries(_hooks(config), event)
-        ours = [hook for hook in _iter_hooks(blocks) if _is_our_hook(hook)]
-        if not ours:
-            blocks.append(block)
-            return "added"
-        desired = block["hooks"][0]["command"]
-        if all(hook["command"] == desired for hook in ours):
-            return "already present"
-        for hook in ours:
-            hook["command"] = desired
-        return "updated"
-
-    return _edit_config(path, f"{label} hook", upsert)
-
-
-def _claude_hook_block(command: str) -> dict:
-    """The Claude Code PostToolUse entry — the one place CLAUDE_MATCHER is
-    wired into a fragment (per-user install and the fleet bundle both build
-    from here, so the doc'd MDM fragment can never drift from the installer)."""
-    return {
-        "matcher": CLAUDE_MATCHER,
-        "hooks": [{"type": "command", "command": command}],
-    }
-
-
-def _codex_hook_block(command: str) -> dict:
-    return {"hooks": [{"type": "command", "command": command}]}
-
-
-def _install_claude_hook() -> str:
-    if not _claude_settings_path().parent.exists():
-        return _skipped(
-            "claude-code hook: skipped (Claude Code not detected — "
-            f"{_claude_settings_path().parent} does not exist)"
-        )
-    return _install_agent_entry(
-        _claude_settings_path(),
-        _claude_hook_block(_script_invocation("mark --tool claude-code")),
-        "claude-code",
-    )
-
-
-def _install_codex_hook() -> str:
-    if not _codex_hooks_path().parent.exists():
-        return _skipped(
-            "codex hook: skipped (Codex not detected — "
-            f"{_codex_hooks_path().parent} does not exist)"
-        )
-    return _install_agent_entry(
-        _codex_hooks_path(),
-        _codex_hook_block(_script_invocation("mark --tool codex")),
-        "codex",
-    )
-
-
-def _cursor_hook_entry(command: str, matcher: str | None) -> dict:
-    entry = {"command": command}
-    if matcher is not None:
-        entry["matcher"] = matcher
-    return entry
-
-
-def _cursor_hooks(config: dict) -> dict:
-    version = config.get("version", 1)
-    if type(version) is not int or version != 1:
-        raise ValueError("has unsupported Cursor hook version")
-    hooks = _hooks(config)
-    for event in _CURSOR_HOOKS:
-        if event not in hooks:
-            continue
-        for index, entry in enumerate(_entries(hooks, event)):
-            prefix = f"has invalid {event} entry: entry {index}"
-            if not isinstance(entry, dict):
-                raise ValueError(f"{prefix} is not an object")
-            if not isinstance(entry.get("command"), str):
-                raise ValueError(f"{prefix} has a non-string command")
-            if "matcher" in entry and not isinstance(entry["matcher"], str):
-                raise ValueError(f"{prefix} has a non-string matcher")
-    return hooks
-
-
-def _cursor_hook_command(*, env: bool) -> str:
-    subcommand = "cursor-hook"
-    if env:
-        subcommand += f" --env-file {shlex.quote(str(_sh_env_file()))}"
-    return _script_invocation(subcommand)
-
-
-def _install_cursor_hooks(*, env: bool = True) -> str:
-    path = _cursor_hooks_path()
-    if not path.parent.exists():
-        return _skipped(
-            "cursor hooks: skipped (Cursor not detected — ~/.cursor does not exist)"
-        )
-    return _edit_cursor(_cursor_hook_command(env=env))
-
-
-def _remove_cursor_entries() -> bool:
-    return _edit_cursor(None) == "removed"
-
-
-def _edit_cursor(command: str | None) -> str:
-    def edit(config: dict) -> str:
-        hooks = _cursor_hooks(config)
-        changed = command is not None and "version" not in config
-        found = False
-        for event, matcher in _CURSOR_HOOKS.items():
-            entries = hooks.get(event, [])
-            ours = [entry for entry in entries if _is_cursor_hook(entry)]
-            found |= bool(ours)
-            desired = [] if command is None else [_cursor_hook_entry(command, matcher)]
-            if ours != desired:
-                hooks[event] = [
-                    entry for entry in entries if not _is_cursor_hook(entry)
-                ] + desired
-                changed = True
-        if not changed:
-            return "already present"
-        if command is None:
-            return "removed"
-        config["version"] = 1
-        return "updated" if found else "added"
-
-    return _edit_config(
-        _cursor_hooks_path(),
-        "cursor hook entries" if command is None else "cursor hooks",
-        edit,
-        remove=command is None,
-    )
-
-
-def _install_pi_extension() -> str:
-    if not _pi_settings_path().parent.exists():
-        return _skipped(
-            "pi extension: skipped (pi not detected — ~/.pi/agent does not exist)"
-        )
-    return _edit_pi(remove=False)
-
-
-def _remove_pi_extension() -> bool:
-    return _edit_pi(remove=True) == "removed"
-
-
-def _edit_pi(*, remove: bool) -> str:
-    shim = _pi_extension_dir()
-    if shim is None:
-        return _skipped(
-            "pi extension: skipped (extension files missing — reinstall sediment-cli, then run install)"
-        )
-    entry = str(shim)
-
-    def edit(config: dict) -> str:
-        extensions = _entries(config, "extensions")
-        if remove and entry in extensions:
-            extensions.remove(entry)
-            return "removed"
-        if not remove and entry not in extensions:
-            extensions.append(entry)
-            return "added"
-        return "unchanged" if remove else "already present"
-
-    return _edit_config(_pi_settings_path(), "pi extension", edit, remove=remove)
-
-
-def _transcript_invocation(subcommand: str = "", *, agent: str = "claude-code") -> str:
-    argument = f" {subcommand}" if subcommand else ""
-    executable = _sediment_executable()
-    if executable is not None:
-        return f'"{executable}" transcript{argument} --agent {agent} || true'
-    # A bare checkout may only be on the installer's sys.path. Keep the
-    # edited repository and its site customizations out of the hook imports.
-    root = shlex.quote(str(Path(__file__).resolve().parents[1]))
-    python = shlex.quote(sys.executable)
-    return (
-        f"PYTHONPATH={root} {python} -P -S -m sediment_cli.transcript"
-        f"{argument} --agent {agent} || true"
-    )
-
-
-def _install_transcript_hook() -> str:
-    """Opt-in (ADR 0007): the SessionEnd extractor ships edit text pairs,
-    so it is never installed implicitly with the stamper's own hooks."""
-    invocation = _transcript_invocation()
-    return _install_agent_entry(
-        _claude_settings_path(),
-        {"hooks": [{"type": "command", "command": invocation}]},
-        "claude-code transcript",
-        event="SessionEnd",
-    )
-
-
-def _install_codex_transcript_hook() -> str:
-    """Opt-in Codex SessionEnd extractor for structured patch events."""
-    path = _codex_hooks_path()
-    if not path.parent.exists():
-        return _skipped(
-            "codex SessionEnd hook: skipped (Codex not detected — "
-            f"{path.parent} does not exist)"
-        )
-    invocation = _transcript_invocation(agent="codex")
-    return _install_agent_entry(
-        path,
-        {"hooks": [{"type": "command", "command": invocation}]},
-        "codex transcript",
-        event="SessionEnd",
-    )
-
-
-# Only the edit tools: the snapshot hook reads the file each call is about to
-# write, so Bash and the read-only tools have nothing for it to do.
-CLAUDE_EDIT_MATCHER = "Edit|Write|MultiEdit"
-
-
-def _install_snapshot_hook() -> str:
-    """The external-delta snapshots, same ``--transcripts`` opt-in.
-
-    Bundled with the SessionEnd extractor rather than flagged separately:
-    the counts are only ever shipped by that extractor, so installing one
-    without the other either produces a cache nothing reads or a session-end
-    pass with no windows to report.
-    """
-    invocation = _transcript_invocation("snapshot")
-    return _install_agent_entry(
-        _claude_settings_path(),
-        {
-            "matcher": CLAUDE_EDIT_MATCHER,
-            "hooks": [{"type": "command", "command": invocation}],
-        },
-        "claude-code snapshot",
-        event="PreToolUse",
-    )
-
-
-def _remove_agent_entries(path: Path) -> bool:
-    def remove(config: dict) -> str:
-        changed = False
-        for blocks in _hooks(config).values():
-            if not isinstance(blocks, list):
-                continue
-            for block in blocks.copy():
-                if not any(_is_our_hook(hook) for hook in _iter_hooks([block])):
-                    continue
-                changed = True
-                block["hooks"] = [
-                    hook
-                    for hook in block["hooks"]
-                    if not (isinstance(hook, dict) and _is_our_hook(hook))
-                ]
-                if not block["hooks"]:
-                    blocks.remove(block)
-        return "removed" if changed else "unchanged"
-
-    return _edit_config(path, "agent hooks", remove, remove=True) == "removed"
-
-
-ENV_BLOCK_BEGIN = "# >>> sediment env >>>"
-ENV_BLOCK_END = "# <<< sediment env <<<"
-_PROFILE_NAMES = (".zprofile", ".bashrc", ".profile")
-
-
-_CAPTURE_LOGIN = (
-    "run sediment login <url> --capture --with-token to enroll an ingest credential"
-)
-
-
-def _capture_credentials(*, verify_override: bool = True) -> tuple[str, str] | None:
-    try:
-        server = client.current_server()
-    except client.ClientError:
-        return None
-    if server is None:
-        return None
-    url, entry = server
-    override = os.environ.get("SEDIMENT_INGEST_TOKEN")
-    if override:
-        if not verify_override:
-            return url, override
+def _remove_hook_block(path: Path, pattern: re.Pattern[str] = _BLOCK) -> bool:
+    text = ""
+    with suppress(OSError, UnicodeError):
+        text = _read(path)
+    rest, n = pattern.subn("", text)
+    if n:
+        path.write_text(rest, encoding="utf-8")
+    return bool(n)
+
+
+def _referenced_script(block: str) -> Path | None:
+    match = re.findall(r'"([^"]*(?:sediment-hooks\.pyz|/sediment(?:\.exe)?))"', block)
+    return next(map(Path, match), None)
+
+
+def _doctor_hooks(name: str, hooks: Path | None, fleet: bool = False) -> Finding:
+    body = ""
+    with suppress(OSError, UnicodeError):
+        if hooks and (match := _BLOCK.search(_read(hooks / "post-commit"))):
+            body = match[1]
+    script = _referenced_script(body)
+    if fleet and not hooks:
+        return "info", name, "init.templateDir unset"
+    if not script or "stamp" not in body:
+        return "FAIL", name, "post-commit missing or not sediment's; run install"
+    if not script.exists():
+        return "FAIL", name, f"{script} does not exist — run install"
+    if fleet:
         try:
-            if client.probe_me(url, override)["authority"] == "ingest":
-                return url, override
-        except client.ClientError:
-            pass
-        raise ValueError("capture override must have verified ingest authority")
+            with zipfile.ZipFile(script) as z:
+                sources = {n: z.read(f"sediment_cli/{n}") for n in _MODULES}
+            if sources != {n: (_PACKAGE / n).read_bytes() for n in _MODULES}:
+                return "info", name, f"{script} differs from the running package"
+        except (OSError, KeyError, zipfile.BadZipFile):
+            return "info", name, f"could not read {script} to compare revisions"
+    return "ok", name, f"post-commit invokes {script}"
+
+
+def _codex() -> Path:
+    return Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+
+
+def _write_json_atomic(path: Path, data: Config) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        new = Path(tmp) / path.name
+        new.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        new.replace(path)
+
+
+def _check_script(command: str) -> bool:
+    script = _referenced_script(command)
+    _require(not script or script.exists(), f"{script} does not exist")
+    if _MODULE in command:
+        words = shlex.split(command)
+        flags = ["-P", "-S", "-m", "sediment_cli.transcript"]
+        valid = words[2:6] == flags and words[0].startswith("PYTHONPATH=")
+        _require(valid, "invalid transcript command")
+        package = Path(words[0].removeprefix("PYTHONPATH=")) / "sediment_cli"
+        exe = Path(words[1])
+        files = ("__init__.py", "transcript.py", "delivery.py")
+        runtime = exe.is_absolute() and exe.is_file() and os.access(exe, os.X_OK)
+        source = package.is_absolute() and all((package / n).is_file() for n in files)
+        _require(runtime and source, "unavailable source; run install --transcripts")
+    return True
+
+
+def _is_our_hook(h: object) -> TypeGuard[_Command]:
+    cmd = isinstance(h, dict) and h.get("command")
+    return isinstance(cmd, str) and bool(_OWNED.search(cmd.replace("\\", "/")))
+
+
+@dataclass
+class Agent:
+    name: Literal["claude-code", "codex", "cursor", "pi"]
+    path: Path
+    event: Event = "PostToolUse"
+    matcher: str = ""
+    managed: tuple[Path, ...] = ()
+    prefix: str = ""
+    endpoint: Finding | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} {_EVENTS[self.event][0]}"
+
+    def apply(self, data: Config, action: Action, env: bool = True) -> bool:
+        if self.name == "pi":
+            shim = next((str(p) for p in _PI_PATHS if (p / "index.ts").is_file()), None)
+            _require(shim, "extension missing; reinstall sediment-cli")
+            items = _LIST.validate_python(data.get("extensions", []))
+            if action == "install" and shim not in items:
+                data["extensions"] = [*items, shim]
+            elif action == "remove" and shim in items:
+                data["extensions"] = [i for i in items if i != shim]
+            return shim in items
+        hooks = data["hooks"] = _OBJECT.validate_python(data.get("hooks", {}))
+        if self.name == "cursor":
+            version = data.setdefault("version", 1)
+            _require(type(version) is int and version == 1, "invalid Cursor version")
+            return self.cursor(hooks, action, env)
+        if action == "remove":
+            for blocks in (v for v in hooks.values() if isinstance(v, list)):
+                blocks[:] = filter(_keep, blocks)
+            return bool(hooks)
+        blocks = _LIST.validate_python(hooks.get(self.event, []))
+        groups = (b.get("hooks") for b in blocks if isinstance(b, dict))
+        ours = [h for g in groups if isinstance(g, list) for h in g if _is_our_hook(h)]
+        args = _EVENTS[self.event][1] + self.name
+        if action == "check":
+            cmds = (h["command"] for h in ours)
+            target = " " + args
+            valid = (c for c in cmds if target in c.replace(_MODULE, " transcript "))
+            return any(map(_check_script, valid))
+        command = _script_invocation(args, self.prefix)
+        if not ours:
+            entry = dict(type="command", command=command)
+            match = {"matcher": self.matcher} if self.matcher else {}
+            hooks[self.event] = [*blocks, {**match, "hooks": [entry]}]
+        for h in ours:
+            h["command"] = command
+        return bool(ours)
+
+    def check(self, selected: bool = False, transcripts: bool = False) -> Finding:
+        label = self.label
+        paths = (*self.managed, self.path)
+        optional = self.event in ("PreToolUse", "SessionEnd") and not transcripts
+        try:
+            if not any(p.parent.exists() for p in paths):
+                _require(optional or not selected, "not detected")
+                return "info", label, "not detected"
+            matches = (p for p in paths if self.apply(_config(p), "check", selected))
+            if path := next(matches, None):
+                return "ok", label, f"present in {path}"
+            args = _EVENTS[self.event][1] + self.name
+            _require(optional, f"missing {args} in {self.path}")
+            return "info", label, "opt in with --transcripts"
+        except ValueError as exc:
+            return "FAIL", label, f"{exc}; run install"
+
+    def edit(self, action: Edit = "install", env: bool = True) -> str:
+        path = self.path
+        create = self.prefix or (self.managed and self.event != "PostToolUse")
+        try:
+            _require(create or path.parent.exists(), "skipped (not detected)")
+            data = _config(path)
+            original = deepcopy(data)
+            found = self.apply(data, action, env)
+            if original == data or (action == "remove" and not found):
+                return "unchanged"
+            _write_json_atomic(path, data)
+            return {"remove": "removed"}.get(action, "updated" if found else "added")
+        except (ValueError, OSError) as exc:
+            reason = type(exc).__name__ if isinstance(exc, OSError) else str(exc)
+            failures = {"remove": f"{self.name} hook entries NOT removed"}
+            failure = failures.get(action, f"{self.label} NOT installed")
+            _warn(f"{path} {reason}; {failure}")
+            return "skipped"
+
+    def cursor(self, hooks: Config, action: Action, env: bool) -> bool:
+        plain = _script_invocation("cursor-hook")
+        path = shlex.quote(str(git.ENV_FILE.expanduser()))
+        managed = _script_invocation(f"cursor-hook --env-file {path}")
+        cmd = managed if env else plain
+        found = False
+        for key, matcher in git._CURSOR_HOOKS.items():
+            try:
+                items = _LIST.validate_python(hooks.get(key, []))
+                _CURSOR_LIST.validate_python(items, strict=True)
+            except ValueError:
+                raise ValueError(f"invalid {key} entry") from None
+            owned = filter(_is_our_hook, items)
+            ours = [h for h in owned if "cursor-hook" in h["command"]]
+            found |= bool(ours)
+            match = {"matcher": matcher} if matcher else {}
+            if action == "check":
+                _require(len(ours) == 1, f"{key} has {len(ours)} Sediment entries")
+                actual = ours[0]["command"]
+                _check_script(actual)
+                _require(actual in (plain, managed), f"{key} has a stale command")
+                expected = dict(command=actual, **match)
+                _require(ours[0] == expected, f"stale {key} matcher")
+                if key == "postToolUse":
+                    self.endpoint = _doctor_capture_endpoint(actual == managed, env)
+                    status, _, detail = self.endpoint
+                    _require(env or status != "FAIL", detail)
+            else:
+                desired = [] if action == "remove" else [dict(command=cmd, **match)]
+                if ours != desired:
+                    hooks[key] = [h for h in items if h not in ours] + desired
+        return found
+
+
+def _config(path: Path) -> Config:
+    with suppress(OSError, ValueError):
+        return _OBJECT.validate_python(json.loads(_read(path, "{}")))
+    raise ValueError(f"{path} is not valid JSON")
+
+
+def _keep(block: object) -> bool:
+    if isinstance(block, dict) and isinstance(g := block.get("hooks"), list) and g:
+        g[:] = [h for h in g if not _is_our_hook(h)]
+        return bool(g)
+    return True
+
+
+def _agents() -> tuple[Agent, ...]:
+    home = Path.home()
+    managed = (_MANAGED,)
+    claude = home / ".claude/settings.json"
+    codex = _codex() / "hooks.json"
+    return (
+        Agent("claude-code", claude, matcher=CLAUDE_MATCHER, managed=managed),
+        Agent("codex", codex),
+        Agent("cursor", home / ".cursor/hooks.json", "cursor"),
+        Agent("pi", home / ".pi/agent/settings.json", "pi"),
+        Agent("claude-code", claude, "SessionEnd", managed=managed),
+        Agent("codex", codex, "SessionEnd"),
+        Agent("claude-code", claude, "PreToolUse", "Edit|Write|MultiEdit", managed),
+    )
+
+
+class _Enrollment(BaseModel):
+    capture_client_id: str = Field(min_length=1)
+    capture_authority: Literal["ingest"]
+    capture_token: str = Field(pattern=r"^[^\x00-\x1f\x7f]+$")
+    token: object = None
+
+
+def _capture_credentials(verify: bool = True) -> tuple[str, str] | None:
+    server = None
+    with suppress(client.ClientError):
+        server = client.current_server()
+    url, entry = server or ("", None)
+    if url and (override := os.getenv(_INGEST)):
+        error = "capture override requires verified ingest authority"
+        with suppress(client.ClientError):
+            role = verify and client.probe_me(url, override)["authority"]
+            _require(not verify or role == "ingest", error)
+            return url, override
+        raise ValueError(error)
     if entry is None:
         return None
-    if (
-        not isinstance(entry, dict)
-        or entry.get("capture_authority") != "ingest"
-        or not isinstance(entry.get("capture_client_id"), str)
-        or not entry["capture_client_id"]
-    ):
-        raise ValueError(_CAPTURE_LOGIN)
-    token = entry.get("capture_token")
-    if (
-        not isinstance(token, str)
-        or not token
-        or token == entry.get("token")
-        or any(ord(c) < 32 or ord(c) == 127 for c in token)
-    ):
-        raise ValueError(_CAPTURE_LOGIN)
-    return url, token
+    with suppress(ValueError):
+        proof = _Enrollment.model_validate(entry)
+        _require(proof.capture_token != proof.token, _LOGIN)
+        return url, proof.capture_token
+    raise ValueError(_LOGIN)
 
 
-def _fish_env_file() -> Path:
-    return Path.home() / ".config" / "fish" / "conf.d" / "sediment.fish"
-
-
-def _env_pairs(
-    url: str,
-    token: str,
-    user_id: str | None,
-) -> list[tuple[str, str]]:
-    """The §5.1 block, generated. The exporter appends /v1/logs itself, so
-    the endpoint is the bare server URL."""
-    pairs = [
-        ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
-        ("OTEL_LOGS_EXPORTER", "otlp"),
-        ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
-        ("OTEL_EXPORTER_OTLP_ENDPOINT", url),
-        ("OTEL_EXPORTER_OTLP_HEADERS", f"Authorization=Bearer {token}"),
-        ("OTEL_LOG_TOOL_DETAILS", "1"),
-        ("SEDIMENT_INGEST_TOKEN", token),
-    ]
-    try:
-        delivery.configured_destination("events", {"SEDIMENT_OTLP_ENDPOINT": url})
-        pairs.append(("SEDIMENT_OTLP_ENDPOINT", url))
-    except ValueError:
-        _warn(f"capture endpoint rejected; {_CAPTURE_ENDPOINT_FORMS}")
-    if user_id:
-        pairs.append(("OTEL_RESOURCE_ATTRIBUTES", f"user.id={user_id}"))
-    return pairs
-
-
-def _write_0600(path: Path, content: str) -> None:
-    """Publish a complete private file without truncating the previous version."""
-    if path.is_symlink():
-        raise ValueError(
-            "refusing to replace a symbolic link with private configuration"
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            os.fchmod(fh.fileno(), 0o600)
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _write_env_files(pairs: list[tuple[str, str]]) -> None:
-    header = "# Written by `sediment install` — rewritten on re-run.\n"
-    sh = header + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in pairs)
-    # fish accepts the same single-quote escaping shlex emits.
-    fish = header + "".join(f"set -gx {k} {shlex.quote(v)}\n" for k, v in pairs)
-    _write_0600(_sh_env_file(), sh)
-    _write_0600(_fish_env_file(), fish)
-
-
-def _wire_profiles() -> list[Path]:
-    """Append the guarded source block to profiles that exist (idempotent);
-    when none exist, create .zprofile + .profile so both login-shell
-    families pick it up. fish needs nothing — conf.d auto-loads."""
-    block = (
-        f"\n{ENV_BLOCK_BEGIN}\n"
-        '[ -f "$HOME/.sediment/env.sh" ] && . "$HOME/.sediment/env.sh"\n'
-        f"{ENV_BLOCK_END}\n"
-    )
-    targets = [Path.home() / n for n in _PROFILE_NAMES if (Path.home() / n).exists()]
-    if not targets:
-        targets = [Path.home() / ".zprofile", Path.home() / ".profile"]
-    wired: list[Path] = []
-    for target in targets:
-        content = target.read_text(encoding="utf-8") if target.exists() else ""
-        if ENV_BLOCK_BEGIN not in content:
-            target.write_text(content + block, encoding="utf-8")
-        wired.append(target)
-    return wired
-
-
-def _unwire_env() -> list[str]:
-    """Uninstall's inverse: remove the env files and strip the guarded
-    blocks. Returns human-readable descriptions of what was removed."""
-    removed: list[str] = []
-    for path in (_sh_env_file(), _fish_env_file()):
-        try:
-            path.unlink()
-            removed.append(str(path))
-        except OSError:
-            pass
-    # Also eat the blank line _wire_profiles prepends, so wire/unwire cycles
-    # leave the profile byte-identical.
-    pattern = re.compile(
-        r"\n?"
-        + re.escape(ENV_BLOCK_BEGIN)
-        + r".*?"
-        + re.escape(ENV_BLOCK_END)
-        + r"\n?",
-        re.DOTALL,
-    )
-    for name in _PROFILE_NAMES:
-        profile = Path.home() / name
-        try:
-            content = profile.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        stripped = pattern.sub("", content)
-        if stripped != content:
-            profile.write_text(stripped, encoding="utf-8")
-            removed.append(f"{profile} (env block)")
-    return removed
+def _env_files() -> dict[Path, str]:
+    fish = Path.home() / ".config/fish/conf.d/sediment.fish"
+    return {git.ENV_FILE.expanduser(): "export {}={}\n", fish: "set -gx {} {}\n"}
 
 
 def cmd_install_env(user_id: str | None, transcripts: bool = False) -> str:
-    """Wire the agent telemetry env from the login config; the install
-    summary string says what happened."""
-    cfg = _capture_credentials()
-    if cfg is None:
-        return f"skipped (capture credential is absent; {_CAPTURE_LOGIN})"
+    saved: dict[str, str] = {}
+    with suppress(FileNotFoundError):
+        saved = git._read_env_file(git.ENV_FILE.expanduser(), (_DELIVERY, _PI))
+    directory = os.getenv(_DELIVERY, saved.get(_DELIVERY, "")).strip()
+    _require(not re.search(r"[\0\r\n]", directory), "delivery enrollment is invalid")
+    if not (cfg := _capture_credentials()):
+        print(f"agent env skipped (capture credential is absent; {_LOGIN})")
+        return directory
     url, token = cfg
-    pairs = _env_pairs(url, token, user_id)
-    previous = _saved_enrollment()
-    if transcripts or previous.get("SEDIMENT_PI_TRANSCRIPTS") == "1":
-        pairs.append(("SEDIMENT_PI_TRANSCRIPTS", "1"))
-    directory = _delivery_directory(previous)
-    if directory:
-        pairs.append(("SEDIMENT_DELIVERY_DIR", directory))
-    _write_env_files(pairs)
-    wired = _wire_profiles()
-    profiles = ", ".join(p.name for p in wired)
-    return (
-        f"wrote {_sh_env_file()} and {_fish_env_file()} (0600), sourced from "
-        f"{profiles}; restart running agent sessions to pick it up"
+    env = dict(
+        CLAUDE_CODE_ENABLE_TELEMETRY="1",
+        OTEL_LOGS_EXPORTER="otlp",
+        OTEL_EXPORTER_OTLP_PROTOCOL="http/json",
+        OTEL_EXPORTER_OTLP_ENDPOINT=url,
+        OTEL_EXPORTER_OTLP_HEADERS=f"Authorization=Bearer {token}",
+        OTEL_LOG_TOOL_DETAILS="1",
+        SEDIMENT_INGEST_TOKEN=token,
+        OTEL_RESOURCE_ATTRIBUTES=user_id and f"user.id={user_id}",
+        SEDIMENT_PI_TRANSCRIPTS="1" if transcripts or saved.get(_PI) == "1" else None,
+        SEDIMENT_DELIVERY_DIR=directory,
     )
-
-
-def _saved_enrollment() -> dict[str, str]:
     try:
-        return _read_env_file(
-            _sh_env_file(), ("SEDIMENT_DELIVERY_DIR", "SEDIMENT_PI_TRANSCRIPTS")
-        )
-    except FileNotFoundError:
-        return {}
-
-
-def _delivery_directory(previous: dict[str, str] | None = None) -> str | None:
-    value = os.environ.get("SEDIMENT_DELIVERY_DIR")
-    if value is None:
-        value = (_saved_enrollment() if previous is None else previous).get(
-            "SEDIMENT_DELIVERY_DIR", ""
-        )
-    value = value.strip()
-    if any(character in value for character in "\0\r\n"):
-        raise ValueError("delivery enrollment is invalid")
-    return value or None
-
-
-def _doctor_delivery(directory: str | None) -> Finding:
-    directory = (directory or "").strip()
-    if not directory:
-        return (DOCTOR_INFO, "delivery", "best_effort; buffering is disabled")
-    try:
-        state = delivery.status(directory)
-    except (OSError, ValueError, RuntimeError):
-        return (
-            DOCTOR_FAIL,
-            "delivery",
-            "private storage is unsafe or unreadable; worker enrollment is incomplete",
-        )
-    if (
-        not isinstance(state, dict)
-        or state.get("format_version") != delivery.FORMAT_VERSION
-        or type(state.get("worker_running")) is not bool
-    ):
-        return (
-            DOCTOR_FAIL,
-            "delivery",
-            "helper status is incompatible; install the matching helper before starting a worker",
-        )
-    path = Path(directory)
-    if not path.is_dir():
-        return (
-            DOCTOR_FAIL,
-            "delivery",
-            "private storage is missing; start a supervised delivery worker",
-        )
-    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
-        return (
-            DOCTOR_FAIL,
-            "delivery",
-            "private storage is not writable; worker enrollment is incomplete",
-        )
-    if not state["worker_running"]:
-        return (
-            DOCTOR_FAIL,
-            "delivery",
-            "helper available, private writable storage; worker is not running; start delivery replay --watch under a process supervisor",
-        )
-    return (
-        DOCTOR_OK,
-        "delivery",
-        "buffered; helper available, private writable storage, worker running",
-    )
-
-
-_CAPTURE_ENDPOINT_FORMS = (
-    "use HTTPS for remote hosts or HTTP for literal loopback; "
-    "use the origin, /v1/events, or /v1/logs path without credentials, query, or fragment"
-)
-
-
-def _doctor_capture_endpoint(
-    required: bool = False, *, cursor: bool = False
-) -> Finding:
-    environment = os.environ
-    managed = False
-    if cursor:
-        config = _load_json(_cursor_hooks_path()) or {}
-        hooks = config.get("hooks", {})
-        entries = hooks.get("postToolUse", []) if isinstance(hooks, dict) else []
-        managed = isinstance(entries, list) and any(
-            isinstance(entry, dict)
-            and entry.get("command") == _cursor_hook_command(env=True)
-            for entry in entries
-        )
-        if managed:
-            try:
-                environment = _read_cursor_env(_sh_env_file())
-            except (OSError, UnicodeError, ValueError):
-                return (
-                    DOCTOR_FAIL,
-                    "capture endpoint",
-                    "Cursor capture environment is missing, unreadable, or "
-                    f"invalid; {_CAPTURE_LOGIN}, then run sediment install",
-                )
-    configured = environment.get("SEDIMENT_OTLP_ENDPOINT")
-    if not configured:
-        return (
-            DOCTOR_FAIL if required or managed else DOCTOR_INFO,
-            "capture endpoint",
-            "SEDIMENT_OTLP_ENDPOINT is unset; dedicated hook delivery is disabled",
-        )
-    try:
-        delivery.configured_destination("events", environment)
+        delivery.configured_destination("events", {_ENDPOINT: url})
+        env[_ENDPOINT] = url
     except ValueError:
-        return (DOCTOR_FAIL, "capture endpoint", f"rejected; {_CAPTURE_ENDPOINT_FORMS}")
-    if managed and not environment.get("SEDIMENT_INGEST_TOKEN"):
-        return (
-            DOCTOR_FAIL,
-            "capture endpoint",
-            "Cursor capture environment lacks SEDIMENT_INGEST_TOKEN; run sediment install",
-        )
-    if managed:
-        return (
-            DOCTOR_OK,
-            "capture endpoint",
-            "Cursor managed endpoint is accepted; ingest token is configured",
-        )
-    return (DOCTOR_OK, "capture endpoint", "SEDIMENT_OTLP_ENDPOINT is accepted")
+        _warn("capture endpoint rejected — use HTTPS or literal loopback HTTP")
+
+    for path, fmt in _env_files().items():
+        content = "".join(fmt.format(k, shlex.quote(v)) for k, v in env.items() if v)
+        client.write_private_config(path, "# Written by sediment install\n" + content)
+    home = Path.home()
+    profiles = [n for n in _PROFILES if (home / n).exists()] or _PROFILES[:2]
+    for name in profiles:
+        text = _read(home / name)
+        if ENV_BLOCK_BEGIN not in text:
+            (home / name).write_text(text + "\n" + _ENV_BLOCK, encoding="utf-8")
+    print(f"Updated {', '.join(profiles)}. Please restart running agent sessions.")
+    return directory
 
 
-_CODEX_OTEL_BEGIN = "# BEGIN SEDIMENT CODEX TELEMETRY"
-_CODEX_OTEL_END = "# END SEDIMENT CODEX TELEMETRY"
-_CODEX_OTEL_BLOCK = re.compile(
-    rf"^{_CODEX_OTEL_BEGIN}\n.*?^{_CODEX_OTEL_END}\n?", re.MULTILINE | re.DOTALL
-)
-
-
-def _without_codex_telemetry(original: str) -> str:
-    """Verify that removing the marked table preserves every unmanaged setting."""
-    try:
-        parsed = tomllib.loads(original)
-        managed = _CODEX_OTEL_BLOCK.findall(original)
-        if (
-            original.count(_CODEX_OTEL_BEGIN) != len(managed)
-            or original.count(_CODEX_OTEL_END) != len(managed)
-            or len(managed) > 1
-            or (managed and "otel" not in parsed)
-        ):
-            raise ValueError
-        remaining = _CODEX_OTEL_BLOCK.sub("", original)
-        unmanaged = tomllib.loads(remaining)
-        if "otel" in unmanaged or unmanaged != {
-            key: value for key, value in parsed.items() if key != "otel"
-        }:
-            raise ValueError
-    except (tomllib.TOMLDecodeError, ValueError):
-        raise ValueError(
-            "Codex profile contains malformed content or an unmanaged [otel] table; choose another profile"
-        ) from None
-    return remaining
+def _profile(path: Path, block: str = "") -> None:
+    _require(not block or not path.is_symlink(), "Codex profile is a symbolic link")
+    text = _read(path)
+    begin, end = text.count(_CODEX_OTEL_BEGIN), text.count(_CODEX_OTEL_END)
+    if not (block or begin or end):
+        return
+    _require(not path.is_symlink(), "Codex profile is a symbolic link")
+    rest, n = _TABLE.subn("", text)
+    parsed = tomllib.loads(text)
+    _require(begin == end == n == int("otel" in parsed), "unmanaged Codex telemetry")
+    parsed.pop("otel", None)
+    _require(tomllib.loads(rest) == parsed, "cannot safely remove Codex telemetry")
+    result = rest + ("\n" if block and rest and not rest.endswith("\n") else "") + block
+    tomllib.loads(result)
+    if result.strip():
+        client.write_private_config(path, result)
+    else:
+        path.unlink()
+    if not block:
+        print(f"removed managed Codex telemetry from {path}")
 
 
 def _install_codex_profile(name: str) -> Path:
-    """Resolve login credentials into one managed table, preserving other settings."""
-    cfg = _capture_credentials()
-    if cfg is None:
-        raise ValueError(_CAPTURE_LOGIN)
-    url, token = cfg
-    endpoint = f"{url}/v1/logs"
-    path = _codex_hooks_path().with_name(f"{name}.config.toml")
-    if path.is_symlink():
-        raise ValueError(
-            "Codex profile is a symbolic link; choose a regular profile file"
-        )
-    original = path.read_text(encoding="utf-8") if path.exists() else ""
-    remaining = _without_codex_telemetry(original)
-    prefix = remaining + ("\n" if remaining and not remaining.endswith("\n") else "")
-    block = (
-        f'{_CODEX_OTEL_BEGIN}\n[otel]\nenvironment = "sediment"\n'
-        "exporter = { otlp-http = { endpoint = "
-        + json.dumps(endpoint)
-        + ', protocol = "json", headers = { "Authorization" = '
-        + json.dumps(f"Bearer {token}")
-        + " } } }\nlog_user_prompt = false\n"
-        + f"{_CODEX_OTEL_END}\n"
-    )
-    tomllib.loads(prefix + block)
-    _write_0600(path, prefix + block)
+    url, token = _capture_credentials() or ("", "")
+    _require(token, _LOGIN)
+    path = _codex() / f"{name}.config.toml"
+    block = f"""{_CODEX_OTEL_BEGIN}
+[otel]
+environment = "sediment"
+exporter = {{ otlp-http = {{ endpoint = {json.dumps(url + "/v1/logs")}, protocol = "json", headers = {{ "Authorization" = {json.dumps("Bearer " + token)} }} }} }}
+log_user_prompt = false
+{_CODEX_OTEL_END}
+"""
+    _profile(path, block)
     return path
 
 
 def _uninstall_codex_profiles() -> bool:
-    """Remove verified managed telemetry, reporting profiles that need attention."""
-    directory = _codex_hooks_path().parent
-    try:
-        profiles = sorted(
-            path for path in directory.iterdir() if path.name.endswith(".config.toml")
-        )
-    except FileNotFoundError:
-        return True
-    except OSError:
+    directory = _codex()
+    if directory.exists() and not os.access(directory, os.R_OK | os.X_OK):
         _warn(f"Codex telemetry cleanup skipped: cannot read {directory}")
         return False
     complete = True
-    for path in profiles:
+    for path in sorted(directory.glob("*.config.toml")):
         try:
-            if not path.is_file():
-                raise ValueError
-            original = path.read_text(encoding="utf-8")
-            if _CODEX_OTEL_BEGIN not in original and _CODEX_OTEL_END not in original:
-                continue
-            if path.is_symlink():
-                raise ValueError
-            remaining = _without_codex_telemetry(original)
-            if remaining.strip():
-                _write_0600(path, remaining)
-            else:
-                path.unlink()
-        except (OSError, UnicodeError, ValueError):
-            _warn(
-                f"Codex telemetry cleanup skipped {path}: "
-                "malformed, unreadable, or not a regular file; inspect it manually"
-            )
+            _require(path.is_file(), "not a file")
+            _profile(path)
+        except (OSError, ValueError):
+            _warn(f"Codex telemetry cleanup skipped {path}; inspect manually")
             complete = False
-            continue
-        print(f"{ui.glyph('✓', 'phosphor')}removed managed Codex telemetry from {path}")
     return complete
+
+
+def _doctor_log() -> Finding:
+    counts: Counter[str] = Counter()
+    repos: dict[str, None] = {}
+    stamps = []
+    with suppress(OSError, UnicodeError):
+        for line in _read(git._log_path()).splitlines():
+            with suppress(ValueError):
+                entry = _OBJECT.validate_json(line)
+                event = entry.get("event")
+                if not isinstance(event, str) or not git._MISSES.fullmatch(event):
+                    continue
+                counts[event] += 1
+                repo = entry.get("git_dir")
+                if event == "unhooked-repo" and isinstance(repo, str):
+                    repos[repo] = None
+                stamps.append(_TIME.validate_python(entry.get("at")))
+    summary = ", ".join(f"{n} {e}" for e, n in sorted(counts.items()))
+    if stamps:
+        summary += f" (most recent {max(stamps).isoformat(timespec='seconds')})"
+    if repos:
+        summary += f"; unhooked: {', '.join(repos)} — run install"
+    return "info", "attribution log", summary or "no misses recorded"
+
+
+def _doctor_markers(label: str, git_dir: Path) -> Finding:
+    n = len(git._read_markers(git_dir / git.MARKER_FILENAME))
+    name = f"markers[{label}]"
+    if n:
+        return "info", name, f"{n} pending generation(s) — check delivery status"
+    return "ok", name, "no unconsumed markers"
 
 
 class _Event(BaseModel):
     fact_id: str = Field(min_length=1)
     occurred_at: AwareDatetime
-    event_type: Literal[
-        "inference_call",
-        "developer_decision",
-        "edit_observation",
-        "rejected_edit",
-        "retry_linkage",
-    ]
+    event_type: (
+        Literal["inference_call", "developer_decision", "edit_observation"]
+        | Literal["rejected_edit", "retry_linkage"]
+    )
     agent_harness: str | None = None
 
 
@@ -1656,595 +557,337 @@ class _Commit(BaseModel):
     session_commit_observation_ids: list[str] = Field(default_factory=list)
 
 
+class _Missing(BaseModel):
+    found: Literal[False]
+
+
 class _Session(BaseModel):
-    found: StrictBool
-    session_id: str | None = None
-    omitted_events: StrictInt | None = None
-    timeline: list[_Event] | None = None
+    found: Literal[True]
+    session_id: str
+    omitted_events: StrictInt = Field(le=0, ge=0)
+    timeline: list[_Event]
     attributed_commits: list[_Commit] = Field(default_factory=list)
 
 
+_SESSION = TypeAdapter(Annotated[_Session | _Missing, Field(discriminator="found")])
+
+
+def _test(name: str, passed: bool, success: str, failure: str) -> Finding:
+    return ("ok", name, success) if passed else ("FAIL", name, failure)
+
+
 def _doctor_session_evidence(
-    findings: list[Finding],
-    repo: Path,
-    agent: str,
-    session_id: str,
-    transcripts: bool,
-    inference_calls: bool,
-) -> None:
-    """Require visible Session evidence and a stored Session-to-commit Fact for HEAD."""
-    head_sha = (_git(["rev-parse", "--verify", "HEAD^{commit}"], repo) or "").lower()
-    required = [("developer_decision", "Developer decision")]
-    for requested, kind, check in (
-        (transcripts, "edit_observation", "Edit observation"),
-        (inference_calls, "inference_call", "Session Inference call"),
-    ):
-        if requested:
-            if agent == "cursor":
-                findings.append((DOCTOR_FAIL, check, "unsupported for Cursor"))
-            else:
-                required.append((kind, check))
+    repo: Path, agent: str, session_id: str, transcripts: bool, inference_calls: bool
+) -> Iterator[Finding]:
+    options = {
+        "edit_observation": (transcripts, "Edit observation"),
+        "inference_call": (inference_calls, "Session Inference call"),
+    }
+    extra = {k: v for k, (on, v) in options.items() if on}
+    if agent == "cursor":
+        yield from (("FAIL", v, "unsupported for Cursor") for v in extra.values())
+        extra.clear()
+    needed = {"developer_decision": "Developer decision", **extra}
+    name = "Session evidence"
     try:
         path = "/query/session/" + urllib.parse.quote(session_id, safe="")
-        body = _Session.model_validate(client.get_json(path, limit=8 * 1024 * 1024))
+        raw = client.get_json(path, limit=8 * 1024 * 1024)
+        _require(isinstance(raw, dict) and type(raw.get("found")) is bool, "bad tag")
+        body = _SESSION.validate_python(raw)
         if not body.found:
-            findings.append((DOCTOR_FAIL, "Session evidence", "Session is missing"))
+            yield "FAIL", name, "Session is missing"
             return
-        if (
-            body.session_id != session_id
-            or body.omitted_events is None
-            or body.timeline is None
-        ):
-            raise ValueError
-        if body.omitted_events:
-            findings.append(
-                (DOCTOR_FAIL, "Session evidence", "incomplete; some events are omitted")
-            )
-            return
-    except client.ClientError as exc:
-        findings.append(
-            (DOCTOR_FAIL, "Session evidence", f"{exc.diagnostic}; verification failed")
-        )
+        _require(body.session_id == session_id, "wrong session")
+    except (client.ClientError, TypeError, ValueError) as exc:
+        yield "FAIL", name, getattr(exc, "diagnostic", "unreadable or incomplete")
         return
-    except (ValueError, TypeError, UnicodeError):
-        findings.append(
-            (
-                DOCTOR_FAIL,
-                "Session evidence",
-                "unreadable response; verification failed",
-            )
-        )
-        return
-    repo_slug = _resolve_repo_slug(repo)
-    commit_observed = bool(head_sha) and any(
-        entry.commit_sha.lower() == head_sha
-        and bool(entry.session_commit_observation_ids)
-        and (repo_slug is None or _normalize_repo_slug(entry.repo or "") == repo_slug)
-        for entry in body.attributed_commits
+    head = (git._git(["rev-parse", "--verify", "HEAD^{commit}"], repo) or "").lower()
+    slug = git._resolve_repo_slug(repo)
+    observed = bool(head) and any(
+        c.commit_sha.lower() == head
+        and c.session_commit_observation_ids
+        and (not slug or git._normalize_repo_slug(c.repo or "") == slug)
+        for c in body.attributed_commits
     )
-    findings.append(
-        (
-            DOCTOR_OK if commit_observed else DOCTOR_FAIL,
-            "commit Session observation",
-            "observed for HEAD"
-            if commit_observed
-            else "missing for HEAD in this Session",
-        )
-    )
-    for kind, check in required:
-        observed = any(
-            entry.event_type == kind
-            and (kind == "inference_call" or entry.agent_harness == agent)
-            for entry in body.timeline
-        )
-        findings.append(
-            (
-                DOCTOR_OK if observed else DOCTOR_FAIL,
-                check,
-                "observed in this Session" if observed else "missing from this Session",
-            )
-        )
+    name = "commit Session observation"
+    yield _test(name, observed, "observed for HEAD", "missing for HEAD in this Session")
+    events = {
+        e.event_type
+        for e in body.timeline
+        if e.event_type == "inference_call" or e.agent_harness == agent
+    }
+    yield from (_test(v, k in events, "observed", "missing") for k, v in needed.items())
 
 
-def _doctor_server(findings: list[Finding]) -> None:
+def _doctor_server() -> Finding:
     try:
-        cfg = client.resolve_credentials()
+        url, token = client.resolve_credentials()
+        role, login = "operator", "sediment login"
     except client.ClientError:
-        cfg = None
-    authority = "operator"
-    login = "sediment login"
-    if cfg is None:
-        authority = "ingest"
-        login = "sediment login <url> --capture"
+        role, login = "ingest", _LOGIN
         try:
-            cfg = _capture_credentials(verify_override=False)
+            cfg = _capture_credentials(verify=False)
         except ValueError:
-            findings.append((DOCTOR_FAIL, "server", _CAPTURE_LOGIN))
-            return
-    if cfg is None:
-        findings.append(
-            (
-                DOCTOR_INFO,
-                "server",
-                "no credential enrolled; run sediment login <url> --capture "
-                "for capture or sediment login <url> for operator reads",
-            )
-        )
-        return
-    url, token = cfg
-    check = f"server[{url}]"
+            return "FAIL", "server", login
+        if not cfg:
+            return "info", "server", f"No credentials. {login} or sediment login <url>"
+        url, token = cfg
+    name = f"server[{url}]"
     try:
         body = client.probe_me(url, token)
     except client.ClientError as exc:
-        detail = (
-            f"token rejected (401) — re-run {login}"
-            if exc.status == 401
-            else exc.diagnostic
-        )
-        findings.append((DOCTOR_FAIL, check, detail))
-        return
-    if body["authority"] != authority:
-        findings.append(
-            (
-                DOCTOR_FAIL,
-                check,
-                f"{authority} authority required; run {login} with an {authority} token",
-            )
-        )
-        return
-    org_id = ui.printable_text(body.get("org_id"))
-    detail = f"reachable, {authority} token valid (org {org_id})"
-    advice = version_skew_advice(body.get("version"), _CLI_VERSION)
-    if advice:
-        findings.append((DOCTOR_INFO, check, f"{detail}; {advice}"))
-    else:
-        findings.append((DOCTOR_OK, check, detail))
+        rejected = f"token rejected (401) — {login}"
+        return "FAIL", name, rejected if exc.status == 401 else exc.diagnostic
+    if body["authority"] != role:
+        return "FAIL", name, f"{role} authority required; {login}"
+    org = ui.printable_text(body["org_id"])
+    detail = f"reachable, {role} token valid (org {org})"
+    if advice := version_skew_advice(body.get("version"), __version__):
+        return "info", name, f"{detail}; {advice}"
+    return "ok", name, detail
 
 
-def cmd_install(
-    repo: str,
-    agents: bool,
-    transcripts: bool = False,
-    env: bool = True,
-    user_id: str | None = None,
-    codex_profile: str | None = None,
-) -> int:
-    repo_path = Path(repo).resolve()
-    if _git_dir(repo_path) is None:
-        _error(f"{repo_path} is not a git work tree")
-        return 1
-    hooks_dir = _hooks_dir(repo_path)
-    if hooks_dir is None:
-        _error(f"could not resolve the hooks dir for {repo_path}")
-        return 1
-    if codex_profile is not None:
-        try:
-            profile = _install_codex_profile(codex_profile)
-        except (OSError, UnicodeError, ValueError) as exc:
-            _error(
-                str(exc)
-                if isinstance(exc, ValueError)
-                else "Codex profile could not be written"
-            )
-            return 1
-        print(
-            f"Codex telemetry profile: wrote {profile} (0600); start codex --profile {codex_profile}"
-        )
-    installed = _install_repo_hooks(hooks_dir)
-    ok = ui.glyph("✓", "phosphor")
-    print(f"{ok}installed git hooks ({', '.join(installed) or 'none'}) in {hooks_dir}")
-    if agents:
-        claude_status = _install_claude_hook()
-        codex_status = _install_codex_hook()
-        cursor_status = _install_cursor_hooks(env=env)
-        pi_status = _install_pi_extension()
-        print(
-            f"{ok}agent hooks: "
-            f"claude-code {claude_status}, codex {codex_status}, "
-            f"cursor {cursor_status}, pi extension {pi_status}"
-        )
-        if codex_status != "skipped":
-            print(
-                "Codex skips hooks until you trust them. In Codex, run /hooks "
-                "and trust the Sediment hook."
-            )
-        # Env wiring is user-level like the agent hooks, so it rides the
-        # same flag pair: --no-agents implies no env wiring.
-        if env:
-            try:
-                detail = cmd_install_env(user_id, transcripts)
-            except ValueError as exc:
-                _error(str(exc))
-                return 1
-            except (OSError, UnicodeError, RuntimeError, ImportError):
-                _error(
-                    "agent environment could not be written; enrollment is incomplete"
-                )
-                return 1
-            print(f"{ok}agent env: {detail}")
-    if transcripts:
-        verdict, _, detail = _doctor_capture_endpoint()
-        if verdict == DOCTOR_FAIL:
-            _warn(f"capture endpoint {detail}")
-        if not env or not agents:
-            print(
-                "For hook delivery, set SEDIMENT_OTLP_ENDPOINT and SEDIMENT_INGEST_TOKEN in the agent environment. For pi Edit observations, also set SEDIMENT_PI_TRANSCRIPTS=1."
-            )
-        print(f"{ok}transcript hook (SessionEnd): {_install_transcript_hook()}")
-        print(
-            f"{ok}codex transcript hook (SessionEnd): "
-            f"{_install_codex_transcript_hook()}"
-        )
-        print(f"{ok}snapshot hook (PreToolUse): {_install_snapshot_hook()}")
+def _doctor_delivery(directory: str | None) -> Finding:
+    directory = (directory or "").strip()
+    if not directory:
+        return "info", "delivery", "best_effort; buffering is disabled"
     try:
-        directory = (
-            _delivery_directory()
-            if agents and env
-            else os.environ.get("SEDIMENT_DELIVERY_DIR")
-        )
-    except (OSError, UnicodeError, ValueError):
-        _error("delivery enrollment could not be read")
-        return 1
-    verdict, check, detail = _doctor_delivery(directory)
-    print(f"{verdict}  {check}: {detail}")
-    return 1 if verdict == DOCTOR_FAIL else 0
-
-
-def cmd_uninstall(repo: str, agents: bool) -> int:
-    repo_path = Path(repo).resolve()
-    if _git_dir(repo_path) is not None:
-        hooks_dir = _hooks_dir(repo_path)
-        if hooks_dir is not None:
-            for name in _LEGACY_REPO_HOOKS:
-                _remove_hook_block(hooks_dir / name)
-            print(f"{ui.glyph('✓', 'phosphor')}removed git hooks from {hooks_dir}")
-    if agents:
-        ok = ui.glyph("✓", "phosphor")
-        for path in (_claude_settings_path(), _codex_hooks_path()):
-            if _remove_agent_entries(path):
-                print(f"{ok}removed agent hook entries from {path}")
-        if _remove_cursor_entries():
-            print(f"{ok}removed cursor hook entries from {_cursor_hooks_path()}")
-        if _remove_pi_extension():
-            print(f"{ok}removed pi extension from {_pi_settings_path()}")
-        for removed in _unwire_env():
-            print(f"{ok}removed {removed}")
-        if not _uninstall_codex_profiles():
-            return 1
-    return 0
-
-
-def _fleet_invocation(prefix: str, subcommand: str) -> str:
-    return f'python3 "{prefix}/{HOOK_BUNDLE_FILENAME}" {subcommand} || true'
-
-
-def _managed_claude_settings_path() -> Path:
-    """Claude Code's managed-settings.json location (POSIX only)."""
-    if sys.platform == "darwin":
-        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
-    return Path("/etc/claude-code/managed-settings.json")
-
-
-def _claude_settings_candidates() -> list[Path]:
-    """Every file a Claude Code hook entry can legitimately live in."""
-    return [_managed_claude_settings_path(), _claude_settings_path()]
-
-
-def _emit_fleet_bundle(out: Path, prefix: str) -> bool:
-    """Write the MDM bundle into ``out``; hooks invoke ``sediment-hooks.pyz``."""
-    hooks_dir = out / "git-template" / "hooks"
-    ok = all(
-        tuple(
-            _install_hook_block(hooks_dir / name, _fleet_invocation(prefix, sub))
-            for name, sub in _REPO_HOOKS
-        )
-    )
-    build_hooks_zipapp(out / HOOK_BUNDLE_FILENAME)
-    (out / "gitconfig").write_text(
-        f"[init]\n\ttemplateDir = {prefix}/git-template\n",
-        encoding="utf-8",
-    )
-    fragments = {
-        "claude-managed-settings.json": _claude_hook_block(
-            _fleet_invocation(prefix, "mark --tool claude-code")
-        ),
-        "codex-hooks.json": _codex_hook_block(
-            _fleet_invocation(prefix, "mark --tool codex")
-        ),
-    }
-    for name, block in fragments.items():
-        _write_json_atomic(out / name, {"hooks": {"PostToolUse": [block]}})
-    return ok
-
-
-def _is_our_template_dir(template_dir: str) -> bool:
-    """True when an existing init.templateDir is a sediment-managed template
-    (its post-commit carries our marker block) — safe to repoint on a prefix
-    migration. Anything else, including a deleted dir, is treated as foreign.
-    """
+        state = delivery.status(directory)
+    except (OSError, ValueError, RuntimeError):
+        return "FAIL", "delivery", "private storage is unsafe or unreadable"
     try:
-        hook = Path(template_dir) / "hooks" / "post-commit"
-        return HOOK_BLOCK_BEGIN in hook.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False
+        worker = state.get("worker_running")
+        compatible = state.get("format_version") == delivery.FORMAT_VERSION
+        _require(compatible and type(worker) is bool, "incompatible worker")
+        _require(Path(directory).is_dir(), "start a supervised delivery worker")
+        writable = os.access(directory, os.R_OK | os.W_OK | os.X_OK)
+        _require(writable, "storage is not writable")
+        _require(worker, "worker is not running; supervise delivery replay --watch")
+        return "ok", "delivery", "buffered; private writable storage, worker running"
+    except ValueError as exc:
+        return "FAIL", "delivery", str(exc)
 
 
-def _system_config(*args: str) -> bool:
-    if _git(["config", "--system", *args]) is not None:
-        return True
-    _error("could not write the system gitconfig (re-run with privileges?)")
-    return False
-
-
-def cmd_install_fleet(out: str | None, apply: bool, prefix: str | None) -> int:
-    """Emit the fleet bundle (default), or ``--apply`` it to this machine:
-    bundle into ``prefix`` + system gitconfig keys + Claude managed settings.
-
-    Unlike the hook subcommands this is admin-facing, so failures are loud
-    (non-zero exit) — but nothing it doesn't own is ever overwritten: a
-    foreign ``init.templateDir`` or a managed-settings file that doesn't
-    parse is left untouched with a warning.
-    """
-    prefix = (prefix or "/opt/sediment").rstrip("/")
-    # The prefix lands inside sh double quotes and a gitconfig value on every
-    # fleet machine: relative paths silently break stamping fleet-wide (hooks
-    # are best-effort), and `"`/`\`/`$`/backtick corrupt the quoting or the
-    # gitconfig escape syntax. POSIX-absolute only.
-    if not prefix.startswith("/") or any(c in prefix for c in '"\\$`\n'):
-        _error(
-            '--prefix must be an absolute POSIX path without ", \\, $, '
-            "backticks, or newlines"
-        )
-        return 2
-    out_dir = Path(prefix) if apply else Path(out or "sediment-fleet")
+def _doctor_capture_endpoint(managed: bool = False, required: bool = False) -> Finding:
+    name = "capture endpoint"
+    problem = f"invalid Cursor environment; {_LOGIN}, then install"
     try:
-        ok = _emit_fleet_bundle(out_dir, prefix)
-    except (OSError, RuntimeError) as exc:
-        hint = " (re-run with privileges?)" if apply else ""
-        _error(f"could not write the fleet bundle to {out_dir}: {exc}{hint}")
-        return 1
-    print(f"{ui.glyph('✓', 'phosphor')}fleet bundle written to {out_dir}")
-    if not ok:
-        # Don't hand out an incomplete bundle — and never wire system config
-        # at a template dir whose hooks we were refused from installing into
-        # (that would activate the foreign hook on every future clone).
-        _error("bundle incomplete — fix the hook files warned about above and re-run")
-        return 1
-    if not apply:
-        print(
-            "distribute the bundle via MDM, or re-run with --apply on a "
-            "machine to provision it directly"
-        )
-        return 0
-
-    gitconfig_ok = True
-    template_dir = f"{prefix}/git-template"
-    existing = _git(["config", "--system", "--get", "init.templateDir"])
-    if existing is not None and existing != template_dir:
-        if _is_our_template_dir(existing):
-            # Prefix migration: the old value is our own template — repoint.
-            gitconfig_ok = _system_config("init.templateDir", template_dir)
-        else:
-            _warn(
-                f"system init.templateDir is already set to "
-                f"{existing!r}; not overwritten — merge {out_dir}/gitconfig "
-                "into it manually"
-            )
-            gitconfig_ok = False
-    elif existing is None:
-        gitconfig_ok = _system_config("init.templateDir", template_dir)
-    managed = _managed_claude_settings_path()
-    block = _claude_hook_block(_fleet_invocation(prefix, "mark --tool claude-code"))
-    try:
-        status = _install_agent_entry(managed, block, "claude-code managed")
-    except OSError as exc:
-        _error(f"could not write {managed}: {exc} (re-run with privileges?)")
-        status = "failed"
-    print(
-        f"system gitconfig {'applied' if gitconfig_ok else 'FAILED (see above)'}; "
-        f"claude-code managed settings {status}; codex has no system-level hooks "
-        f"file — distribute {out_dir}/codex-hooks.json into each user's "
-        "~/.codex/hooks.json"
-    )
-    return 0 if gitconfig_ok and status not in ("skipped", "failed") else 1
+        env = git._read_env_file(git.ENV_FILE.expanduser()) if managed else os.environ
+        if not env.get(_ENDPOINT):
+            status = "FAIL" if required or managed else "info"
+            return status, name, f"{_ENDPOINT} is unset; hook delivery is disabled"
+        problem = "rejected; use HTTPS or loopback HTTP (/v1/events or /v1/logs)"
+        delivery.configured_destination("events", env)
+        problem = f"Cursor environment lacks {_INGEST}; run sediment install"
+        _require(not managed or env.get(_INGEST), problem)
+    except (OSError, ValueError):
+        return "FAIL", name, problem
+    return "ok", name, f"{_ENDPOINT} is accepted"
 
 
-@operator_command(
-    "cursor-hook", help="translate one native Cursor hook event", hidden=True
-)
-@click.option(
-    "--env-file",
-    help="read capture settings from the generated environment file as literal data",
-)
-def cursor_hook(env_file):
-    return attribution.cmd_cursor_hook(env_file)
-
-
-@operator_command("mark", help="record a session marker (agent hook)", hidden=True)
-@click.option("--tool", required=True, type=click.Choice(attribution._MARK_TOOLS))
-def mark(tool):
-    return attribution.cmd_mark(tool)
-
-
-@operator_command(
-    "stamp",
-    help="Send this repository's pending Session markers for HEAD as session_commit_observation events to POST /v1/events through the delivery buffer, then clear the markers that it submitted. The post-commit hook runs this command after each commit. Run it yourself only to recover pending markers while HEAD is still the commit that the markers belong to. The command always exits 0, prints each failure on stderr, and logs it to ~/.sediment/attribution.log.",
-)
-def stamp():
-    return attribution.cmd_stamp()
-
-
-@operator_command(
-    "doctor",
-    help="Check capture configuration or verify one captured Session. Pass repositories to include their Git hooks in the checks.",
-)
+@operator_command("doctor")
 @click.argument("repos", nargs=-1, metavar="[REPO]...")
-@click.option(
-    "--agent",
-    type=click.Choice(("cursor", "codex", "pi")),
-    help="verify this harness's installation and captured Session evidence",
-)
-@click.option(
-    "--session-id", help="verify this exact Session with --agent and one REPO"
-)
-@click.option(
-    "--transcripts",
-    is_flag=True,
-    help="also require this harness's Edit observation and transcript opt-in",
-)
-@click.option(
-    "--inference-calls",
-    is_flag=True,
-    help="also require an Inference call in the selected Session",
-)
-def doctor(repos, agent, session_id, transcripts, inference_calls):
-    verification = (
-        agent is not None or session_id is not None or transcripts or inference_calls
-    )
-    if verification and (
-        agent is None
-        or not session_id
-        or not session_id.strip()
-        or any(ord(char) < 32 for char in session_id)
-        or len(repos) != 1
-    ):
-        _error("verification requires one REPO, --agent, and a nonempty --session-id")
-        return 2
-    return cmd_doctor(
-        list(repos),
-        agent,
-        session_id,
-        transcripts,
-        inference_calls,
-    )
+@click.option("--agent", type=click.Choice(("cursor", "codex", "pi")), help="Agent.")
+@click.option("--session-id", help="Session to verify with --agent and one REPO.")
+@flag("--transcripts", help="Require Edit observations and transcript opt-in.")
+@flag("--inference-calls", help="Require a captured Inference call.")
+def doctor(
+    repos: tuple[str, ...],
+    agent: Literal["cursor", "codex", "pi"] | None,
+    session_id: str | None,
+    transcripts: bool,
+    inference_calls: bool,
+) -> int:
+    """Check capture and hooks. Try sediment doctor . --agent codex --session-id ID"""
+    verify = agent or session_id is not None or transcripts or inference_calls
+    sid = session_id or ""
+    valid = sid.strip() and not re.search(r"[\x00-\x1f]", sid)
+    if verify and not (agent and valid and len(repos) == 1):
+        return ui.fail("provide one REPO, --agent and --session-id", code=2)
+    selected = [a for a in _agents() if not agent or a.name == agent]
+    checks = [a.check(bool(agent), transcripts) for a in selected]
+    if agent == "pi" and transcripts:
+        enabled = os.getenv(_PI) == "1"
+        checks.append(_test("pi transcript opt-in", enabled, "enabled", f"set {_PI}=1"))
+    template = git._git(["config", "--get", "init.templateDir"])
+    hooks = Path(template) / "hooks" if template else None
+    checks.extend((_doctor_hooks("fleet template", hooks, True), _doctor_log()))
+    if not agent:
+        checks.append(_doctor_server())
+    required = agent in ("cursor", "pi") or transcripts
+    cursor = agent == "cursor" and selected[0].endpoint
+    checks.append(cursor or _doctor_capture_endpoint(required=required))
+    checks.append(_doctor_delivery(os.getenv(_DELIVERY)))
+    for repo in repos:
+        path = Path(repo).resolve()
+        if not (directory := git._git_dir(path)):
+            checks.append(("FAIL", f"repo[{path}]", "not a git work tree"))
+            continue
+        checks.append(_doctor_hooks(f"hooks[{path}]", git._hooks_dir(path)))
+        checks.append(_doctor_markers(str(path), directory))
+        if agent and session_id:
+            args = (path, agent, session_id, transcripts, inference_calls)
+            checks.extend(_doctor_session_evidence(*args))
+    colors = {DOCTOR_OK: "phosphor", DOCTOR_FAIL: "iron-oxide", DOCTOR_INFO: "dim"}
+    for status, check, detail in checks:
+        click.echo(f"{ui.style(status.ljust(4), colors[status])}  {check}: {detail}")
+    failures = sum(s == "FAIL" for s, _, _ in checks)
+    if failures:
+        click.echo(f"\n{failures} check(s) failed.", err=True)
+    return int(bool(failures))
 
 
-@operator_command("install", help="install hooks for a repo")
+@operator_command("uninstall", help="Remove hooks from a repository.")
+@click.argument("repo", required=False, default=".")
+@flag("--agents", help="Remove agent hooks, environment files and Codex telemetry.")
+def uninstall(repo: str, agents: bool) -> int:
+    path = Path(repo).resolve()
+    if git._git_dir(path) and (hooks := git._hooks_dir(path)):
+        for name in ("post-commit", *_LEGACY):
+            _remove_hook_block(hooks / name)
+        print(f"removed git hooks from {hooks}")
+    if not agents:
+        return 0
+    for spec in (a for a in _agents()[:4] if a.path.exists()):
+        print(f"{spec.label} {spec.edit('remove')}")
+    for path in _env_files():
+        with suppress(OSError):
+            path.unlink()
+            print(f"removed {path}")
+    pattern = re.compile(r"\n?# >>> sediment env >>>.*?# <<< sediment env <<<\n?", re.S)
+    profiles = (Path.home() / n for n in _PROFILES)
+    for path in (p for p in profiles if _remove_hook_block(p, pattern)):
+        print(f"removed env block from {path}")
+    return int(not _uninstall_codex_profiles())
+
+
+def _fleet(out: str | None, apply: bool, prefix: str) -> int:
+    if not prefix.startswith("/") or re.search(r'["\\$`\n]', prefix):
+        return ui.fail("--prefix must be a shell-safe absolute POSIX path", code=2)
+    dest = Path(prefix if apply else out or "sediment-fleet")
+    template = f"{prefix}/git-template"
+    hook = dest / "git-template/hooks/post-commit"
+    installed = _install_hook_block(hook, _script_invocation("stamp", prefix))
+    _require(installed, "bundle incomplete — fix the hook and re-run")
+    build_hooks_zipapp(dest / HOOK_BUNDLE_FILENAME)
+    config_text = f"[init]\n\ttemplateDir = {template}\n"
+    (dest / "gitconfig").write_text(config_text, encoding="utf-8")
+    files = ("claude-managed-settings.json", "codex-hooks.json")
+    claude, codex = _agents()[:2]
+    claude.path = _MANAGED
+    for spec, file in zip((claude, codex), files, strict=True):
+        spec.prefix = prefix
+        data: Config = {}
+        spec.apply(data, "install")
+        _write_json_atomic(dest / file, data)
+    print(f"fleet bundle written to {dest}")
+    if not apply:
+        print("distribute via MDM or re-run with --apply")
+        return 0
+    config = ["config", "--system"]
+    existing = git._git([*config, "--get", "init.templateDir"])
+    owned = existing is None or git._post_commit_installed(Path(existing) / "hooks")
+    update = [*config, "init.templateDir", template]
+    ok = existing == template or (owned and git._git(update) is not None)
+    if not ok:
+        _warn(f"init.templateDir not overwritten; merge {dest}/gitconfig manually")
+    status = claude.edit()
+    print(
+        f"system gitconfig {'applied' if ok else 'FAILED'}; claude-code managed settings {status}; distribute {dest}/codex-hooks.json to each user's ~/.codex/hooks.json"
+    )
+    return int(not ok or status == "skipped")
+
+
+def _enroll(agents: bool, env: bool, user: str | None, transcripts: bool) -> str | None:
+    specs = _agents()
+    managed = agents and env
+    for spec in specs[:4] if agents else ():
+        result = spec.edit(env=managed)
+        print(f"{spec.label} {result}")
+        if spec.name == "codex" and result != "skipped":
+            print("In Codex, run /hooks and trust the Sediment hook.")
+    directory = cmd_install_env(user, transcripts) if managed else os.getenv(_DELIVERY)
+    if transcripts:
+        status, name, detail = _doctor_capture_endpoint()
+        if status == "FAIL":
+            _warn(f"{name} {detail}")
+        if not managed:
+            print(f"Set {_ENDPOINT} and {_INGEST}. For pi, set {_PI}=1.")
+        for spec in specs[4:]:
+            print(f"{spec.label} ({spec.event}): {spec.edit()}")
+    return directory
+
+
+cursor_hook = operator_command("cursor-hook", hidden=True)(
+    click.option("--env-file")(git.cmd_cursor_hook)
+)
+mark = operator_command("mark", hidden=True)(
+    click.option("--tool", required=True, type=click.Choice(git._MARK_TOOLS))(
+        git.cmd_mark
+    )
+)
+stamp = operator_command(
+    "stamp",
+    help="Send session_commit_observation for pending Session markers only while HEAD is the original commit. This hook always exits 0. Check stderr and ~/.sediment/attribution.log for failures.",
+)(git.cmd_stamp)
+
+
+@operator_command("install", help="Enable capture for REPO and detected agents.")
 @click.argument("repo", required=False)
-@click.option(
-    "--no-agents",
-    is_flag=True,
-    help="skip user-level hooks for Claude Code, Codex, Cursor, and pi",
-)
-@click.option(
-    "--transcripts",
-    is_flag=True,
-    help="opt in to the SessionEnd transcript extractor: ships applied edit text and observed file text to the ingest endpoint, plus the PreToolUse snapshot hook whose line hashes let it report how many lines something other than the agent changed; also enable pi Edit observations in the generated environment",
-)
-@click.option(
-    "--no-env",
-    is_flag=True,
-    help="skip writing the agent telemetry env files and let Cursor hooks inherit capture settings from their process; by default install generates them from the `sediment login` config",
-)
-@click.option(
-    "--user-id",
-    help="stamp OTEL_RESOURCE_ATTRIBUTES=user.id=<value> into the env files (per-developer attribution)",
-)
-@click.option(
-    "--codex-profile",
-    metavar="NAME",
-    help="write a Codex telemetry profile with resolved login credentials (0600); preserve its model and unrelated settings",
-)
-@click.option(
-    "--fleet",
-    is_flag=True,
-    help="emit the machine-wide MDM bundle instead of a per-repo install",
-)
-@click.option(
-    "--out",
-    metavar="DIR",
-    help="fleet: emit the bundle to DIR (default: ./sediment-fleet)",
-)
-@click.option(
-    "--apply",
-    is_flag=True,
-    help="fleet: provision this machine directly — bundle into --prefix, system gitconfig, Claude Code managed settings (needs privileges)",
-)
-@click.option(
-    "--prefix",
-    help="fleet: absolute POSIX path where MDM installs the bundle; hooks reference the stamper there (default: /opt/sediment)",
-)
+@flag("--no-agents", help="Skip hooks for Claude Code, Codex, Cursor, and pi.")
+@flag("--transcripts", help="Capture edits and observed file text.")
+@flag("--no-env", help="Skip environment files. Cursor inherits its settings.")
+@click.option("--user-id", help="Set user.id in OTEL_RESOURCE_ATTRIBUTES.")
+@click.option("--codex-profile", metavar="NAME", help="Save Codex telemetry.")
+@flag("--fleet", help="Prepare a machine-wide MDM bundle.")
+@click.option("--out", metavar="DIR", help="Fleet output (default ./sediment-fleet).")
+@flag("--apply", help="Provision Git and Claude settings system-wide (privileged).")
+@click.option("--prefix", help="Absolute fleet install path (default /opt/sediment).")
 def install(
-    repo,
-    no_agents,
-    transcripts,
-    no_env,
-    user_id,
-    codex_profile,
-    fleet,
-    out,
-    apply,
-    prefix,
-):
+    repo: str | None,
+    no_agents: bool,
+    transcripts: bool,
+    no_env: bool,
+    user_id: str | None,
+    codex_profile: str | None,
+    fleet: bool,
+    out: str | None,
+    apply: bool,
+    prefix: str | None,
+) -> int:
     if apply and out is not None:
         raise click.UsageError("--apply and --out are mutually exclusive")
-    # Reject flag mixes that would otherwise be silently ignored — an
-    # admin who typos the mode must not get a different install with
-    # exit 0.
-    per_user_flags = (
-        repo is not None
-        or no_agents
-        or transcripts
-        or no_env
-        or user_id is not None
-        or codex_profile is not None
-    )
-    if fleet:
-        if per_user_flags:
-            _error(
-                "REPO, --no-agents, --transcripts, --codex-profile, and the env "
-                "flags (--no-env/--user-id) do not apply "
-                "to --fleet"
-            )
-            return 2
-        return cmd_install_fleet(out, apply, prefix)
-    if out is not None or apply or prefix is not None:
-        _error("--out/--apply/--prefix require --fleet")
-        return 2
-    if codex_profile is not None and not re.fullmatch(
-        r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", codex_profile
-    ):
-        _error(
-            "profile name must use 1–64 letters, digits, underscores, or hyphens and start with a letter or digit"
-        )
-        return 2
-    return cmd_install(
-        repo or ".",
-        agents=not no_agents,
-        transcripts=transcripts,
-        env=not no_env,
-        user_id=user_id,
-        codex_profile=codex_profile,
-    )
-
-
-@operator_command("uninstall", help="remove hooks from a repo")
-@click.argument("repo", required=False, default=".")
-@click.option(
-    "--agents",
-    is_flag=True,
-    help="also remove user-level agent hooks, generated env, and managed Codex telemetry",
-)
-def uninstall(repo, agents):
-    return cmd_uninstall(repo, agents)
-
-
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
-def capture():
-    """Manage capture hooks."""
-
-
-for command in (install, uninstall, doctor, stamp, mark, cursor_hook):
-    capture.add_command(command)
-
-
-def main(argv=None):
+    local = any(x is not None for x in (repo, user_id, codex_profile))
+    if fleet and (local or no_agents or transcripts or no_env):
+        return ui.fail("--fleet excludes local options and --transcripts", code=2)
+    if not fleet and (apply or out is not None or prefix is not None):
+        return ui.fail("--out/--apply/--prefix require --fleet", code=2)
+    pattern = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
+    if codex_profile is not None and not re.fullmatch(pattern, codex_profile):
+        return ui.fail("invalid profile name (try --codex-profile pilot)", code=2)
     try:
-        return capture.main(args=argv, prog_name="sediment", standalone_mode=False)
-    except click.UsageError as exc:
-        exc.show()
-        raise SystemExit(2) from exc
+        if fleet:
+            return _fleet(out, apply, (prefix or "/opt/sediment").rstrip("/"))
+        path = Path(repo or ".").resolve()
+        if not git._git_dir(path) or not (hooks := git._hooks_dir(path)):
+            return ui.fail(f"{path} is not a git work tree with resolvable hooks")
+        if codex_profile is not None:
+            profile = _install_codex_profile(codex_profile)
+            print(f"Wrote {profile} (0600). Run codex --profile {codex_profile}")
+        if _install_hook_block(hooks / "post-commit", _script_invocation("stamp")):
+            print(f"installed post-commit in {hooks}")
+        for name in _LEGACY:
+            _remove_hook_block(hooks / name)
+        directory = _enroll(not no_agents, not no_env, user_id, transcripts)
+    except (tomllib.TOMLDecodeError, UnicodeError, OSError, RuntimeError, ImportError):
+        return ui.fail("check file permissions and Codex TOML")
+    except ValueError as exc:
+        return ui.fail(str(exc))
+    status, check, detail = _doctor_delivery(directory)
+    print(f"{status}  {check}: {detail}")
+    return int(status == "FAIL")
 
 
+main = entrypoint(cli, "sediment")
 if __name__ == "__main__":
     sys.exit(main())

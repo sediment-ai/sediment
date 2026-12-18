@@ -1,15 +1,10 @@
 Usage: sediment doctor [OPTIONS] [REPO]...
 
-  Check capture configuration or verify one captured Session. Pass
-  repositories to include their Git hooks in the checks.
+  Check capture and hooks. Try sediment doctor . --agent codex --session-id ID
 
 Options:
-  --agent [cursor|codex|pi]  verify this harness's installation and captured
-                             Session evidence
-  --session-id TEXT          verify this exact Session with --agent and one
-                             REPO
-  --transcripts              also require this harness's Edit observation and
-                             transcript opt-in
-  --inference-calls          also require an Inference call in the selected
-                             Session
+  --agent [cursor|codex|pi]  Agent.
+  --session-id TEXT          Session to verify with --agent and one REPO.
+  --transcripts              Require Edit observations and transcript opt-in.
+  --inference-calls          Require a captured Inference call.
   -h, --help                 Show this message and exit.

@@ -1,0 +1,4 @@
+extend = "../../pyproject.toml"
+
+[lint]
+extend-select = ["ANN", "PLR0912"]

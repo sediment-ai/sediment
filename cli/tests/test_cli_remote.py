@@ -302,6 +302,23 @@ def test_login_tightens_preexisting_config_mode(app_transport, monkeypatch) -> N
     assert cfg["auto_install_remotes"] == ["github.com/acme/"]
 
 
+def test_interrupted_login_preserves_previous_config(
+    app_transport, monkeypatch
+) -> None:
+    config = app_transport / "config.json"
+    original = b'{"current":"https://previous.example"}\n'
+    config.write_bytes(original)
+    monkeypatch.setattr(cli, "_prompt_token", lambda: "test-operator-token-3a7e-2f6c")
+
+    def fail_sync(fd: int) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "fsync", fail_sync)
+    assert cli.main(["login", "https://testserver"]) == 1
+    assert config.read_bytes() == original
+    assert not list(app_transport.glob(".sediment-*"))
+
+
 def test_login_eof_prompt_is_clean_error(app_transport, capsys, monkeypatch) -> None:
     # Piped/closed stdin (e.g. a 401 re-prompt with nothing left to read)
     # must exit with the standard error line, never an EOFError traceback.
@@ -1032,9 +1049,11 @@ def test_commit_partial_repository_selector_fails_before_request(
     def unexpected_request(_path):
         pytest.fail("partial identity must fail before the request")
 
-    monkeypatch.setattr(cli, "get_json", unexpected_request)
+    from sediment_cli import commit
+
+    monkeypatch.setattr(commit, "get_json", unexpected_request)
     monkeypatch.setattr(
-        cli,
+        commit,
         "maybe_warn_version_skew",
         lambda: pytest.fail("partial identity must fail before the version probe"),
     )
@@ -1069,3 +1088,21 @@ def test_malformed_session_response_closes_client(monkeypatch, payload):
     with pytest.raises(api_client.ClientError, match="invalid JSON"):
         api_client.get_json("/query/session/example", limit=8192)
     assert http.is_closed
+
+
+def test_invalid_fact_counts_are_rejected_without_echoing_server_data(
+    monkeypatch, capsys
+):
+    monkeypatch.delenv("SEDIMENT_DATABASE_URL", raising=False)
+    monkeypatch.setattr(cli, "maybe_warn_version_skew", lambda: None)
+    response = {
+        "sessions": 1,
+        "tables": {"inference_calls": {"total": "sensitive", "visible": 1}},
+        "quarantine_revision": 0,
+    }
+    monkeypatch.setattr(cli, "get_json", lambda path: response)
+    assert cli.main(["facts"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Check the server version" in captured.err
+    assert "sensitive" not in captured.err

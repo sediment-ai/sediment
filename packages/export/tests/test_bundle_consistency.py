@@ -105,7 +105,7 @@ def test_bundle_rejects_substituted_turn_content(tmp_path, boundary, field, valu
 
 
 def test_direct_cli_bundle_export_validates_before_projection(tmp_path, monkeypatch):
-    from sediment_cli import cli
+    from sediment_cli import store as cli
 
     bundle = _bundle()
     bundle = replace(
@@ -122,18 +122,11 @@ def test_direct_cli_bundle_export_validates_before_projection(tmp_path, monkeypa
 
     @contextmanager
     def built_bundle(*args, **kwargs):
-        yield bundle
+        yield bundle, None
 
-    monkeypatch.setattr(cli, "build_derived_bundle_context", built_bundle)
+    monkeypatch.setattr(cli, "_bundle", built_bundle)
     with pytest.raises(BundleValidationError, match="attachment"):
-        cli._attributed_completion_pipeline(
-            object(),
-            object(),
-            bundle.org_id,
-            str(tmp_path),
-            "sft",
-            label="samples",
-        )
+        cli.sft.main(args=["--out", str(tmp_path)], standalone_mode=False)
     assert list(tmp_path.iterdir()) == []
 
 

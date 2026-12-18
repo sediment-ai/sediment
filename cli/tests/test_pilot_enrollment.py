@@ -1013,9 +1013,16 @@ def test_fleet_zipapp_runs_standalone_and_regenerates_cleanly(enrollment, tmp_pa
     ).read_text()
 
 
-def test_whitespace_buffer_setting_is_disabled_in_enrollment_and_doctor(monkeypatch):
+def test_whitespace_buffer_setting_is_disabled_in_enrollment_and_doctor(
+    enrollment, monkeypatch
+):
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", "   ")
-    assert capture._delivery_directory({}) is None
+    repo, home = enrollment
+    login(home)
+    result = run(repo, "install")
+    assert result.returncode == 0
+    assert "delivery: best_effort" in result.stdout
+    assert "SEDIMENT_DELIVERY_DIR" not in (home / ".sediment/env.sh").read_text()
     finding = capture._doctor_delivery("   ")
     assert finding == (
         capture.DOCTOR_INFO,

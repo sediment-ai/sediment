@@ -103,8 +103,8 @@ def _render(cmd, ctx):
             lines += markdown_table(
                 ["Report", "Description"],
                 [
-                    (f"[`{name}`](#sediment-report-{name})", description)
-                    for name, (_, _, description) in cmd.lazy.items()
+                    (f"[`{name}`](#sediment-report-{name})", child.short_help)
+                    for name, child in cmd.commands.items()
                 ],
                 title="Reports",
                 escape_pipes=True,

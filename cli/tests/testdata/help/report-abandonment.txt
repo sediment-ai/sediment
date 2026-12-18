@@ -3,9 +3,6 @@ Usage: sediment report abandonment [OPTIONS]
   Accepted Session status from captured Session-to-commit observations.
 
 Options:
-  --grace-horizon-days INTEGER  legacy horizon for policy compatibility;
-                                missing observations remain unknown  [default:
-                                14]
   --json                        Emit the canonical JSON artifact.
   --org TEXT                    Organization ID.  [env var: SEDIMENT_ORG_ID;
                                 required]
@@ -13,4 +10,7 @@ Options:
                                 SEDIMENT_DATABASE_URL]
   --mirror-path TEXT            Base directory for git mirrors.  [env var:
                                 SEDIMENT_MIRROR_PATH; default: ./mirrors]
+  --grace-horizon-days INTEGER  legacy horizon for policy compatibility;
+                                missing observations remain unknown  [default:
+                                14]
   -h, --help                    Show this message and exit.

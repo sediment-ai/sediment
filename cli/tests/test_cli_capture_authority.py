@@ -33,7 +33,9 @@ def test_login_rejects_wrong_authority_without_overwriting_config(
     if capture:
         args.append("--capture")
     assert cli.main(args) == 1
-    assert "authority" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "authority" in error
+    assert ("omit --capture" if capture else "use --capture") in error
     assert api_client.read_config() == original
 
 
@@ -264,10 +266,9 @@ def test_doctor_requires_operator_authority_for_saved_read_credentials(
             {"org_id": "org", "authority": "ingest", "client_id": "legacy"}
         ).encode(),
     )
-    findings = []
-    enrollment._doctor_server(findings)
-    assert findings[0][0] == enrollment.DOCTOR_FAIL
-    assert "operator" in findings[0][2]
+    finding = enrollment._doctor_server()
+    assert finding[0] == enrollment.DOCTOR_FAIL
+    assert "operator" in finding[2]
 
 
 @pytest.mark.parametrize(
@@ -299,19 +300,16 @@ def test_doctor_names_the_servers_install_command(
     if version is not None:
         body["version"] = version
     _identity_response(monkeypatch, json.dumps(body).encode())
-    findings = []
-    enrollment._doctor_server(findings)
+    finding = enrollment._doctor_server()
     detail = "reachable, operator token valid (org org)"
     if expected is None:
-        assert findings == [(enrollment.DOCTOR_OK, findings[0][1], detail)]
+        assert finding == (enrollment.DOCTOR_OK, finding[1], detail)
     else:
-        assert findings == [
-            (
-                enrollment.DOCTOR_INFO,
-                findings[0][1],
-                f"{detail}; {expected.format(client=client)}",
-            )
-        ]
+        assert finding == (
+            enrollment.DOCTOR_INFO,
+            finding[1],
+            f"{detail}; {expected.format(client=client)}",
+        )
 
 
 @pytest.mark.parametrize(
@@ -322,10 +320,9 @@ def test_doctor_rejects_unreadable_identity_without_reproducing_response(
 ):
     configured_home(tmp_path, monkeypatch, {"token": OPERATOR})
     _identity_response(monkeypatch, body)
-    findings = []
-    enrollment._doctor_server(findings)
-    assert findings[0][0] == enrollment.DOCTOR_FAIL
-    assert "private-response" not in str(findings)
+    finding = enrollment._doctor_server()
+    assert finding[0] == enrollment.DOCTOR_FAIL
+    assert "private-response" not in str(finding)
 
 
 @pytest.mark.parametrize("capture", [False, True])

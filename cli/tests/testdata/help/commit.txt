@@ -1,15 +1,13 @@
 Usage: sediment commit [OPTIONS] SHA
 
-  Pretty-print attributions for a commit. Supply the full 40- or 64-character
-  SHA.
+  Show Attribution, decisions, and CI outcomes for a full 40- or 64-character
+  commit SHA.
 
 Options:
-  --repo TEXT                     observed repository name; ambiguous names
-                                  require identity
+  --repo TEXT                     Repository name. Supply its identity if
+                                  ambiguous.
   --repository-provider [github]  forge provider (requires host and ID)
   --repository-host TEXT          forge hostname (requires provider and ID)
-  --repository-id TEXT            provider repository ID (requires provider
-                                  and host)
-  --as-of TEXT                    inclusive evidence boundary as an aware RFC
-                                  3339 timestamp
+  --repository-id TEXT            Repository ID (requires provider and host).
+  --as-of TEXT                    Latest evidence time (RFC 3339 with offset).
   -h, --help                      Show this message and exit.

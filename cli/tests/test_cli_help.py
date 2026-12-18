@@ -205,7 +205,7 @@ def test_bare_export_rlvr_target_omission_points_to_guide(capsys) -> None:
 
 def test_export_recipe_defaults_are_conservative_and_opt_ins_are_explicit() -> None:
     def recipe(name, *options):
-        cmd = cli.commands["export"].commands[name]
+        cmd = cli.get_command(click.Context(cli), "export").commands[name]
         return cmd.make_context(name, ["--out", "out", *options]).params["recipe"]
 
     assert recipe("dpo") == "dpo_human"
@@ -216,17 +216,17 @@ def test_export_recipe_defaults_are_conservative_and_opt_ins_are_explicit() -> N
 
 
 def test_group_help_keeps_lazy_commands_unloaded(monkeypatch, capsys):
-    from sediment_cli import cli as module
+    import importlib
 
     imported = []
-    original = module.importlib.import_module
+    original = importlib.import_module
 
     def record(name, *args, **kwargs):
         if name.startswith("sediment_cli."):
             imported.append(name)
         return original(name, *args, **kwargs)
 
-    monkeypatch.setattr(module.importlib, "import_module", record)
+    monkeypatch.setattr(importlib, "import_module", record)
     assert main(["--help"]) == 0
     assert main(["report", "--help"]) == 0
     assert imported == []
@@ -265,7 +265,7 @@ def test_missing_option_value_fails_before_execution(argv, monkeypatch):
 
 
 def test_explicit_option_like_value_is_preserved():
-    cmd = cli.commands["quarantine-inference-calls"]
+    cmd = cli.get_command(click.Context(cli), "quarantine-inference-calls")
     with cmd.make_context(cmd.name, ["--all", "--reason=--help"]) as ctx:
         assert ctx.params["reason"] == "--help"
 
@@ -279,19 +279,31 @@ def test_explicit_option_like_value_is_preserved():
     ],
 )
 def test_last_users_group_selects_the_derive_cohort(values):
-    cmd = cli.commands["derive"]
+    cmd = cli.get_command(click.Context(cli), "derive")
     with cmd.make_context(cmd.name, ["--out", "bundle", *values]) as ctx:
         assert ctx.params["users"] == ("Bob", "Carol")
 
 
-def test_help_does_not_import_alembic():
+def test_help_does_not_import_database_or_training_modules():
     subprocess.run(
         [
             sys.executable,
             "-c",
             "import sys; from sediment_cli.cli import main; "
-            "assert main(['--help']) == 0; assert 'alembic' not in sys.modules",
+            "assert main(['--help']) == 0; "
+            "assert not {'alembic', 'sqlalchemy', 'sediment_core', 'sediment_export', "
+            "'sediment_derive'} & sys.modules.keys()",
         ],
         check=True,
         capture_output=True,
     )
+
+
+def test_typo_suggests_a_visible_command(capsys):
+    code, captured = _invoke(["doctro"], capsys)
+    assert code == 2 and captured.out == ""
+    assert "Did you mean 'doctor'?" in captured.err
+    assert main(["report", "modle"]) == 1
+    assert "Did you mean 'model'?" in capsys.readouterr().err
+    _, captured = _invoke(["cursor-hoook"], capsys)
+    assert "Did you mean 'cursor-hook'?" not in captured.err

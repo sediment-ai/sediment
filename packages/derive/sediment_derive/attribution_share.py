@@ -54,7 +54,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sediment_core import FactStore, OrgId, Push, RepoSlug
+from sediment_core import OrgId, Push, RepoSlug
+from sediment_core.store import FactReader
 
 from .attribution import (
     AttributionSource,
@@ -165,7 +166,7 @@ class AttributionShareAlert:
 
 
 def derive_attribution_share(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: str,
     policy: AttributionSharePolicy | None = None,
@@ -200,7 +201,7 @@ def derive_attribution_share(
 
 
 def derive_attribution_share_result(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: OrgId,
     policy: AttributionSharePolicy | None = None,
@@ -485,7 +486,7 @@ def check_attribution_share_alerts(
 
 
 def attribution_share_baseline(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: str,
     policy: AttributionSharePolicy,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import enum
+import hashlib
 import json
 import os
 import subprocess
@@ -1060,22 +1061,23 @@ def test_export_recipe_selection_reaches_the_projection_policy(
 ) -> None:
     from sediment_cli import cli as cli_module
 
-    captured = {}
+    from sediment_export import bounded_training
 
-    def capture_pipeline(*_args, **kwargs):
-        captured.update(kwargs)
-        return 0
+    seen = []
+    project = bounded_training.project_training_bundle
 
-    monkeypatch.setattr(cli_module, "_mirrors", lambda *_args: object())
-    monkeypatch.setattr(cli_module, "_attributed_completion_pipeline", capture_pipeline)
+    def observe(*args, **kwargs):
+        seen.append((kwargs["objective"], kwargs["policy"].recipe_id))
+        return project(*args, **kwargs)
+
+    monkeypatch.setattr(bounded_training, "project_training_bundle", observe)
     assert (
         cli_module.main(
             ["export", format_name, "--recipe", recipe, "--out", str(tmp_path)]
         )
         == 0
     )
-
-    assert captured["extra"]["policy"].recipe_id == recipe
+    assert seen == [(format_name, recipe)]
 
 
 def test_export_diff_sft_runs_the_real_pipeline(cli_db, tmp_path, capsys) -> None:
@@ -1157,7 +1159,10 @@ def test_derive_writes_complete_bundle_and_summary(cli_db, tmp_path, capsys) -> 
     assert "policy digest:" in stdout
     assert "sha256:" in stdout
     for path in destination.iterdir():
-        assert f"sha256: {path.name} " in stdout
+        assert (
+            f"sha256: {path.name} {hashlib.sha256(path.read_bytes()).hexdigest()}"
+            in stdout
+        )
 
 
 @pytest.mark.parametrize("fmt", ["dpo", "sft", "diff-sft"])
@@ -1178,7 +1183,7 @@ def test_bundle_backed_export_matches_direct_without_opening_fact_store(
     def fail_store(*_args, **_kwargs):
         raise AssertionError("bundle-backed export opened the live fact store")
 
-    monkeypatch.setattr("sediment_cli.cli.FactStore", fail_store)
+    monkeypatch.setattr("sediment_cli.store._store", fail_store)
     assert main(["export", fmt, "--from", str(bundle), "--out", str(reviewed)]) == 0
     assert _jsonl_rows(sorted(direct.iterdir()))
     _assert_same_export(direct, reviewed)
@@ -1227,7 +1232,7 @@ def test_bundle_backed_nemo_gym_export_runs_without_a_mirror(
     def fail_store(*_args, **_kwargs):
         raise AssertionError("bundle-backed export opened the live fact store")
 
-    monkeypatch.setattr("sediment_cli.cli.FactStore", fail_store)
+    monkeypatch.setattr("sediment_cli.store._store", fail_store)
     monkeypatch.delenv("SEDIMENT_MIRROR_PATH", raising=False)
     assert (
         main(
@@ -1587,7 +1592,7 @@ def test_derive_streams_hashes_and_samples_without_whole_file_readback(
 def test_offline_public_exports_keep_file_backed_bundle_alive(
     cli_db, tmp_path, capsys, monkeypatch, format_name
 ) -> None:
-    from sediment_cli import cli as cli_module
+    from sediment_cli import store as cli_module
 
     _seed_export_scenario(cli_db, tmp_path)
     bundle = tmp_path / "derived"
@@ -1720,8 +1725,8 @@ def test_dpo_contrast_matches_direct_and_offline_bundle(
     def fail_live(*_args, **_kwargs):
         raise AssertionError("offline DPO opened the live store or mirror")
 
-    monkeypatch.setattr("sediment_cli.cli.FactStore", fail_live)
-    monkeypatch.setattr("sediment_cli.cli._mirrors", fail_live)
+    monkeypatch.setattr("sediment_cli.store._store", fail_live)
+    monkeypatch.setattr("sediment_cli.store._mirrors", fail_live)
     assert (
         main(
             [
@@ -1767,7 +1772,7 @@ def test_all_equal_dpo_keeps_existing_dataset_and_reports_no_write(
         def fail_live(*_args, **_kwargs):
             raise AssertionError("offline DPO opened the live store")
 
-        monkeypatch.setattr("sediment_cli.cli.FactStore", fail_live)
+        monkeypatch.setattr("sediment_cli.store._store", fail_live)
     destination = tmp_path / "prior"
     destination.mkdir()
     prior = destination / "dpo.train.jsonl"
@@ -1840,7 +1845,7 @@ def test_guide_prints_packaged_guide_without_settings(monkeypatch, capsys) -> No
 
     for name in ("SEDIMENT_ORG_ID", "SEDIMENT_DATABASE_URL", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(cli_module, "_prepare_store_command", _deny)
+    monkeypatch.setattr("sediment_core.one_shot_fact_store", _deny)
     monkeypatch.setattr(socket.socket, "connect", _deny)
     monkeypatch.setattr(cli_module, "_guide_ref", lambda: "v1.2.3")
     assert main(["guide"]) == 0

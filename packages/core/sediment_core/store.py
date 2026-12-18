@@ -2858,19 +2858,23 @@ class FactStore(_FactReadMixin):
         with self._engine.connect() as connection:
             return _count_sessions(connection, org_id)
 
-    def count_fact_inventory(self, org_id: str) -> dict[str, object]:
-        """Return org Fact counts for ``GET /v1/facts`` on one connection."""
+    def count_fact_inventory(
+        self, org_id: str, *, tables: Sequence[FactTable] = tuple(FactTable)
+    ) -> dict[str, object]:
+        """Count Facts on one connection. The CLI can inspect a pre-upgrade schema."""
         with self._engine.connect() as connection:
-            counts = _count_table_totals_and_visible(
-                connection, org_id, tuple(FactTable)
+            counts = (
+                _count_table_totals_and_visible(connection, org_id, tables)
+                if tables
+                else {}
             )
-            tables = {
-                table.value: {"total": counts[table][0], "visible": counts[table][1]}
-                for table in FactTable
+            inventory = {
+                table.value: {"total": total, "visible": visible}
+                for table, (total, visible) in counts.items()
             }
             return {
                 "sessions": _count_sessions(connection, org_id),
-                "tables": tables,
+                "tables": inventory,
                 "quarantine_revision": _quarantine_revision(connection, org_id),
             }
 
@@ -4592,6 +4596,9 @@ def _session_upsert_values(values: dict[str, object]):
             ),
         },
     )
+
+
+type FactReader = FactStore | _FactSnapshot
 
 
 @contextmanager
