@@ -144,6 +144,39 @@ def installed_repo(quickstart_server, isolated_hook_paths, monkeypatch, capsys):
     return repo
 
 
+def test_closed_stderr_preserves_login_reads_and_replay(quickstart_server):
+    url, _, home, *_ = quickstart_server
+
+    def run(*args, **env):
+        return subprocess.run(
+            [
+                "/bin/sh",
+                "-c",
+                'exec "$@" 2>&-',
+                "sh",
+                Path(sys.executable).with_name("sediment"),
+                *args,
+            ],
+            cwd=home,
+            env={"HOME": str(home), "PATH": os.environ["PATH"], **env},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        ).stdout
+
+    login = run("login", url, SEDIMENT_URL="https://other.example")
+    assert "logged in" in login
+    assert "SEDIMENT_URL" not in login
+    assert json.loads((home / ".sediment/config.json").read_text())["current"] == url
+    assert run("login", url) == login
+    assert "quarantine_revision: 0" in run("facts")
+    queue = home / "empty"
+    queue.mkdir(mode=0o700)
+    assert json.loads(run("delivery", "replay", "--directory", queue))["attempted"] == 0
+
+
 def test_quickstart_end_to_end(quickstart_server, installed_repo, tmp_path, capsys):
     url, token, home, bootstrap_url, passwords = quickstart_server
     env_sh = (home / ".sediment" / "env.sh").read_text()

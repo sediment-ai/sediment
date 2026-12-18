@@ -151,13 +151,15 @@ def fetch_args(tmp_path, references=None):
         ("inspect", manifest(), "/query/evidence/manifest"),
     ],
 )
+@pytest.mark.parametrize("named", [False, True])
 def test_metadata_commands_preserve_ids_and_print_json(
-    operation, body, path, transport, capsys
+    operation, body, path, transport, capsys, named
 ):
     requests = transport(body)
-    args = ["evidence", operation, SESSION]
+    args = ["evidence", operation]
+    args.extend(["--session-id", SESSION] if named else [SESSION])
     if operation == "inspect":
-        args.append(CALL)
+        args.extend(["--inference-call-id", CALL] if named else [CALL])
 
     assert cli.main(args) == 0
     output = capsys.readouterr()
@@ -173,6 +175,25 @@ def test_metadata_commands_preserve_ids_and_print_json(
     assert requests[0].headers["Authorization"] == f"Bearer {TOKEN}"
     assert requests[0].extensions["timeout"]["read"] == 40.0
     assert TOKEN not in output.out + output.err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--session-id", SESSION, CALL],
+        [CALL, "--session-id", SESSION],
+        [SESSION, "--inference-call-id", CALL],
+        ["--inference-call-id", CALL, SESSION],
+    ],
+)
+def test_inspect_mixed_ids_bind_the_remaining_slot(args, transport, capsys):
+    requests = transport(manifest())
+    assert cli.main(["evidence", "inspect", *args]) == 0
+    assert dict(requests[0].url.params) == {
+        "session_id": SESSION,
+        "inference_call_id": CALL,
+    }
+    assert not capsys.readouterr().err
 
 
 def test_fetch_preserves_all_canonical_parts_in_private_packet(

@@ -1,14 +1,19 @@
 Usage: sediment quarantine-inference-calls [OPTIONS]
 
-  Preview filtered Inference calls. Use --apply to quarantine them.
+  Preview Inference calls in PostgreSQL for SEDIMENT_ORG_ID. Filters
+  intersect. Only --apply appends audit entries. Review the scope first.
 
 Options:
-  --session-id TEXT
+  --session-id TEXT               Limit to one Session.
   --provider {litellm,portkey,helicone,unknown}
                                   gateway provider filter
   --between FROM TO               ISO-8601 capture-time bounds, timezone-
                                   aware, inclusive
   --all                           allow a filterless (org-wide) run
   --apply                         write; without it, dry-run only
-  --reason TEXT                   [required]
+  --reason TEXT                   Required for preview and apply. Recorded
+                                  only on apply. Omit secrets.  [required]
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment quarantine-inference-calls --session-id ID --reason review

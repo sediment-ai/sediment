@@ -1,7 +1,12 @@
 Usage: sediment uninstall [OPTIONS] [REPO]
 
-  Remove hooks from a repository.
+  Remove Sediment Git hooks from REPO (default current directory). --agents
+  also changes user settings across repositories. Stored Facts and login
+  credentials remain.
 
 Options:
   --agents    Remove agent hooks, environment files and Codex telemetry.
   -h, --help  Show this message and exit.
+
+Examples:
+  sediment uninstall .

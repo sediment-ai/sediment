@@ -1,7 +1,7 @@
 Usage: sediment commit [OPTIONS] SHA
 
-  Show Attribution, decisions, and CI outcomes for a full 40- or 64-character
-  commit SHA.
+  Use an operator login to read Attribution, decisions and CI outcomes for a
+  full 40- or 64-character commit SHA.
 
 Options:
   --repo TEXT                     Repository name. Supply its identity if
@@ -11,3 +11,6 @@ Options:
   --repository-id TEXT            Repository ID (requires provider and host).
   --as-of TEXT                    Latest evidence time (RFC 3339 with offset).
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment commit "$(git rev-parse HEAD)"

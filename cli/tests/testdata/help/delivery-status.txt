@@ -1,7 +1,11 @@
 Usage: sediment delivery status [OPTIONS]
 
-  inspect private buffer and worker state
+  Inspect pending and blocked requests and worker state. Blocked requests need
+  an explicit retry after repair.
 
 Options:
   --directory TEXT  private buffer (default: SEDIMENT_DELIVERY_DIR)
   -h, --help        Show this message and exit.
+
+Examples:
+  sediment delivery status

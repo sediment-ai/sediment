@@ -1,21 +1,21 @@
 Usage: sediment report model [OPTIONS]
 
-  Per-model outcome report — attribution, CI, and acceptance by model.
+  Compare Attribution, CI and acceptance by model. Empty rows mean no models
+  qualified for this scope.
 
 Options:
-  --json                     Emit the canonical JSON artifact.
+  -j, --json                 Emit the canonical JSON artifact.
   --org TEXT                 Organization ID.  [env var: SEDIMENT_ORG_ID;
                              required]
   --database-url TEXT        PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
   --mirror-path TEXT         Base directory for git mirrors.  [env var:
                              SEDIMENT_MIRROR_PATH; default: ./mirrors]
-  --compare MODEL_A MODEL_B  two-proportion z-test of MODEL_A vs MODEL_B on CI
-                             pass rate and attribution rate, over the same
-                             --org/--since-days window; a model with no data
-                             in this window compares as insufficient data, not
-                             an error
-  --since-days INTEGER       window inference calls (and their attributed
-                             completions) to the last N days by capture time;
-                             default: history through the report time, at most
-                             50,000 calls
+  --compare MODEL_A MODEL_B  Compare CI pass and Attribution rates with a two-
+                             proportion z-test. A missing model yields
+                             insufficient data.
+  --since-days INTEGER       Limit calls by capture time. Defaults to all
+                             history through report time, up to 50,000 calls
   -h, --help                 Show this message and exit.
+
+Examples:
+  sediment report model --org acme --json

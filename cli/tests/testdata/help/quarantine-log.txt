@@ -1,8 +1,12 @@
 Usage: sediment quarantine-log [OPTIONS]
 
-  Show Quarantine history
+  Read Quarantine history for SEDIMENT_ORG_ID directly from PostgreSQL.
+  Reasons can contain sensitive text.
 
 Options:
   --tail INTEGER  Number of recent actions  [default: 20]
   --all           Show the full history
   -h, --help      Show this message and exit.
+
+Examples:
+  sediment quarantine-log --tail 5

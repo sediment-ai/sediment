@@ -1,8 +1,13 @@
 Usage: sediment db upgrade [OPTIONS]
 
-  upgrade the schema under an advisory lock; as the migrator, also grant and
-  validate the roles
+  Migrate under an advisory lock. As the migrator, also apply grants and
+  validate roles. An explicit URL takes priority over
+  SEDIMENT_MIGRATOR_DATABASE_URL, then SEDIMENT_DATABASE_URL.
 
 Options:
-  --database-url TEXT  PostgreSQL URL (default: SEDIMENT_DATABASE_URL)
+  --database-url TEXT  Override the migration connection.
   -h, --help           Show this message and exit.
+
+Examples:
+  sediment db upgrade
+  sediment db check

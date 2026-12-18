@@ -1,15 +1,18 @@
 Usage: sediment export [OPTIONS] COMMAND [ARGS]...
 
-  Export training data from live Facts or a reviewed bundle.
+  Read live PostgreSQL Facts and Git Mirrors, or use --from for a reviewed
+  bundle with frozen visibility. Recovery requires live access. Use a fresh
+  output directory.
 
 Options:
   -h, --help  Show this message and exit.
 
 Commands:
-  diff-sft  Write per-file commit changes to diff_sft.jsonl.
-  dpo       Write chosen and rejected pairs to dpo.jsonl.
-  recovery  Write failing and passing CI commit pairs to recovery.jsonl.
-  rlvr      Write RLVR tasks and rollouts for one target.
-  sft       Write supervised training targets to sft.jsonl.
+  diff-sft  Write per-file commit changes.
+  dpo       Write chosen and rejected pairs.
+  recovery  Write failing and passing CI commit pairs
+  rlvr      Write RLVR tasks and rollouts.
+  sft       Write supervised training targets.
 
-  Example  sediment export sft --from bundle --out training
+Examples:
+  sediment export sft --from bundle --out training

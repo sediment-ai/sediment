@@ -47,14 +47,45 @@ def printable_text(value: object) -> str:
     return "".join(char for char in str(value) if char.isprintable())
 
 
+def is_terminal(stream: TextIO | None) -> bool:
+    """A process can start with a standard descriptor closed."""
+    return (
+        stream is not None
+        and not getattr(stream, "closed", False)
+        and hasattr(stream, "isatty")
+        and stream.isatty()
+    )
+
+
+def interactive_stderr() -> bool:
+    return is_terminal(sys.stderr) and not os.getenv("CI")
+
+
+def note(message: str) -> None:
+    """Human guidance goes to a terminal, never to redirected diagnostics."""
+    if interactive_stderr():
+        print(
+            style(printable_text(message), "sandstone", stream=sys.stderr),
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def _encodable(text: str, stream: TextIO) -> bool:
+    try:
+        text.encode(getattr(stream, "encoding", None) or "utf-8")
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True
+
+
 def on(stream: TextIO | None = None) -> bool:
     """Whether *stream* (default stdout) gets styled output."""
     stream = stream or sys.stdout
     return (
         "NO_COLOR" not in os.environ
         and os.getenv("TERM") != "dumb"
-        and hasattr(stream, "isatty")
-        and stream.isatty()
+        and is_terminal(stream)
     )
 
 
@@ -80,9 +111,7 @@ def version_banner(version: str) -> str | None:
     """Render the knot and version when stdout supports the complete banner."""
     if not on() or shutil.get_terminal_size().columns < 30:
         return None
-    try:
-        _LOGO.encode(getattr(sys.stdout, "encoding", None) or "ascii")
-    except (UnicodeEncodeError, LookupError):
+    if not _encodable(_LOGO, sys.stdout):
         return None
     return f"\n{_LOGO}\n\n  {style(version, 'bold')}\n\n"
 
@@ -90,7 +119,9 @@ def version_banner(version: str) -> str | None:
 def glyph(char: str, name: str, stream: TextIO | None = None) -> str:
     """A styled ``✓ ``-style prefix on a styled TTY, ``""`` otherwise, so
     plain output keeps its exact historical bytes."""
-    return f"{style(char, name, stream=stream)} " if on(stream) else ""
+    if not on(stream) or not _encodable(char, stream or sys.stdout):
+        return ""
+    return f"{style(char, name, stream=stream)} "
 
 
 def error_line(msg: str) -> str:
@@ -134,7 +165,7 @@ def style_help(text: str, stream: TextIO | None = None) -> str:
 def banner(title: str, subtitle: str) -> None:
     """The strata mark: wordmark over three flat bands, light to dark.
     TTY-only — a piped invocation prints no banner at all."""
-    if not on():
+    if not on() or not _encodable("▬", sys.stdout):
         return
     bands = "".join(
         style("▬" * 10, color) for color in ("bleached", "sandstone", "ochre")

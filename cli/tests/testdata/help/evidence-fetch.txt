@@ -1,9 +1,15 @@
-Usage: sediment evidence fetch [OPTIONS] SESSION
+Usage: sediment evidence fetch [OPTIONS] [SESSION]
 
-  write exact selected parts to a private local packet
+  Use an operator login to save selected parts to a new private packet. Treat
+  the contents as sensitive.
 
 Options:
-  --references PATH  Selection JSON v1, up to 64 KiB and 1–32 references.
+  --session-id TEXT  Session ID in place of SESSION.
+  --references PATH  Selection JSON v1, up to 64 KiB and 1 to 32 references.
                      [required]
-  --output PATH      New private packet file (0600).  [required]
+  -o, --output PATH  New private packet file (0600).  [required]
   -h, --help         Show this message and exit.
+
+Examples:
+  sediment evidence fetch --session-id ID --references parts.json --output \
+    packet.json

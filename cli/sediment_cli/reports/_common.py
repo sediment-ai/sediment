@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import shutil
+import sys
 from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
@@ -16,7 +18,7 @@ from sediment_derive import MirrorManager
 from sediment_export import ExportRow, write_jsonl
 
 from .._commands import flag, operator_command
-from ..ui import printable_text
+from ..ui import note, printable_text, style
 
 
 def render(value: object, indent: str = "") -> None:
@@ -32,7 +34,7 @@ def render(value: object, indent: str = "") -> None:
         return
     for label, item in items:
         if isinstance(item, (dict, list, tuple)) and (item or label == "-"):
-            print(indent + label)
+            print(indent + (style(label, "bold") if not indent else label))
             render(item, indent + "  ")
         else:
             print(indent + label, printable_text(item))
@@ -52,13 +54,14 @@ def _table(value: Sequence[object], indent: str) -> bool:
             return False
         rows.append(list(map(printable_text, row.values())))
     widths = [max(map(len, col)) for col in zip(*rows, strict=True)]
-    if sum(widths) + 2 * len(keys) + len(indent) > 100:
+    width = shutil.get_terminal_size().columns if sys.stdout.isatty() else 100
+    if sum(widths) + 2 * len(keys) + len(indent) > width:
         return False
-    for cells in rows:
-        print(
-            indent
-            + "  ".join(v.ljust(w) for v, w in zip(cells, widths, strict=True)).rstrip()
-        )
+    for index, cells in enumerate(rows):
+        line = "  ".join(
+            v.ljust(w) for v, w in zip(cells, widths, strict=True)
+        ).rstrip()
+        print(indent + (line if index else style(line, "bold")))
     return True
 
 
@@ -89,6 +92,7 @@ def storage_options(
     )(fn)
     return flag(
         "--json",
+        "-j",
         "as_json",
         required=json_only,
         help="Emit the canonical JSON artifact.",
@@ -134,6 +138,8 @@ def report(
                     raise ValueError("--since-days must be a positive integer")
                 if mirror_path is not None:
                     options["mirrors"] = MirrorManager(mirror_path)
+                if not as_json:
+                    note(f"Reading {name} report for org {org}...")
                 result = generate(_read(name, database_url, org), **options)
             except (ValueError, click.ClickException) as exc:
                 click.echo(f"error: {exc}", err=True)
@@ -149,12 +155,38 @@ def report(
                         f"window: last {days} day(s)" if days else "window: all history"
                     )
                 render(payload)
+                if name == "model" and isinstance(rows := payload.get("rows"), list):
+                    _model_summary(rows)
             return _write_rows(result) if isinstance(result, WithRows) else 0
 
         callback = storage_options(invoke, mirror=mirror, json_only=json_only)
-        return operator_command(name, help=generate.__doc__)(callback)
+        flags = " --target-margin 0.1" if name == "attribution-share" else ""
+        example = f"sediment report {name} --org acme{flags} --json"
+        return operator_command(name, help=generate.__doc__, epilog=example)(callback)
 
     return decorate
+
+
+def _model_summary(rows: list[dict[str, object]]) -> None:
+    """Keep the denominators visible after the detailed report scrolls past."""
+    if not rows:
+        print("No model rows. Check visible Inference calls and the report window.")
+    elif sys.stdout.isatty():
+        print()
+        render(
+            [
+                {
+                    "Model": row["model"],
+                    "Attributed/calls": f"{row['attributed_inference_calls']}/{row['completions']}",
+                    "CI passed/trials": f"{row['ci_passed']}/{row['ci_linked']}"
+                    if row["ci_linked"]
+                    else "-",
+                    "Accepts": row["explicit_accepts"],
+                    "Rejects": row["explicit_rejects"],
+                }
+                for row in rows
+            ]
+        )
 
 
 def _write_rows(result: WithRows) -> int:

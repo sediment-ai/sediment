@@ -1,12 +1,17 @@
-Usage: sediment login [OPTIONS] URL
+Usage: sediment login [OPTIONS] [URL]
 
-  Save an operator token or use --capture to enroll an ingest token. Use HTTPS
-  for remote servers. On localhost or a loopback IP, login can use HTTP and
-  enroll both tokens from ~/.sediment/server/server.env.
+  Save an operator login or enroll a capture token. Supply a URL or --server.
+  Interactive login prompts for missing input.
+
+  Use HTTPS for remote servers. Loopback HTTP can enroll both tokens from
+  ~/.sediment/server/server.env.
 
 Options:
-  --capture     Save an ingest token and keep your operator login.
-  --with-token  Read one token from stdin for unattended login.
-  -h, --help    Show this message and exit.
+  --server TEXT  Server URL, in place of the URL argument.
+  --capture      Save an ingest token and keep your operator login.
+  --with-token   Read one token from stdin for unattended login.
+  -h, --help     Show this message and exit.
 
-  Example  sediment login http://127.0.0.1:8000
+Examples:
+  sediment login http://127.0.0.1:8000
+  sediment login --capture https://sediment.example

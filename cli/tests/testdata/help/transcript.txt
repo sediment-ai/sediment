@@ -10,3 +10,6 @@ Usage: sediment transcript [OPTIONS] [snapshot]
 Options:
   --agent [claude-code|codex|pi]  Agent that recorded the Session.  [required]
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment transcript --agent codex < session.json

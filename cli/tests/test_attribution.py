@@ -2491,6 +2491,22 @@ def test_doctor_flags_unparseable_agent_config(tmp_path: Path) -> None:
     assert "not valid JSON" in findings(result)["codex hook"]
 
 
+def test_doctor_explains_missing_commit_identity_without_printing_remote(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = make_repo(tmp_path / "repo", repo_slug="", repository_id=None)
+    git(
+        repo,
+        "remote",
+        "add",
+        "origin",
+        "https://private-token@github.com/acme/widget.git",
+    )
+    result = doctor(repo, home, ".")
+    assert "repositoryId" in findings(result)[f"repository[{repo}]"]
+    assert "private-token" not in result.stdout + result.stderr
+
+
 def test_doctor_flags_repo_with_no_hooks(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()

@@ -355,6 +355,51 @@ def test_retrieval_credential_cannot_enroll_or_replace_operator_login(
     assert api_client.read_config() == original
 
 
+def test_capture_only_login_points_to_setup_not_operator_reads(
+    app_transport, monkeypatch, capsys
+):
+    monkeypatch.delenv("SEDIMENT_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SEDIMENT_URL", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(INGEST + "\n"))
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    assert (
+        cli.main(
+            ["login", "--server", "https://testserver", "--capture", "--with-token"]
+        )
+        == 0
+    )
+    login = capsys.readouterr()
+    assert "install --help" in login.err
+    assert "sediment facts" not in login.out + login.err
+    assert cli.main(["facts"]) == 1
+    failure = capsys.readouterr()
+    assert "operator" in failure.err and "sediment doctor ." in failure.err
+    assert INGEST not in login.out + login.err + failure.err
+
+
+@pytest.mark.parametrize("stderr", ["redirected", "missing", "closed"])
+def test_login_override_warning_stays_on_available_stderr(
+    app_transport, monkeypatch, capsys, stderr
+):
+    monkeypatch.setenv("SEDIMENT_URL", "https://other.example")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(OPERATOR + "\n"))
+    if stderr == "missing":
+        monkeypatch.setattr(sys, "stderr", None)
+    elif stderr == "closed":
+        stream = io.StringIO()
+        stream.close()
+        monkeypatch.setattr(sys, "stderr", stream)
+    assert cli.main(["login", "https://testserver", "--with-token"]) == 0
+    assert api_client.read_config()["current"] == "https://testserver"
+    output = capsys.readouterr()
+    assert "logged in to https://testserver" in output.out
+    assert "SEDIMENT_URL" not in output.out
+    assert OPERATOR not in output.out + output.err
+    if stderr == "redirected":
+        assert "SEDIMENT_URL overrides this login" in output.err
+
+
 @pytest.mark.parametrize(
     "damaged",
     [

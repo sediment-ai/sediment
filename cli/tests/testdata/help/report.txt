@@ -1,6 +1,7 @@
 Usage: sediment report [OPTIONS] COMMAND [ARGS]...
 
-  Run a read-only report. An empty result exits 0.
+  Read PostgreSQL directly with SEDIMENT_DATABASE_URL. An empty report exits
+  0. Use --json for pipelines.
 
 Options:
   -h, --help  Show this message and exit.
@@ -15,4 +16,6 @@ Commands:
   model                Compare per-model attribution/CI/acceptance
   recovery-yield       Count recovery pairs and explain skips
 
-  Example  sediment report model --org acme --since-days 7
+Examples:
+  sediment report model --org acme --since-days 7
+  sediment report model --org acme --json

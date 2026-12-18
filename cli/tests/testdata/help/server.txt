@@ -1,13 +1,20 @@
 Usage: sediment server [OPTIONS]
 
-  Start a local server with managed PostgreSQL
+  Start the API. The first local run downloads PostgreSQL. Ctrl+C stops the
+  server and keeps data and saved credentials.
+
+  For external PostgreSQL, set SEDIMENT_MIGRATOR_DATABASE_URL and
+  SEDIMENT_DATABASE_URL.
 
 Options:
-  --host TEXT     [default: 127.0.0.1]
-  --port INTEGER  [default: 8000]
-  --root TEXT     server data, PostgreSQL binaries, credentials, and logs
-                  (default: ~/.sediment/server)
-  -h, --help      Show this message and exit.
+  --host TEXT               Bind address. Keep loopback for local use.
+                            [default: 127.0.0.1]
+  -p, --port INTEGER RANGE  Use 0 to let the OS assign a port.  [default:
+                            8000; 0<=x<=65535]
+  --root TEXT               server data, PostgreSQL binaries, credentials, and
+                            logs (default: ~/.sediment/server)
+  -h, --help                Show this message and exit.
 
-  In another terminal, run sediment login http://127.0.0.1:8000 if you use the
-  default address.
+Examples:
+  sediment server
+  sediment server --port 8080

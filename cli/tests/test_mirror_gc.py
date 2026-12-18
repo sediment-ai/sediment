@@ -112,6 +112,8 @@ def test_dry_run_by_default_leaves_stale_mirror_in_place(
     assert _gc(database_url, mirror_path) == 0
     out = capsys.readouterr().out
     assert "dry-run" in out
+    assert "would remove: 1" in out and "removed" not in out
+    assert f"org: {ORG}" in out and "retention: 90 days" in out
     assert _open_seeded_mirror(mirror_path, "stale") is not None
 
 
@@ -121,6 +123,7 @@ def test_apply_removes_stale_mirror(tmp_path, postgres_store_factory, capsys) ->
     )
 
     assert _gc(database_url, mirror_path, "--apply") == 0
+    assert "removed: 1" in capsys.readouterr().out
     assert _open_seeded_mirror(mirror_path, "stale") is None
 
 

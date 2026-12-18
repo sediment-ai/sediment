@@ -1,6 +1,9 @@
 Usage: sediment guide [OPTIONS]
 
-  Read the operator and developer guide
+  Read the bundled operator and developer guide.
 
 Options:
   -h, --help  Show this message and exit.
+
+Examples:
+  sediment guide

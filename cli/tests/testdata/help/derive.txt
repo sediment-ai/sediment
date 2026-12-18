@@ -1,12 +1,17 @@
 Usage: sediment derive [OPTIONS]
 
-  Build a training bundle from live Facts
+  Build a new Training bundle from PostgreSQL and Git Mirrors for
+  SEDIMENT_ORG_ID. Review the manifest and skip counts before export.
 
 Options:
-  --out PATH     new bundle directory  [required]
-  --policy PATH  Derivation policy TOML file.
-  --since TEXT   inclusive RFC 3339 completion time
-  --until TEXT   exclusive RFC 3339 completion time
-  --users USER   User IDs separated by spaces (default all).
-  --sample N     Print the first N rows per output.
-  -h, --help     Show this message and exit.
+  -o, --out PATH  New bundle directory.  [required]
+  --policy PATH   Derivation policy TOML file.
+  --since TEXT    inclusive RFC 3339 completion time
+  --until TEXT    exclusive RFC 3339 completion time
+  --users USER    User IDs separated by spaces (default all).
+  --sample N      Print the first N rows per output. May expose private
+                  content.
+  -h, --help      Show this message and exit.
+
+Examples:
+  sediment derive --out bundle

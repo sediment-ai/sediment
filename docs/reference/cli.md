@@ -20,12 +20,13 @@ Global options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--version` | `false` | Show the installed version. |
+| `-V`, `--version` | `false` | Show the installed version. |
 | `-h`, `--help` | `false` | Show this message and exit. |
 
 ## Command index
 
 - [`sediment commit`](#sediment-commit)
+- [`sediment completion`](#sediment-completion)
 - [`sediment db`](#sediment-db)
 - [`sediment db check`](#sediment-db-check)
 - [`sediment db provision`](#sediment-db-provision)
@@ -74,7 +75,7 @@ Global options:
 
 ## sediment commit
 
-Show Attribution, decisions, and CI outcomes for a full 40- or 64-character commit SHA.
+Use an operator login to read Attribution, decisions and CI outcomes for a full 40- or 64-character commit SHA.
 
 ```text
 sediment commit [OPTIONS] SHA
@@ -96,17 +97,53 @@ Options:
 | `--repository-id` | — | Repository ID (requires provider and host). |
 | `--as-of` | — | Latest evidence time (RFC 3339 with offset). |
 
+Examples
+
+```sh
+sediment commit "$(git rev-parse HEAD)"
+```
+
+## sediment completion
+
+Print completion code for one shell. Choose the matching example below. Bash needs 4.4 or later. Zsh needs compinit. Close the shell to remove completion. No profile files change.
+
+```text
+sediment completion [OPTIONS] {bash|zsh|fish}
+```
+
+Arguments:
+
+| Name | Default | Description |
+|---|---|---|
+| `shell` | — | (choices: `bash`, `zsh`, `fish`) **(required)** |
+
+Examples
+
+```sh
+eval "$(sediment completion zsh)"
+eval "$(sediment completion bash)"
+sediment completion fish | source
+```
+
 ## sediment db
 
-Manage database roles and schema
+Connect directly to PostgreSQL. Start with status for the schema and check for grants. Both are read-only. Provision and upgrade change the database.
 
 ```text
 sediment db [OPTIONS] COMMAND [ARGS]...
 ```
 
+Examples
+
+```sh
+sediment db status
+sediment db check
+sediment db provision --print-sql --database sediment
+```
+
 ### sediment db check
 
-report every failed role and grant check without changing anything
+Check roles and grants without changing them. Use the migrator for a full inspection.
 
 ```text
 sediment db check [OPTIONS]
@@ -118,9 +155,15 @@ Options:
 |---|---|---|
 | `--database-url` | — | PostgreSQL URL (default: SEDIMENT_DATABASE_URL) (environment: `SEDIMENT_DATABASE_URL`) |
 
+Examples
+
+```sh
+sediment db check
+```
+
 ### sediment db provision
 
-Read SEDIMENT_BOOTSTRAP_DATABASE_URL, SEDIMENT_MIGRATOR_PASSWORD, SEDIMENT_RUNTIME_PASSWORD, and SEDIMENT_OPERATOR_PASSWORD from the environment. SEDIMENT_MIGRATOR_ROLE, SEDIMENT_RUNTIME_ROLE, and SEDIMENT_OPERATOR_ROLE name the roles. Stop services before provisioning.
+Stop services before provisioning. Read SEDIMENT_BOOTSTRAP_DATABASE_URL, SEDIMENT_MIGRATOR_PASSWORD, SEDIMENT_RUNTIME_PASSWORD, and SEDIMENT_OPERATOR_PASSWORD from the environment. SEDIMENT_MIGRATOR_ROLE, SEDIMENT_RUNTIME_ROLE, and SEDIMENT_OPERATOR_ROLE name the roles.
 
 ```text
 sediment db provision [OPTIONS]
@@ -133,9 +176,15 @@ Options:
 | `--print-sql` | `false` | Print provisioning SQL without connecting. |
 | `--database` | — | Database for --print-sql. Defaults to the migrator or runtime database. |
 
+Examples
+
+```sh
+sediment db provision --print-sql --database sediment
+```
+
 ### sediment db status
 
-inspect the schema revision without changing it
+Inspect the schema revision without changing it.
 
 ```text
 sediment db status [OPTIONS]
@@ -147,9 +196,15 @@ Options:
 |---|---|---|
 | `--database-url` | — | PostgreSQL URL (default: SEDIMENT_DATABASE_URL) (environment: `SEDIMENT_DATABASE_URL`) |
 
+Examples
+
+```sh
+sediment db status
+```
+
 ### sediment db upgrade
 
-upgrade the schema under an advisory lock; as the migrator, also grant and validate the roles
+Migrate under an advisory lock. As the migrator, also apply grants and validate roles. An explicit URL takes priority over SEDIMENT_MIGRATOR_DATABASE_URL, then SEDIMENT_DATABASE_URL.
 
 ```text
 sediment db upgrade [OPTIONS]
@@ -159,19 +214,33 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--database-url` | — | PostgreSQL URL (default: SEDIMENT_DATABASE_URL) |
+| `--database-url` | — | Override the migration connection. |
+
+Examples
+
+```sh
+sediment db upgrade
+sediment db check
+```
 
 ## sediment delivery
 
-Inspect or replay buffered requests.
+Inspect the private sender buffer before replaying. Set SEDIMENT_DELIVERY_DIR or pass --directory. Output is JSON.
 
 ```text
 sediment delivery [OPTIONS] COMMAND [ARGS]...
 ```
 
+Examples
+
+```sh
+sediment delivery status
+sediment delivery replay --help
+```
+
 ### sediment delivery enqueue
 
-durably enqueue a bounded JSON request from stdin
+Queue a prepared JSON request from stdin. The private buffer can contain unredacted data.
 
 ```text
 sediment delivery enqueue [OPTIONS]
@@ -184,9 +253,15 @@ Options:
 | `--directory` | — | private buffer (default: SEDIMENT_DELIVERY_DIR) |
 | `--fallback-direct` | `false` | Try sending once if the buffer is unavailable. |
 
+Examples
+
+```sh
+sediment delivery enqueue < request.json
+```
+
 ### sediment delivery replay
 
-replay a bounded batch of due payloads
+Send one batch of due requests. Counts cover this batch. Use delivery status for the full queue. Correct the destination or credential before retrying blocked requests. Stop a running worker first.
 
 ```text
 sediment delivery replay [OPTIONS]
@@ -197,12 +272,18 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--directory` | — | private buffer (default: SEDIMENT_DELIVERY_DIR) |
-| `--watch` | `false` | supervise replay until stopped |
+| `--watch` | `false` | Run continuously. Press Ctrl+C to stop after the current request. |
 | `--retry-blocked` | `false` | Retry blocked requests once after stopping the worker. |
+
+Examples
+
+```sh
+sediment delivery replay
+```
 
 ### sediment delivery status
 
-inspect private buffer and worker state
+Inspect pending and blocked requests and worker state. Blocked requests need an explicit retry after repair.
 
 ```text
 sediment delivery status [OPTIONS]
@@ -214,9 +295,15 @@ Options:
 |---|---|---|
 | `--directory` | — | private buffer (default: SEDIMENT_DELIVERY_DIR) |
 
+Examples
+
+```sh
+sediment delivery status
+```
+
 ## sediment demo
 
-Send a synthetic Session and check its Facts
+Use an operator login to store and verify two synthetic Facts. Repeats reuse the same IDs. Agent settings stay unchanged.
 
 ```text
 sediment demo [OPTIONS]
@@ -228,9 +315,16 @@ Options:
 |---|---|---|
 | `--force` | `false` | Allow synthetic Facts on a remote server. |
 
+Examples
+
+```sh
+sediment demo
+sediment facts
+```
+
 ## sediment derive
 
-Build a training bundle from live Facts
+Build a new Training bundle from PostgreSQL and Git Mirrors for SEDIMENT_ORG_ID. Review the manifest and skip counts before export.
 
 ```text
 sediment derive [OPTIONS]
@@ -240,16 +334,24 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | new bundle directory **(required)** |
+| `-o`, `--out` | — | New bundle directory. **(required)** |
 | `--policy` | — | Derivation policy TOML file. |
 | `--since` | — | inclusive RFC 3339 completion time |
 | `--until` | — | exclusive RFC 3339 completion time |
 | `--users` | — | User IDs separated by spaces (default all). |
-| `--sample` | `0` | Print the first N rows per output. |
+| `--sample` | `0` | Print the first N rows per output. May expose private content. |
+
+Examples
+
+```sh
+sediment derive --out bundle
+```
 
 ## sediment doctor
 
-Check capture and hooks. Try sediment doctor . --agent codex --session-id ID
+Check this machine and any listed Git repositories. Setup checks do not prove that Facts arrived.
+
+To verify stored evidence, an operator supplies one repository, --agent and --session-id while the commit is HEAD.
 
 ```text
 sediment doctor [OPTIONS] [REPO]...
@@ -265,80 +367,132 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--agent` | — | Agent. (choices: `cursor`, `codex`, `pi`) |
+| `--agent` | — | Agent that captured the Session. (choices: `cursor`, `codex`, `pi`) |
 | `--session-id` | — | Session to verify with --agent and one REPO. |
 | `--transcripts` | `false` | Require Edit observations and transcript opt-in. |
 | `--inference-calls` | `false` | Require a captured Inference call. |
 
+Examples
+
+```sh
+sediment doctor .
+sediment doctor . --agent codex --session-id ID
+```
+
 ## sediment evidence
 
-Inspect a Session or fetch selected evidence
+Use an operator login to list Inference calls, inspect part references and fetch selected content. Inventory and inspect print JSON. Fetch creates a private file.
 
 ```text
 sediment evidence [OPTIONS] COMMAND [ARGS]...
 ```
 
+Examples
+
+```sh
+sediment evidence inventory sediment-demo
+sediment evidence inspect --help
+```
+
 ### sediment evidence fetch
 
-write exact selected parts to a private local packet
+Use an operator login to save selected parts to a new private packet. Treat the contents as sensitive.
 
 ```text
-sediment evidence fetch [OPTIONS] SESSION
+sediment evidence fetch [OPTIONS] [SESSION]
 ```
 
 Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `session_id` | — | **(required)** |
+| `session` | — | — |
 
 Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--references` | — | Selection JSON v1, up to 64 KiB and 1–32 references. **(required)** |
-| `--output` | — | New private packet file (0600). **(required)** |
+| `--session-id` | — | Session ID in place of SESSION. |
+| `--references` | — | Selection JSON v1, up to 64 KiB and 1 to 32 references. **(required)** |
+| `-o`, `--output` | — | New private packet file (0600). **(required)** |
+
+Examples
+
+```sh
+sediment evidence fetch --session-id ID --references parts.json --output packet.json
+```
 
 ### sediment evidence inspect
 
-print one Inference call's part manifest as JSON
+Read one Inference call's part manifest as JSON with an operator login. Copy references into the selection file for fetch.
 
 ```text
-sediment evidence inspect [OPTIONS] SESSION INFERENCE_CALL
+sediment evidence inspect [OPTIONS] [SESSION] [INFERENCE_CALL]
 ```
 
 Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `session_id` | — | **(required)** |
-| `inference_call_id` | — | **(required)** |
+| `session` | — | — |
+| `call` | — | — |
+
+Options:
+
+| Name | Default | Description |
+|---|---|---|
+| `--session-id` | — | Session ID in place of SESSION. |
+| `--inference-call-id` | — | Call ID from the inventory in place of INFERENCE_CALL. |
+
+Examples
+
+```sh
+sediment evidence inspect --session-id ID --inference-call-id CALL
+```
 
 ### sediment evidence inventory
 
-print a complete bounded Session inventory as JSON
+List visible Inference calls as JSON with an operator login. Check found to distinguish a missing Session from an empty one.
 
 ```text
-sediment evidence inventory [OPTIONS] SESSION
+sediment evidence inventory [OPTIONS] [SESSION]
 ```
 
 Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `session_id` | — | **(required)** |
+| `session` | — | — |
+
+Options:
+
+| Name | Default | Description |
+|---|---|---|
+| `--session-id` | — | Session ID in place of SESSION. |
+
+Examples
+
+```sh
+sediment evidence inventory --session-id sediment-demo
+```
 
 ## sediment export
 
-Export training data from live Facts or a reviewed bundle.
+Read live PostgreSQL Facts and Git Mirrors, or use --from for a reviewed bundle with frozen visibility. Recovery requires live access. Use a fresh output directory.
 
 ```text
 sediment export [OPTIONS] COMMAND [ARGS]...
 ```
 
+Examples
+
+```sh
+sediment export sft --from bundle --out training
+```
+
 ### sediment export diff-sft
 
-Write per-file commit changes to diff_sft.jsonl.
+Write per-file commit changes. Set SEDIMENT_MIRROR_PATH even with --from.
 
 ```text
 sediment export diff-sft [OPTIONS]
@@ -348,13 +502,19 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | Output directory **(required)** |
+| `-o`, `--out` | — | Output directory. Use a fresh path to avoid stale files. **(required)** |
 | `--recipe` | `sft_curated` | Evidence recipe (choices: `sft_curated`, `sft_verified`) |
-| `--from` | — | Read a validated bundle instead of live Facts |
+| `--from` | — | Read a frozen bundle. Defaults to live PostgreSQL and Git Mirrors. |
+
+Examples
+
+```sh
+sediment export diff-sft --from bundle --out training
+```
 
 ### sediment export dpo
 
-Write chosen and rejected pairs to dpo.jsonl.
+Write chosen and rejected pairs.
 
 ```text
 sediment export dpo [OPTIONS]
@@ -364,14 +524,20 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | Output directory **(required)** |
+| `-o`, `--out` | — | Output directory. Use a fresh path to avoid stale files. **(required)** |
 | `--recipe` | `dpo_human` | Evidence recipe (choices: `dpo_human`, `dpo_outcome`) |
-| `--from` | — | Read a validated bundle instead of live Facts |
+| `--from` | — | Read a frozen bundle. Defaults to live PostgreSQL and Git Mirrors. |
 | `--profile` | — | Consumer compatibility profile (choices: `hf-trl-dpo-v2`, `fireworks-dpo-v2`) |
+
+Examples
+
+```sh
+sediment export dpo --from bundle --out training
+```
 
 ### sediment export recovery
 
-Write failing and passing CI commit pairs to recovery.jsonl.
+Write failing and passing CI commit pairs from live PostgreSQL Facts and Git Mirrors.
 
 ```text
 sediment export recovery [OPTIONS]
@@ -381,12 +547,18 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | Output directory **(required)** |
+| `-o`, `--out` | — | Output directory. Use a fresh path to avoid stale files. **(required)** |
 | `--recipe` | `recovery_ci` | Evidence recipe (choices: `recovery_ci`) |
+
+Examples
+
+```sh
+sediment export recovery --out training
+```
 
 ### sediment export rlvr
 
-Write RLVR tasks and rollouts for one target.
+Write RLVR tasks and rollouts. All targets except nemo-gym need Mirrors.
 
 ```text
 sediment export rlvr [OPTIONS]
@@ -396,15 +568,21 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | Output directory **(required)** |
-| `--from` | — | Read a validated bundle instead of live Facts |
+| `-o`, `--out` | — | Output directory. Use a fresh path to avoid stale files. **(required)** |
+| `--from` | — | Read a frozen bundle. Defaults to live PostgreSQL and Git Mirrors. |
 | `--target` | — | Consumer contract (choices: `sediment`, `swe-bench`, `nemo-gym`) **(required)** |
 | `--consumer-config` | — | Task and response settings as JSON. |
 | `--profile` | — | Consumer compatibility profile (choices: `swe-bench-tasks-v1`, `nemo-gym-rollouts-v1`) |
 
+Examples
+
+```sh
+sediment export rlvr --from bundle --target sediment --out training
+```
+
 ### sediment export sft
 
-Write supervised training targets to sft.jsonl.
+Write supervised training targets.
 
 ```text
 sediment export sft [OPTIONS]
@@ -414,14 +592,20 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--out` | — | Output directory **(required)** |
+| `-o`, `--out` | — | Output directory. Use a fresh path to avoid stale files. **(required)** |
 | `--recipe` | `sft_curated` | Evidence recipe (choices: `sft_curated`, `sft_verified`) |
-| `--from` | — | Read a validated bundle instead of live Facts |
+| `--from` | — | Read a frozen bundle. Defaults to live PostgreSQL and Git Mirrors. |
 | `--profile` | — | Consumer compatibility profile (choices: `hf-trl-sft-v1`, `fireworks-sft-v1`) |
+
+Examples
+
+```sh
+sediment export sft --from bundle --out training
+```
 
 ## sediment facts
 
-Show stored and visible Fact counts
+Count stored and visible Facts with an operator login. A database URL bypasses login and reads PostgreSQL for SEDIMENT_ORG_ID.
 
 ```text
 sediment facts [OPTIONS]
@@ -433,17 +617,31 @@ Options:
 |---|---|---|
 | `--database-url` | — | Read PostgreSQL directly instead of the API (environment: `SEDIMENT_DATABASE_URL`) |
 
+Examples
+
+```sh
+sediment facts
+```
+
 ## sediment guide
 
-Read the operator and developer guide
+Read the bundled operator and developer guide.
 
 ```text
 sediment guide [OPTIONS]
 ```
 
+Examples
+
+```sh
+sediment guide
+```
+
 ## sediment install
 
-Enable capture for REPO and detected agents.
+Install a Git hook in REPO (default current directory). By default, also update detected agents, private environment files and shell profiles across repositories.
+
+Use login --capture for team enrollment. Configure the repository provider, host and ID before committing. Telemetry can include tool arguments and patch text even without --transcripts.
 
 ```text
 sediment install [OPTIONS] [REPO]
@@ -459,40 +657,57 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--no-agents` | `false` | Skip hooks for Claude Code, Codex, Cursor, and pi. |
-| `--transcripts` | `false` | Capture edits and observed file text. |
+| `--no-agents` | `false` | Skip standard setup for Claude Code, Codex, Cursor, and pi. Explicit transcript and Codex profile options still apply. |
+| `--transcripts` | `false` | Opt in to edits, observed file text and supported rejected edits. |
 | `--no-env` | `false` | Skip environment files. Cursor inherits its settings. |
 | `--user-id` | — | Set user.id in OTEL_RESOURCE_ATTRIBUTES. |
-| `--codex-profile` | — | Save Codex telemetry. |
+| `--codex-profile` | — | Save Codex telemetry and a private token in the named profile. |
 | `--fleet` | `false` | Prepare a machine-wide MDM bundle. |
-| `--out` | — | Fleet output (default ./sediment-fleet). |
+| `-o`, `--out` | — | Fleet output (default ./sediment-fleet). |
 | `--apply` | `false` | Provision Git and Claude settings system-wide (privileged). |
 | `--prefix` | — | Absolute fleet install path (default /opt/sediment). |
 
+Examples
+
+```sh
+sediment install .
+sediment doctor .
+```
+
 ## sediment login
 
-Save an operator token or use --capture to enroll an ingest token. Use HTTPS for remote servers. On localhost or a loopback IP, login can use HTTP and enroll both tokens from ~/.sediment/server/server.env.
+Save an operator login or enroll a capture token. Supply a URL or --server. Interactive login prompts for missing input.
+
+Use HTTPS for remote servers. Loopback HTTP can enroll both tokens from ~/.sediment/server/server.env.
 
 ```text
-sediment login [OPTIONS] URL
+sediment login [OPTIONS] [URL]
 ```
 
 Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `url` | — | **(required)** |
+| `url` | — | — |
 
 Options:
 
 | Name | Default | Description |
 |---|---|---|
+| `--server` | — | Server URL, in place of the URL argument. |
 | `--capture` | `false` | Save an ingest token and keep your operator login. |
 | `--with-token` | `false` | Read one token from stdin for unattended login. |
 
+Examples
+
+```sh
+sediment login http://127.0.0.1:8000
+sediment login --capture https://sediment.example
+```
+
 ## sediment logout
 
-Remove saved credentials
+Remove both saved logins for one server. Installed agent settings and environment variables stay in place.
 
 ```text
 sediment logout [OPTIONS]
@@ -504,9 +719,15 @@ Options:
 |---|---|---|
 | `--server` | — | server URL to log out of (default: current) |
 
+Examples
+
+```sh
+sediment logout
+```
+
 ## sediment mirror-gc
 
-Reclaim bare mirrors for repos with no recent Push activity.
+Preview Git Mirrors eligible for deletion using visible Push history. Check for recent quarantined Pushes before applying. --apply removes files from disk.
 
 ```text
 sediment mirror-gc [OPTIONS]
@@ -518,35 +739,53 @@ Options:
 |---|---|---|
 | `--retention-days` | `90` | Days without Push activity before removal. |
 | `--apply` | `false` | actually delete eligible mirrors (default: dry-run, print only) |
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
 
+Examples
+
+```sh
+sediment mirror-gc --org acme --retention-days 90
+```
+
 ## sediment quarantine
 
-Hide one Fact from derivations
+Hide one Fact from derivations. This immediately appends an audit entry for SEDIMENT_ORG_ID. The Fact stays stored. Use a direct database connection.
+
+Set FACT_ID and REASON before running the example.
+
+Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, session_commit_observations, repository_renames, compute_allocations
 
 ```text
-sediment quarantine [OPTIONS] TABLE FACT_ID
+sediment quarantine [OPTIONS] [TABLE] [FACT_ID]
 ```
 
 Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `table` | — | (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) **(required)** |
-| `fact_id` | — | **(required)** |
+| `table` | — | — |
+| `fact_id` | — | — |
 
 Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--reason` | — | **(required)** |
+| `--table` | — | Fact table. (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
+| `--fact-id` | — | Fact identifier. |
+| `--reason` | — | Audit reason. Omit secrets. **(required)** |
+
+Examples
+
+```sh
+sediment quarantine --table inference_calls --fact-id "$FACT_ID" --reason "$REASON"
+```
 
 ## sediment quarantine-inference-calls
 
-Preview filtered Inference calls. Use --apply to quarantine them.
+Preview Inference calls in PostgreSQL for SEDIMENT_ORG_ID. Filters intersect. Only --apply appends audit entries. Review the scope first.
 
 ```text
 sediment quarantine-inference-calls [OPTIONS]
@@ -556,16 +795,22 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--session-id` | — | — |
+| `--session-id` | — | Limit to one Session. |
 | `--provider` | — | gateway provider filter |
 | `--between` | — | ISO-8601 capture-time bounds, timezone-aware, inclusive |
 | `--all` | `false` | allow a filterless (org-wide) run |
 | `--apply` | `false` | write; without it, dry-run only |
-| `--reason` | — | **(required)** |
+| `--reason` | — | Required for preview and apply. Recorded only on apply. Omit secrets. **(required)** |
+
+Examples
+
+```sh
+sediment quarantine-inference-calls --session-id ID --reason review
+```
 
 ## sediment quarantine-log
 
-Show Quarantine history
+Read Quarantine history for SEDIMENT_ORG_ID directly from PostgreSQL. Reasons can contain sensitive text.
 
 ```text
 sediment quarantine-log [OPTIONS]
@@ -578,33 +823,58 @@ Options:
 | `--tail` | `20` | Number of recent actions |
 | `--all` | `false` | Show the full history |
 
+Examples
+
+```sh
+sediment quarantine-log --tail 5
+```
+
 ## sediment release
 
-Restore one quarantined Fact
+Restore one quarantined Fact. This immediately appends an audit entry for SEDIMENT_ORG_ID. The Fact stays stored. Use a direct database connection.
+
+Set FACT_ID and REASON before running the example.
+
+Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, session_commit_observations, repository_renames, compute_allocations
 
 ```text
-sediment release [OPTIONS] TABLE FACT_ID
+sediment release [OPTIONS] [TABLE] [FACT_ID]
 ```
 
 Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `table` | — | (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) **(required)** |
-| `fact_id` | — | **(required)** |
+| `table` | — | — |
+| `fact_id` | — | — |
 
 Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--reason` | — | **(required)** |
+| `--table` | — | Fact table. (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
+| `--fact-id` | — | Fact identifier. |
+| `--reason` | — | Audit reason. Omit secrets. **(required)** |
+
+Examples
+
+```sh
+sediment release --table inference_calls --fact-id "$FACT_ID" --reason "$REASON"
+```
 
 ## sediment report
 
-Run a read-only report. An empty result exits 0.
+Read PostgreSQL directly with SEDIMENT_DATABASE_URL. An empty report exits 0. Use --json for pipelines.
 
 ```text
 sediment report [OPTIONS] COMMAND [ARGS]...
+```
+
+Examples
+
+```sh
+sediment report model --org acme --since-days 7
+sediment report model --org acme --json
 ```
 
 Reports:
@@ -632,11 +902,17 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
 | `--grace-horizon-days` | `14` | legacy horizon for policy compatibility; missing observations remain unknown |
+
+Examples
+
+```sh
+sediment report abandonment --org acme --json
+```
 
 ### sediment report attribution-share
 
@@ -650,13 +926,19 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
 | `--baseline-window-days` | `28` | Previous window in days (default 28). |
 | `--window-days` | `7` | Current window in days (default 7). |
-| `--target-margin` | — | CI half-width as a proportion, e.g. 0.1 for ±10 points. **(required)** |
+| `--target-margin` | — | CI half-width as a proportion, e.g. 0.1 for 10 points. **(required)** |
+
+Examples
+
+```sh
+sediment report attribution-share --org acme --target-margin 0.1 --json
+```
 
 ### sediment report compute
 
@@ -670,11 +952,17 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--rows-out` | — | write one Session compute timing per line to FILE as JSONL |
 | `--since-days` | — | window Compute allocations (and their Session timings) to the last N days by capture time; default: all history |
+
+Examples
+
+```sh
+sediment report compute --org acme --json
+```
 
 ### sediment report dataset-diagnostics
 
@@ -688,13 +976,19 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
 | `--max-examples` | `5` | Maximum examples per section (default 5). |
 | `--sft-recipe` | `sft_curated` | SFT evidence recipe (default: sft_curated) (choices: `sft_curated`, `sft_verified`) |
 | `--dpo-recipe` | `dpo_human` | DPO evidence recipe (default: dpo_human) (choices: `dpo_human`, `dpo_outcome`) |
+
+Examples
+
+```sh
+sediment report dataset-diagnostics --org acme --json
+```
 
 ### sediment report lifecycle
 
@@ -708,10 +1002,16 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | — | Emit the canonical JSON artifact. **(required)** |
+| `-j`, `--json` | — | Emit the canonical JSON artifact. **(required)** |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
+
+Examples
+
+```sh
+sediment report lifecycle --org acme --json
+```
 
 ### sediment report merge-retention
 
@@ -725,15 +1025,21 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
 | `--rows-out` | — | write canonical merge-retention rows to FILE as JSONL |
 
+Examples
+
+```sh
+sediment report merge-retention --org acme --json
+```
+
 ### sediment report model
 
-Per-model outcome report — attribution, CI, and acceptance by model.
+Compare Attribution, CI and acceptance by model. Empty rows mean no models qualified for this scope.
 
 ```text
 sediment report model [OPTIONS]
@@ -743,12 +1049,18 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
-| `--compare` | — | two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error |
-| `--since-days` | — | window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most 50,000 calls |
+| `--compare` | — | Compare CI pass and Attribution rates with a two-proportion z-test. A missing model yields insufficient data. |
+| `--since-days` | — | Limit calls by capture time. Defaults to all history through report time, up to 50,000 calls |
+
+Examples
+
+```sh
+sediment report model --org acme --json
+```
 
 ### sediment report recovery-yield
 
@@ -762,14 +1074,22 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--json` | `false` | Emit the canonical JSON artifact. |
+| `-j`, `--json` | `false` | Emit the canonical JSON artifact. |
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
 
+Examples
+
+```sh
+sediment report recovery-yield --org acme --json
+```
+
 ## sediment server
 
-Start a local server with managed PostgreSQL
+Start the API. The first local run downloads PostgreSQL. Ctrl+C stops the server and keeps data and saved credentials.
+
+For external PostgreSQL, set SEDIMENT_MIGRATOR_DATABASE_URL and SEDIMENT_DATABASE_URL.
 
 ```text
 sediment server [OPTIONS]
@@ -779,9 +1099,16 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--host` | `127.0.0.1` | — |
-| `--port` | `8000` | — |
+| `--host` | `127.0.0.1` | Bind address. Keep loopback for local use. |
+| `-p`, `--port` | `8000` | Use 0 to let the OS assign a port. |
 | `--root` | `~/.sediment/server` | server data, PostgreSQL binaries, credentials, and logs (default: ~/.sediment/server) |
+
+Examples
+
+```sh
+sediment server
+sediment server --port 8080
+```
 
 ## sediment stamp
 
@@ -789,6 +1116,12 @@ Send session_commit_observation for pending Session markers only while HEAD is t
 
 ```text
 sediment stamp [OPTIONS]
+```
+
+Examples
+
+```sh
+sediment stamp
 ```
 
 ## sediment transcript
@@ -813,9 +1146,15 @@ Options:
 |---|---|---|
 | `--agent` | — | Agent that recorded the Session. (choices: `claude-code`, `codex`, `pi`) **(required)** |
 
+Examples
+
+```sh
+sediment transcript --agent codex < session.json
+```
+
 ## sediment uninstall
 
-Remove hooks from a repository.
+Remove Sediment Git hooks from REPO (default current directory). --agents also changes user settings across repositories. Stored Facts and login credentials remain.
 
 ```text
 sediment uninstall [OPTIONS] [REPO]
@@ -832,3 +1171,9 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--agents` | `false` | Remove agent hooks, environment files and Codex telemetry. |
+
+Examples
+
+```sh
+sediment uninstall .
+```

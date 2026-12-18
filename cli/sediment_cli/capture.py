@@ -453,6 +453,9 @@ def cmd_install_env(user_id: str | None, transcripts: bool = False) -> str:
         if ENV_BLOCK_BEGIN not in text:
             (home / name).write_text(text + "\n" + _ENV_BLOCK, encoding="utf-8")
     print(f"Updated {', '.join(profiles)}. Please restart running agent sessions.")
+    ui.note(
+        "Private capture settings written to ~/.sediment/env.sh and ~/.config/fish/conf.d/sediment.fish."
+    )
     return directory
 
 
@@ -533,6 +536,31 @@ def _doctor_log() -> Finding:
     return "info", "attribution log", summary or "no misses recorded"
 
 
+def _doctor_repository(path: Path) -> Finding:
+    """Check the same inputs as stamp without logging the origin or credentials."""
+    name = f"repository[{path}]"
+    try:
+        if git._resolve_repo_slug(path):
+            git._stamp_settings(path)
+            return "ok", name, "name and identity configured for commit observations"
+    except git._Miss:
+        return (
+            "info",
+            name,
+            (
+                "Commit observations need sediment.repositoryProvider, "
+                "sediment.repositoryHost and sediment.repositoryId. Check the Git config."
+            ),
+        )
+    except ValueError:
+        pass
+    return (
+        "info",
+        name,
+        "Commit observations need a recognizable origin or sediment.repo set to owner/repo.",
+    )
+
+
 def _doctor_markers(label: str, git_dir: Path) -> Finding:
     n = len(git._read_markers(git_dir / git.MARKER_FILENAME))
     name = f"markers[{label}]"
@@ -595,11 +623,18 @@ def _doctor_session_evidence(
         _require(isinstance(raw, dict) and type(raw.get("found")) is bool, "bad tag")
         body = _SESSION.validate_python(raw)
         if not body.found:
-            yield "FAIL", name, "Session is missing"
+            yield (
+                "FAIL",
+                name,
+                "Session is missing. Check the Session ID, server and delivery status.",
+            )
             return
         _require(body.session_id == session_id, "wrong session")
     except (client.ClientError, TypeError, ValueError) as exc:
-        yield "FAIL", name, getattr(exc, "diagnostic", "unreadable or incomplete")
+        detail = getattr(exc, "diagnostic", "unreadable or incomplete")
+        if isinstance(exc, client.ClientError) and exc.status in (401, 403):
+            detail += ". Ask an operator to verify the Session."
+        yield "FAIL", name, detail
         return
     head = (git._git(["rev-parse", "--verify", "HEAD^{commit}"], repo) or "").lower()
     slug = git._resolve_repo_slug(repo)
@@ -662,8 +697,23 @@ def _doctor_delivery(directory: str | None) -> Finding:
         _require(Path(directory).is_dir(), "start a supervised delivery worker")
         writable = os.access(directory, os.R_OK | os.W_OK | os.X_OK)
         _require(writable, "storage is not writable")
-        _require(worker, "worker is not running; supervise delivery replay --watch")
-        return "ok", "delivery", "buffered; private writable storage, worker running"
+        blocked = state.get("blocked")
+        if blocked:
+            status = "info" if worker else "FAIL"
+            state_label = "worker running" if worker else "worker is not running"
+            return (
+                status,
+                "delivery",
+                f"{blocked} blocked, {state_label}. Check sediment delivery status and fix the sender before retrying.",
+            )
+        _require(
+            worker, "worker is not running; supervise sediment delivery replay --watch"
+        )
+        return (
+            "ok",
+            "delivery",
+            f"buffered; private writable storage, worker running, {state.get('pending')} pending",
+        )
     except ValueError as exc:
         return "FAIL", "delivery", str(exc)
 
@@ -685,9 +735,17 @@ def _doctor_capture_endpoint(managed: bool = False, required: bool = False) -> F
     return "ok", name, f"{_ENDPOINT} is accepted"
 
 
-@operator_command("doctor")
+@operator_command(
+    "doctor",
+    help="Check this machine and any listed Git repositories. Setup checks do not prove that Facts arrived.\n\nTo verify stored evidence, an operator supplies one repository, --agent and --session-id while the commit is HEAD.",
+    epilog="sediment doctor .\nsediment doctor . --agent codex --session-id ID",
+)
 @click.argument("repos", nargs=-1, metavar="[REPO]...")
-@click.option("--agent", type=click.Choice(("cursor", "codex", "pi")), help="Agent.")
+@click.option(
+    "--agent",
+    type=click.Choice(("cursor", "codex", "pi")),
+    help="Agent that captured the Session.",
+)
 @click.option("--session-id", help="Session to verify with --agent and one REPO.")
 @flag("--transcripts", help="Require Edit observations and transcript opt-in.")
 @flag("--inference-calls", help="Require a captured Inference call.")
@@ -698,12 +756,14 @@ def doctor(
     transcripts: bool,
     inference_calls: bool,
 ) -> int:
-    """Check capture and hooks. Try sediment doctor . --agent codex --session-id ID"""
     verify = agent or session_id is not None or transcripts or inference_calls
     sid = session_id or ""
     valid = sid.strip() and not re.search(r"[\x00-\x1f]", sid)
     if verify and not (agent and valid and len(repos) == 1):
-        return ui.fail("provide one REPO, --agent and --session-id", code=2)
+        return ui.fail(
+            "provide one REPO, --agent and --session-id. See sediment doctor --help.",
+            code=2,
+        )
     selected = [a for a in _agents() if not agent or a.name == agent]
     checks = [a.check(bool(agent), transcripts) for a in selected]
     if agent == "pi" and transcripts:
@@ -724,29 +784,52 @@ def doctor(
             checks.append(("FAIL", f"repo[{path}]", "not a git work tree"))
             continue
         checks.append(_doctor_hooks(f"hooks[{path}]", git._hooks_dir(path)))
+        checks.append(_doctor_repository(path))
         checks.append(_doctor_markers(str(path), directory))
         if agent and session_id:
             args = (path, agent, session_id, transcripts, inference_calls)
             checks.extend(_doctor_session_evidence(*args))
     colors = {DOCTOR_OK: "phosphor", DOCTOR_FAIL: "iron-oxide", DOCTOR_INFO: "dim"}
     for status, check, detail in checks:
-        click.echo(f"{ui.style(status.ljust(4), colors[status])}  {check}: {detail}")
+        finding = ui.printable_text(f"{check}: {detail}")
+        click.echo(f"{ui.style(status.ljust(4), colors[status])}  {finding}")
     failures = sum(s == "FAIL" for s, _, _ in checks)
     if failures:
         click.echo(f"\n{failures} check(s) failed.", err=True)
+    elif verify:
+        ui.note("Verified the requested Session evidence for HEAD.")
+    else:
+        ui.note(
+            "Setup checks finished. Ask an operator to verify stored Session evidence."
+        )
     return int(bool(failures))
 
 
-@operator_command("uninstall", help="Remove hooks from a repository.")
+@operator_command(
+    "uninstall",
+    help="Remove Sediment Git hooks from REPO (default current directory). --agents also changes user settings across repositories. Stored Facts and login credentials remain.",
+    epilog="sediment uninstall .",
+)
 @click.argument("repo", required=False, default=".")
 @flag("--agents", help="Remove agent hooks, environment files and Codex telemetry.")
 def uninstall(repo: str, agents: bool) -> int:
     path = Path(repo).resolve()
     if git._git_dir(path) and (hooks := git._hooks_dir(path)):
-        for name in ("post-commit", *_LEGACY):
-            _remove_hook_block(hooks / name)
-        print(f"removed git hooks from {hooks}")
+        removed = [
+            name
+            for name in ("post-commit", *_LEGACY)
+            if _remove_hook_block(hooks / name)
+        ]
+        if removed:
+            print(f"removed git hooks from {hooks}")
+        else:
+            print("No Sediment Git hooks to remove.")
+    else:
+        print("No repository hooks removed. Check the Git work tree and hooks path.")
     if not agents:
+        ui.note(
+            "User-wide agent settings are unchanged. See sediment uninstall --help."
+        )
         return 0
     for spec in (a for a in _agents()[:4] if a.path.exists()):
         print(f"{spec.label} {spec.edit('remove')}")
@@ -828,19 +911,36 @@ mark = operator_command("mark", hidden=True)(
 )
 stamp = operator_command(
     "stamp",
+    epilog="sediment stamp",
     help="Send session_commit_observation for pending Session markers only while HEAD is the original commit. This hook always exits 0. Check stderr and ~/.sediment/attribution.log for failures.",
 )(git.cmd_stamp)
 
 
-@operator_command("install", help="Enable capture for REPO and detected agents.")
+@operator_command(
+    "install",
+    help="Install a Git hook in REPO (default current directory). By default, also update detected agents, private environment files and shell profiles across repositories.\n\nUse login --capture for team enrollment. Configure the repository provider, host and ID before committing. Telemetry can include tool arguments and patch text even without --transcripts.",
+    epilog="sediment install .\nsediment doctor .",
+)
 @click.argument("repo", required=False)
-@flag("--no-agents", help="Skip hooks for Claude Code, Codex, Cursor, and pi.")
-@flag("--transcripts", help="Capture edits and observed file text.")
+@flag(
+    "--no-agents",
+    help="Skip standard setup for Claude Code, Codex, Cursor, and pi. Explicit transcript and Codex profile options still apply.",
+)
+@flag(
+    "--transcripts",
+    help="Opt in to edits, observed file text and supported rejected edits.",
+)
 @flag("--no-env", help="Skip environment files. Cursor inherits its settings.")
 @click.option("--user-id", help="Set user.id in OTEL_RESOURCE_ATTRIBUTES.")
-@click.option("--codex-profile", metavar="NAME", help="Save Codex telemetry.")
+@click.option(
+    "--codex-profile",
+    metavar="NAME",
+    help="Save Codex telemetry and a private token in the named profile.",
+)
 @flag("--fleet", help="Prepare a machine-wide MDM bundle.")
-@click.option("--out", metavar="DIR", help="Fleet output (default ./sediment-fleet).")
+@click.option(
+    "--out", "-o", metavar="DIR", help="Fleet output (default ./sediment-fleet)."
+)
 @flag("--apply", help="Provision Git and Claude settings system-wide (privileged).")
 @click.option("--prefix", help="Absolute fleet install path (default /opt/sediment).")
 def install(
@@ -885,6 +985,9 @@ def install(
         return ui.fail(str(exc))
     status, check, detail = _doctor_delivery(directory)
     print(f"{status}  {check}: {detail}")
+    if status != "FAIL":
+        ui.note(f"Check setup with sediment doctor {shlex.quote(repo or '.')}")
+        ui.note("To remove the repository hook, see sediment uninstall --help.")
     return int(status == "FAIL")
 
 

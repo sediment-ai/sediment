@@ -1,8 +1,13 @@
 Usage: sediment export recovery [OPTIONS]
 
-  Write failing and passing CI commit pairs to recovery.jsonl.
+  Write failing and passing CI commit pairs from live PostgreSQL Facts and Git
+  Mirrors.
 
 Options:
-  --out PATH              Output directory  [required]
+  -o, --out PATH          Output directory. Use a fresh path to avoid stale
+                          files.  [required]
   --recipe [recovery_ci]  Evidence recipe  [default: recovery_ci]
   -h, --help              Show this message and exit.
+
+Examples:
+  sediment export recovery --out training

@@ -98,6 +98,8 @@ def _render(cmd, ctx):
                 if isinstance(p, click.Option) and not p.hidden
             ],
         )
+        if cmd.epilog:
+            lines += ["Examples", "", "```sh", cmd.epilog, "```", ""]
     if isinstance(cmd, click.Group):
         if cmd is cli.commands["report"]:
             lines += markdown_table(

@@ -3,7 +3,7 @@ Usage: sediment report dataset-diagnostics [OPTIONS]
   DPO/SFT dataset diagnostics.
 
 Options:
-  --json                          Emit the canonical JSON artifact.
+  -j, --json                      Emit the canonical JSON artifact.
   --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
                                   required]
   --database-url TEXT             PostgreSQL URL.  [env var:
@@ -16,3 +16,6 @@ Options:
   --dpo-recipe [dpo_human|dpo_outcome]
                                   DPO evidence recipe (default: dpo_human)
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment report dataset-diagnostics --org acme --json

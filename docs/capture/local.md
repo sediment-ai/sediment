@@ -42,7 +42,14 @@ sediment login https://sediment-api.example.com --capture
 
 After `capture credential enrolled for`, confirm the server and organization.
 Login saves the token in `~/.sediment/config.json` (mode `0600`) and
-preserves any operator login.
+preserves any operator login. If `SEDIMENT_URL` selects another server,
+login warns on stderr. Unset the variable before continuing. If your script
+closes stderr, login still saves the token but you won't see the warning.
+
+For unattended setup, supply the URL and
+pipe one token from your secret manager to
+`sediment login --capture --with-token --server HTTPS_URL`.
+Keep tokens out of command arguments.
 
 ## Identify the repository
 
@@ -74,8 +81,12 @@ sediment install --user-id alice .
 sediment doctor .
 ```
 
-Fix every `FAIL` and start your agent from this shell. After moving the CLI,
-reinstall with the [same options](../reference/cli.md#sediment-install).
+Fix every `FAIL`. Check the `repository` line for missing identity settings
+and the `delivery` line for blocked requests. Start your agent from this
+shell. A setup check alone cannot verify [stored evidence](#verify-capture).
+
+After moving the CLI, reinstall with the
+[same options](../reference/cli.md#sediment-install).
 Omitting `--user-id` clears the ID.
 
 ## What the installer changes
@@ -203,13 +214,14 @@ buffer covers commit observations, pi decisions, transcripts and LiteLLM
 callbacks. Check native telemetry, Cursor hooks and webhooks separately.
 
 - Run `sediment delivery replay --watch` as the sender under a supervisor.
+  In a foreground test, press Ctrl+C to stop after the current request.
   LiteLLM runs its own worker. Refresh worker credentials after rotation.
 - Replay retries brief conflicts with status checks for up to two seconds.
   If it reports `worker_busy`, another worker owns the buffer. If it reports
   `storage_busy`, retry after the competing operation finishes.
-- Check `sediment delivery status`. If status shows `best_effort`, the API
-  accepted a direct send without durable buffer recovery — repair storage
-  before relying on replay. If the buffer reports a storage error, repair
+- Check `pending`, `blocked` and `worker_running` in the JSON from
+  `sediment delivery status`. If `sediment doctor` shows `best_effort`,
+  buffering is disabled. If the buffer reports a storage error, repair
   directory access. For blocked entries, fix credentials or API errors,
   stop the worker and run `sediment delivery replay --retry-blocked` until
   none remain. Restart the worker.

@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- [Login](docs/capture/local.md) keeps the `SEDIMENT_URL` override warning
+  on stderr, including when redirected. Closing stderr no longer sends the
+  warning to stdout or causes login to fail after saving credentials.
 - [Delivery replay](docs/capture/local.md#preserve-prepared-payloads-through-outages)
   retries brief conflicts with status checks and reports database access
   errors. A failed DNS thread start no longer blocks later sends.
@@ -15,6 +18,19 @@
 
 ### Changed
 
+- The CLI separates [team capture](docs/capture/local.md) from the
+  [local demo](docs/quickstart.md). Login can prompt for a missing URL
+  in a terminal. Use `--with-token` for unattended login. The demo checks
+  both receipts and the Session before reporting success.
+- [Command help](docs/reference/cli.md) includes examples and optional
+  shell completion. Login, evidence reads and single-Fact Quarantine
+  accept named inputs alongside the existing positional forms. Repeating
+  a single-value option such as `--server` or `--fact-id` stops the command
+  before it reads a token or writes a change.
+- [Maintenance previews](docs/operate/maintain.md) identify the organization
+  and scope. Mirror previews say `would remove` in text. JSON retains
+  `action` and `dry_run`. Model reports explain empty results and show
+  counts with denominators in terminals.
 - [CLI help](docs/reference/cli.md) groups commands by task, shows a local
   quickstart, and suggests corrections for mistyped commands and reports.
   The CLI loads database and training modules only when needed.

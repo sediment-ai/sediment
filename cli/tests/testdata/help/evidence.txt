@@ -1,13 +1,17 @@
 Usage: sediment evidence [OPTIONS] COMMAND [ARGS]...
 
-  Inspect a Session or fetch selected evidence
+  Use an operator login to list Inference calls, inspect part references and
+  fetch selected content. Inventory and inspect print JSON. Fetch creates a
+  private file.
 
 Options:
   -h, --help  Show this message and exit.
 
 Commands:
-  fetch      write exact selected parts to a private local packet
-  inspect    print one Inference call's part manifest as JSON
-  inventory  print a complete bounded Session inventory as JSON
+  fetch      Save selected parts to a new private packet
+  inspect    List part references for one call as JSON
+  inventory  List visible Inference calls as JSON
 
-  Example  sediment evidence inventory sediment-demo
+Examples:
+  sediment evidence inventory sediment-demo
+  sediment evidence inspect --help

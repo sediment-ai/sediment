@@ -271,6 +271,36 @@ def test_explicit_option_like_value_is_preserved():
 
 
 @pytest.mark.parametrize(
+    "args",
+    [
+        ["evidence", "inspect", "--session-id=one", "--session-id", "two", "call"],
+        [
+            "quarantine-inference-calls",
+            "--session-id",
+            "one",
+            "--session-id=two",
+            "--apply",
+            "--reason",
+            "review",
+        ],
+        ["mirror-gc", "--org", "one", "--org=two", "--apply"],
+        ["export", "sft", "-oone", "--out", "two"],
+    ],
+)
+def test_singleton_options_reject_repeated_targets_before_execution(
+    args, monkeypatch, capsys
+):
+    cmd = cli
+    remaining = list(args)
+    while isinstance(cmd, click.Group):
+        cmd = cmd.get_command(click.Context(cmd), remaining.pop(0))
+    monkeypatch.setattr(cmd, "callback", lambda **kwargs: pytest.fail("executed"))
+    code, captured = _invoke(args, capsys)
+    assert code == 2 and "once" in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize(
     "values",
     [
         ["--users", "Alice", "Eve", "--users", "Bob", "Carol"],
@@ -307,3 +337,72 @@ def test_typo_suggests_a_visible_command(capsys):
     assert "Did you mean 'model'?" in capsys.readouterr().err
     _, captured = _invoke(["cursor-hoook"], capsys)
     assert "Did you mean 'cursor-hook'?" not in captured.err
+
+
+@pytest.mark.parametrize("columns", [60, 80, 120])
+def test_public_help_is_ascii_and_examples_survive_wrapping(columns, monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("TERM", "dumb")
+    for path in _paths(cli):
+        ctx = click.Context(
+            cli, info_name="sediment", terminal_width=columns, **cli.context_settings
+        )
+        for name in path:
+            child = ctx.command.get_command(ctx, name)
+            ctx = click.Context(child, info_name=name, parent=ctx)
+        help_text = ctx.get_help()
+        assert help_text.isascii() and "\x1b" not in help_text
+        assert max(map(len, help_text.splitlines())) <= columns, path
+        if path:
+            examples = help_text.split("Examples:\n")[1].replace(" \\\n    ", " ")
+            assert [
+                line.strip() for line in examples.splitlines()
+            ] == ctx.command.epilog.splitlines()
+
+
+def test_shell_completion_uses_public_names_without_resolving_lazy_commands(
+    monkeypatch,
+):
+    import pkgutil
+    from click.shell_completion import ZshComplete
+
+    complete = ZshComplete(cli, {}, "sediment", "_SEDIMENT_COMPLETE")
+
+    def names(args, prefix=""):
+        return {item.value for item in complete.get_completions(args, prefix)}
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(pkgutil, "resolve_name", lambda name: pytest.fail(name))
+        assert names([]) == set(cli.commands)
+        assert names(["report"], "mo") == {"model"}
+        assert "--tool" not in names(["mark"], "--")
+    assert "--session-id" in names(["doctor"], "--se")
+    assert {"--recipe", "--from", "-o", "--out"} <= names(["export", "sft"], "-")
+    assert names(["quarantine"], "push") == {"pushes"}
+    assert names(["quarantine", "--fact-id", "some-id"], "push") == {"pushes"}
+    assert not names(["quarantine", "--table", "inference_calls"], "push")
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+def test_completion_only_prints_a_script(shell, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert main(["completion", shell]) == 0
+    script = capsys.readouterr().out
+    assert f"_SEDIMENT_COMPLETE={shell}_complete" in script
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["login", "--server", "https://one.example", "https://two.example"],
+        ["evidence", "inspect", "a", "b", "--session-id", "c"],
+        ["quarantine", "pushes", "a", "--fact-id", "b", "--reason", "review"],
+        ["release", "--table", "pushes", "--reason", "review"],
+        ["export", "sft", "-o", "--from", "private"],
+    ],
+)
+def test_missing_or_duplicate_inputs_point_to_scoped_help(args, capsys):
+    code, captured = _invoke(args, capsys)
+    assert code == 2 and not captured.out
+    assert "--help" in captured.err and "Traceback" not in captured.err

@@ -1,7 +1,10 @@
 Usage: sediment db status [OPTIONS]
 
-  inspect the schema revision without changing it
+  Inspect the schema revision without changing it.
 
 Options:
   --database-url TEXT  PostgreSQL URL (default: SEDIMENT_DATABASE_URL)
   -h, --help           Show this message and exit.
+
+Examples:
+  sediment db status

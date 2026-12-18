@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 import click
 from sediment_core import normalize_org_id, one_shot_fact_store
 from sediment_derive import MirrorManager
-from sediment_derive.gc import MirrorGCPolicy, MirrorGCResult, gc_mirrors
+from sediment_derive.gc import GCAction, MirrorGCPolicy, MirrorGCResult, gc_mirrors
 
+from . import ui
 from ._commands import entrypoint, flag, operator_command
 from .reports._common import storage_options
 
@@ -33,12 +34,17 @@ def _result_dict(
     return row
 
 
-def _print_table(results: list[MirrorGCResult], *, dry_run: bool) -> None:
+def _print_table(
+    results: list[MirrorGCResult], *, dry_run: bool, org: str, retention_days: int
+) -> None:
+    mode = "dry-run (no deletions)" if dry_run else "applied"
+    print(f"mode: {mode}  org: {org}  retention: {retention_days} days")
     if not results:
         print("no mirrored repos found")
         return
-    mode = "dry-run (pass --apply to delete)" if dry_run else "applied"
-    print(f"mode: {mode}")
+    eligible = sum(result.action == GCAction.REMOVED for result in results)
+    label = "would remove" if dry_run else "removed"
+    print(f"{label}: {eligible}  kept: {len(results) - eligible}")
     for result in results:
         last_push = (
             result.last_push_captured_at.isoformat()
@@ -49,11 +55,20 @@ def _print_table(results: list[MirrorGCResult], *, dry_run: bool) -> None:
         repository = result.repo if result.repo is not None else "name absent"
         identity = result.repository_identity
         repository += f" [{identity.provider}:{identity.host}/{identity.repository_id}]"
-        print(f"{repository}\t{result.action.value}{detail}\tlast_push={last_push}")
+        action = label if result.action == GCAction.REMOVED else result.action.value
+        print(
+            f"{ui.printable_text(repository)}\t{action}{detail}\tlast_push={last_push}"
+        )
+    if dry_run and eligible:
+        ui.note(
+            "Review the list before adding --apply. A new run checks eligibility again."
+        )
 
 
 @operator_command(
-    "mirror-gc", help="Reclaim bare mirrors for repos with no recent Push activity."
+    "mirror-gc",
+    help="Preview Git Mirrors eligible for deletion using visible Push history. Check for recent quarantined Pushes before applying. --apply removes files from disk.",
+    epilog="sediment mirror-gc --org acme --retention-days 90",
 )
 @click.option(
     "--retention-days",
@@ -92,6 +107,10 @@ def command(
     with one_shot_fact_store(
         database_url, operation="garbage-collect mirrors"
     ) as store:
+        if not as_json:
+            ui.note(
+                f"{'Removing' if apply else 'Previewing'} eligible Mirrors for org {org_id} with {retention_days} days of retention in {mirror_path}"
+            )
         results = gc_mirrors(
             store,
             MirrorManager(mirror_path),
@@ -105,7 +124,9 @@ def command(
         rows = [_result_dict(r, dry_run=dry_run, policy=policy) for r in results]
         print(json.dumps(rows, indent=2))
     else:
-        _print_table(results, dry_run=dry_run)
+        _print_table(
+            results, dry_run=dry_run, org=org_id, retention_days=retention_days
+        )
     return 0
 
 

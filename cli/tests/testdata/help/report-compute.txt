@@ -3,7 +3,7 @@ Usage: sediment report compute [OPTIONS]
   Compare Session completion time across final Compute allocations.
 
 Options:
-  --json                Emit the canonical JSON artifact.
+  -j, --json            Emit the canonical JSON artifact.
   --org TEXT            Organization ID.  [env var: SEDIMENT_ORG_ID; required]
   --database-url TEXT   PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
   --rows-out FILE       write one Session compute timing per line to FILE as
@@ -12,3 +12,6 @@ Options:
                         to the last N days by capture time; default: all
                         history
   -h, --help            Show this message and exit.
+
+Examples:
+  sediment report compute --org acme --json
