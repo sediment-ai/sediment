@@ -120,3 +120,20 @@ cat "$ACCEPTANCE_LOG"
 Retain the pass message, `pipeline acceptance:` record, revision, and
 `worktree=clean` line. This synthetic rehearsal doesn't replace live harness,
 gateway, or forge verification.
+
+## Write the GitHub release notes
+
+Include a Markdown file in `.github/release-notes/` named after the tag.
+Use [v1.2.0](../../../.github/release-notes/v1.2.0.md) as an example.
+The publication workflow uses the file named after the exact tag. Without
+a nonempty file it keeps GitHub's generated notes.
+
+- Open with `## Changelog` and a concrete task readers can try.
+- Put upgrade actions first. Call out breaking changes, security fixes,
+  database migrations, bundle compatibility and effects on scripts when relevant.
+- Group features by developer or operator task. Link changes to their pull
+  requests. Give fixes, documentation and performance their own sections
+  when there is something to report.
+- Link the previous and new tags in a comparison. Finish with installation
+  and upgrade instructions linked to the tagged guides.
+- Check the published body against the reviewed file.
