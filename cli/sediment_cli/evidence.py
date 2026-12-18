@@ -26,7 +26,7 @@ from sediment_core import (
 )
 
 from . import ui
-from ._commands import OperatorGroup, named_value, path_option
+from ._commands import OperatorGroup, named_pair, named_value, path_option
 from .client import ClientError, publish_private, read_evidence
 from .delivery import strict_json
 
@@ -180,8 +180,12 @@ def inspect(
     call: str | None,
     inference_call_id: str | None,
 ) -> None:
-    inference_call_id = named_value(call, inference_call_id, "--inference-call-id")
-    with _session(named_value(session, session_id, "--session-id")) as session:
+    session_id, inference_call_id = named_pair(
+        (session, call),
+        ("--session-id", session_id),
+        ("--inference-call-id", inference_call_id),
+    )
+    with _session(session_id) as session:
         call_id = _NON_EMPTY_ID_ADAPTER.validate_python(inference_call_id)
         params = {"session_id": session, "inference_call_id": call_id}
         content = read_evidence("/query/evidence/manifest", params=params)

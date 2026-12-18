@@ -164,6 +164,79 @@ def test_quarantine_release_roundtrip_and_log(cli_db, capsys) -> None:
     assert "bad fact" in out and "false alarm" in out and "2 rows" in out
 
 
+@pytest.mark.parametrize("action", ["quarantine", "release"])
+def test_repeated_visibility_target_never_writes(action, cli_db, capsys) -> None:
+    store = FactStore(cli_db)
+    for repeated in (["--fact-id", "private-id"], ["--table=pushes"]):
+        with pytest.raises(SystemExit) as exc:
+            main(
+                [
+                    action,
+                    "--table",
+                    "inference_calls",
+                    "--fact-id=original-id",
+                    *repeated,
+                    "--reason",
+                    "review",
+                ]
+            )
+        assert exc.value.code == 2
+        message = capsys.readouterr().err
+        assert (
+            "once" in message
+            and "private-id" not in message
+            and "original-id" not in message
+        )
+    assert store.quarantine_revision("testorg") == 0
+    assert store.read_quarantine_log("testorg") == []
+
+
+def test_mixed_visibility_targets_bind_the_remaining_slot(cli_db) -> None:
+    store = FactStore(cli_db)
+    call = _completion()
+    store.store_inference_call(call)
+    for target in (
+        ["--table", "inference_calls", call.inference_call_id],
+        [call.inference_call_id, "--table", "inference_calls"],
+    ):
+        assert main(["quarantine", *target, "--reason", "review"]) == 0
+        assert not store.read_inference_calls("testorg")
+        assert (
+            main(
+                [
+                    "release",
+                    "inference_calls",
+                    "--fact-id",
+                    call.inference_call_id,
+                    "--reason",
+                    "restore",
+                ]
+            )
+            == 0
+        )
+        assert len(store.read_inference_calls("testorg")) == 1
+
+
+def test_copying_visibility_examples_requires_explicit_inputs(cli_db, tmp_path, capsys):
+    store = FactStore(cli_db)
+    env = dict(os.environ, PATH=f"{Path(sys.executable).parent}:{os.environ['PATH']}")
+    env.update(FACT_ID="", REASON="")
+    for action in ("quarantine", "release"):
+        assert main([action, "--help"]) == 0
+        command = capsys.readouterr().out.split("Examples:\n")[1].strip()
+        assert command.startswith(f"sediment {action} ")
+        for inputs in ({}, {"FACT_ID": "example"}, {"REASON": "review"}):
+            result = subprocess.run(
+                ["/bin/sh", "-c", command],
+                env=env | inputs,
+                cwd=tmp_path,
+                capture_output=True,
+            )
+            assert result.returncode != 0
+            assert store.quarantine_revision("testorg") == 0
+            assert not store.read_quarantine_log("testorg")
+
+
 def test_bulk_dry_runs_by_default(cli_db, capsys) -> None:
     store = FactStore(cli_db)
     store.store_inference_call(_completion(model_call_id="a", session_id="sess-a"))

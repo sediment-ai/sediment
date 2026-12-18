@@ -55,7 +55,7 @@ from ._commands import (
     OperatorGroup,
     flag,
     is_option_token,
-    named_value,
+    named_pair,
     operator_command,
     parse_scope_time,
     path_option,
@@ -108,18 +108,31 @@ def _validate_id(value: str, flag_name: str) -> None:
         ) from None
 
 
+def _complete_table(
+    ctx: click.Context, _param: click.Parameter, incomplete: str
+) -> list[str]:
+    if ctx.params.get("table_flag") is not None:
+        return []  # The next positional is a Fact ID.
+    return [table for table in _TABLES if table.startswith(incomplete)]
+
+
 def _visibility_command(
     action: Literal["quarantine", "release"], description: str
 ) -> click.Command:
     @operator_command(
         action,
         help=description
-        + " This immediately appends an audit entry for SEDIMENT_ORG_ID. The Fact stays stored. Use a direct database connection.\n\nTables: "
+        + " This immediately appends an audit entry for SEDIMENT_ORG_ID."
+        " The Fact stays stored. Use a direct database connection.\n\n"
+        "Set FACT_ID and REASON before running the example.\n\nTables: "
         + ", ".join(_TABLES),
-        epilog=f"sediment {action} --table inference_calls --fact-id ID --reason review",
+        epilog=f'sediment {action} --table inference_calls --fact-id "$FACT_ID" --reason "$REASON"',
     )
     @click.argument(
-        "table", required=False, metavar="[TABLE]", type=click.Choice(_TABLES)
+        "table",
+        required=False,
+        metavar="[TABLE]",
+        shell_complete=_complete_table,
     )
     @click.argument("fact_id", required=False)
     @click.option(
@@ -138,8 +151,14 @@ def _visibility_command(
         id_flag: str | None,
         reason: str,
     ) -> None:
-        table = named_value(table, table_flag, "--table")
-        fact_id = named_value(fact_id, id_flag, "--fact-id")
+        table, fact_id = named_pair(
+            (table, fact_id), ("--table", table_flag), ("--fact-id", id_flag)
+        )
+        # The first positional may be a private Fact ID until the pair is bound.
+        if table not in _TABLES:
+            raise click.UsageError(
+                "Unknown Fact table. Choose one of " + ", ".join(_TABLES)
+            )
         QuarantineRecord._reason_required(reason)
         _validate_id(fact_id, "--fact-id")
         with _store(action) as (store, org, _):

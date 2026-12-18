@@ -54,6 +54,11 @@ Login reads the operator and capture tokens from
 `logged in to http://127.0.0.1:8000 (org default)`.
 This local demo grants both. Team enrollment gives capture only.
 
+With a custom `sediment server --root`, pipe that server's operator token
+to the `sediment login --with-token --server` command printed at startup.
+If you used `--port 0`, replace `PORT` with the assigned port in the server
+log. Supply the server address only once.
+
 ## 4. Verify ingest
 
 ```bash

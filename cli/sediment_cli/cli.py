@@ -755,8 +755,11 @@ def _run_server(host: str, port: int, root: Path, stack: ExitStack) -> int:
 def _startup_instructions(
     host: str, port: int, env_file: Path, *, generated: bool, external: bool
 ) -> None:
+    import shlex
+
     address = f"[{host}]" if ":" in host else host
-    url = f"http://{address}:{port}"
+    # Quote IPv6 brackets for shells with glob expansion.
+    url = shlex.quote(f"http://{address}:{port or 'PORT'}")
     ui.banner("sediment", f"v{__version__}")
     if generated:
         print(f"Generated server credentials in {env_file}")
@@ -767,17 +770,15 @@ def _startup_instructions(
     )
     if not is_loopback_host(host):
         print("Log in through the HTTPS endpoint for this deployment.")
+    elif env_file != Path.home() / ".sediment/server/server.env":
+        print("Custom root. Pipe this server's operator token to the login command.")
+        if not port:
+            print("Replace PORT with the assigned port in the server log.")
+        print(f"  sediment login --with-token --server {url}")
     elif not port:
         print("Use the assigned port in the server log for login.")
-    elif env_file != Path.home() / ".sediment/server/server.env":
-        print(
-            "Custom root. Pipe this server's operator token to sediment login --with-token."
-        )
     else:
-        # Quote IPv6 brackets for shells with glob expansion.
-        import shlex
-
-        print(f"Next:  sediment login {shlex.quote(url)}")
+        print(f"Next:  sediment login {url}")
         if not external:
             print("       sediment demo")
     print(
@@ -787,9 +788,7 @@ def _startup_instructions(
 
 
 def _interactive() -> bool:
-    return bool(
-        sys.stdin and sys.stdin.isatty() and sys.stderr.isatty() and not os.getenv("CI")
-    )
+    return ui.is_terminal(sys.stdin) and ui.interactive_stderr()
 
 
 def _prompt_token() -> str:

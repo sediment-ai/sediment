@@ -47,9 +47,23 @@ def printable_text(value: object) -> str:
     return "".join(char for char in str(value) if char.isprintable())
 
 
+def is_terminal(stream: TextIO | None) -> bool:
+    """A process can start with a standard descriptor closed."""
+    return (
+        stream is not None
+        and not getattr(stream, "closed", False)
+        and hasattr(stream, "isatty")
+        and stream.isatty()
+    )
+
+
+def interactive_stderr() -> bool:
+    return is_terminal(sys.stderr) and not os.getenv("CI")
+
+
 def note(message: str) -> None:
     """Human guidance goes to a terminal, never to redirected diagnostics."""
-    if sys.stderr.isatty() and not os.getenv("CI"):
+    if interactive_stderr():
         print(
             style(printable_text(message), "sandstone", stream=sys.stderr),
             file=sys.stderr,
@@ -71,8 +85,7 @@ def on(stream: TextIO | None = None) -> bool:
     return (
         "NO_COLOR" not in os.environ
         and os.getenv("TERM") != "dumb"
-        and hasattr(stream, "isatty")
-        and stream.isatty()
+        and is_terminal(stream)
     )
 
 

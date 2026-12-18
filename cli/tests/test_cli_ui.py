@@ -167,6 +167,19 @@ def test_ascii_terminal_omits_unrepresentable_decorations(monkeypatch):
     assert stream.getvalue() == ui.glyph("✓", "phosphor") == ""
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_notes_and_prompts_skip_unavailable_stderr(monkeypatch, missing):
+    from sediment_cli import cli
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(sys, "stdin", _Tty())
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", None if missing else closed)
+    ui.note("Optional guidance")
+    assert not cli._interactive()
+
+
 def test_terminal_fact_totals_line_up_for_long_table_names(monkeypatch):
     from sediment_cli.cli import _print_facts
     from sediment_core import FactTable

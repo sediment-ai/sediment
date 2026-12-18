@@ -177,6 +177,25 @@ def test_metadata_commands_preserve_ids_and_print_json(
     assert TOKEN not in output.out + output.err
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--session-id", SESSION, CALL],
+        [CALL, "--session-id", SESSION],
+        [SESSION, "--inference-call-id", CALL],
+        ["--inference-call-id", CALL, SESSION],
+    ],
+)
+def test_inspect_mixed_ids_bind_the_remaining_slot(args, transport, capsys):
+    requests = transport(manifest())
+    assert cli.main(["evidence", "inspect", *args]) == 0
+    assert dict(requests[0].url.params) == {
+        "session_id": SESSION,
+        "inference_call_id": CALL,
+    }
+    assert not capsys.readouterr().err
+
+
 def test_fetch_preserves_all_canonical_parts_in_private_packet(
     tmp_path, transport, capsys
 ):

@@ -271,6 +271,36 @@ def test_explicit_option_like_value_is_preserved():
 
 
 @pytest.mark.parametrize(
+    "args",
+    [
+        ["evidence", "inspect", "--session-id=one", "--session-id", "two", "call"],
+        [
+            "quarantine-inference-calls",
+            "--session-id",
+            "one",
+            "--session-id=two",
+            "--apply",
+            "--reason",
+            "review",
+        ],
+        ["mirror-gc", "--org", "one", "--org=two", "--apply"],
+        ["export", "sft", "-oone", "--out", "two"],
+    ],
+)
+def test_singleton_options_reject_repeated_targets_before_execution(
+    args, monkeypatch, capsys
+):
+    cmd = cli
+    remaining = list(args)
+    while isinstance(cmd, click.Group):
+        cmd = cmd.get_command(click.Context(cmd), remaining.pop(0))
+    monkeypatch.setattr(cmd, "callback", lambda **kwargs: pytest.fail("executed"))
+    code, captured = _invoke(args, capsys)
+    assert code == 2 and "once" in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize(
     "values",
     [
         ["--users", "Alice", "Eve", "--users", "Bob", "Carol"],
@@ -348,6 +378,9 @@ def test_shell_completion_uses_public_names_without_resolving_lazy_commands(
         assert "--tool" not in names(["mark"], "--")
     assert "--session-id" in names(["doctor"], "--se")
     assert {"--recipe", "--from", "-o", "--out"} <= names(["export", "sft"], "-")
+    assert names(["quarantine"], "push") == {"pushes"}
+    assert names(["quarantine", "--fact-id", "some-id"], "push") == {"pushes"}
+    assert not names(["quarantine", "--table", "inference_calls"], "push")
 
 
 @pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])

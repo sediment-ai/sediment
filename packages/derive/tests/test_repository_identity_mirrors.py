@@ -371,14 +371,17 @@ def test_gc_json_and_text_distinguish_repositories_with_same_label(
         push = _push(remote, repository_id=repository_id)
         postgres_store.store_push(push)
         manager.ensure(push, repository_context=_context(push))
-    results = gc_mirrors(postgres_store, manager, ORG, now=T0)
-    rows = [_result_dict(r, dry_run=True, policy=MirrorGCPolicy()) for r in results]
+    policy = MirrorGCPolicy()
+    results = gc_mirrors(postgres_store, manager, ORG, policy, now=T0, dry_run=True)
+    rows = [_result_dict(r, dry_run=True, policy=policy) for r in results]
     assert {row["repository_identity"]["repository_id"] for row in rows} == {
         "101",
         "202",
     }
-    _print_table(results, dry_run=True)
+    _print_table(results, dry_run=True, org=ORG, retention_days=policy.retention_days)
     printed = capsys.readouterr().out
+    assert f"org: {ORG}" in printed
+    assert f"retention: {policy.retention_days} days" in printed
     assert "github.com/101" in printed
     assert "github.com/202" in printed
 

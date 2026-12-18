@@ -132,7 +132,11 @@ the visible count while the total stays fixed. For one Fact,
 [`sediment quarantine`](../reference/cli.md#sediment-quarantine) and
 [`sediment release`](../reference/cli.md#sediment-release) take effect
 immediately. Use `--table` and `--fact-id` to label their inputs. Give a
-reason without sensitive content. The audit log retains it.
+reason without sensitive content. The audit log retains it even if the
+Fact is missing. Set `FACT_ID` to a verified Inference call ID and `REASON`
+to your audit reason before using the examples in command help. If you
+name the table with `--table`, a single positional argument supplies the
+Fact ID.
 
 If you hide only some Edit observations for a file in a Session, exclude
 that file and Session from external-change comparisons. Missing windows

@@ -55,23 +55,49 @@ def named_value(value: str | None, option: str | None, name: str) -> str:
     return value
 
 
+def named_pair(
+    positional: tuple[str | None, str | None],
+    first: tuple[str, str | None],
+    second: tuple[str, str | None],
+) -> tuple[str, str]:
+    """Click fills positional slots from the left, even when the first is named."""
+    left, right = positional
+    left_flag, left_option = first
+    right_flag, right_option = second
+    if left_option is not None and right_option is None and right is None:
+        left, right = None, left
+    return (
+        named_value(left, left_option, left_flag),
+        named_value(right, right_option, right_flag),
+    )
+
+
 class OperatorCommand(_Help):
-    """Reject missing values before Click can consume another flag as data."""
+    """Reject missing and repeated values before Click discards earlier inputs."""
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         if ctx.resilient_parsing:
             return super().parse_args(ctx, args)
-        arity = {
-            flag: option.nargs
+        options = {
+            flag: option
             for option in self.params
             if isinstance(option, click.Option) and not option.is_flag
             for flag in option.opts
         }
+        seen: set[click.Option] = set()
         for index, argument in enumerate(args):
             if argument == "--":
                 break
             flag, equals, _ = argument.partition("=")
-            remaining = arity.get(flag, 0) - bool(equals)
+            # A short option can carry an attached value, e.g. -oFILE.
+            attached = flag[:2] in options and len(flag) > 2
+            option = options.get(flag[:2] if attached else flag)
+            if option is None:
+                continue
+            if option in seen and not option.multiple:
+                raise click.UsageError(f"Pass {option.opts[0]} only once.", ctx)
+            seen.add(option)
+            remaining = option.nargs - bool(equals or attached)
             # An explicit --option=--literal remains available for flag-like data.
             if remaining > 0 and any(
                 map(is_option_token, args[index + 1 : index + 1 + remaining])

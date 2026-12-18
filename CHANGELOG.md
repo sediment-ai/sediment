@@ -21,7 +21,9 @@
   both receipts and the Session before reporting success.
 - [Command help](docs/reference/cli.md) includes examples and optional
   shell completion. Login, evidence reads and single-Fact Quarantine
-  accept named inputs alongside the existing positional forms.
+  accept named inputs alongside the existing positional forms. Repeating
+  a single-value option such as `--server` or `--fact-id` stops the command
+  before it reads a token or writes a change.
 - [Maintenance previews](docs/operate/maintain.md) identify the organization
   and scope. Mirror previews say `would remove` in text. JSON retains
   `action` and `dry_run`. Model reports explain empty results and show

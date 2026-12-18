@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import stat
 import sys
 from datetime import UTC, datetime
@@ -1149,3 +1150,57 @@ def test_no_stdin_descriptor_does_not_prompt_or_traceback(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", None)
     assert cli.main(["login", "--with-token", "https://example.invalid"]) == 1
     assert "no token on stdin" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "second",
+    [["--server", "https://other.invalid"], ["--server=https://other.invalid"]],
+)
+def test_repeated_server_fails_before_reading_a_token(
+    second, tmp_path, monkeypatch, capsys
+):
+    stream = io.StringIO("private-token\n")
+    monkeypatch.setattr(sys, "stdin", stream)
+    monkeypatch.delenv("SEDIMENT_SESSION_TOKEN", raising=False)
+    monkeypatch.setattr(api_client, "CONFIG_PATH", tmp_path / "config.json")
+    api_client.write_config({"current": "https://saved.invalid"})
+    original = api_client.CONFIG_PATH.read_bytes()
+    monkeypatch.setattr(cli, "probe_me", lambda *args: pytest.fail("attempted login"))
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(
+            ["login", "--with-token", "--server", "https://first.invalid", *second]
+        )
+    assert error.value.code == 2
+    assert stream.tell() == 0
+    assert api_client.CONFIG_PATH.read_bytes() == original
+    message = capsys.readouterr().err
+    assert "--server" in message and "once" in message
+    assert ".invalid" not in message and "private-token" not in message
+
+
+@pytest.mark.parametrize(
+    "host,port", [("127.0.0.1", 8080), ("::1", 8080), ("127.0.0.1", 0)]
+)
+def test_custom_root_login_instruction_works_with_piped_token(
+    host, port, app_transport, monkeypatch, capsys
+):
+    cli._startup_instructions(
+        host, port, app_transport / "custom/server.env", generated=True, external=False
+    )
+    output = capsys.readouterr().out
+    assert "operator token" in output
+    command = next(
+        line.strip()
+        for line in output.splitlines()
+        if line.strip().startswith("sediment login")
+    )
+    if port == 0:
+        assert "assigned port" in output and "PORT" in command
+        command = command.replace("PORT", "49152")
+    args = shlex.split(command)
+    assert "--with-token" in args
+    monkeypatch.setattr(sys, "stdin", io.StringIO("test-operator-token-3a7e-2f6c\n"))
+    assert cli.main(args[1:]) == 0
+    address = "[::1]" if host == "::1" else host
+    assert api_client.read_config()["current"] == f"http://{address}:{port or 49152}"

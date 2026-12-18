@@ -754,6 +754,8 @@ sediment mirror-gc --org acme --retention-days 90
 
 Hide one Fact from derivations. This immediately appends an audit entry for SEDIMENT_ORG_ID. The Fact stays stored. Use a direct database connection.
 
+Set FACT_ID and REASON before running the example.
+
 Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, session_commit_observations, repository_renames, compute_allocations
 
 ```text
@@ -764,7 +766,7 @@ Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `table` | — | (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
+| `table` | — | — |
 | `fact_id` | — | — |
 
 Options:
@@ -778,7 +780,7 @@ Options:
 Examples
 
 ```sh
-sediment quarantine --table inference_calls --fact-id ID --reason review
+sediment quarantine --table inference_calls --fact-id "$FACT_ID" --reason "$REASON"
 ```
 
 ## sediment quarantine-inference-calls
@@ -831,6 +833,8 @@ sediment quarantine-log --tail 5
 
 Restore one quarantined Fact. This immediately appends an audit entry for SEDIMENT_ORG_ID. The Fact stays stored. Use a direct database connection.
 
+Set FACT_ID and REASON before running the example.
+
 Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, session_commit_observations, repository_renames, compute_allocations
 
 ```text
@@ -841,7 +845,7 @@ Arguments:
 
 | Name | Default | Description |
 |---|---|---|
-| `table` | — | (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
+| `table` | — | — |
 | `fact_id` | — | — |
 
 Options:
@@ -855,7 +859,7 @@ Options:
 Examples
 
 ```sh
-sediment release --table inference_calls --fact-id ID --reason review
+sediment release --table inference_calls --fact-id "$FACT_ID" --reason "$REASON"
 ```
 
 ## sediment report
