@@ -59,3 +59,11 @@ def test_server_command_and_urls_survive_narrow_terminal(monkeypatch):
     )
     assert detail in line and "http://localhost" in line
     assert "/v1/events" in capture._finding("info", "endpoint", "/v1/events", "")
+
+
+def test_worker_recovery_command_stays_copyable(monkeypatch):
+    monkeypatch.setattr(ui, "on", lambda *args, **kwargs: True)
+    monkeypatch.setenv("COLUMNS", "80")
+    detail = "worker is not running; supervise sediment delivery replay --watch"
+    row = click.unstyle(capture._finding("FAIL", "delivery", detail, ""))
+    assert row.endswith("→ sediment delivery replay --watch")

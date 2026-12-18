@@ -23,32 +23,33 @@ from .._commands import flag, operator_command
 
 def _cell(value: object) -> str:
     if type(value) is int:
-        return ui.number(value)
-    if isinstance(value, (dict, list, tuple)) and not value and ui.on():
+        return f"{value:,}"
+    if isinstance(value, (dict, list, tuple)) and not value:
         return "None"
     return ui.printable_text(value)
 
 
 def render(value: object, indent: str = "") -> None:
     """Render nested records with aligned columns for short, uniform rows."""
+    cell = _cell if ui.on() else ui.printable_text
     if isinstance(value, dict):
         items = ((ui.printable_text(key) + ":", item) for key, item in value.items())
     elif isinstance(value, (list, tuple)):
-        if _table(value, indent):
+        if _table(value, indent, cell):
             return
         items = (("-", item) for item in value)
     else:
-        print(indent + _cell(value))
+        print(indent + cell(value))
         return
     for label, item in items:
         if isinstance(item, (dict, list, tuple)) and (item or label == "-"):
             print(indent + ui.heading(label))
             render(item, indent + "  ")
         else:
-            print(indent + label, _cell(item))
+            print(indent + label, cell(item))
 
 
-def _table(value: Sequence[object], indent: str) -> bool:
+def _table(value: Sequence[object], indent: str, cell: Callable[[object], str]) -> bool:
     if not value or not isinstance(value[0], dict) or not value[0]:
         return False
     keys = list(value[0])
@@ -60,7 +61,7 @@ def _table(value: Sequence[object], indent: str) -> bool:
             or any(isinstance(v, (dict, list, tuple)) for v in row.values())
         ):
             return False
-        rows.append(list(map(_cell, row.values())))
+        rows.append(list(map(cell, row.values())))
     widths = [max(map(len, col)) for col in zip(*rows, strict=True)]
     styled = ui.on()
     limit = shutil.get_terminal_size().columns if styled or sys.stdout.isatty() else 100

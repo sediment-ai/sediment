@@ -204,7 +204,8 @@ def test_fact_inventory_formats_only_complete_empty_results(monkeypatch):
     tables = {table.value: {"total": 0, "visible": 0} for table in FactTable}
     inventory = {"tables": tables, "sessions": 0, "quarantine_revision": 0}
     _print_facts(inventory)
-    assert "→ sediment demo" in unstyle(stream.getvalue())
+    assert "No Facts recorded" in stream.getvalue()
+    assert "sediment demo" not in stream.getvalue()
     stream.seek(0)
     stream.truncate()
     tables.pop("pushes")
@@ -213,3 +214,21 @@ def test_fact_inventory_formats_only_complete_empty_results(monkeypatch):
     text = unstyle(stream.getvalue())
     assert "No Facts" not in text and "unavailable" in text
     assert "CI outcomes" in text and "12,500" in text and "12,499" in text
+
+
+def test_quarantine_footer_on_ascii_terminal(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from sediment_cli import store
+
+    _clean_env(monkeypatch)
+    db = Mock()
+    db.read_quarantine_log.return_value = []
+    db.quarantine_revision.return_value = 0
+    monkeypatch.setattr(store, "_store", lambda _: nullcontext((db, "acme", None)))
+    output = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(output, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdout", output)
+    assert main(["quarantine-log", "--all"]) == 0
+    output.flush()
+    assert b"No Quarantine history" in output.buffer.getvalue()

@@ -763,9 +763,14 @@ def _finding(
     ):
         detail = detail.removesuffix("; run install")
         hint = "\n" + indent + ui.next_step("sediment install")
+    if name == "delivery" and detail.endswith(
+        "; supervise sediment delivery replay --watch"
+    ):
+        detail = "Worker is not running. Supervise this command."
+        hint = "\n" + indent + ui.next_step("sediment delivery replay --watch")
     # Keep identifiers and the version-pinned upgrade command copyable.
     body = " ".join(ui.path(word) for word in ui.printable_text(detail).split(" "))
-    if name != "server":
+    if name != "server" and "sediment " not in body:
         body = textwrap.fill(
             body,
             width=max(5, width),

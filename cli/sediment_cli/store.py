@@ -212,7 +212,7 @@ def quarantine_log(tail: int, full: bool) -> None:
         )
     if ui.on():
         history = f"{ui.number(total)} rows" if total else "No Quarantine history"
-        print(f"  {history}  ·  Quarantine revision {revision}")
+        print(f"  {history}    Quarantine revision {revision}")
     else:
         print(f"{total} rows; quarantine_revision: {revision}")
 

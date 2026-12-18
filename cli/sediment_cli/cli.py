@@ -382,8 +382,7 @@ def _print_facts(raw: object) -> None:
         row = "  {:<28} {:>12} {:>12}".format
         footer = f"\n  Quarantine revision  {revision}"
         if not data.sessions and all(c and not c.total for c in rows.values()):
-            print("  No Facts recorded yet. Try a synthetic Session.\n")
-            print(ui.next_step("sediment demo"))
+            print("  No Facts recorded yet.")
             rows.clear()
         else:
             print(ui.heading(row("Facts", "Total", "Visible")))
