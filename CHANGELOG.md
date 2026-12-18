@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- [Delivery replay](docs/capture/local.md#preserve-prepared-payloads-through-outages)
+  retries brief conflicts with status checks and reports database access
+  errors. A failed DNS thread start no longer blocks later sends.
+- [Cursor](docs/capture/local.md#cursor) checks each distinct workspace path
+  once and stops at the first invalid repository.
 - [Inference call reads](docs/architecture.md#facts) can combine 30,000 Fact
   IDs with 50,000 Session IDs without exceeding PostgreSQL's parameter limit.
   Alias lookups and inserts also use array parameters (#551).

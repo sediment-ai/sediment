@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib
 import importlib.util
 import json
@@ -2027,6 +2028,58 @@ def test_status_readers_do_not_claim_worker_lock(delivery, tmp_path, monkeypatch
         assert not first.result()["worker_running"]
 
 
+@pytest.mark.parametrize("once", [True, False])
+def test_worker_starts_during_shared_status_probe(
+    delivery, tmp_path, monkeypatch, once
+):
+    import fcntl
+    from concurrent.futures import ThreadPoolExecutor
+
+    queue = tmp_path / "queue"
+    req = delivery.prepare_request("events", "http://127.0.0.1:9", b"payload")
+    assert delivery.enqueue(req, queue).status == "queued"
+    reading, collided, stop = threading.Event(), threading.Event(), threading.Event()
+    flock = fcntl.flock
+    configure = delivery._configuration
+
+    def overlap(fd, op):
+        try:
+            flock(fd, op)
+        except BlockingIOError:
+            if op & fcntl.LOCK_EX:
+                collided.set()
+            raise
+        if op & fcntl.LOCK_SH and not reading.is_set():
+            reading.set()
+            assert collided.wait(3)
+
+    def stop_after_attempt(*args):
+        stop.set()
+        return configure(*args)
+
+    monkeypatch.setattr(fcntl, "flock", overlap)
+    monkeypatch.setattr(delivery, "_configuration", stop_after_attempt)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reader = pool.submit(delivery.status, queue)
+        assert reading.wait(3)
+        result = delivery.watch(queue, env={}, stop_event=stop, once=once)
+        assert not reader.result()["worker_running"]
+    assert collided.is_set()
+    assert not result["worker_busy"]
+    assert result["blocked"] == 1
+
+
+def test_stalled_status_probe_reports_storage_busy(delivery, tmp_path, monkeypatch):
+    import fcntl
+
+    queue = tmp_path / "queue"
+    with delivery._private_dir(queue, True) as (_, fd):
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        monkeypatch.setattr(delivery, "BUSY_TIMEOUT_MS", 0)
+        with pytest.raises(delivery.DeliveryError, match="storage_busy"):
+            delivery.replay(queue, env={})
+
+
 def test_deep_buffer_path_keeps_descriptor_usage_bounded(tmp_path):
     queue = tmp_path.joinpath(*(["p"] * 36))
     code = """
@@ -2059,6 +2112,29 @@ def test_replay_distinguishes_missing_directory_from_empty_buffer(delivery, tmp_
     path.mkdir(mode=0o700)
     assert delivery.replay(path)["attempted"] == 0
     assert not list(path.iterdir())
+
+
+@pytest.mark.parametrize("operation", [("status",), ("replay", False, False)])
+def test_database_stat_failure_is_not_an_empty_queue(
+    delivery, tmp_path, monkeypatch, capsys, operation
+):
+    queue = tmp_path / "queue"
+    req = delivery.prepare_request("events", "http://127.0.0.1:9", b"payload")
+    assert delivery.enqueue(req, queue).status == "queued"
+    target = queue.resolve() / delivery.DB_FILENAME
+    stat = os.stat
+
+    def fail(path, *args, **kwargs):
+        if path == target:
+            # Path.exists() hides EBADF even on Python versions before 3.14.
+            raise OSError(errno.EBADF, "stat failed")
+        return stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", fail)
+        assert delivery.run(str(queue), operation) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "storage_unavailable"
+    assert delivery.status(queue)["pending"] == 1
 
 
 def test_enqueue_capacity_does_not_load_other_payloads(delivery, tmp_path, monkeypatch):
@@ -2102,18 +2178,27 @@ def test_replay_reports_failed_checkpoint_without_resending(
         assert len(received) == 1
 
 
+@pytest.mark.parametrize("failure", [RuntimeError, PermissionError])
+def test_dns_recovers_after_resolver_start_failure(delivery, monkeypatch, failure):
+    def unavailable(thread):
+        raise failure("thread creation failed")
+
+    monkeypatch.setattr(delivery, "_DNS_LOCK", threading.Lock())
+    with server([(200, EVENTS_ACK)]) as (url, received):
+        request = delivery.prepare_request("events", url, b"{}")
+        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", unavailable)
+            assert delivery.send_once(request, env=env).reason == "transport_failure"
+        assert not delivery._DNS_LOCK.locked()
+        assert delivery.send_once(request, env=env).status == "acknowledged"
+        assert len(received) == 1
+
+
 def test_busy_dns_does_not_start_another_resolver(delivery, monkeypatch):
     request = delivery.prepare_request("events", "http://localhost:9", b"{}")
     env = {"SEDIMENT_OTLP_ENDPOINT": request.destination, "SEDIMENT_INGEST_TOKEN": "t"}
     monkeypatch.setattr(delivery, "HTTP_TIMEOUT_SECONDS", 0.05)
-
-    def unavailable(thread):
-        raise RuntimeError("thread creation failed")
-
-    monkeypatch.setattr(threading.Thread, "start", unavailable)
-    assert delivery.send_once(request, env=env).reason == "transport_failure"
-    assert not delivery._DNS_LOCK.locked()
-
     monkeypatch.setattr(
         threading.Thread, "start", lambda _: pytest.fail("resolver already active")
     )

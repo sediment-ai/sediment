@@ -248,7 +248,8 @@ def _cursor_repo(data: Event) -> tuple[Path, Path]:
     roots = [cwd] if cwd not in ("", None) else data.get("workspace_roots", [])
     if edit and edit.is_absolute():
         roots = [edit.parent]
-    paths: set[Path] = set()
+    seen: set[Path] = set()
+    repos: dict[Path, Path] = {}
     for root in _require(roots if isinstance(roots, list) else None, "no"):
         path = Path(root)
         _require(path.is_absolute() and path.is_dir(), "invalid")
@@ -256,8 +257,11 @@ def _cursor_repo(data: Event) -> tuple[Path, Path]:
             target = (path / edit).resolve()
             _require(not target.is_dir(), "invalid")
             path = target.parent
-        paths.add(path.resolve())
-    repos = {_require(_git_dir(path), "invalid"): path for path in sorted(paths)}
+        else:
+            path = path.resolve()
+        if path not in seen:
+            seen.add(path)
+            repos[_require(_git_dir(path), "invalid")] = path
     _require(len(repos) == 1, "ambiguous")
     return repos.popitem()
 

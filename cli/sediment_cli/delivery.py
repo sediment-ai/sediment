@@ -323,7 +323,7 @@ def _connect(target: SplitResult, deadline: float) -> socket.socket:
     _require(_DNS_LOCK.acquire(timeout=remaining()))
     try:
         resolver.start()
-    except RuntimeError:
+    except Exception:
         _DNS_LOCK.release()
         raise
     resolver.join(remaining())
@@ -528,8 +528,11 @@ def _open_db(
     directory: Directory, *, create: bool, read_only: bool = False
 ) -> Generator[tuple[DB, int]]:
     with _private_dir(directory, create) as (target, fd), ExitStack() as resources:
-        if not create and not target.exists():
-            raise _EmptyBuffer
+        if not create:
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                raise _EmptyBuffer from None
         uri = target.as_uri() + ("?mode=ro" if read_only else "?mode=rw")
         timeout = BUSY_TIMEOUT_MS / 1000
         db = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
@@ -666,17 +669,27 @@ def deliver(request: DeliveryRequest, *, env: Env | None = None) -> Disposition:
     return replace(send_once(request, env=env), fallback_reason=reason)
 
 
-def _busy(fd: int, *, probe: bool = False) -> bool:
+def _worker_running(fd: int) -> bool:
     import fcntl
 
-    # Readers can probe together. Only replay keeps the lock until close.
-    mode = fcntl.LOCK_SH if probe else fcntl.LOCK_EX
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    return False
+
+
+def _claim_worker(fd: int) -> bool:
+    import fcntl
+
     with suppress(BlockingIOError):
-        fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        if probe:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    # Only an exclusive owner blocks a shared probe. Retry a reader collision.
+    if _worker_running(fd):
         return False
-    return True
+    raise DeliveryError(_BUSY)
 
 
 def status(directory: Directory) -> _Status:
@@ -701,7 +714,7 @@ def status(directory: Directory) -> _Status:
                 if state == "pending" and oldest is not None:
                     out["oldest_pending_age_seconds"] = max(0.0, time.time() - oldest)
             out["active_bytes"] = active
-            out["worker_running"] = _busy(fd, probe=True)
+            out["worker_running"] = _worker_running(fd)
     except FileNotFoundError:
         pass
     except sqlite3.Error as exc:
@@ -801,7 +814,7 @@ def watch(
     source = os.environ if env is None else env
     try:
         with _open_db(directory, create=not once) as (db, fd):
-            if _busy(fd):
+            if not _retry(partial(_claim_worker, fd), 1):
                 return dict(result, worker_busy=True)
             query = "SELECT delivery_id FROM deliveries WHERE status='blocked'"
             # A deliberate retry only covers the initial blocked backlog.

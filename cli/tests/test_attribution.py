@@ -3475,6 +3475,21 @@ def test_cursor_probes_duplicate_workspace_paths_once(tmp_path, monkeypatch):
     assert probes == [repo.resolve()]
 
 
+def test_cursor_stops_at_first_invalid_workspace(tmp_path):
+    from unittest.mock import patch
+
+    repo = make_repo(tmp_path / "a-repo")
+    invalid = tmp_path / "z-not-a-repo"
+    invalid.mkdir()
+    payload = _native_cursor_payload(repo)
+    payload["workspace_roots"] = [str(invalid), str(repo)]
+    payload["tool_input"]["path"] = "cursor_native.py"
+    with patch.object(attribution, "_git_dir", wraps=attribution._git_dir) as lookup:
+        attribution.cmd_mark("cursor", payload)
+    lookup.assert_called_once_with(invalid.resolve())
+    assert not marker_file(repo).exists()
+
+
 @pytest.mark.parametrize("bad", [b'{"session_id":"private', b"private\xff"])
 def test_mark_diagnoses_unreadable_input_without_echoing_it(tmp_path, bad):
     result = subprocess.run(
