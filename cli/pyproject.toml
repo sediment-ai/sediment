@@ -20,7 +20,7 @@ dependencies = [
     "sediment-export==1.2.0",
     "sediment-api==1.2.0",
     "httpx>=0.29.0",
-    "click>=8.4.2",
+    "click>=8.5.1",
 ]
 
 [project.urls]
