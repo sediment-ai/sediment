@@ -193,12 +193,15 @@ def _markers(directory: Path, change: Key | Snapshot | None = None) -> Snapshot:
         entries: dict[Key, Row] = {}
         for row in raw:
             key = row["tool"], row["session_id"]
+            if key in entries:
+                continue
             names = ("tool", "session_id", "stamped_at")
             clean = {k: row[k] for k in names if k in row}
-            with suppress(ValueError):
+            try:
                 clean["generation"] = delivery._uuid(row.get("generation"))
-            clean.setdefault("generation", str(uuid4()))
-            entries.setdefault(key, clean)
+            except ValueError:
+                clean["generation"] = str(uuid4())
+            entries[key] = clean
         before = {k: v["generation"] for k, v in entries.items()}
         if isinstance(change, tuple):
             tool, sid = change
@@ -245,7 +248,8 @@ def _cursor_repo(data: Event) -> tuple[Path, Path]:
     roots = [cwd] if cwd not in ("", None) else data.get("workspace_roots", [])
     if edit and edit.is_absolute():
         roots = [edit.parent]
-    repos = {}
+    seen: set[Path] = set()
+    repos: dict[Path, Path] = {}
     for root in _require(roots if isinstance(roots, list) else None, "no"):
         path = Path(root)
         _require(path.is_absolute() and path.is_dir(), "invalid")
@@ -253,7 +257,11 @@ def _cursor_repo(data: Event) -> tuple[Path, Path]:
             target = (path / edit).resolve()
             _require(not target.is_dir(), "invalid")
             path = target.parent
-        repos[_require(_git_dir(path), "invalid")] = path
+        else:
+            path = path.resolve()
+        if path not in seen:
+            seen.add(path)
+            repos[_require(_git_dir(path), "invalid")] = path
     _require(len(repos) == 1, "ambiguous")
     return repos.popitem()
 
@@ -261,16 +269,25 @@ def _cursor_repo(data: Event) -> tuple[Path, Path]:
 def cmd_mark(tool: str, cursor: Event | None = None) -> int:
     directory = None
     try:
+        data = (
+            cursor
+            if cursor is not None
+            else json.loads(sys.stdin.read().encode() or b"{}")
+        )
+        sid = (
+            data["conversation_id"]
+            if cursor
+            else data.get("session_id") or data.get("thread_id")
+        )
+        if not isinstance(sid, str) or not sid:
+            return 0
         if cursor:
-            sid = cursor["conversation_id"]
             directory, path = _cursor_repo(cursor)
         else:
-            data = json.load(sys.stdin)
-            sid = data.get("session_id") or data.get("thread_id")
             cwd = data.get("cwd")
             path = Path(cwd) if isinstance(cwd, str) and cwd else Path.cwd()
             directory = _git_dir(path)
-        if not directory or not isinstance(sid, str) or not sid:
+        if not directory:
             return 0
         key = tool, sid
         if key not in _markers(directory, key):
@@ -285,6 +302,8 @@ def cmd_mark(tool: str, cursor: Event | None = None) -> int:
         elif cursor:
             detail = f"{reason or 'bad'} repository directory; Attribution mark skipped"
             print(f"sediment-cursor-hook: {detail}", file=sys.stderr)
+        elif isinstance(exc, (OSError, ValueError, RecursionError)):
+            print("sediment-attribution: mark failed (invalid input)", file=sys.stderr)
     return 0
 
 

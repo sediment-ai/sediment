@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from . import __version__, ui, version_skew_advice
 from .delivery import is_loopback_host as is_loopback_host
-from .delivery import normalized_server_url
+from .delivery import normalized_server_url, strict_json
 
 CONFIG_PATH = Path.home() / ".sediment" / "config.json"
 _TIMEOUT_SECONDS = 10.0
@@ -68,20 +68,25 @@ def validate_server_url(url: str) -> str:
     return normalized
 
 
-def read_config() -> dict[str, object]:
-    """The config file as a dict; ``{}`` when absent or unparseable.
-
-    Unknown keys are preserved by callers so hand-authored settings survive.
-    """
+def read_config(*, for_update: bool = False) -> dict[str, object]:
+    """Allow read-only overrides, but never overwrite a config we cannot read."""
     try:
-        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        cfg = strict_json(CONFIG_PATH.read_text(encoding="utf-8"))
+        if isinstance(cfg, dict):
+            return cfg
+    except FileNotFoundError:
         return {}
-    return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        pass
+    if for_update:
+        raise ClientError(
+            "cannot read ~/.sediment/config.json — check permissions and JSON"
+        )
+    return {}
 
 
 def saved_servers(config: dict[str, object]) -> dict[str, dict[str, object]]:
-    servers = config.get("servers") or {}
+    servers = config.get("servers", {})
     if not isinstance(servers, dict) or not all(
         isinstance(v, dict) for v in servers.values()
     ):
