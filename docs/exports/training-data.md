@@ -54,15 +54,15 @@ Skips and exclusions cover the evaluated Sessions and their dependencies.
 
 ### Set Derivation policy
 
-To reserve about 10% of Sessions for evaluation, save this as a private
-`derivation-policy.toml` and add `--policy ./derivation-policy.toml` to
-`sediment derive`. Zero disables the split.
+`sediment derive` already reserves about 10% of Sessions for evaluation.
+To change the fraction or disable the split (`0`), save a private
+`derivation-policy.toml` and pass `--policy ./derivation-policy.toml`.
 
 ```toml
 schema_version = 1
 
 [split]
-eval_fraction = 0.1
+eval_fraction = 0.0
 ```
 
 Compare policies on one isolated restore with Mirror updates paused.
@@ -84,9 +84,11 @@ The [offline contract](../adr/0030-scoped-training-evidence.md) checks
 identifier ownership, scope and CI consistency. It can't authenticate the
 producer or detect evidence omitted everywhere.
 
-**`--from` uses the frozen bundle.** Rebuild to include later Facts or
-Quarantine changes. Bundles omit patches. Preserve the original Mirrors
-and parent commits for diff-SFT and the Sediment and SWE-bench RLVR targets.
+**`--from` never falls back to live Facts.** Later Facts or Quarantine
+changes appear only after you rebuild the bundle. [Recovery](#recovery)
+is the opposite: it always reads the live visible set. Bundles omit
+patches. Preserve the original Mirrors and parent commits for diff-SFT
+and the Sediment and SWE-bench RLVR targets.
 
 ## SFT and diff-SFT
 
@@ -141,8 +143,9 @@ Keep originals for audit.
 
 ## Recovery
 
-**Recovery reads live Facts and ignores bundle filters.** Use the operator
-shell. The Mirror must contain both commits and their ancestry.
+**Recovery reads the live visible Facts and ignores bundle filters.**
+Quarantine applies. Use the operator shell. The Mirror must contain both
+commits and their ancestry.
 
 ```bash
 sediment export recovery --out "$OUT/recovery"

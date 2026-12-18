@@ -1,8 +1,7 @@
 # Help operators and developers use Sediment
 
-`sediment guide` prints this guide offline. Links follow the installed release
-or `main` for a checkout. See the [CLI](../reference/cli.md),
-[API](../reference/api.md) and [schema](../reference/schema.md) references.
+See the [CLI](../reference/cli.md), [API](../reference/api.md) and
+[schema](../reference/schema.md) references.
 
 ## Read the state before changing it
 
@@ -37,7 +36,8 @@ before interpreting `no attributions`.
 
 ## Help a developer
 
-- On request, [install the CLI](../capture/local.md#install-the-cli) with
+- Give developers capture credentials only. On request,
+  [install the CLI](../capture/local.md#install-the-cli) with
   `--capture-only` for a shared server. Use `sediment login <url> --capture`.
   Give each machine only its own token.
 - [Installing capture](../capture/local.md#install-capture) changes repository

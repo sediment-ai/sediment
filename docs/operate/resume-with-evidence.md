@@ -96,6 +96,7 @@ sediment evidence fetch "$SOURCE_SESSION_ID" \
   --output "$EVIDENCE_DIR/packet.json"
 ```
 
-Fetch writes a complete packet (mode `0600`) and refuses overwrites.
-Each command reads a fresh snapshot. If Quarantine changes, recheck your
-selection. Review goals, constraints, tool results and gaps before sharing.
+Fetch writes a complete packet (mode `0600`) or nothing. It refuses
+overwrites. Each command reads a fresh snapshot. If Quarantine changes,
+recheck your selection. Review goals, constraints, tool results and gaps
+before sharing.

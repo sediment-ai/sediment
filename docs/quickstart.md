@@ -43,8 +43,10 @@ first terminal's error and `~/.sediment/server/postgres.log`.
 sediment login http://127.0.0.1:8000
 ```
 
-Login reads the operator and capture tokens from `~/.sediment/server/server.env` and reports
+Login reads the operator and capture tokens from
+`~/.sediment/server/server.env` and reports
 `logged in to http://127.0.0.1:8000 (org default)`.
+This local demo grants both. Team enrollment gives capture only.
 
 ## 4. Verify ingest
 
@@ -67,7 +69,11 @@ Run `sediment demo` again. Counts stay the same because Sediment recognizes dupl
 
 ## Stop or start capturing
 
-Leave the server running to [connect your agent](capture/local.md).
+Leave the server running to [connect your agent](capture/local.md) on
+this machine. For a shared installation, [deploy Sediment](operate/deploy.md)
+and [enroll your team](capture/team.md) instead — do not treat this local
+operator login as team capture access.
+
 To stop the API and PostgreSQL, press Ctrl+C in the first terminal.
 Restart with `sediment server` to reuse the database, credentials and Git
 Mirror under `~/.sediment/server`.

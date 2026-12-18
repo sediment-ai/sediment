@@ -16,13 +16,13 @@ protect `~/.sediment/server` and the service environment.
 | Credential | Holder | Access |
 | --- | --- | --- |
 | Capture token | One machine or gateway | Submit data and check identity at `/v1/me`. No evidence reads. |
-| Operator token | Operator | Read Facts, content and reports. Also permits ingest. |
+| Operator token | Operator | Read Facts, content and reports. Also permits ingest — broader than capture; never place in agent env. |
 | Retrieval token | One agent environment | [Read evidence from granted Sessions](resume-with-evidence.md) |
 | Webhook secret | GitHub and API | Sign and verify forge deliveries |
 | Database administrator | Provisioning shell | Create and manage roles |
 | Migrator password | Startup and `sediment db upgrade` | Change schema and grants |
-| Runtime password | API | Read and append Facts |
-| Operator password | Operator shell | Read Facts and append Quarantine actions |
+| Runtime password | API | Read and append Facts. Can't change or delete a Fact. |
+| Operator password | Operator shell | Read Facts and append Quarantine actions. Can't change or delete a Fact. |
 
 A capture token identifies the sending client. The client supplies developer
 and Session IDs. Enroll only trusted senders. The deployment fixes the

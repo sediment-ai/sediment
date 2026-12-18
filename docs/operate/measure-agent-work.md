@@ -109,6 +109,8 @@ baseline or repository history can still exceed the budget.
 
 ## Keep a result reproducible
 
-Save the command, window, `as_of`, version, Policy, [Provenance](../reference/schema.md),
-Quarantine revision and skip counts with the report. Preserve a matching
-database backup and Mirrors.
+Reports recompute from visible Facts. Quarantine changes the next report;
+it does not rewrite a prior saved file. Save the command, window, `as_of`,
+version, Policy, [Provenance](../reference/schema.md), Quarantine revision
+and skip counts with the report. Preserve a matching database backup and
+Mirrors.

@@ -7,7 +7,8 @@ use the [operator shell](deploy.md#set-up-an-operator-shell).
 
 1. Check the [changelog](../../CHANGELOG.md) and [verify the release](security.md#verify-a-release).
 2. [Restore a backup](#back-up-and-restore) in isolation. Rehearse and time
-   the migration. Check the versions below before scheduling downtime.
+   the migration. Index builds can block reads and writes. Check the
+   versions below before scheduling downtime.
 3. Pause capture, drain replay workers and stop the API and gateway.
    Record `sediment facts` in the operator shell. Preserve `.env` and volumes.
 4. Check out the approved commit. [Rebuild](deploy.md#start-the-api-and-database)
@@ -59,7 +60,7 @@ Editing `POSTGRES_PASSWORD` alone won't change an initialized database.
 
 Generate an [age identity](https://github.com/FiloSottile/age) on a separate
 recovery machine. Keep the private key there. On the deployment host, set
-`BACKUP_RECIPIENT` to the public recipient. In Bash, stream the dump into encryption.
+`BACKUP_RECIPIENT` to the public recipient. Stream the dump into encryption.
 
 ```bash
 (
@@ -79,42 +80,45 @@ recovery machine. Keep the private key there. On the deployment host, set
 )
 ```
 
-Discard incomplete dumps. Store the encrypted archive off-host (mode `0600`).
-Separately encrypt configuration, credentials, Mirrors and required exports.
-On bare hosts, use `pg_dump --format=custom` as the migrator. Never copy
-a running PostgreSQL data directory.
+Discard incomplete dumps. Store the archive off-host (mode `0600`). Separately
+encrypt configuration, credentials, Mirrors and required exports. On bare
+hosts, use `pg_dump --format=custom` as the migrator. Never copy a running
+PostgreSQL data directory.
 
 ### Test the restore
 
-On the recovery host, use the original Sediment revision. Decrypt the backup
-there. Keep test roles and credentials separate from production.
+On the recovery host, use the original Sediment revision. Decrypt there.
+Keep test roles and credentials off production. Don't touch the original
+database — live roles gain no access to the copy.
 
-1. As administrator, create a new empty database. Set `SEDIMENT_MIGRATOR_ROLE`,
-   `SEDIMENT_RUNTIME_ROLE` and `SEDIMENT_OPERATOR_ROLE` to distinct test names.
-   Run `sediment db provision --print-sql --database <copy>`, apply the SQL
-   and set each test role's password.
+1. As administrator, create an empty database. Set `SEDIMENT_MIGRATOR_ROLE`,
+   `SEDIMENT_RUNTIME_ROLE` and `SEDIMENT_OPERATOR_ROLE` to distinct test
+   names. Run `sediment db provision --print-sql --database <copy>`, apply
+   the SQL and set each test role's password.
 2. As the test migrator, run [`pg_restore`](https://www.postgresql.org/docs/17/app-pgrestore.html)
    with `--exit-on-error --no-owner --no-privileges` against the copy.
-3. Keep the test role names. Set `SEDIMENT_MIGRATOR_DATABASE_URL` to the
-   copy as the test migrator. Run `sediment db upgrade` and expect
+3. Keep the test role names. Point `SEDIMENT_MIGRATOR_DATABASE_URL` at the
+   copy. Run `sediment db upgrade` and expect
    `grants applied and roles validated`.
 4. In the test operator shell, point `SEDIMENT_DATABASE_URL` at the copy
-   and set `SEDIMENT_ORG_ID` to the original organization. Check `sediment db status`
-   for `at_head`. Compare `sediment facts` and `sediment quarantine-log --all`
-   with the original.
+   and set `SEDIMENT_ORG_ID` to the original organization. Check
+   `sediment db status` for `at_head`. Compare `sediment facts` and
+   `sediment quarantine-log --all` with the original.
 5. Record recovery time. Drop only the test database and test roles.
 
 ## Monitor the deployment
 
 Check service restarts, API errors, backup results, `sediment facts` and
 `sediment report model`. Alert before PostgreSQL, Mirror or staging storage
-fills. Facts and Mirrors never expire automatically. The Mirror worker needs
-1 GiB free and enforces no quota.
+fills. Facts and Mirrors never expire. The Mirror worker needs 1 GiB free
+and enforces no quota.
 
 ## Quarantine captured data
 
-**Rotate exposed secrets immediately.** Quarantine hides Facts from new
-Derivations. It leaves stored data and existing bundles and exports intact.
+**Rotate exposed secrets immediately.** Basic redaction can miss secrets.
+Quarantine hides Facts from new reports, evidence reads, Recovery exports
+and fresh `sediment derive`. Rows stay on disk. Existing bundles and
+`--from` exports stay unchanged until you rebuild.
 
 Preview the affected calls before applying any change.
 
@@ -124,9 +128,10 @@ sediment quarantine-inference-calls --session-id '<Session ID>' --reason '<reaso
 
 Check the count and filters. Repeat with `--apply`, then check
 `sediment quarantine-log` and `sediment facts`. Newly hidden calls reduce
-the visible count while the total stays fixed.
-For one Fact, [`sediment quarantine`](../reference/cli.md#sediment-quarantine)
-and [`sediment release`](../reference/cli.md#sediment-release) take effect immediately.
+the visible count while the total stays fixed. For one Fact,
+[`sediment quarantine`](../reference/cli.md#sediment-quarantine) and
+[`sediment release`](../reference/cli.md#sediment-release) take effect
+immediately.
 
 If you hide only some Edit observations for a file in a Session, exclude
 that file and Session from external-change comparisons. Missing windows

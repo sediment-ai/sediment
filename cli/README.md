@@ -28,6 +28,7 @@ sediment demo
 ```
 
 The demo stores a synthetic call and decision without installing hooks.
+This is a local operator login. Team capture credentials can't read Facts.
 For help from a coding agent, give it the output of `sediment guide`.
 
 [Documentation](https://docs.sediment.so) · [Source and issues](https://github.com/sediment-ai/sediment)

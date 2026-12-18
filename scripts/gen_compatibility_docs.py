@@ -61,14 +61,14 @@ sediment export dpo --from "$BUNDLE" --recipe dpo_human \\
   --profile hf-trl-dpo-v2 --out "$OUT/hf-dpo"
 ```
 
-Load the data with `sediment_export.compatibility.load_hf_dataset(path, name)`,
-where `name` is the profile ID. This preserves mixed tool argument types.
-Check the tokenizer, chat template and completion loss boundary.
+Load with `sediment_export.compatibility.load_hf_dataset(path, name)`,
+where `name` is the profile ID. Check the tokenizer, chat template and
+completion loss boundary.
 
-For Fireworks, substitute the corresponding profile. No extra packages
-are required. Both profiles reject developer messages and allow system
-messages only in first position. DPO accepts text only. Check hosted
-requirements separately.
+For Fireworks, substitute the matching profile. No extra packages are
+required. Both profiles reject developer messages and allow system
+messages only first. DPO accepts text only. Check hosted requirements
+separately.
 
 ## Export tasks or trajectories
 
@@ -79,8 +79,7 @@ Inspect [native RLVR rows](training-data.md#rlvr) first. Install the pinned
 For SWE-bench, keep the Mirror available. In `$OUT/swe.json`, match each
 instance ID, repository and base commit. Provide a verified repair request,
 prepared image, tests, output markers and registered log parser.
-Sediment validates the [configuration](../../packages/export/sediment_export/consumer_rlvr.py)
-without running the image.
+Sediment validates the consumer config without running the image.
 
 ```bash
 sediment export rlvr --from "$BUNDLE" --target swe-bench \\
@@ -88,14 +87,14 @@ sediment export rlvr --from "$BUNDLE" --target swe-bench \\
 ```
 
 For NeMo Gym, save verified response parameters in `$OUT/nemo.json`.
-For example, use the following for calls without tools.
+Example for calls without tools:
 
 ```json
 {"schema_version":1,"nemo":{"parallel_tool_calls":false,"tool_choice":"auto","tools":[]}}
 ```
 
-The profile requires numeric Reward and complete source calls.
-Check `consumer_rlvr.py::NEMO_PROFILE_SKIP_REASONS` for missing rows.
+The profile requires numeric Reward and complete source calls. Missing
+either skips the row.
 
 ```bash
 sediment export rlvr --from "$BUNDLE" --target nemo-gym \\
@@ -105,26 +104,17 @@ sediment export rlvr --from "$BUNDLE" --target nemo-gym \\
 ## Check the output
 
 - Empty exports create no directory. Each stage allows 64 MiB of encoded
-  data. Larger exports require native rows and separate conversion checks.
+  data. Larger exports need native rows and separate conversion checks.
 - Review hashes, split counts, Reward and exclusions in `compatibility.json`.
   Separate adapter exclusions from canonical skips and fragmentation.
 - Match data files to evidence sidecars. Keep sidecars for audit.
   Send only data to the trainer.
 - [Audit the split](training-data.md#audit-the-split-before-training).
   Profiles reject identical prompts across partitions. Different prompts
-  can describe the same task.
+  can still describe the same task.
 """
     )
-    lines += [
-        "## Validation entry points",
-        "",
-        "| Profile | Validation |",
-        "|---|---|",
-    ]
-    for profile in PROFILES:
-        lines.append(f"| `{profile.id}` | `{profile.validation}` |")
-    lines.append("")
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:

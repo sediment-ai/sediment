@@ -48,11 +48,8 @@ visibility without rewriting the Fact.
   identify one repository across renames. A name or commit alone cannot.
 
 Sediment [indexes](adr/0023-indexed-call-identifiers.md) distinct output
-tool-call IDs and the model call ID with each Inference call. Batches of
-up to 1,000 IDs share the call's transaction. Readers can check ownership
-without loading messages. Summary reads accept up to 30,000 Fact IDs and
-50,000 Session IDs, each as one PostgreSQL array. Filters intersect.
-An empty filter matches nothing.
+tool-call IDs and the model call ID with each Inference call so readers
+can check ownership without loading messages.
 
 ## Attribution
 

@@ -152,12 +152,13 @@ For Codex, Cursor and pi, follow [local setup](local.md#install-capture).
 
 ## Verify capture
 
-Repeat the [scratch branch test](local.md#verify-capture) for each agent.
-Commit each file before the next Session. Schedule `sediment doctor`
-to detect configuration drift.
+**Developer.** Repeat the [scratch branch test](local.md#verify-capture)
+for each agent. Commit each file before the next Session. Schedule
+`sediment doctor` to detect configuration drift. Capture credentials can't
+read Facts — send the operator the Session ID and commit SHA.
 
-For each routed model, use an operator token to verify the Session's
-model and provider. Keep the response private.
+**Operator.** For each routed model, use an operator token to verify the
+Session's model and provider. Keep the response private.
 
 ```bash
 curl -fsS -H "Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN" \

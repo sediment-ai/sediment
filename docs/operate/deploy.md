@@ -34,7 +34,7 @@ reuse volumes. Generate `.env` once, repeating `--ingest-client` per machine.
 Never source or distribute this file.
 
 ```bash
-uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py \
+uv run --python 3.12.16 --no-project python scripts/create_deploy_env.py \
   --ingest-client alice-laptop --ingest-client bob-laptop
 ```
 
@@ -72,7 +72,7 @@ and new build inputs even when the commit is unchanged.
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
-SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py --source-digest)"
+SEDIMENT_SOURCE_DIGEST="$(uv run --python 3.12.16 --no-project python scripts/create_deploy_env.py --source-digest)"
 export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --wait --wait-timeout 120
 ```
@@ -158,7 +158,8 @@ services:
 
 Run `docker compose up -d --no-deps api`. After a
 [test Push](../capture/team.md#verify-forge-delivery), check
-`docker compose logs --since 10m api` for fetch errors.
+`docker compose logs --since 10m api` for fetch errors. A Push alone
+doesn't prove Mirror access.
 
 ### Connect an existing LiteLLM gateway
 

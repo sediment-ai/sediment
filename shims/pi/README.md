@@ -38,9 +38,10 @@ before relying on capture. To remove the registration, see
 | Successful or failed `edit` or `write` | Runs `sediment mark --tool pi` with `session_id` and `cwd` for the next commit. |
 | Session shutdown, except reload | With consent, runs `sediment transcript --agent pi` with `session_id` and `transcript_path`. |
 
-A tool failure doesn't establish a rejection. Each [capture channel](../../docs/agents/capture-clients.md)
-can fail independently without interrupting pi. A commit marker alone
-can't confirm a decision or an Edit observation.
+A tool failure doesn't establish a rejection. Each
+[capture channel](../../docs/capture/local.md) can fail independently
+without interrupting pi. A commit marker alone can't confirm a decision
+or an Edit observation.
 
 ## Opt in to Edit observations
 
@@ -140,7 +141,7 @@ npm test
 npm run typecheck
 ```
 
-The lockfile pins pi 1.5.0 for development. Native retrieval tests use a
+The lockfile pins pi 1.10.0 for development. Native retrieval tests use a
 scripted model stream without paid calls or downloads. Runtime imports
 use only the standard library.
 
