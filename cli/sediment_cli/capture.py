@@ -5,7 +5,9 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
+import textwrap
 import tomllib
 import urllib.parse
 import zipfile
@@ -735,6 +737,51 @@ def _doctor_capture_endpoint(managed: bool = False, required: bool = False) -> F
     return "ok", name, f"{_ENDPOINT} is accepted"
 
 
+def _finding(
+    status: str, check: str, detail: str, plain: str, section: str = ""
+) -> str:
+    if not ui.on():
+        return plain
+    marks = {
+        DOCTOR_OK: ("✓", "phosphor"),
+        DOCTOR_FAIL: ("✗", "iron-oxide"),
+        DOCTOR_INFO: ("·", "dim"),
+    }
+    name, _, context = ui.printable_text(check).partition("[")
+    label = (name[:1].upper() + name[1:]).replace("Claude-code", "Claude Code")
+    if section == "Delivery":
+        label = "Mode"
+    width = shutil.get_terminal_size().columns
+    column = 30 if width >= 72 else 0
+    indent = " " * (column + 4)
+    gap = " " * (column - len(label)) if column > len(label) else "\n" + indent
+    hint = ""
+    if detail.endswith("; run install") and name.partition(" ")[2] in (
+        "hook",
+        "hooks",
+        "extension",
+    ):
+        detail = detail.removesuffix("; run install")
+        hint = "\n" + indent + ui.next_step("sediment install")
+    # Keep identifiers and the version-pinned upgrade command copyable.
+    body = " ".join(ui.path(word) for word in ui.printable_text(detail).split(" "))
+    if name != "server":
+        body = textwrap.fill(
+            body,
+            width=max(5, width),
+            initial_indent=indent,
+            subsequent_indent=indent,
+            break_long_words=False,
+            break_on_hyphens=False,
+        ).removeprefix(indent)
+    if context:
+        location = ui.path(context[:-1])
+        body = f"{ui.style(location, 'dim')}\n{indent}{body}"
+    title = f"\n  {ui.heading(section)}\n" if section else ""
+    mark = ui.glyph(*marks[status]) or f"{status} "
+    return f"{title}  {mark}{label}{gap}{body}{hint}"
+
+
 @operator_command(
     "doctor",
     help="Check this machine and any listed Git repositories. Setup checks do not prove that Facts arrived.\n\nTo verify stored evidence, an operator supplies one repository, --agent and --session-id while the commit is HEAD.",
@@ -772,12 +819,15 @@ def doctor(
     template = git._git(["config", "--get", "init.templateDir"])
     hooks = Path(template) / "hooks" if template else None
     checks.extend((_doctor_hooks("fleet template", hooks, True), _doctor_log()))
+    sections = {0: "Capture", len(checks): "Connection"}
     if not agent:
         checks.append(_doctor_server())
     required = agent in ("cursor", "pi") or transcripts
     cursor = agent == "cursor" and selected[0].endpoint
     checks.append(cursor or _doctor_capture_endpoint(required=required))
+    sections[len(checks)] = "Delivery"
     checks.append(_doctor_delivery(os.getenv(_DELIVERY)))
+    sections[len(checks)] = "Repositories"
     for repo in repos:
         path = Path(repo).resolve()
         if not (directory := git._git_dir(path)):
@@ -789,13 +839,17 @@ def doctor(
         if agent and session_id:
             args = (path, agent, session_id, transcripts, inference_calls)
             checks.extend(_doctor_session_evidence(*args))
-    colors = {DOCTOR_OK: "phosphor", DOCTOR_FAIL: "iron-oxide", DOCTOR_INFO: "dim"}
-    for status, check, detail in checks:
-        finding = ui.printable_text(f"{check}: {detail}")
-        click.echo(f"{ui.style(status.ljust(4), colors[status])}  {finding}")
+    for i, (status, check, detail) in enumerate(checks):
+        plain = f"{status:<4}  " + ui.printable_text(f"{check}: {detail}")
+        click.echo(_finding(status, check, detail, plain, sections.get(i, "")))
     failures = sum(s == "FAIL" for s, _, _ in checks)
     if failures:
-        click.echo(f"\n{failures} check(s) failed.", err=True)
+        summary = (
+            f"  Failed checks  {failures}"
+            if ui.on(sys.stderr)
+            else f"{failures} check(s) failed."
+        )
+        click.echo(f"\n{summary}", err=True)
     elif verify:
         ui.note("Verified the requested Session evidence for HEAD.")
     else:
@@ -821,7 +875,7 @@ def uninstall(repo: str, agents: bool) -> int:
             if _remove_hook_block(hooks / name)
         ]
         if removed:
-            print(f"removed git hooks from {hooks}")
+            print(ui.success(f"removed git hooks from {ui.path(hooks)}"))
         else:
             print("No Sediment Git hooks to remove.")
     else:
@@ -836,11 +890,11 @@ def uninstall(repo: str, agents: bool) -> int:
     for path in _env_files():
         with suppress(OSError):
             path.unlink()
-            print(f"removed {path}")
+            print(ui.success(f"removed {ui.path(path)}"))
     pattern = re.compile(r"\n?# >>> sediment env >>>.*?# <<< sediment env <<<\n?", re.S)
     profiles = (Path.home() / n for n in _PROFILES)
     for path in (p for p in profiles if _remove_hook_block(p, pattern)):
-        print(f"removed env block from {path}")
+        print(ui.success(f"removed env block from {ui.path(path)}"))
     return int(not _uninstall_codex_profiles())
 
 
@@ -863,7 +917,7 @@ def _fleet(out: str | None, apply: bool, prefix: str) -> int:
         data: Config = {}
         spec.apply(data, "install")
         _write_json_atomic(dest / file, data)
-    print(f"fleet bundle written to {dest}")
+    print(ui.success(f"fleet bundle written to {ui.path(dest)}"))
     if not apply:
         print("distribute via MDM or re-run with --apply")
         return 0
@@ -886,7 +940,8 @@ def _enroll(agents: bool, env: bool, user: str | None, transcripts: bool) -> str
     managed = agents and env
     for spec in specs[:4] if agents else ():
         result = spec.edit(env=managed)
-        print(f"{spec.label} {result}")
+        status = "info" if result.startswith("skipped") else "ok"
+        print(_finding(status, spec.label, result, f"{spec.label} {result}"))
         if spec.name == "codex" and result != "skipped":
             print("In Codex, run /hooks and trust the Sediment hook.")
     directory = cmd_install_env(user, transcripts) if managed else os.getenv(_DELIVERY)
@@ -973,9 +1028,12 @@ def install(
             return ui.fail(f"{path} is not a git work tree with resolvable hooks")
         if codex_profile is not None:
             profile = _install_codex_profile(codex_profile)
-            print(f"Wrote {profile} (0600). Run codex --profile {codex_profile}")
+            message = (
+                f"Wrote {ui.path(profile)} (0600). Run codex --profile {codex_profile}"
+            )
+            print(ui.success(message))
         if _install_hook_block(hooks / "post-commit", _script_invocation("stamp")):
-            print(f"installed post-commit in {hooks}")
+            print(ui.success(f"installed post-commit in {ui.path(hooks)}"))
         for name in _LEGACY:
             _remove_hook_block(hooks / name)
         directory = _enroll(not no_agents, not no_env, user_id, transcripts)
@@ -984,7 +1042,7 @@ def install(
     except ValueError as exc:
         return ui.fail(str(exc))
     status, check, detail = _doctor_delivery(directory)
-    print(f"{status}  {check}: {detail}")
+    print(_finding(status, check, detail, f"{status}  {check}: {detail}"))
     if status != "FAIL":
         ui.note(f"Check setup with sediment doctor {shlex.quote(repo or '.')}")
         ui.note("To remove the repository hook, see sediment uninstall --help.")

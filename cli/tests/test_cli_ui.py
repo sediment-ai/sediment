@@ -191,3 +191,25 @@ def test_terminal_fact_totals_line_up_for_long_table_names(monkeypatch):
     _print_facts({"tables": counts, "sessions": 1, "quarantine_revision": 0})
     rows = tty.getvalue().splitlines()[1:-1]
     assert len({line.index("1") for line in rows}) == 1
+
+
+def test_fact_inventory_formats_only_complete_empty_results(monkeypatch):
+    from click import unstyle
+    from sediment_cli.cli import _print_facts
+    from sediment_core import FactTable
+
+    _clean_env(monkeypatch)
+    stream = _Tty()
+    monkeypatch.setattr(sys, "stdout", stream)
+    tables = {table.value: {"total": 0, "visible": 0} for table in FactTable}
+    inventory = {"tables": tables, "sessions": 0, "quarantine_revision": 0}
+    _print_facts(inventory)
+    assert "→ sediment demo" in unstyle(stream.getvalue())
+    stream.seek(0)
+    stream.truncate()
+    tables.pop("pushes")
+    tables["ci_outcomes"] = {"total": 12500, "visible": 12499}
+    _print_facts(inventory)
+    text = unstyle(stream.getvalue())
+    assert "No Facts" not in text and "unavailable" in text
+    assert "CI outcomes" in text and "12,500" in text and "12,499" in text

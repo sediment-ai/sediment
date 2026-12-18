@@ -34,8 +34,10 @@ class ClientError(Exception):
         *,
         status: int | None = None,
         diagnostic: str = "unreadable response",
+        hint: str = "",
     ) -> None:
         super().__init__(message)
+        self.hint = hint
         self.status = status
         self.diagnostic = f"HTTP {status}" if status else diagnostic
 
@@ -163,6 +165,7 @@ def resolve_credentials() -> tuple[str, str]:
     raise ClientError(
         "not logged in. Run sediment login <url> with an operator token.",
         diagnostic="not logged in; run sediment login",
+        hint="sediment login --help",
     )
 
 
@@ -219,7 +222,7 @@ def _request(
                 detail = _AUTH_ERRORS[status]
                 if "SEDIMENT_SESSION_TOKEN" in os.environ:
                     detail += ". Unset SEDIMENT_SESSION_TOKEN before logging in."
-                raise ClientError(detail, status=status)
+                raise ClientError(detail, status=status, hint="sediment login --help")
             if evidence and status != 200:
                 hint = {
                     404: "Check the Session and Inference call IDs.",

@@ -86,21 +86,21 @@ def commit(sha: str, **selectors: str | None) -> None:
     maybe_warn_version_skew()
     data = validate_response(_Commit, get_json(f"{path}?{query}" if query else path))
     for reason, count in sorted(data.repository_skipped.items()):
-        print(f"{ui.printable_text(reason)}: {count}")
+        print(f"{ui.printable_text(reason)}: {ui.number(count)}")
     for outcome in data.unresolved_ci_outcomes:
         print(
             ui.printable_text(
                 f"unresolved repository: ci {outcome.result} {outcome.workflow_name}"
             )
         )
-    sha = ui.printable_text(data.commit_sha)
+    sha = ui.heading(ui.printable_text(data.commit_sha))
     if not data.repos:
         print(f"{sha}: no attributions")
         ui.note(
             "Check the commit SHA, repository identity and capture setup with sediment doctor ."
         )
         return
-    print(ui.style(sha, "bleached", "bold"))
+    print(sha)
     for repo in data.repos:
         label = repo.repo
         if key := repo.repository_identity:
@@ -111,7 +111,9 @@ def commit(sha: str, **selectors: str | None) -> None:
         if not repo.observed_sessions:
             print("    Session observations: unavailable")
         if repo.session_commit_unobserved:
-            print(f"    session_commit_unobserved: {repo.session_commit_unobserved}")
+            print(
+                f"    session_commit_unobserved: {ui.number(repo.session_commit_unobserved)}"
+            )
         for call in repo.inference_calls:
             model = ui.printable_text(
                 f"{call.gateway_provider}/{call.model_provider or '-'}/{call.model}"
@@ -120,7 +122,7 @@ def commit(sha: str, **selectors: str | None) -> None:
                 f"    {ui.printable_text(call.inference_call_id)}  {ui.style(model, 'dim')}  "
                 f"session={ui.printable_text(call.session_id)}  attribution={ui.printable_text(call.attribution_source)} (inferred call/file)"
             )
-        print(f"    decisions: {repo.decisions}")
+        print(f"    decisions: {ui.number(repo.decisions)}")
         for outcome in repo.ci_outcomes:
             color = {"passed": "phosphor", "failed": "iron-oxide"}.get(
                 outcome.result, "dim"

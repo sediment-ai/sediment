@@ -38,13 +38,14 @@ def _print_table(
     results: list[MirrorGCResult], *, dry_run: bool, org: str, retention_days: int
 ) -> None:
     mode = "dry-run (no deletions)" if dry_run else "applied"
-    print(f"mode: {mode}  org: {org}  retention: {retention_days} days")
+    header = f"mode: {mode}  org: {org}  retention: {retention_days} days"
+    print(ui.style(header, "sandstone" if dry_run else "phosphor", "bold"))
     if not results:
-        print("no mirrored repos found")
+        print(ui.style("no mirrored repos found", "dim"))
         return
     eligible = sum(result.action == GCAction.REMOVED for result in results)
     label = "would remove" if dry_run else "removed"
-    print(f"{label}: {eligible}  kept: {len(results) - eligible}")
+    print(f"{label}: {ui.number(eligible)}  kept: {ui.number(len(results) - eligible)}")
     for result in results:
         last_push = (
             result.last_push_captured_at.isoformat()

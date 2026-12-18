@@ -236,4 +236,4 @@ def fetch(
         if tuple(item.reference for item in result.items) != selected:
             raise ValueError("incomplete selection")
         publish_private(output, content, replace=False)
-        print(f"{output}: {len(result.items)} items")
+        print(ui.success(f"{ui.path(output)}: {len(result.items)} items"))
