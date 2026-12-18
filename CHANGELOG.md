@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- Contributors can [compare CLI complexity and startup](CONTRIBUTING.md#cli-complexity-and-startup)
+  with a Git revision using `uv run python -m scripts.check_cli --base origin/main`.
+
 ## 1.2.0 — 2026-12-18
 
 ### Fixed

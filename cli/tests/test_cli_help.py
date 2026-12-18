@@ -11,6 +11,8 @@ import click
 import pytest
 from sediment_cli.cli import cli, main
 
+from scripts import check_cli
+
 GOLDEN_DIR = Path(__file__).parent / "testdata" / "help"
 
 
@@ -314,19 +316,21 @@ def test_last_users_group_selects_the_derive_cohort(values):
         assert ctx.params["users"] == ("Bob", "Carol")
 
 
-def test_help_does_not_import_database_or_training_modules():
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; from sediment_cli.cli import main; "
-            "assert main(['--help']) == 0; "
-            "assert not {'alembic', 'sqlalchemy', 'sediment_core', 'sediment_export', "
-            "'sediment_derive'} & sys.modules.keys()",
-        ],
-        check=True,
-        capture_output=True,
-    )
+@pytest.mark.parametrize("command", check_cli.COMMANDS)
+def test_startup_does_not_import_database_or_training_modules(command, tmp_path):
+    probe = """
+import sys
+from sediment_cli import main
+
+try:
+    sys.exit(main())
+finally:
+    heavy = {"alembic", "sqlalchemy", "psycopg", "sediment_core", "sediment_export",
+             "sediment_derive", "fastapi", "uvicorn"}
+    print(sorted(heavy.intersection(sys.modules)))
+"""
+    output = check_cli.run_cli(command, check_cli.ROOT, tmp_path, probe)
+    assert output.splitlines()[-1] == b"[]"
 
 
 def test_typo_suggests_a_visible_command(capsys):

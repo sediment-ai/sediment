@@ -1895,7 +1895,7 @@ def test_busy_after_http_retries_only_the_state_write(
             monkeypatch.setattr(delivery.time, "sleep", release)
             assert delivery.replay(queue, env=env)["attempted"] == 1
             assert delivery.replay(queue, env=env)["attempted"] == 0
-            assert len(received) == 1
+            assert received == [("/v1/events", request.body, "Bearer token")]
             if code == 503:
                 attempts, due, body = writer.execute(
                     "SELECT attempts,next_attempt,body FROM deliveries"
