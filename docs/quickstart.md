@@ -17,7 +17,10 @@ The installer sets up `uv`, Python 3.12, the CLI and PostgreSQL libraries.
 Follow any `PATH` instructions in both terminals.
 
 Run `sediment --help` for a list of commands by task. Use
-`sediment <command> --help` for options and examples.
+`sediment <command> --help` for options and examples. For optional shell
+completion, run `sediment completion --help` and choose the example for
+your shell. Close the shell to remove completion. If you saved the line
+in a profile, remove it before opening a new shell.
 
 ## 2. Start a local server
 
@@ -29,7 +32,7 @@ sediment server
 ```
 
 On first use, Sediment downloads PostgreSQL and creates the database.
-Wait for `Application startup complete.` and leave this terminal open.
+Wait for `Uvicorn running on` and leave this terminal open.
 
 Run the remaining commands in the second terminal. Check the API first.
 
@@ -68,7 +71,12 @@ inference_calls            1        1
 developer_decisions        1        1
 ```
 
-Run `sediment demo` again. Counts stay the same because Sediment recognizes duplicates.
+Run `sediment demo` again. Both receipts indicate duplicates, so the counts
+stay the same. The demo leaves agent settings unchanged.
+
+If `sediment facts` shows a different inventory, check `SEDIMENT_DATABASE_URL`.
+That variable and `--database-url` select direct PostgreSQL access for
+`SEDIMENT_ORG_ID`. Remove the option and unset the variable to use the API.
 
 ## Stop or start capturing
 

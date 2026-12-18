@@ -3,7 +3,7 @@ Usage: sediment report abandonment [OPTIONS]
   Accepted Session status from captured Session-to-commit observations.
 
 Options:
-  --json                        Emit the canonical JSON artifact.
+  -j, --json                    Emit the canonical JSON artifact.
   --org TEXT                    Organization ID.  [env var: SEDIMENT_ORG_ID;
                                 required]
   --database-url TEXT           PostgreSQL URL.  [env var:
@@ -14,3 +14,6 @@ Options:
                                 missing observations remain unknown  [default:
                                 14]
   -h, --help                    Show this message and exit.
+
+Examples:
+  sediment report abandonment --org acme --json

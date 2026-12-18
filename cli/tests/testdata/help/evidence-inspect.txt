@@ -1,6 +1,13 @@
-Usage: sediment evidence inspect [OPTIONS] SESSION INFERENCE_CALL
+Usage: sediment evidence inspect [OPTIONS] [SESSION] [INFERENCE_CALL]
 
-  print one Inference call's part manifest as JSON
+  Read one Inference call's part manifest as JSON with an operator login. Copy
+  references into the selection file for fetch.
 
 Options:
-  -h, --help  Show this message and exit.
+  --session-id TEXT         Session ID in place of SESSION.
+  --inference-call-id TEXT  Call ID from the inventory in place of
+                            INFERENCE_CALL.
+  -h, --help                Show this message and exit.
+
+Examples:
+  sediment evidence inspect --session-id ID --inference-call-id CALL

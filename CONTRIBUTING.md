@@ -209,6 +209,25 @@ Check commands and expected output against the implementation.
 - Edit the source of generated references. For example, after adding a CLI
   flag, run `uv run python scripts/gen_cli_docs.py` and commit the result.
 
+### CLI help and feedback
+
+Start command help with the task, required access and effects. Put defaults
+on the options. Use one shell command per line of the Click `epilog`.
+`cli/sediment_cli/_commands.py::_Help` formats examples for the terminal.
+`scripts/gen_cli_docs.py::_render` includes them in the CLI reference.
+
+Keep stdout usable for pipelines. Send progress and next steps through
+`cli/sediment_cli/ui.py::note`. Describe the step in progress and say how
+to interrupt long-running commands. On failure, explain how to recover
+without echoing credentials, raw responses or private content.
+
+Review the installed help after running the following commands.
+
+```bash
+uv run pytest cli/tests/test_cli_help.py --update-goldens
+uv run python scripts/gen_cli_docs.py
+```
+
 ### Find the affected guide
 
 | Topic | Guides |

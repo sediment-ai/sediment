@@ -29,7 +29,7 @@ _WORST_CASE_ASSUMED_RATE = 0.5
     "--target-margin",
     required=True,
     type=float,
-    help="CI half-width as a proportion, e.g. 0.1 for ±10 points.",
+    help="CI half-width as a proportion, e.g. 0.1 for 10 points.",
 )
 @click.option("--window-days", default=7, help="Current window in days (default 7).")
 @click.option(

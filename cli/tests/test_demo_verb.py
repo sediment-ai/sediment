@@ -128,9 +128,10 @@ def test_demo_is_idempotent(remote, client, capsys) -> None:
             receipts.append(response.json())
 
     client.event_hooks["response"].append(record_receipt)
-    for _ in range(2):
+    for attempt in range(2):
         assert cli.main(["demo", "--force"]) == 0
         demo = capsys.readouterr().out
+        assert ("Both Facts were duplicates" in demo) == (attempt == 1)
         assert cli.main(["facts"]) == 0
         facts = capsys.readouterr().out
         for table in ("sessions", "inference_calls", "developer_decisions"):
@@ -158,6 +159,7 @@ def test_demo_fails_loudly_when_nothing_landed(remote, capsys, monkeypatch) -> N
 
     assert cli.main(["demo", "--force"]) == 1
     captured = capsys.readouterr()
+    assert "Verified" not in captured.out and "posted 1" not in captured.out
     assert "developer_decisions" in captured.err
     assert "stored nothing" in captured.err
 

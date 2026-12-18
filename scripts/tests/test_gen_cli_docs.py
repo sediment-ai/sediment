@@ -129,7 +129,7 @@ def test_lookup_index_includes_nested_commands_and_global_options() -> None:
 def test_defaults_follow_parser_values_without_machine_paths() -> None:
     page = mod.render()
     server = _command_section(page, ("server",))
-    assert "| `--port` | `8000` |" in server
+    assert "| `-p`, `--port` | `8000` |" in server
     assert "| `--host` | `127.0.0.1` |" in server
     assert "| `--root` | `~/.sediment/server` |" in server
     assert str(Path.home()) not in page

@@ -131,7 +131,9 @@ def test_quarantine_release_roundtrip_and_log(cli_db, capsys) -> None:
         main(
             [
                 "quarantine",
+                "--table",
                 "inference_calls",
+                "--fact-id",
                 c.inference_call_id,
                 "--reason",
                 "bad fact",
@@ -179,7 +181,9 @@ def test_bulk_dry_runs_by_default(cli_db, capsys) -> None:
         )
         == 0
     )
-    assert "1 model-call facts would be quarantined" in capsys.readouterr().out
+    preview = capsys.readouterr().out
+    assert preview.startswith("1 model-call facts would be quarantined")
+    assert "org: testorg" in preview and "Session sess-a" in preview
     store = FactStore(cli_db)
     assert len(store.read_inference_calls("testorg")) == 2  # nothing written
 

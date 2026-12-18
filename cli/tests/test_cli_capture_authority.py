@@ -353,3 +353,36 @@ def test_retrieval_credential_cannot_enroll_or_replace_operator_login(
     assert cli.main(args) == 1
     assert "authority required" in capsys.readouterr().err
     assert api_client.read_config() == original
+
+
+def test_capture_only_login_points_to_setup_not_operator_reads(
+    app_transport, monkeypatch, capsys
+):
+    monkeypatch.delenv("SEDIMENT_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SEDIMENT_URL", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(INGEST + "\n"))
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    assert (
+        cli.main(
+            ["login", "--server", "https://testserver", "--capture", "--with-token"]
+        )
+        == 0
+    )
+    login = capsys.readouterr()
+    assert "install --help" in login.err
+    assert "sediment facts" not in login.out + login.err
+    assert cli.main(["facts"]) == 1
+    failure = capsys.readouterr()
+    assert "operator" in failure.err and "sediment doctor ." in failure.err
+    assert INGEST not in login.out + login.err + failure.err
+
+
+def test_login_warns_when_an_override_selects_another_server(
+    app_transport, monkeypatch, capsys
+):
+    monkeypatch.setenv("SEDIMENT_URL", "https://other.example")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(OPERATOR + "\n"))
+    assert cli.main(["login", "https://testserver", "--with-token"]) == 0
+    warning = capsys.readouterr().err
+    assert "SEDIMENT_URL" in warning and OPERATOR not in warning

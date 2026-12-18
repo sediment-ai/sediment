@@ -151,13 +151,15 @@ def fetch_args(tmp_path, references=None):
         ("inspect", manifest(), "/query/evidence/manifest"),
     ],
 )
+@pytest.mark.parametrize("named", [False, True])
 def test_metadata_commands_preserve_ids_and_print_json(
-    operation, body, path, transport, capsys
+    operation, body, path, transport, capsys, named
 ):
     requests = transport(body)
-    args = ["evidence", operation, SESSION]
+    args = ["evidence", operation]
+    args.extend(["--session-id", SESSION] if named else [SESSION])
     if operation == "inspect":
-        args.append(CALL)
+        args.extend(["--inference-call-id", CALL] if named else [CALL])
 
     assert cli.main(args) == 0
     output = capsys.readouterr()

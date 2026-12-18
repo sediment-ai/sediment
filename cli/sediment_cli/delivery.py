@@ -798,7 +798,12 @@ type Operation = (
 )
 
 
-def run(directory: str | None, operation: Operation) -> int:
+def run(
+    directory: str | None,
+    operation: Operation,
+    *,
+    notify: Callable[[Mapping[str, object]], None] | None = None,
+) -> int:
     default = os.getenv("SEDIMENT_DELIVERY_DIR", "")
     path = (default if directory is None else directory).strip()
 
@@ -828,6 +833,8 @@ def run(directory: str | None, operation: Operation) -> int:
         result = Disposition(str(uuid.uuid4()), "declined", _failure(exc))
         output = result.report().as_dict()
     print(json.dumps(output, sort_keys=True), flush=True)
+    if notify is not None:
+        notify(output)
     failed = output.get("status") in ("blocked", "pending", "declined")
     return int("error" in output or failed)
 

@@ -1,16 +1,30 @@
 Usage: sediment install [OPTIONS] [REPO]
 
-  Enable capture for REPO and detected agents.
+  Install a Git hook in REPO (default current directory). By default, also
+  update detected agents, private environment files and shell profiles across
+  repositories.
+
+  Use login --capture for team enrollment. Configure the repository provider,
+  host and ID before committing. Telemetry can include tool arguments and
+  patch text even without --transcripts.
 
 Options:
-  --no-agents           Skip hooks for Claude Code, Codex, Cursor, and pi.
-  --transcripts         Capture edits and observed file text.
+  --no-agents           Skip standard setup for Claude Code, Codex, Cursor,
+                        and pi. Explicit transcript and Codex profile options
+                        still apply.
+  --transcripts         Opt in to edits, observed file text and supported
+                        rejected edits.
   --no-env              Skip environment files. Cursor inherits its settings.
   --user-id TEXT        Set user.id in OTEL_RESOURCE_ATTRIBUTES.
-  --codex-profile NAME  Save Codex telemetry.
+  --codex-profile NAME  Save Codex telemetry and a private token in the named
+                        profile.
   --fleet               Prepare a machine-wide MDM bundle.
-  --out DIR             Fleet output (default ./sediment-fleet).
+  -o, --out DIR         Fleet output (default ./sediment-fleet).
   --apply               Provision Git and Claude settings system-wide
                         (privileged).
   --prefix TEXT         Absolute fleet install path (default /opt/sediment).
   -h, --help            Show this message and exit.
+
+Examples:
+  sediment install .
+  sediment doctor .

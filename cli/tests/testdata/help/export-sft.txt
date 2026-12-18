@@ -1,13 +1,17 @@
 Usage: sediment export sft [OPTIONS]
 
-  Write supervised training targets to sft.jsonl.
+  Write supervised training targets.
 
 Options:
-  --out PATH                      Output directory  [required]
+  -o, --out PATH                  Output directory. Use a fresh path to avoid
+                                  stale files.  [required]
   --recipe [sft_curated|sft_verified]
                                   Evidence recipe  [default: sft_curated]
-  --from PATH                     Read a validated bundle instead of live
-                                  Facts
+  --from PATH                     Read a frozen bundle. Defaults to live
+                                  PostgreSQL and Git Mirrors.
   --profile [hf-trl-sft-v1|fireworks-sft-v1]
                                   Consumer compatibility profile
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment export sft --from bundle --out training

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import click
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from sediment_core import (
     FactStore,
     FactTable,
@@ -55,6 +55,7 @@ from ._commands import (
     OperatorGroup,
     flag,
     is_option_token,
+    named_value,
     operator_command,
     parse_scope_time,
     path_option,
@@ -66,9 +67,23 @@ _PROVIDERS = [p.value for p in GatewayProvider]
 
 @contextmanager
 def _store(command: str) -> Generator[tuple[FactStore, str, str | None]]:
-    from sediment_api.config import settings
+    try:
+        from sediment_api.config import settings
+    except ValidationError as exc:
+        missing = [
+            f"SEDIMENT_{key.upper()}"
+            for key in ("org_id", "database_url")
+            if any(e["loc"] == (key,) and e["type"] == "missing" for e in exc.errors())
+        ]
+        hint = (
+            "Set " + " and ".join(missing)
+            if missing
+            else "Check the deployment settings"
+        )
+        raise ValueError(f"{command} needs direct database access. {hint}.") from None
     from sediment_core import one_shot_fact_store
 
+    ui.note(f"Connecting to PostgreSQL for org {settings.org_id}...")
     with one_shot_fact_store(
         settings.database_url.get_secret_value(), operation=f"run {command}"
     ) as store:
@@ -84,16 +99,49 @@ def _mirrors(path: str | None) -> MirrorManager:
 _NON_EMPTY_ID_ADAPTER: TypeAdapter[NonEmptyId] = TypeAdapter(NonEmptyId)
 
 
+def _validate_id(value: str, flag_name: str) -> None:
+    try:
+        _NON_EMPTY_ID_ADAPTER.validate_python(value)
+    except ValidationError:
+        raise ValueError(
+            f"{flag_name} must be a non-empty id without surrounding whitespace"
+        ) from None
+
+
 def _visibility_command(
     action: Literal["quarantine", "release"], description: str
 ) -> click.Command:
-    @operator_command(action, help=description, epilog="Tables: " + ", ".join(_TABLES))
-    @click.argument("table", metavar="TABLE", type=click.Choice(_TABLES))
-    @click.argument("fact_id")
-    @click.option("--reason", required=True)
-    def _change_visibility(table: str, fact_id: str, reason: str) -> None:
+    @operator_command(
+        action,
+        help=description
+        + " This immediately appends an audit entry for SEDIMENT_ORG_ID. The Fact stays stored. Use a direct database connection.\n\nTables: "
+        + ", ".join(_TABLES),
+        epilog=f"sediment {action} --table inference_calls --fact-id ID --reason review",
+    )
+    @click.argument(
+        "table", required=False, metavar="[TABLE]", type=click.Choice(_TABLES)
+    )
+    @click.argument("fact_id", required=False)
+    @click.option(
+        "--table",
+        "table_flag",
+        type=click.Choice(_TABLES),
+        metavar="TABLE",
+        help="Fact table.",
+    )
+    @click.option("--fact-id", "id_flag", help="Fact identifier.")
+    @click.option("--reason", required=True, help="Audit reason. Omit secrets.")
+    def _change_visibility(
+        table: str | None,
+        fact_id: str | None,
+        table_flag: str | None,
+        id_flag: str | None,
+        reason: str,
+    ) -> None:
+        table = named_value(table, table_flag, "--table")
+        fact_id = named_value(fact_id, id_flag, "--fact-id")
         QuarantineRecord._reason_required(reason)
-        _NON_EMPTY_ID_ADAPTER.validate_python(fact_id)
+        _validate_id(fact_id, "--fact-id")
         with _store(action) as (store, org, _):
             if action == "quarantine":
                 store.quarantine_fact(org, table, fact_id, reason=reason)
@@ -103,16 +151,23 @@ def _visibility_command(
             else:
                 store.release_fact(org, table, fact_id, reason=reason)
                 message = f"released {table}/{fact_id}"
-        print(ui.glyph("✓", "phosphor") + message)
+        print(ui.glyph("✓", "phosphor") + ui.printable_text(message))
+        ui.note(
+            f"Audit entry recorded for org {org}. Check sediment quarantine-log --tail 1."
+        )
 
     return _change_visibility
 
 
-quarantine = _visibility_command("quarantine", "Hide one Fact from derivations")
-release = _visibility_command("release", "Restore one quarantined Fact")
+quarantine = _visibility_command("quarantine", "Hide one Fact from derivations.")
+release = _visibility_command("release", "Restore one quarantined Fact.")
 
 
-@operator_command("quarantine-log", help="Show Quarantine history")
+@operator_command(
+    "quarantine-log",
+    help="Read Quarantine history for SEDIMENT_ORG_ID directly from PostgreSQL. Reasons can contain sensitive text.",
+    epilog="sediment quarantine-log --tail 5",
+)
 @click.option("--tail", default=20, show_default=True, help="Number of recent actions")
 @flag("--all", "full", help="Show the full history")
 def quarantine_log(tail: int, full: bool) -> None:
@@ -127,7 +182,7 @@ def quarantine_log(tail: int, full: bool) -> None:
         print(
             ui.style(rec.recorded_at.isoformat(), "dim")
             + f"  {ui.style(f'{rec.action:<10}', color)} "
-            f"{rec.fact_table}/{rec.fact_id}  {rec.reason}"
+            f"{rec.fact_table}/{ui.printable_text(rec.fact_id)}  {ui.printable_text(rec.reason)}"
         )
     if len(shown) < total:
         print(
@@ -142,9 +197,10 @@ def quarantine_log(tail: int, full: bool) -> None:
 @operator_command(
     "quarantine-inference-calls",
     short_help="Preview or apply a bulk Quarantine",
-    help="Preview filtered Inference calls. Use --apply to quarantine them.",
+    help="Preview Inference calls in PostgreSQL for SEDIMENT_ORG_ID. Filters intersect. Only --apply appends audit entries. Review the scope first.",
+    epilog="sediment quarantine-inference-calls --session-id ID --reason review",
 )
-@click.option("--session-id")
+@click.option("--session-id", help="Limit to one Session.")
 @click.option(
     "--provider",
     metavar="{" + ",".join(_PROVIDERS) + "}",
@@ -159,7 +215,11 @@ def quarantine_log(tail: int, full: bool) -> None:
 )
 @flag("--all", "all_calls", help="allow a filterless (org-wide) run")
 @flag("--apply", help="write; without it, dry-run only")
-@click.option("--reason", required=True)
+@click.option(
+    "--reason",
+    required=True,
+    help="Required for preview and apply. Recorded only on apply. Omit secrets.",
+)
 def quarantine_inference_calls(
     session_id: str | None,
     provider: str | None,
@@ -170,7 +230,7 @@ def quarantine_inference_calls(
 ) -> None:
     QuarantineRecord._reason_required(reason)
     if session_id is not None:
-        _NON_EMPTY_ID_ADAPTER.validate_python(session_id)
+        _validate_id(session_id, "--session-id")
     if provider is not None and provider not in _PROVIDERS:
         raise ValueError(f"--provider must be one of: {', '.join(_PROVIDERS)}")
     between = None
@@ -189,6 +249,17 @@ def quarantine_inference_calls(
             "no filters given — this would quarantine every model-call fact in the org. Pass --all to include them all."
         )
     with _store("quarantine-inference-calls") as (store, org, _):
+        filters = []
+        if session_id:
+            filters.append(f"Session {session_id}")
+        if provider:
+            filters.append(f"provider {provider}")
+        if between:
+            filters.append(f"{between[0].isoformat()} through {between[1].isoformat()}")
+        scope = ", ".join(filters) or "all Inference calls"
+        ui.note(
+            f"{'Applying' if apply else 'Previewing'} Quarantine for org {org}, {scope}"
+        )
         count = store.quarantine_inference_calls_where(
             org,
             captured_between=between,
@@ -198,12 +269,14 @@ def quarantine_inference_calls(
             dry_run=not apply,
         )
     if apply:
+        ui.note("Check the audit entries with sediment quarantine-log.")
         print(f"{ui.glyph('✓', 'phosphor')}quarantined {count} model-call facts")
     else:
         print(
             f"{count} model-call facts would be quarantined "
             + ui.style("(dry run; add --apply)", "sandstone")
         )
+    print(f"org: {org}  scope: {ui.printable_text(scope)}")
 
 
 class DeriveCommand(OperatorCommand):
@@ -234,9 +307,10 @@ class DeriveCommand(OperatorCommand):
 @operator_command(
     "derive",
     cls=DeriveCommand,
-    help="Build a training bundle from live Facts",
+    help="Build a new Training bundle from PostgreSQL and Git Mirrors for SEDIMENT_ORG_ID. Review the manifest and skip counts before export.",
+    epilog="sediment derive --out bundle",
 )
-@path_option("--out", required=True, help="new bundle directory")
+@path_option("--out", "-o", required=True, help="New bundle directory.")
 @path_option("--policy", help="Derivation policy TOML file.")
 @click.option("--since", help="inclusive RFC 3339 completion time")
 @click.option("--until", help="exclusive RFC 3339 completion time")
@@ -247,7 +321,10 @@ class DeriveCommand(OperatorCommand):
     multiple=True,
 )
 @click.option(
-    "--sample", metavar="N", default=0, help="Print the first N rows per output."
+    "--sample",
+    metavar="N",
+    default=0,
+    help="Print the first N rows per output. May expose private content.",
 )
 def derive(
     out: Path,
@@ -271,6 +348,7 @@ def derive(
             store, _mirrors(path), org, policy=resolved, scope=scope
         ) as bundle,
     ):
+        ui.note("Writing bundle files and computing digests...")
         digests = write_bundle_with_digests(bundle, out)
         print(f"{ui.glyph('✓', 'phosphor')}wrote {out}")
         print(f"attributed completions: {len(bundle.attributed_completions)}")
@@ -281,6 +359,7 @@ def derive(
         print(f"fragmented: {dict(bundle.fragmented)}")
         print(f"policy digest: {bundle.policy.digest}")
         print(f"as of: {bundle.as_of.isoformat() if bundle.as_of else 'none'}")
+    ui.note("Review the bundle manifest, then see sediment export --help.")
     for name, digest in digests.items():
         print(f"sha256: {name} {digest}")
     if sample:
@@ -292,6 +371,9 @@ def derive(
 
 def _print_written(written: Mapping[str, int]) -> None:
     if not written:
+        ui.note(
+            "Review the skip counts and input scope before reusing any previous output."
+        )
         print(
             ui.style(
                 "nothing written (empty projections leave existing files untouched)",
@@ -304,8 +386,8 @@ def _print_written(written: Mapping[str, int]) -> None:
 
 @click.group(
     cls=OperatorGroup,
-    help="Export training data from live Facts or a reviewed bundle.",
-    epilog="Example  sediment export sft --from bundle --out training",
+    help="Read live PostgreSQL Facts and Git Mirrors, or use --from for a reviewed bundle with frozen visibility. Recovery requires live access. Use a fresh output directory.",
+    epilog="sediment export sft --from bundle --out training",
 )
 def export() -> None:
     pass
@@ -317,6 +399,7 @@ def _bundle(
 ) -> Generator[tuple[DerivedBundle, MirrorManager | None]]:
     """Keep file-backed rows alive through publication. Offline reads never load settings."""
     if source is not None:
+        ui.note("Validating the Training bundle and its digests...")
         with open_derived_bundle(source) as bundle:
             yield (
                 bundle,
@@ -325,6 +408,7 @@ def _bundle(
         return
     with _store("export") as (store, org, path):
         mirrors = _mirrors(path)
+        ui.note("Deriving a Training bundle from live Facts and Mirrors...")
         with build_derived_bundle_context(
             store, mirrors, org, policy=DerivationPolicy()
         ) as bundle:
@@ -347,9 +431,16 @@ class ProfileChoice(click.Choice[str]):
             self.fail(str(exc), param, ctx)
 
 
-_out = path_option("--out", required=True, help="Output directory")
+_out = path_option(
+    "--out",
+    "-o",
+    required=True,
+    help="Output directory. Use a fresh path to avoid stale files.",
+)
 _source = path_option(
-    "--from", "source", help="Read a validated bundle instead of live Facts"
+    "--from",
+    "source",
+    help="Read a frozen bundle. Defaults to live PostgreSQL and Git Mirrors.",
 )
 
 
@@ -377,6 +468,7 @@ def _training(
             bundle, objective=objective, policy=policy, mirrors=mirrors
         ) as projection,
     ):
+        ui.note(f"Writing {objective} rows for recipe {policy.recipe_id}...")
         split_enabled = bundle.policy.eval_fraction > 0
         if profile is not None:
             summary = write_compatible_export(
@@ -403,7 +495,10 @@ def _training(
         _print_written(written)
 
 
-@export.command(help="Write chosen and rejected pairs to dpo.jsonl.")
+@export.command(
+    help="Write chosen and rejected pairs.",
+    epilog="sediment export dpo --from bundle --out training",
+)
 @_out
 @_recipe(default=DPOPolicy().recipe_id, type=click.Choice(get_args(DPORecipeId)))
 @_source
@@ -414,7 +509,10 @@ def dpo(
     _training(source, out, "dpo", DPOPolicy(recipe_id=recipe), profile)
 
 
-@export.command(help="Write supervised training targets to sft.jsonl.")
+@export.command(
+    help="Write supervised training targets.",
+    epilog="sediment export sft --from bundle --out training",
+)
 @_out
 @_sft_recipe
 @_source
@@ -425,7 +523,10 @@ def sft(
     _training(source, out, "sft", SFTPolicy(recipe_id=recipe), profile)
 
 
-@export.command(help="Write per-file commit changes to diff_sft.jsonl.")
+@export.command(
+    help="Write per-file commit changes. Set SEDIMENT_MIRROR_PATH even with --from.",
+    epilog="sediment export diff-sft --from bundle --out training",
+)
 @_out
 @_sft_recipe
 @_source
@@ -433,7 +534,10 @@ def diff_sft(out: Path, source: Path | None, recipe: SFTRecipeId) -> None:
     _training(source, out, "diff-sft", SFTPolicy(recipe_id=recipe))
 
 
-@export.command(help="Write RLVR tasks and rollouts for one target.")
+@export.command(
+    help="Write RLVR tasks and rollouts. All targets except nemo-gym need Mirrors.",
+    epilog="sediment export rlvr --from bundle --target sediment --out training",
+)
 @_out
 @_source
 @click.option(
@@ -487,7 +591,11 @@ def rlvr(
     _print_written(summary["written"])
 
 
-@export.command(help="Write failing and passing CI commit pairs to recovery.jsonl.")
+@export.command(
+    short_help="Write failing and passing CI commit pairs",
+    help="Write failing and passing CI commit pairs from live PostgreSQL Facts and Git Mirrors.",
+    epilog="sediment export recovery --out training",
+)
 @_out
 @_recipe(default="recovery_ci", type=click.Choice(("recovery_ci",)))
 def recovery(out: Path, recipe: Literal["recovery_ci"]) -> None:

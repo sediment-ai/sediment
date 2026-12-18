@@ -1,7 +1,11 @@
 Usage: sediment db check [OPTIONS]
 
-  report every failed role and grant check without changing anything
+  Check roles and grants without changing them. Use the migrator for a full
+  inspection.
 
 Options:
   --database-url TEXT  PostgreSQL URL (default: SEDIMENT_DATABASE_URL)
   -h, --help           Show this message and exit.
+
+Examples:
+  sediment db check

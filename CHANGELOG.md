@@ -10,6 +10,17 @@
 
 ### Changed
 
+- The CLI separates [team capture](docs/capture/local.md) from the
+  [local demo](docs/quickstart.md). Login can prompt for a missing URL
+  in a terminal. Use `--with-token` for unattended login. The demo checks
+  both receipts and the Session before reporting success.
+- [Command help](docs/reference/cli.md) includes examples and optional
+  shell completion. Login, evidence reads and single-Fact Quarantine
+  accept named inputs alongside the existing positional forms.
+- [Maintenance previews](docs/operate/maintain.md) identify the organization
+  and scope. Mirror previews say `would remove` in text. JSON retains
+  `action` and `dry_run`. Model reports explain empty results and show
+  counts with denominators in terminals.
 - [CLI help](docs/reference/cli.md) groups commands by task, shows a local
   quickstart, and suggests corrections for mistyped commands and reports.
   The CLI loads database and training modules only when needed.

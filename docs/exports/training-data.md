@@ -20,7 +20,9 @@ and [consumer profiles](consumers.md).
 check that the organization, database and Mirrors belong to one deployment.
 You need direct database access.
 
-Use fresh private paths. Bundles can contain prompts, code and tool results.
+Use fresh private paths. If the CLI says `nothing written`, an empty
+projection left existing files untouched. Check the skip counts before
+using any previous output. Bundles can contain prompts, code and tool results.
 Keep them out of logs and source control. On bare hosts, replace `/data/export`
 with persistent storage and use a disk-backed `TMPDIR`. Compose configures both.
 
@@ -183,6 +185,10 @@ Sediment keeps recorded results separate. It neither infers commands from
 workflow YAML nor runs them.
 
 ## Audit the split before training
+
+With the default split, canonical diff-SFT writes `diff_sft.train.jsonl`
+and `diff_sft.eval.jsonl` for nonempty partitions. Disabling the split
+produces `diff_sft.jsonl` when rows qualify.
 
 1. Check the paths printed by this run. Empty partitions may produce no file.
    After interruptions, use fresh paths. Some writers replace files independently.

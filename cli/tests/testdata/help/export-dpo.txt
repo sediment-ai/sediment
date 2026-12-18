@@ -1,13 +1,17 @@
 Usage: sediment export dpo [OPTIONS]
 
-  Write chosen and rejected pairs to dpo.jsonl.
+  Write chosen and rejected pairs.
 
 Options:
-  --out PATH                      Output directory  [required]
+  -o, --out PATH                  Output directory. Use a fresh path to avoid
+                                  stale files.  [required]
   --recipe [dpo_human|dpo_outcome]
                                   Evidence recipe  [default: dpo_human]
-  --from PATH                     Read a validated bundle instead of live
-                                  Facts
+  --from PATH                     Read a frozen bundle. Defaults to live
+                                  PostgreSQL and Git Mirrors.
   --profile [hf-trl-dpo-v2|fireworks-dpo-v2]
                                   Consumer compatibility profile
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment export dpo --from bundle --out training

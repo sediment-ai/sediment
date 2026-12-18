@@ -14,6 +14,17 @@ Substitute two captured model names.
 sediment report model --org acme --since-days 30 --compare model-a model-b
 ```
 
+The terminal summary shows counts for each model. A dash in the CI
+column means there were no resolved trials. An empty report exits 0.
+If `rows` is empty, check the organization, visible Inference calls and
+`--since-days` window. Sessions with only decisions have no model row.
+
+Use `--json` or `-j` for pipelines. This example prints the model count.
+
+```bash
+sediment report model --org acme --json | jq '.rows | length'
+```
+
 | Metric | What counts |
 | --- | --- |
 | Attribution rate | Attributed calls divided by captured calls. Missing evidence makes this a lower bound. |

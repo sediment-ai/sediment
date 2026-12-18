@@ -1,10 +1,18 @@
 Usage: sediment doctor [OPTIONS] [REPO]...
 
-  Check capture and hooks. Try sediment doctor . --agent codex --session-id ID
+  Check this machine and any listed Git repositories. Setup checks do not
+  prove that Facts arrived.
+
+  To verify stored evidence, an operator supplies one repository, --agent and
+  --session-id while the commit is HEAD.
 
 Options:
-  --agent [cursor|codex|pi]  Agent.
+  --agent [cursor|codex|pi]  Agent that captured the Session.
   --session-id TEXT          Session to verify with --agent and one REPO.
   --transcripts              Require Edit observations and transcript opt-in.
   --inference-calls          Require a captured Inference call.
   -h, --help                 Show this message and exit.
+
+Examples:
+  sediment doctor .
+  sediment doctor . --agent codex --session-id ID

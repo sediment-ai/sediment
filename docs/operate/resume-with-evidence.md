@@ -73,7 +73,8 @@ and quarantined counts. Copy a visible `inference_call_id` to inspect its
 parts without reading their content.
 
 ```bash
-sediment evidence inspect "$SOURCE_SESSION_ID" '<inference_call_id>'
+sediment evidence inspect --session-id "$SOURCE_SESSION_ID" \
+  --inference-call-id '<inference_call_id>'
 ```
 
 Save `$EVIDENCE_DIR/references.json` using 1–32 distinct [`reference` objects](../reference/api.md#evidencereference)

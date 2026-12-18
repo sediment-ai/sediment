@@ -511,13 +511,32 @@ def test_table_output_prints_a_header_and_the_model_row(
         assert field in out
 
 
+def test_terminal_model_summary_keeps_json_clean(
+    tmp_path, postgres_store_factory, monkeypatch, capsys
+):
+    import sys
+
+    database_url, mirror_path = _seed_one_full_attributed_completion(
+        postgres_store_factory, tmp_path
+    )
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "120")
+    assert _report(database_url, mirror_path) == 0
+    summary = capsys.readouterr().out.split("Attributed/calls")[-1]
+    assert "CI passed/trials" in summary and "1/1" in summary
+    assert _report(database_url, mirror_path, "-j") == 0
+    assert json.loads(capsys.readouterr().out)["rows"]
+
+
 def test_empty_org_prints_no_data_and_exits_zero(
     tmp_path, postgres_store_factory, capsys
 ) -> None:
     assert (
         _report(_empty_database(postgres_store_factory), str(tmp_path / "mirrors")) == 0
     )
-    assert "rows: []" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "rows: []" in output and "No model rows" in output
 
 
 def test_invalid_org_id_is_a_clean_error_not_a_traceback(

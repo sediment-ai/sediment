@@ -1,7 +1,12 @@
 Usage: sediment demo [OPTIONS]
 
-  Send a synthetic Session and check its Facts
+  Use an operator login to store and verify two synthetic Facts. Repeats reuse
+  the same IDs. Agent settings stay unchanged.
 
 Options:
   --force     Allow synthetic Facts on a remote server.
   -h, --help  Show this message and exit.
+
+Examples:
+  sediment demo
+  sediment facts

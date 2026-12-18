@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__, ui
 from . import delivery as buffer
-from ._commands import OperatorGroup, flag
+from ._commands import OperatorGroup, flag, named_value
 from .client import (
     ClientError,
     Identity,
@@ -37,13 +37,14 @@ from .client import (
 
 
 if TYPE_CHECKING:
+    from click.shell_completion import CompletionItem
     from sediment_core.postgres_roles import RoleNames
 
 
 _SECTIONS = {
-    "Commands": ["server", "login", "demo", "facts", "guide", "logout"],
+    "Commands": ["server", "login", "demo", "logout", "guide", "completion"],
     "Capture": ["install", "doctor", "uninstall", "stamp", "transcript", "delivery"],
-    "Investigate": ["commit", "evidence", "report"],
+    "Investigate": ["facts", "commit", "evidence", "report"],
     "Train": ["derive", "export"],
     "Maintain": [
         "db",
@@ -76,13 +77,25 @@ class Menu(OperatorGroup):
     hidden_commands: dict[str, Deferred] = {}
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
-        command = self.commands.get(cmd_name) or self.hidden_commands.get(cmd_name)
+        command = self.commands.get(cmd_name)
+        if command is None and not ctx.resilient_parsing:
+            command = self.hidden_commands.get(cmd_name)
         if isinstance(command, Deferred):
             return pkgutil.resolve_name(command.target)
         return command
 
-    def get_help(self, ctx: click.Context) -> str:
-        return ui.style_help(super().get_help(ctx))
+    def shell_complete(
+        self, ctx: click.Context, incomplete: str
+    ) -> list[CompletionItem]:
+        # Listing names must not resolve deferred imports or hook commands.
+        from click.shell_completion import CompletionItem
+
+        matches = [
+            CompletionItem(name, help=command.get_short_help_str())
+            for name, command in sorted(self.commands.items())
+            if name.startswith(incomplete)
+        ]
+        return matches + click.Command.shell_complete(self, ctx, incomplete)
 
     def format_commands(
         self, ctx: click.Context, formatter: click.HelpFormatter
@@ -110,12 +123,12 @@ def _version(ctx: click.Context, param: click.Parameter, value: bool) -> None:
         Deferred("evidence:evidence", "Inspect or fetch Session evidence"),
         Deferred("store:derive", "Build a training bundle from live Facts"),
         Deferred("store:export", "Write training data from live Facts or a bundle"),
-        Deferred("store:quarantine", "Hide one Fact from derivations"),
+        Deferred("store:quarantine", "Immediately hide one Fact"),
         Deferred(
             "store:quarantine_inference_calls", "Preview or apply a bulk Quarantine"
         ),
         Deferred("store:quarantine_log", "Show Quarantine history"),
-        Deferred("store:release", "Restore one quarantined Fact"),
+        Deferred("store:release", "Immediately restore one Fact"),
         Deferred(
             "mirror_gc:command",
             "Preview expired Mirrors. Use --apply to delete",
@@ -123,25 +136,28 @@ def _version(ctx: click.Context, param: click.Parameter, value: bool) -> None:
         ),
         Deferred("capture:install", "Set up capture for a Git repository"),
         Deferred("capture:uninstall", "Remove capture hooks from a repository"),
-        Deferred("capture:doctor", "Check capture settings or verify one Session"),
+        Deferred("capture:doctor", "Check setup or verify a Session as an operator"),
         Deferred("capture:stamp", "Resend pending Session markers for HEAD"),
     ],
     context_settings={"help_option_names": ["-h", "--help"]},
-    help="""A self-hosted evidence store for coding agents.
+    help="""Capture coding agent activity and inspect the evidence.
 
     \b
-    # Start a local server
-    sediment server
+    Local demo (use a second terminal after startup)
+      sediment server
+      sediment login http://127.0.0.1:8000
+      sediment demo
 
     \b
-    # In another terminal
-    sediment login http://127.0.0.1:8000
-    sediment demo
-    sediment facts""",
-    epilog="Run sediment COMMAND --help for options and examples.",
+    Team capture (use your team's HTTPS address)
+      sediment login --capture https://sediment.example
+      sediment install --help
+
+    Run sediment COMMAND --help for options and examples.""",
 )
 @flag(
     "--version",
+    "-V",
     is_eager=True,
     expose_value=False,
     callback=_version,
@@ -157,7 +173,26 @@ cli.hidden_commands = {
 }
 
 
-@cli.group(help="Manage database roles and schema")
+@cli.command(
+    "completion",
+    help="Print completion code for one shell. Choose the matching example below. Bash needs 4.4 or later. Zsh needs compinit. Close the shell to remove completion. No profile files change.",
+    short_help="Print Bash, Zsh or Fish completion code",
+    epilog='eval "$(sediment completion zsh)"\neval "$(sediment completion bash)"\nsediment completion fish | source',
+)
+@click.argument("shell", type=click.Choice(["bash", "zsh", "fish"]))
+def completion(shell: str) -> None:
+    from click.shell_completion import get_completion_class
+
+    implementation = get_completion_class(shell)
+    assert implementation is not None
+    click.echo(implementation(cli, {}, "sediment", "_SEDIMENT_COMPLETE").source())
+
+
+@cli.group(
+    short_help="Check or change database roles and schema",
+    help="Connect directly to PostgreSQL. Start with status for the schema and check for grants. Both are read-only. Provision and upgrade change the database.",
+    epilog="sediment db status\nsediment db check\nsediment db provision --print-sql --database sediment",
+)
 def db() -> None:
     pass
 
@@ -171,9 +206,11 @@ def _database_url(database_url: str | None) -> str:
 
 @db.command(
     "upgrade",
-    help="upgrade the schema under an advisory lock; as the migrator, also grant and validate the roles",
+    short_help="Migrate the schema and apply migrator grants",
+    help="Migrate under an advisory lock. As the migrator, also apply grants and validate roles. An explicit URL takes priority over SEDIMENT_MIGRATOR_DATABASE_URL, then SEDIMENT_DATABASE_URL.",
+    epilog="sediment db upgrade\nsediment db check",
 )
-@click.option("--database-url", help="PostgreSQL URL (default: SEDIMENT_DATABASE_URL)")
+@click.option("--database-url", help="Override the migration connection.")
 def cmd_db_upgrade(database_url: str | None) -> None:
     from sediment_core.postgres_migrations import HEAD_REVISION
     from sediment_core.postgres_roles import RoleNames, migrate_database
@@ -181,7 +218,9 @@ def cmd_db_upgrade(database_url: str | None) -> None:
     roles = RoleNames.from_environment(os.environ)
     if not database_url and os.environ.get("SEDIMENT_MIGRATOR_DATABASE_URL"):
         database_url = _role_url("SEDIMENT_MIGRATOR_DATABASE_URL", roles.migrator)
-    if migrate_database(_database_url(database_url), roles):
+    target = _database_url(database_url)
+    ui.note("Waiting for the migration lock and upgrading the schema...")
+    if migrate_database(target, roles):
         print(
             f"database schema upgraded to {HEAD_REVISION}; "
             "grants applied and roles validated"
@@ -234,8 +273,9 @@ def _role_url(variable: str, role: str) -> str:
 
 @db.command(
     "provision",
-    help="Read SEDIMENT_BOOTSTRAP_DATABASE_URL, SEDIMENT_MIGRATOR_PASSWORD, SEDIMENT_RUNTIME_PASSWORD, and SEDIMENT_OPERATOR_PASSWORD from the environment. SEDIMENT_MIGRATOR_ROLE, SEDIMENT_RUNTIME_ROLE, and SEDIMENT_OPERATOR_ROLE name the roles. Stop services before provisioning.",
-    short_help="provision roles and migrate using isolated bootstrap credentials",
+    help="Stop services before provisioning. Read SEDIMENT_BOOTSTRAP_DATABASE_URL, SEDIMENT_MIGRATOR_PASSWORD, SEDIMENT_RUNTIME_PASSWORD, and SEDIMENT_OPERATOR_PASSWORD from the environment. SEDIMENT_MIGRATOR_ROLE, SEDIMENT_RUNTIME_ROLE, and SEDIMENT_OPERATOR_ROLE name the roles.",
+    short_help="Create roles and migrate with bootstrap credentials",
+    epilog="sediment db provision --print-sql --database sediment",
 )
 @flag("--print-sql", help="Print provisioning SQL without connecting.")
 @click.option(
@@ -264,6 +304,7 @@ def cmd_db_provision(database: str | None, print_sql: bool) -> None:
             )
         print(administrator_sql(database, roles), end="")
         return
+    ui.note("Provisioning roles and upgrading the schema...")
     _provision(os.getenv("SEDIMENT_BOOTSTRAP_DATABASE_URL"), roles, os.environ)
     print("database roles provisioned and schema upgraded")
 
@@ -275,7 +316,12 @@ _database_option = click.option(
 )
 
 
-@db.command("status", help="inspect the schema revision without changing it")
+@db.command(
+    "status",
+    short_help="Read the schema revision",
+    help="Inspect the schema revision without changing it.",
+    epilog="sediment db status",
+)
 @_database_option
 def cmd_db_status(database_url: str | None) -> None:
     from sediment_core.postgres_migrations import RevisionState, inspect_revision
@@ -288,10 +334,16 @@ def cmd_db_status(database_url: str | None) -> None:
             f"database schema: {inspection.state.value} "
             f"(supported head {inspection.head_revision})"
         )
+        ui.note(
+            "Check the target database and migration history before upgrading. See sediment db upgrade --help."
+        )
 
 
 @db.command(
-    "check", help="report every failed role and grant check without changing anything"
+    "check",
+    short_help="Check roles and grants without changing them",
+    help="Check roles and grants without changing them. Use the migrator for a full inspection.",
+    epilog="sediment db check",
 )
 @_database_option
 def cmd_db_check(database_url: str | None) -> None:
@@ -314,6 +366,9 @@ def cmd_db_check(database_url: str | None) -> None:
     for failure in result.failures:
         print(f"  {failure}")
     count = len(result.failures)
+    ui.note(
+        "Review the failed grants with your database administrator. See sediment db provision --help for SQL preview options."
+    )
     raise ValueError(f"{count} database check{'s' if count != 1 else ''} failed")
 
 
@@ -321,13 +376,14 @@ def _print_facts(raw: object) -> None:
     data = validate_response(_Inventory, raw)
     from sediment_core import FactTable
 
-    print(ui.style(f"{'table':<20} {'total':>7} {'visible':>8}", "dim"))
-    print(f"{'sessions':<20} {data.sessions:>7} {'-':>8}")
+    width = max(len(table.value) for table in FactTable) if sys.stdout.isatty() else 20
+    print(ui.style(f"{'table':<{width}} {'total':>7} {'visible':>8}", "dim"))
+    print(f"{'sessions':<{width}} {data.sessions:>7} {'-':>8}")
     for table in FactTable:
         if (counts := data.tables.get(table.value)) is None:
-            print(f"{table.value:<20} {'unavailable':>7} {'unavailable':>8}")
+            print(f"{table.value:<{width}} {'unavailable':>7} {'unavailable':>8}")
             continue
-        head = f"{table.value:<20} {counts.total:>7}"
+        head = f"{table.value:<{width}} {counts.total:>7}"
         visible = f"{counts.visible:>8}"
         if counts.total == 0:
             print(ui.style(f"{head} {visible}", "dim"))
@@ -337,6 +393,12 @@ def _print_facts(raw: object) -> None:
         else:
             print(f"{head} {visible}")
     print(f"quarantine_revision: {ui.styled_revision(data.quarantine_revision)}")
+    if data.sessions == 0:
+        ui.note("No Sessions stored. Check the organization and capture setup.")
+    if any(item.visible < item.total for item in data.tables.values()):
+        ui.note(
+            "Quarantine hides some stored Facts. Ask the database operator to check sediment quarantine-log."
+        )
 
 
 class _Count(BaseModel):
@@ -357,13 +419,20 @@ class _SessionCounts(BaseModel):
 
 class _Receipt(BaseModel):
     skipped: bool = False
-    reason: str | None = None
+    stored: bool | None = None
+
+
+class _DecisionReceipt(BaseModel):
+    stored: int = Field(ge=0)
+    duplicates: int = Field(ge=0)
+    skipped: dict[str, int]
 
 
 @cli.command(
     "facts",
-    help="Show stored and visible Fact counts",
-    epilog="Uses the logged-in server unless a database URL is set.",
+    short_help="Count stored and visible Facts",
+    help="Count stored and visible Facts with an operator login. A database URL bypasses login and reads PostgreSQL for SEDIMENT_ORG_ID.",
+    epilog="sediment facts",
 )
 @click.option(
     "--database-url",
@@ -373,18 +442,23 @@ class _Receipt(BaseModel):
 )
 def cmd_facts(database_url: str | None) -> None:
     if not database_url:
+        ui.note("Reading Fact counts through the operator API...")
         maybe_warn_version_skew()
         _print_facts(get_json("/v1/facts"))
         return
     from sediment_core import normalize_org_id, one_shot_fact_store
 
     if not (org := os.getenv("SEDIMENT_ORG_ID")):
-        raise ValueError("set SEDIMENT_ORG_ID for direct fact counts")
+        raise ValueError(
+            "set SEDIMENT_ORG_ID for direct fact counts or remove --database-url and unset SEDIMENT_DATABASE_URL to use the API"
+        )
+    org = normalize_org_id(org)
+    ui.note(
+        f"Reading PostgreSQL directly for org {org}. The database URL bypasses login."
+    )
     with one_shot_fact_store(database_url, operation="count facts") as store:
         _print_facts(
-            store.count_fact_inventory(
-                normalize_org_id(org), tables=store.available_fact_tables()
-            )
+            store.count_fact_inventory(org, tables=store.available_fact_tables())
         )
 
 
@@ -437,7 +511,12 @@ def _is_loopback(url: str) -> bool:
     return host is not None and is_loopback_host(host)
 
 
-@cli.command("demo", help="Send a synthetic Session and check its Facts")
+@cli.command(
+    "demo",
+    short_help="Send and verify a synthetic Session",
+    help="Use an operator login to store and verify two synthetic Facts. Repeats reuse the same IDs. Agent settings stay unchanged.",
+    epilog="sediment demo\nsediment facts",
+)
 @flag("--force", help="Allow synthetic Facts on a remote server.")
 def cmd_demo(force: bool) -> None:
     url = current_url()
@@ -451,18 +530,14 @@ def cmd_demo(force: bool) -> None:
     receipt = validate_response(
         _Receipt, post_json("/ingest/gateway", _demo_completion())
     )
-    if receipt.skipped:
+    if receipt.skipped or receipt.stored is None:
         raise ClientError(
-            f"the server skipped the demo inference call: {ui.printable_text(receipt.reason)}"
+            "the server skipped or did not confirm the demo Inference call. Check gateway ingest logs."
         )
-    # A duplicate is a valid redelivery. Verify both Facts on the demo Session.
-    post_json("/v1/events", _demo_decision())
-    print(f"  posted 1 inference call and 1 decision as session {DEMO_SESSION_ID}")
-    print()
-
-    _print_facts(get_json("/v1/facts"))
-    print()
-
+    decision = validate_response(
+        _DecisionReceipt, post_json("/v1/events", _demo_decision())
+    )
+    ui.note("Checking both Facts in the demo Session...")
     session = validate_response(
         _SessionCounts, get_json(f"/v1/facts/session/{DEMO_SESSION_ID}")
     )
@@ -473,13 +548,24 @@ def cmd_demo(force: bool) -> None:
         for t in ("inference_calls", "developer_decisions")
         if t not in session.tables or not session.tables[t].total
     ]
-    if missing:
+    if (
+        missing
+        or decision.skipped
+        or (decision.stored, decision.duplicates) not in {(1, 0), (0, 1)}
+    ):
+        tables = " and ".join(missing) or "developer_decisions"
         raise ValueError(
-            f"posted, but {' and '.join(missing)} stayed empty — the server took the payload and stored nothing. Check the api logs."
+            f"could not verify {tables} for {DEMO_SESSION_ID}. Check API logs for requests that stored nothing."
         )
 
-    print(
-        ui.style("Verified both synthetic Facts. Agent settings are unchanged.", "dim")
+    print(f"  posted 1 inference call and 1 decision as session {DEMO_SESSION_ID}")
+    if not receipt.stored and decision.duplicates:
+        print("Both Facts were duplicates. Replaying the demo leaves counts unchanged.")
+    print()
+    _print_facts(get_json("/v1/facts"))
+    print("\nVerified both synthetic Facts. Agent settings are unchanged.")
+    ui.note(
+        "For real agent capture, review sediment install --help in your Git repository."
     )
 
 
@@ -501,11 +587,24 @@ def _env_pairs(content: str) -> dict[str, str]:
 
 @cli.command(
     "server",
-    help="Start a local server with managed PostgreSQL",
-    epilog="In another terminal, run sediment login http://127.0.0.1:8000 if you use the default address.",
+    short_help="Start a local server with managed PostgreSQL",
+    help="Start the API. The first local run downloads PostgreSQL. Ctrl+C stops the server and keeps data and saved credentials.\n\nFor external PostgreSQL, set SEDIMENT_MIGRATOR_DATABASE_URL and SEDIMENT_DATABASE_URL.",
+    epilog="sediment server\nsediment server --port 8080",
 )
-@click.option("--host", default="127.0.0.1", show_default=True)
-@click.option("--port", default=8000, show_default=True)
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    show_default=True,
+    help="Bind address. Keep loopback for local use.",
+)
+@click.option(
+    "--port",
+    "-p",
+    default=8000,
+    type=click.IntRange(0, 65535),
+    show_default=True,
+    help="Use 0 to let the OS assign a port.",
+)
 @click.option(
     "--root",
     default=str(Path.home() / ".sediment" / "server"),
@@ -517,6 +616,9 @@ def cmd_server(host: str, port: int, root: str) -> int:
         with ExitStack() as stack:
             return _run_server(host, port, Path(root), stack)
     except KeyboardInterrupt:
+        ui.note(
+            "Server stopped. Existing data and credentials remain in the server directory."
+        )
         return 0
 
 
@@ -599,11 +701,13 @@ def _run_server(host: str, port: int, root: Path, stack: ExitStack) -> int:
             )
 
     root = root.expanduser().absolute()
+    ui.note("Preparing the server directory and credentials. Ctrl+C stops startup.")
     stack.enter_context(server_root(root))
     (root / "mirror").mkdir(exist_ok=True, mode=0o700)
     env_file = root / "server.env"
     effective, generated = _server_credentials(env_file, external=external)
     if external:
+        ui.note("Migrating external PostgreSQL and checking roles...")
         if not migrate_database(migrator_url, roles):
             raise ValueError(
                 "SEDIMENT_MIGRATOR_DATABASE_URL must connect as the configured "
@@ -611,9 +715,11 @@ def _run_server(host: str, port: int, root: Path, stack: ExitStack) -> int:
             )
         del migrator_url, runtime_url
     else:
+        ui.note("Starting managed PostgreSQL...")
         bootstrap = stack.enter_context(
             managed_postgres(root, effective["SEDIMENT_BOOTSTRAP_PASSWORD"])
         )
+        ui.note("Provisioning database roles and upgrading the schema...")
         _provision(bootstrap, roles, effective)
         os.environ["SEDIMENT_DATABASE_URL"] = (
             make_url(bootstrap)
@@ -638,15 +744,7 @@ def _run_server(host: str, port: int, root: Path, stack: ExitStack) -> int:
     os.environ.update({k: effective[k] for k in _TOKENS if effective[k]})
     del effective
 
-    url = f"http://{host}:{port}"
-    ui.banner("sediment", f"v{__version__}")
-    if generated:
-        print(f"Generated server credentials in {env_file}")
-    else:
-        print(f"Using credentials from {env_file} and explicit environment overrides")
-    print(f"Serving on {ui.style(url, 'sandstone', 'bold')}")
-    print(f"Next:  {ui.style(f'sediment login {url}', 'sandstone')}")
-    print("Agents: sediment guide")
+    _startup_instructions(host, port, env_file, generated=generated, external=external)
 
     import uvicorn
 
@@ -654,16 +752,70 @@ def _run_server(host: str, port: int, root: Path, stack: ExitStack) -> int:
     return 0
 
 
+def _startup_instructions(
+    host: str, port: int, env_file: Path, *, generated: bool, external: bool
+) -> None:
+    address = f"[{host}]" if ":" in host else host
+    url = f"http://{address}:{port}"
+    ui.banner("sediment", f"v{__version__}")
+    if generated:
+        print(f"Generated server credentials in {env_file}")
+    else:
+        print(f"Using credentials from {env_file} and explicit environment overrides")
+    print(
+        "Starting the API. Wait for 'Uvicorn running on' before using another terminal."
+    )
+    if not is_loopback_host(host):
+        print("Log in through the HTTPS endpoint for this deployment.")
+    elif not port:
+        print("Use the assigned port in the server log for login.")
+    elif env_file != Path.home() / ".sediment/server/server.env":
+        print(
+            "Custom root. Pipe this server's operator token to sediment login --with-token."
+        )
+    else:
+        # Quote IPv6 brackets for shells with glob expansion.
+        import shlex
+
+        print(f"Next:  sediment login {shlex.quote(url)}")
+        if not external:
+            print("       sediment demo")
+    print(
+        "Ctrl+C stops the server. Data and saved credentials persist across restarts."
+    )
+    print("Agents: sediment guide", flush=True)
+
+
+def _interactive() -> bool:
+    return bool(
+        sys.stdin and sys.stdin.isatty() and sys.stderr.isatty() and not os.getenv("CI")
+    )
+
+
 def _prompt_token() -> str:
     import getpass
+    import warnings
 
-    return getpass.getpass("Bearer token: ")
+    if not _interactive():
+        raise ClientError(
+            "no token provided. Pipe a token to sediment login with --with-token."
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass("Bearer token (hidden, Ctrl+C to cancel): ")
+        except getpass.GetPassWarning:
+            raise ClientError(
+                "cannot hide input. Use --with-token with a private pipe."
+            ) from None
 
 
 def _authenticate(
     url: str, generated: str | None, with_token: bool
 ) -> tuple[str, Identity, bool]:
     """Try a local credential once. Only interactive login can retry a rejected token."""
+    if with_token and (sys.stdin is None or sys.stdin.closed):
+        raise ClientError("no token on stdin. Pipe one token with --with-token.")
     while True:
         try:
             token = (
@@ -673,7 +825,9 @@ def _authenticate(
             )
             if not token:
                 raise ClientError(
-                    "no token on stdin" if with_token else "no token provided"
+                    "no token on stdin. Pipe one token with --with-token."
+                    if with_token
+                    else "no token provided"
                 )
             return token, probe_me(url, token), bool(generated)
         except EOFError:
@@ -681,30 +835,44 @@ def _authenticate(
         except ClientError as exc:
             if with_token or exc.status != 401:
                 raise
-            if not generated:
+            if generated:
+                ui.note(
+                    "The local server token was rejected. Check the server address and server.env."
+                )
+            else:
                 print(ui.error_line(str(exc)), file=sys.stderr)
             generated = None
 
 
 @cli.command(
     "login",
-    help="Save an operator token or use --capture to enroll an ingest token. Use HTTPS for remote servers. On localhost or a loopback IP, login can use HTTP and enroll both tokens from ~/.sediment/server/server.env.",
-    short_help="Connect to a server",
-    epilog="Example  sediment login http://127.0.0.1:8000",
+    context_settings={"allow_extra_args": True},
+    help="Save an operator login or enroll a capture token. Supply a URL or --server. Interactive login prompts for missing input.\n\nUse HTTPS for remote servers. Loopback HTTP can enroll both tokens from ~/.sediment/server/server.env.",
+    short_help="Sign in as an operator or enroll with --capture",
+    epilog="sediment login http://127.0.0.1:8000\nsediment login --capture https://sediment.example",
 )
-@click.argument("url")
+@click.argument("url", required=False)
+@click.option("--server", help="Server URL, in place of the URL argument.")
 @flag("--capture", help="Save an ingest token and keep your operator login.")
 @flag("--with-token", help="Read one token from stdin for unattended login.")
-def cmd_login(url: str, capture: bool, with_token: bool) -> None:
+def cmd_login(
+    url: str | None, server: str | None, capture: bool, with_token: bool
+) -> None:
+    # Click's default extra-argument error would echo a misplaced token.
+    if click.get_current_context().args:
+        raise click.UsageError("Supply only the URL. Pipe a token with --with-token.")
+    if url is None and server is None and not with_token and _interactive():
+        url = click.prompt("Server URL (Ctrl+C to cancel)", err=True)
+    url = named_value(url, server, "--server")
     if capture:
         override, key = "SEDIMENT_INGEST_TOKEN", "SEDIMENT_API_BEARER_TOKEN"
         expected, prefix = "ingest", "capture_"
-        action, next_step = "capture credential enrolled for", "install --help"
+        action = "capture credential enrolled for"
     else:
         override, key = "SEDIMENT_SESSION_TOKEN", "SEDIMENT_OPERATOR_TOKEN"
         expected, prefix = "operator", ""
-        action, next_step = "logged in to", "facts"
-    if os.getenv(override):
+        action = "logged in to"
+    if override in os.environ:
         raise ValueError(
             f"{override} is set; unset it first — it would silently override the stored token"
         )
@@ -753,11 +921,41 @@ def cmd_login(url: str, capture: bool, with_token: bool) -> None:
     print(
         f"{ui.glyph('✓', 'phosphor')}{action} {url} (org {ui.printable_text(me['org_id'])})"
     )
-    if ui.on():
-        print(ui.style(f"Next  sediment {next_step}", "dim"))
+    _login_next(
+        url,
+        capture=capture,
+        local_demo=from_file and bool(local.get("SEDIMENT_API_BEARER_TOKEN")),
+    )
 
 
-@cli.command("logout", help="Remove saved credentials")
+def _login_next(url: str, *, capture: bool, local_demo: bool) -> None:
+    if "SEDIMENT_URL" in os.environ and norm_url(os.environ["SEDIMENT_URL"]) != url:
+        print(
+            ui.warn_line(
+                "SEDIMENT_URL overrides this login. Unset it to use the saved server."
+            ),
+            file=sys.stderr,
+        )
+    elif capture:
+        ui.note(
+            "In your Git repository, review sediment install --help before enabling capture."
+        )
+    elif local_demo:
+        ui.note("Run sediment demo to store synthetic Facts on this local server.")
+    elif "SEDIMENT_DATABASE_URL" in os.environ:
+        ui.note(
+            "Unset SEDIMENT_DATABASE_URL before using sediment facts to check this server."
+        )
+    else:
+        ui.note("Check stored counts with sediment facts.")
+
+
+@cli.command(
+    "logout",
+    short_help="Remove saved credentials",
+    help="Remove both saved logins for one server. Installed agent settings and environment variables stay in place.",
+    epilog="sediment logout",
+)
 @click.option("--server", help="server URL to log out of (default: current)")
 def cmd_logout(server: str | None) -> None:
     cfg = read_config()
@@ -765,7 +963,7 @@ def cmd_logout(server: str | None) -> None:
     url = norm_url(server) if server else cfg.get("current")
     if not isinstance(url, str) or url not in servers:
         raise ValueError(
-            f"no stored credentials for {url}" if server else "not logged in"
+            "no stored credentials for this server" if server else "not logged in"
         )
     removed = servers.pop(url)
     cfg["servers"] = servers
@@ -782,7 +980,11 @@ def _guide_ref() -> str:
     return "main" if (checkout / "agent-guide.md").is_file() else f"v{__version__}"
 
 
-@cli.command("guide", help="Read the operator and developer guide")
+@cli.command(
+    "guide",
+    help="Read the bundled operator and developer guide.",
+    epilog="sediment guide",
+)
 def cmd_guide() -> None:
     """Print the bundled guide with release-pinned links, without reading settings."""
     import re
@@ -821,15 +1023,18 @@ def cmd_guide() -> None:
         }.items()
     ],
     short_help="Measure outcomes and training data quality",
-    epilog="Example  sediment report model --org acme --since-days 7",
+    epilog="sediment report model --org acme --since-days 7\nsediment report model --org acme --json",
 )
 def report() -> None:
-    """Run a read-only report. An empty result exits 0."""
+    """Read PostgreSQL directly with SEDIMENT_DATABASE_URL. An empty report exits 0. Use --json for pipelines."""
 
 
-@cli.group()
+@cli.group(
+    short_help="Inspect or replay buffered requests",
+    epilog="sediment delivery status\nsediment delivery replay --help",
+)
 def delivery() -> None:
-    """Inspect or replay buffered requests."""
+    """Inspect the private sender buffer before replaying. Set SEDIMENT_DELIVERY_DIR or pass --directory. Output is JSON."""
 
 
 _directory = click.option(
@@ -837,30 +1042,71 @@ _directory = click.option(
 )
 
 
-@delivery.command("enqueue", help="durably enqueue a bounded JSON request from stdin")
+@delivery.command(
+    "enqueue",
+    short_help="Queue one private request from stdin",
+    help="Queue a prepared JSON request from stdin. The private buffer can contain unredacted data.",
+    epilog="sediment delivery enqueue < request.json",
+)
 @_directory
 @flag("--fallback-direct", help="Try sending once if the buffer is unavailable.")
 def enqueue(directory: str | None, fallback_direct: bool) -> int:
     return buffer.run(directory, ("enqueue", fallback_direct))
 
 
-@delivery.command("status", help="inspect private buffer and worker state")
+def _delivery_hint(result: Mapping[str, object]) -> None:
+    if result.get("reason") == "buffer_disabled":
+        ui.note("Select an enrolled buffer with --directory or SEDIMENT_DELIVERY_DIR.")
+    elif result.get("worker_busy"):
+        ui.note("Another worker owns the buffer. Check sediment delivery status.")
+    elif result.get("blocked"):
+        ui.note(
+            "Check sender credentials and destination. Stop the worker before using sediment delivery replay --retry-blocked."
+        )
+    elif result.get("pending") and result.get("worker_running") is False:
+        ui.note("Pending requests have no worker. See sediment delivery replay --help.")
+    elif result.get("attempted") == 0 and not result.get("error"):
+        ui.note(
+            "No requests attempted. Check sediment delivery status for blocked or deferred requests."
+        )
+
+
+@delivery.command(
+    "status",
+    short_help="Check the sender queue and worker",
+    help="Inspect pending and blocked requests and worker state. Blocked requests need an explicit retry after repair.",
+    epilog="sediment delivery status",
+)
 @_directory
 def delivery_status(directory: str | None) -> int:
-    return buffer.run(directory, ("status",))
+    return buffer.run(directory, ("status",), notify=_delivery_hint)
 
 
-@delivery.command("replay", help="replay a bounded batch of due payloads")
+@delivery.command(
+    "replay",
+    short_help="Retry due requests once or run a worker",
+    help="Send one batch of due requests. Counts cover this batch. Use delivery status for the full queue. Correct the destination or credential before retrying blocked requests. Stop a running worker first.",
+    epilog="sediment delivery replay",
+)
 @_directory
-@flag("--watch", help="supervise replay until stopped")
+@flag(
+    "--watch", help="Run continuously. Press Ctrl+C to stop after the current request."
+)
 @flag("--retry-blocked", help="Retry blocked requests once after stopping the worker.")
 def replay(directory: str | None, watch: bool, retry_blocked: bool) -> int:
-    return buffer.run(directory, ("replay", watch, retry_blocked))
+    if watch:
+        ui.note(
+            "Starting the replay worker. Press Ctrl+C to stop after the current request."
+        )
+    return buffer.run(
+        directory, ("replay", watch, retry_blocked), notify=_delivery_hint
+    )
 
 
 @cli.command(
     "transcript",
     short_help="Recover observations from a transcript",
+    epilog="sediment transcript --agent codex < session.json",
     help=(
         "Recover Edit observations from a Session that missed its end hook. "
         "Pass a JSON object with session_id and transcript_path on stdin. "
@@ -884,39 +1130,47 @@ def transcript(
     return run(agent, snapshot)
 
 
+def _usage_error(exc: click.UsageError) -> int:
+    ctx = exc.ctx
+    if ctx and ctx.command is transcript:
+        exc.show()
+        return 0
+    if ctx and isinstance(ctx.command, click.Group):
+        help_text = click.Group.get_help(ctx.command, ctx)
+        click.echo(ui.style_help(help_text, stream=sys.stderr), err=True)
+        if isinstance(exc, click.exceptions.NoArgsIsHelpError):
+            if ctx.command is report:
+                return 2
+            raise SystemExit(2) from exc
+        if ctx.command is report:
+            return ui.fail(exc.format_message())
+    elif ctx:
+        click.echo(ctx.get_usage(), err=True)
+    click.echo(ui.error_line(exc.format_message()), err=True)
+    if (
+        ctx
+        and ctx.command_path == "sediment export rlvr"
+        and isinstance(exc, click.MissingParameter)
+        and "target" not in ctx.params
+    ):
+        click.echo(
+            "Choose --target (sediment, swe-bench, nemo-gym). See docs/exports/training-data.md#rlvr",
+            err=True,
+        )
+    if ctx:
+        click.echo(f"Try '{ctx.command_path} --help' for examples.", err=True)
+    raise SystemExit(2) from exc
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         return int(
             bool(cli.main(args=argv, prog_name="sediment", standalone_mode=False))
         )
+    except click.Abort:
+        return ui.fail("Interrupted. Check the result before retrying.", code=130)
     except click.UsageError as exc:
-        ctx = exc.ctx
-        if ctx and ctx.command is transcript:
-            exc.show()
-            return 0
-        if ctx and isinstance(ctx.command, click.Group):
-            help_text = click.Group.get_help(ctx.command, ctx)
-            click.echo(ui.style_help(help_text, stream=sys.stderr), err=True)
-            if isinstance(exc, click.exceptions.NoArgsIsHelpError):
-                if ctx.command is report:
-                    return 2
-                raise SystemExit(2) from exc
-            if ctx.command is report:
-                return ui.fail(exc.format_message())
-        elif ctx:
-            click.echo(ctx.get_usage(), err=True)
-        click.echo(ui.error_line(exc.format_message()), err=True)
-        if (
-            ctx
-            and ctx.command_path == "sediment export rlvr"
-            and isinstance(exc, click.MissingParameter)
-            and "target" not in ctx.params
-        ):
-            click.echo(
-                "Choose --target (sediment, swe-bench, nemo-gym). See docs/exports/training-data.md#rlvr",
-                err=True,
-            )
-        raise SystemExit(2) from exc
+        return _usage_error(exc)
     except (ClientError, OSError, ValueError) as exc:
         return ui.fail(str(exc))
     except RuntimeError as exc:
@@ -926,7 +1180,11 @@ def main(argv: list[str] | None = None) -> int:
 
         if not isinstance(exc, (DatabaseOperationError, MigrationError)):
             raise
-        return ui.fail(str(exc))
+        code = ui.fail(str(exc))
+        ui.note(
+            "Check the PostgreSQL connection and role. See sediment db status --help."
+        )
+        return code
 
 
 if __name__ == "__main__":

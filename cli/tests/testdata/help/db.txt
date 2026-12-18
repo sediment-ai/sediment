@@ -1,12 +1,18 @@
 Usage: sediment db [OPTIONS] COMMAND [ARGS]...
 
-  Manage database roles and schema
+  Connect directly to PostgreSQL. Start with status for the schema and check
+  for grants. Both are read-only. Provision and upgrade change the database.
 
 Options:
   -h, --help  Show this message and exit.
 
 Commands:
-  check      report every failed role and grant check without changing...
-  provision  provision roles and migrate using isolated bootstrap credentials
-  status     inspect the schema revision without changing it
-  upgrade    upgrade the schema under an advisory lock; as the migrator,...
+  check      Check roles and grants without changing them
+  provision  Create roles and migrate with bootstrap credentials
+  status     Read the schema revision
+  upgrade    Migrate the schema and apply migrator grants
+
+Examples:
+  sediment db status
+  sediment db check
+  sediment db provision --print-sql --database sediment

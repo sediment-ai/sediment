@@ -141,8 +141,22 @@ def resolve_credentials() -> tuple[str, str]:
             token = entry.get("token")
         if isinstance(token, str) and token:
             return url, token
+        if "SEDIMENT_SESSION_TOKEN" in os.environ:
+            raise ClientError(
+                "SEDIMENT_SESSION_TOKEN is empty. Unset it to use the saved operator login."
+            )
+        if isinstance(entry, dict) and entry.get("capture_authority") == "ingest":
+            raise ClientError(
+                "capture login cannot read Facts. Run sediment doctor . to check setup or ask an operator to verify the Session.",
+                diagnostic="operator access required. Ask an operator to verify the Session",
+            )
+    if "SEDIMENT_URL" in os.environ:
+        raise ClientError(
+            "not logged in to the server selected by SEDIMENT_URL. Check the override or run sediment login <url>.",
+            diagnostic="check SEDIMENT_URL and the operator login",
+        )
     raise ClientError(
-        "not logged in — run sediment login <url>",
+        "not logged in. Run sediment login <url> with an operator token.",
         diagnostic="not logged in; run sediment login",
     )
 
@@ -166,8 +180,14 @@ def _request(
     base, token = login or resolve_credentials()
     url = f"{validate_server_url(base)}/{path.lstrip('/')}"
 
-    if any(ord(c) < 32 or ord(c) == 127 for c in token):
-        raise ClientError("invalid credential")
+    if (
+        not token.isascii()
+        or not token.isprintable()
+        or any(c.isspace() for c in token)
+    ):
+        raise ClientError(
+            "invalid credential. Check for whitespace or non-ASCII characters."
+        )
     headers = {"Authorization": f"Bearer {token}"}
     if limit is not None:
         headers["Accept-Encoding"] = "identity"
@@ -191,22 +211,34 @@ def _request(
         ):
             status = response.status_code
             if not login and status in _AUTH_ERRORS:
-                raise ClientError(_AUTH_ERRORS[status], status=status)
+                detail = _AUTH_ERRORS[status]
+                if "SEDIMENT_SESSION_TOKEN" in os.environ:
+                    detail += ". Unset SEDIMENT_SESSION_TOKEN before logging in."
+                raise ClientError(detail, status=status)
             if evidence and status != 200:
-                raise ClientError(f"evidence server error ({status})")
+                hint = {
+                    404: "Check the Session and Inference call IDs.",
+                    409: "Refresh the inventory and inspect the call again.",
+                    413: "Select fewer parts.",
+                    422: "Check the selection against the part manifest.",
+                    503: "Wait for available read capacity and retry.",
+                }.get(status, "Check the server version and API logs.")
+                raise ClientError(f"evidence server error ({status}). {hint}")
             result = _read(response, limit)
             if status >= 300:
                 detail = (
-                    "that's not a valid token"
+                    "that's not a valid token. Check the token for this server."
                     if status == 401
                     else _error_detail(result)
                 )
+                if token in detail:
+                    detail = f"server error ({status}). Check the API logs."
                 raise ClientError(detail, status=status)
             return result
 
     except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
         raise ClientError(
-            "is the server running? sediment server or docker compose up",
+            "Connection failed. Check the URL, network and TLS settings. If local, is the server running?",
             diagnostic="unreachable",
         ) from None
 

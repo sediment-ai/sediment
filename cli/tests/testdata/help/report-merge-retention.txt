@@ -3,10 +3,13 @@ Usage: sediment report merge-retention [OPTIONS]
   Measure attributed file changes at pull request merge boundaries.
 
 Options:
-  --json               Emit the canonical JSON artifact.
+  -j, --json           Emit the canonical JSON artifact.
   --org TEXT           Organization ID.  [env var: SEDIMENT_ORG_ID; required]
   --database-url TEXT  PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
   --mirror-path TEXT   Base directory for git mirrors.  [env var:
                        SEDIMENT_MIRROR_PATH; default: ./mirrors]
   --rows-out FILE      write canonical merge-retention rows to FILE as JSONL
   -h, --help           Show this message and exit.
+
+Examples:
+  sediment report merge-retention --org acme --json

@@ -20,7 +20,7 @@ sets up these dependencies and the CLI together.
 ## Try it locally
 
 Run `sediment server`. The first run downloads PostgreSQL.
-After `Application startup complete.`, open a second terminal.
+When you see `Uvicorn running on`, open a second terminal.
 
 ```sh
 sediment login http://127.0.0.1:8000

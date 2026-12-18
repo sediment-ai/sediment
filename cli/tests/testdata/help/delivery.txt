@@ -1,11 +1,16 @@
 Usage: sediment delivery [OPTIONS] COMMAND [ARGS]...
 
-  Inspect or replay buffered requests.
+  Inspect the private sender buffer before replaying. Set
+  SEDIMENT_DELIVERY_DIR or pass --directory. Output is JSON.
 
 Options:
   -h, --help  Show this message and exit.
 
 Commands:
-  enqueue  durably enqueue a bounded JSON request from stdin
-  replay   replay a bounded batch of due payloads
-  status   inspect private buffer and worker state
+  enqueue  Queue one private request from stdin
+  replay   Retry due requests once or run a worker
+  status   Check the sender queue and worker
+
+Examples:
+  sediment delivery status
+  sediment delivery replay --help

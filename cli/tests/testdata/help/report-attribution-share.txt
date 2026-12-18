@@ -4,7 +4,7 @@ Usage: sediment report attribution-share [OPTIONS]
   a trailing baseline window.
 
 Options:
-  --json                          Emit the canonical JSON artifact.
+  -j, --json                      Emit the canonical JSON artifact.
   --org TEXT                      Organization ID.  [env var: SEDIMENT_ORG_ID;
                                   required]
   --database-url TEXT             PostgreSQL URL.  [env var:
@@ -14,5 +14,8 @@ Options:
   --baseline-window-days INTEGER  Previous window in days (default 28).
   --window-days INTEGER           Current window in days (default 7).
   --target-margin FLOAT           CI half-width as a proportion, e.g. 0.1 for
-                                  ±10 points.  [required]
+                                  10 points.  [required]
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment report attribution-share --org acme --target-margin 0.1 --json

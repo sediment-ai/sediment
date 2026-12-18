@@ -1,14 +1,18 @@
 Usage: sediment export rlvr [OPTIONS]
 
-  Write RLVR tasks and rollouts for one target.
+  Write RLVR tasks and rollouts. All targets except nemo-gym need Mirrors.
 
 Options:
-  --out PATH                      Output directory  [required]
-  --from PATH                     Read a validated bundle instead of live
-                                  Facts
+  -o, --out PATH                  Output directory. Use a fresh path to avoid
+                                  stale files.  [required]
+  --from PATH                     Read a frozen bundle. Defaults to live
+                                  PostgreSQL and Git Mirrors.
   --target [sediment|swe-bench|nemo-gym]
                                   Consumer contract  [required]
   --consumer-config TEXT          Task and response settings as JSON.
   --profile [swe-bench-tasks-v1|nemo-gym-rollouts-v1]
                                   Consumer compatibility profile
   -h, --help                      Show this message and exit.
+
+Examples:
+  sediment export rlvr --from bundle --target sediment --out training

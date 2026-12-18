@@ -1106,3 +1106,46 @@ def test_invalid_fact_counts_are_rejected_without_echoing_server_data(
     assert captured.out == ""
     assert "Check the server version" in captured.err
     assert "sensitive" not in captured.err
+
+
+def test_login_rejects_extra_arguments_without_printing_them(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["login", "https://example.invalid", "misplaced-secret"])
+    output = capsys.readouterr()
+    assert exc.value.code == 2
+    assert "misplaced-secret" not in output.err + output.out
+    assert "--with-token" in output.err
+
+
+def test_piped_login_does_not_read_or_prompt_without_with_token(
+    tmp_path, monkeypatch, capsys
+):
+    stream = io.StringIO("misplaced-secret\n")
+    monkeypatch.setattr(sys, "stdin", stream)
+    monkeypatch.setattr(api_client, "CONFIG_PATH", tmp_path / "config.json")
+    assert cli.main(["login", "--server", "https://example.invalid"]) == 1
+    assert stream.tell() == 0
+    assert "--with-token" in capsys.readouterr().err
+    assert not api_client.CONFIG_PATH.exists()
+
+
+def test_interactive_login_can_cancel_before_authentication(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(api_client, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+
+    def interrupt(*args, **kwargs):
+        assert "Ctrl+C" in args[0]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.click, "prompt", interrupt)
+    assert cli.main(["login"]) == 130
+    assert "Interrupted" in capsys.readouterr().err
+    assert not api_client.CONFIG_PATH.exists()
+
+
+def test_no_stdin_descriptor_does_not_prompt_or_traceback(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", None)
+    assert cli.main(["login", "--with-token", "https://example.invalid"]) == 1
+    assert "no token on stdin" in capsys.readouterr().err

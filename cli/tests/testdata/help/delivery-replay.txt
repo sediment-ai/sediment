@@ -1,9 +1,15 @@
 Usage: sediment delivery replay [OPTIONS]
 
-  replay a bounded batch of due payloads
+  Send one batch of due requests. Counts cover this batch. Use delivery status
+  for the full queue. Correct the destination or credential before retrying
+  blocked requests. Stop a running worker first.
 
 Options:
   --directory TEXT  private buffer (default: SEDIMENT_DELIVERY_DIR)
-  --watch           supervise replay until stopped
+  --watch           Run continuously. Press Ctrl+C to stop after the current
+                    request.
   --retry-blocked   Retry blocked requests once after stopping the worker.
   -h, --help        Show this message and exit.
+
+Examples:
+  sediment delivery replay

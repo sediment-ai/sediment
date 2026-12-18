@@ -6,3 +6,6 @@ Usage: sediment stamp [OPTIONS]
 
 Options:
   -h, --help  Show this message and exit.
+
+Examples:
+  sediment stamp

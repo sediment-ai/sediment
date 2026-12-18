@@ -195,14 +195,29 @@ def test_acknowledgments_do_not_overclaim_facts(
             assert "fact_id" not in result.as_dict()
 
 
-def test_blocked_auth_needs_deliberate_replay(delivery, tmp_path):
+def test_blocked_auth_needs_deliberate_replay(delivery, tmp_path, capsys, monkeypatch):
+    from sediment_cli import cli, capture
+
     queue = tmp_path / "queue"
     with server([(401, b"secret response"), (200, EVENTS_ACK)]) as (url, received):
         env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         delivery.enqueue(delivery.prepare_request("events", url, b"{}"), queue)
         assert delivery.replay(queue, env=env)["attempted"] == 1
+        state = delivery.status(queue)
+        assert state["blocked"] == 1
+        monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+        monkeypatch.delenv("CI", raising=False)
+        assert cli.main(["delivery", "status", "--directory", str(queue)]) == 0
+        output = capsys.readouterr()
+        assert json.loads(output.out) == state
+        assert "--retry-blocked" in output.err and "secret" not in output.err
+        assert "1 blocked" in capture._doctor_delivery(str(queue))[2]
+        assert cli.main(["delivery", "replay", "--directory", str(queue)]) == 0
+        output = capsys.readouterr()
+        batch = json.loads(output.out)
+        assert batch["attempted"] == batch["blocked"] == 0
+        assert "sediment delivery status" in output.err
         assert delivery.status(queue)["blocked"] == 1
-        assert delivery.replay(queue, env=env)["attempted"] == 0
         assert delivery.replay(queue, env=env, retry_blocked=True)["attempted"] == 1
         assert len(received) == 2
 

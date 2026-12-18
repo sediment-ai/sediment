@@ -26,10 +26,10 @@ Preconditions:
 
 - **Baseline.** On a fresh server, run `.skills/verify-sediment/bin/cli -- facts`.
   Require zero Sessions, Inference calls and Developer decisions.
-- **Plant Facts.** Run `.skills/verify-sediment/bin/cli -- demo`. Exit code `0`. Stdout includes `posted 1 inference call and 1 decision` and ends with `These are synthetic facts, not your agent's. They prove the ingest path works end to end.`
+- **Plant Facts.** Run `.skills/verify-sediment/bin/cli -- demo`. Exit code `0`. Stdout includes `posted 1 inference call and 1 decision` and reports `Verified both synthetic Facts. Agent settings are unchanged.` after the Session read.
 - **Confirm counts.** Run `.skills/verify-sediment/bin/cli -- facts`. Exit code `0`. The `sessions`, `inference_calls` and `developer_decisions` totals must each be `1`.
 - **Dedup.** Run `.skills/verify-sediment/bin/cli -- demo` again. Exit code `0`. Run
-  `.skills/verify-sediment/bin/cli -- facts` again. All totals must be unchanged.
+  `.skills/verify-sediment/bin/cli -- facts` again. Require `Both Facts were duplicates.` on the second demo. All totals must be unchanged.
 - **Check the routes.** Run
   `grep -E 'POST /ingest/gateway|POST /v1/events|events_received|GET /v1/facts/session/sediment-demo' "$SEDIMENT_VERIFY_LOG"`.
   Require HTTP 200 for both POSTs and the Session read on each run.

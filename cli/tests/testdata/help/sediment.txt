@@ -1,36 +1,40 @@
 Usage: sediment [OPTIONS] COMMAND [ARGS]...
 
-  A self-hosted evidence store for coding agents.
+  Capture coding agent activity and inspect the evidence.
 
-  # Start a local server
-  sediment server
+  Local demo (use a second terminal after startup)
+    sediment server
+    sediment login http://127.0.0.1:8000
+    sediment demo
 
-  # In another terminal
-  sediment login http://127.0.0.1:8000
-  sediment demo
-  sediment facts
+  Team capture (use your team's HTTPS address)
+    sediment login --capture https://sediment.example
+    sediment install --help
+
+  Run sediment COMMAND --help for options and examples.
 
 Options:
-  --version   Show the installed version.
-  -h, --help  Show this message and exit.
+  -V, --version  Show the installed version.
+  -h, --help     Show this message and exit.
 
 Commands:
-  server  Start a local server with managed PostgreSQL
-  login   Connect to a server
-  demo    Send a synthetic Session and check its Facts
-  facts   Show stored and visible Fact counts
-  guide   Read the operator and developer guide
-  logout  Remove saved credentials
+  server      Start a local server with managed PostgreSQL
+  login       Sign in as an operator or enroll with --capture
+  demo        Send and verify a synthetic Session
+  logout      Remove saved credentials
+  guide       Read the bundled operator and developer guide.
+  completion  Print Bash, Zsh or Fish completion code
 
 Capture:
   install     Set up capture for a Git repository
-  doctor      Check capture settings or verify one Session
+  doctor      Check setup or verify a Session as an operator
   uninstall   Remove capture hooks from a repository
   stamp       Resend pending Session markers for HEAD
   transcript  Recover observations from a transcript
-  delivery    Inspect or replay buffered requests.
+  delivery    Inspect or replay buffered requests
 
 Investigate:
+  facts     Count stored and visible Facts
   commit    Inspect a commit and its CI outcomes
   evidence  Inspect or fetch Session evidence
   report    Measure outcomes and training data quality
@@ -40,11 +44,9 @@ Train:
   export  Write training data from live Facts or a bundle
 
 Maintain:
-  db                          Manage database roles and schema
+  db                          Check or change database roles and schema
   mirror-gc                   Preview expired Mirrors. Use --apply to delete
-  quarantine                  Hide one Fact from derivations
+  quarantine                  Immediately hide one Fact
   quarantine-inference-calls  Preview or apply a bulk Quarantine
   quarantine-log              Show Quarantine history
-  release                     Restore one quarantined Fact
-
-  Run sediment COMMAND --help for options and examples.
+  release                     Immediately restore one Fact

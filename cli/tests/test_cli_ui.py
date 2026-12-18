@@ -131,3 +131,50 @@ def test_version_preserves_plain_output(monkeypatch, capsys, mode) -> None:
 
     assert output == f"  sediment {__version__}\n"
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("mode", ["normal", "dumb", "no-color", "ci", "redirect"])
+def test_notes_use_only_interactive_stderr(mode, monkeypatch, capsys):
+    _clean_env(monkeypatch)
+    monkeypatch.delenv("CI", raising=False)
+    if mode == "ci":
+        monkeypatch.setenv("CI", "true")
+    elif mode == "no-color":
+        monkeypatch.setenv("NO_COLOR", "")
+    elif mode == "dumb":
+        monkeypatch.setenv("TERM", "dumb")
+    stream = io.StringIO() if mode == "redirect" else _Tty()
+    monkeypatch.setattr(sys, "stderr", stream)
+    ui.note("Next\nstep")
+    result = stream.getvalue()
+    assert capsys.readouterr().out == ""
+    if mode in {"ci", "redirect"}:
+        assert result == ""
+    else:
+        assert "Nextstep" in result
+        assert ("\x1b[" in result) == (mode == "normal")
+
+
+def test_ascii_terminal_omits_unrepresentable_decorations(monkeypatch):
+    _clean_env(monkeypatch)
+
+    class AsciiTty(_Tty):
+        encoding = "ascii"
+
+    stream = AsciiTty()
+    monkeypatch.setattr(sys, "stdout", stream)
+    ui.banner("title", "text")
+    assert stream.getvalue() == ui.glyph("✓", "phosphor") == ""
+
+
+def test_terminal_fact_totals_line_up_for_long_table_names(monkeypatch):
+    from sediment_cli.cli import _print_facts
+    from sediment_core import FactTable
+
+    tty = _Tty()
+    monkeypatch.setattr(sys, "stdout", tty)
+    monkeypatch.setenv("NO_COLOR", "1")
+    counts = {table.value: {"total": 1, "visible": 1} for table in FactTable}
+    _print_facts({"tables": counts, "sessions": 1, "quarantine_revision": 0})
+    rows = tty.getvalue().splitlines()[1:-1]
+    assert len({line.index("1") for line in rows}) == 1

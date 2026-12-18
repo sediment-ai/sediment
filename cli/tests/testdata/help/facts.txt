@@ -1,10 +1,12 @@
 Usage: sediment facts [OPTIONS]
 
-  Show stored and visible Fact counts
+  Count stored and visible Facts with an operator login. A database URL
+  bypasses login and reads PostgreSQL for SEDIMENT_ORG_ID.
 
 Options:
   --database-url TEXT  Read PostgreSQL directly instead of the API  [env var:
                        SEDIMENT_DATABASE_URL]
   -h, --help           Show this message and exit.
 
-  Uses the logged-in server unless a database URL is set.
+Examples:
+  sediment facts

@@ -1,12 +1,15 @@
 Usage: sediment db provision [OPTIONS]
 
-  Read SEDIMENT_BOOTSTRAP_DATABASE_URL, SEDIMENT_MIGRATOR_PASSWORD,
-  SEDIMENT_RUNTIME_PASSWORD, and SEDIMENT_OPERATOR_PASSWORD from the
-  environment. SEDIMENT_MIGRATOR_ROLE, SEDIMENT_RUNTIME_ROLE, and
-  SEDIMENT_OPERATOR_ROLE name the roles. Stop services before provisioning.
+  Stop services before provisioning. Read SEDIMENT_BOOTSTRAP_DATABASE_URL,
+  SEDIMENT_MIGRATOR_PASSWORD, SEDIMENT_RUNTIME_PASSWORD, and
+  SEDIMENT_OPERATOR_PASSWORD from the environment. SEDIMENT_MIGRATOR_ROLE,
+  SEDIMENT_RUNTIME_ROLE, and SEDIMENT_OPERATOR_ROLE name the roles.
 
 Options:
   --print-sql      Print provisioning SQL without connecting.
   --database TEXT  Database for --print-sql. Defaults to the migrator or
                    runtime database.
   -h, --help       Show this message and exit.
+
+Examples:
+  sediment db provision --print-sql --database sediment

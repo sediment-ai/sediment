@@ -57,7 +57,8 @@ class _Commit(BaseModel):
 
 @operator_command(
     "commit",
-    help="Show Attribution, decisions, and CI outcomes for a full 40- or 64-character commit SHA.",
+    help="Use an operator login to read Attribution, decisions and CI outcomes for a full 40- or 64-character commit SHA.",
+    epilog='sediment commit "$(git rev-parse HEAD)"',
 )
 @click.argument("sha")
 @click.option("--repo", help="Repository name. Supply its identity if ambiguous.")
@@ -75,7 +76,9 @@ def commit(sha: str, **selectors: str | None) -> None:
         for key in ("repository_provider", "repository_host", "repository_id")
     ]
     if 0 < identity.count(None) < 3:
-        raise ClientError("repository identity requires all three components")
+        raise ClientError(
+            "repository identity requires all three flags. Supply --repository-provider, --repository-host and --repository-id."
+        )
     if as_of := parse_scope_time(selectors["as_of"], "as_of"):
         selectors["as_of"] = as_of.isoformat()
     query = urlencode({k: v for k, v in selectors.items() if v is not None})
@@ -93,6 +96,9 @@ def commit(sha: str, **selectors: str | None) -> None:
     sha = ui.printable_text(data.commit_sha)
     if not data.repos:
         print(f"{sha}: no attributions")
+        ui.note(
+            "Check the commit SHA, repository identity and capture setup with sediment doctor ."
+        )
         return
     print(ui.style(sha, "bleached", "bold"))
     for repo in data.repos:

@@ -1,0 +1,13 @@
+Usage: sediment completion [OPTIONS] {bash|zsh|fish}
+
+  Print completion code for one shell. Choose the matching example below. Bash
+  needs 4.4 or later. Zsh needs compinit. Close the shell to remove
+  completion. No profile files change.
+
+Options:
+  -h, --help  Show this message and exit.
+
+Examples:
+  eval "$(sediment completion zsh)"
+  eval "$(sediment completion bash)"
+  sediment completion fish | source

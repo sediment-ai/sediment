@@ -1,16 +1,21 @@
 Usage: sediment mirror-gc [OPTIONS]
 
-  Reclaim bare mirrors for repos with no recent Push activity.
+  Preview Git Mirrors eligible for deletion using visible Push history. Check
+  for recent quarantined Pushes before applying. --apply removes files from
+  disk.
 
 Options:
   --retention-days INTEGER  Days without Push activity before removal.
                             [default: 90]
   --apply                   actually delete eligible mirrors (default: dry-
                             run, print only)
-  --json                    Emit the canonical JSON artifact.
+  -j, --json                Emit the canonical JSON artifact.
   --org TEXT                Organization ID.  [env var: SEDIMENT_ORG_ID;
                             required]
   --database-url TEXT       PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
   --mirror-path TEXT        Base directory for git mirrors.  [env var:
                             SEDIMENT_MIRROR_PATH; default: ./mirrors]
   -h, --help                Show this message and exit.
+
+Examples:
+  sediment mirror-gc --org acme --retention-days 90

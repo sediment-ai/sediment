@@ -126,16 +126,34 @@ Preview the affected calls before applying any change.
 sediment quarantine-inference-calls --session-id '<Session ID>' --reason '<reason>'
 ```
 
-Check the count and filters. Repeat with `--apply`, then check
+Check the count, organization and filters. Repeat with `--apply`, then check
 `sediment quarantine-log` and `sediment facts`. Newly hidden calls reduce
 the visible count while the total stays fixed. For one Fact,
 [`sediment quarantine`](../reference/cli.md#sediment-quarantine) and
 [`sediment release`](../reference/cli.md#sediment-release) take effect
-immediately.
+immediately. Use `--table` and `--fact-id` to label their inputs. Give a
+reason without sensitive content. The audit log retains it.
 
 If you hide only some Edit observations for a file in a Session, exclude
 that file and Session from external-change comparisons. Missing windows
 can't be reconstructed.
+
+## Preview Mirror cleanup
+
+In the [operator shell](deploy.md#set-up-an-operator-shell), confirm the
+organization and Mirror path. Substitute your organization for `acme`.
+
+```bash
+sediment mirror-gc --org acme --retention-days 90
+```
+
+Review each `would remove` row. Check for quarantined recent Pushes,
+which can make a Mirror look older. **Adding `--apply` deletes eligible
+Mirror directories.** It checks eligibility again. Run the preview again
+afterward to verify the remaining Mirrors.
+
+For `--json`, check `dry_run` on each row. An action of `removed` means
+eligible when `dry_run` is true. An empty array means no Mirrors were found.
 
 ## Troubleshoot
 

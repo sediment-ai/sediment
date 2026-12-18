@@ -1,8 +1,12 @@
 Usage: sediment delivery enqueue [OPTIONS]
 
-  durably enqueue a bounded JSON request from stdin
+  Queue a prepared JSON request from stdin. The private buffer can contain
+  unredacted data.
 
 Options:
   --directory TEXT   private buffer (default: SEDIMENT_DELIVERY_DIR)
   --fallback-direct  Try sending once if the buffer is unavailable.
   -h, --help         Show this message and exit.
+
+Examples:
+  sediment delivery enqueue < request.json

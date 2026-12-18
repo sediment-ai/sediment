@@ -1,7 +1,11 @@
 Usage: sediment logout [OPTIONS]
 
-  Remove saved credentials
+  Remove both saved logins for one server. Installed agent settings and
+  environment variables stay in place.
 
 Options:
   --server TEXT  server URL to log out of (default: current)
   -h, --help     Show this message and exit.
+
+Examples:
+  sediment logout

@@ -2,12 +2,15 @@
 """Argument handling shared by installed commands and checkout scripts."""
 
 import re
+import textwrap
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 
 import click
+
+from . import ui
 
 
 def is_option_token(value: str) -> bool:
@@ -19,10 +22,45 @@ def is_option_token(value: str) -> bool:
     )
 
 
-class OperatorCommand(click.Command):
+class _Help(click.Command):
+    """Each epilog line is a shell example shared with the CLI reference."""
+
+    def get_help(self, ctx: click.Context) -> str:
+        return ui.style_help(super().get_help(ctx))
+
+    def format_epilog(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        if not self.epilog:
+            return
+        with formatter.section("Examples"):
+            for example in self.epilog.splitlines():
+                lines = textwrap.wrap(
+                    example,
+                    width=formatter.width - 4,
+                    subsequent_indent="  ",
+                    break_long_words=False,
+                    break_on_hyphens=False,
+                )
+                formatter.write("  " + " \\\n  ".join(lines) + "\n")
+
+
+def named_value(value: str | None, option: str | None, name: str) -> str:
+    if option is not None:
+        if value is not None:
+            raise click.UsageError(
+                f"Pass {name} once, as a flag or a positional argument."
+            )
+        return option
+    if value is None:
+        raise click.UsageError(f"Missing {name}.")
+    return value
+
+
+class OperatorCommand(_Help):
     """Reject missing values before Click can consume another flag as data."""
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        if ctx.resilient_parsing:
+            return super().parse_args(ctx, args)
         arity = {
             flag: option.nargs
             for option in self.params
@@ -42,7 +80,7 @@ class OperatorCommand(click.Command):
         return super().parse_args(ctx, args)
 
 
-class OperatorGroup(click.Group):
+class OperatorGroup(click.Group, _Help):
     command_class = OperatorCommand
     group_class = type
 

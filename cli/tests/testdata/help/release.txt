@@ -1,12 +1,18 @@
-Usage: sediment release [OPTIONS] TABLE FACT_ID
+Usage: sediment release [OPTIONS] [TABLE] [FACT_ID]
 
-  Restore one quarantined Fact
-
-Options:
-  --reason TEXT  [required]
-  -h, --help     Show this message and exit.
+  Restore one quarantined Fact. This immediately appends an audit entry for
+  SEDIMENT_ORG_ID. The Fact stays stored. Use a direct database connection.
 
   Tables: inference_calls, developer_decisions, ci_outcomes, pushes,
   pull_request_merges, pull_request_revisions, edit_observations,
   rejected_edits, retry_linkages, session_commit_observations,
   repository_renames, compute_allocations
+
+Options:
+  --table TABLE   Fact table.
+  --fact-id TEXT  Fact identifier.
+  --reason TEXT   Audit reason. Omit secrets.  [required]
+  -h, --help      Show this message and exit.
+
+Examples:
+  sediment release --table inference_calls --fact-id ID --reason review

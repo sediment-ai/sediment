@@ -25,7 +25,8 @@ from sediment_core import (
     validate_evidence_references,
 )
 
-from ._commands import OperatorGroup, path_option
+from . import ui
+from ._commands import OperatorGroup, named_value, path_option
 from .client import ClientError, publish_private, read_evidence
 from .delivery import strict_json
 
@@ -117,35 +118,70 @@ def _session(session_id: str) -> Generator[NonEmptyId]:
     """Never expose evidence or server validation details in an error."""
     try:
         yield _NON_EMPTY_ID_ADAPTER.validate_python(session_id)
-    except (OSError, ValueError, TypeError, RecursionError):
-        raise ClientError("evidence input, response, or output is invalid") from None
+    except OSError:
+        raise ClientError(
+            "could not access the evidence file. Check the directory and file permissions."
+        ) from None
+    except (ValueError, TypeError, RecursionError):
+        raise ClientError(
+            "evidence input or response is invalid. Check the IDs and CLI/server versions."
+        ) from None
 
 
 @click.group(
     cls=OperatorGroup,
-    help="Inspect a Session or fetch selected evidence",
-    epilog="Example  sediment evidence inventory sediment-demo",
+    help="Use an operator login to list Inference calls, inspect part references and fetch selected content. Inventory and inspect print JSON. Fetch creates a private file.",
+    epilog="sediment evidence inventory sediment-demo\nsediment evidence inspect --help",
 )
 def evidence() -> None:
     pass
 
 
+_session_option = click.option("--session-id", help="Session ID in place of SESSION.")
+
+
 @evidence.command(
-    "inventory", help="print a complete bounded Session inventory as JSON"
+    "inventory",
+    short_help="List visible Inference calls as JSON",
+    help="List visible Inference calls as JSON with an operator login. Check found to distinguish a missing Session from an empty one.",
+    epilog="sediment evidence inventory --session-id sediment-demo",
 )
-@click.argument("session_id", metavar="SESSION")
-def inventory(session_id: str) -> None:
-    with _session(session_id) as session:
+@click.argument("session", required=False, metavar="[SESSION]")
+@_session_option
+def inventory(session: str | None, session_id: str | None) -> None:
+    with _session(named_value(session, session_id, "--session-id")) as session:
         content = read_evidence("/query/evidence", params={"session_id": session})
-        _inventory(_response(content, _INVENTORY, session))
+        result = _response(content, _INVENTORY, session)
+        _inventory(result)
+        if not result.found:
+            ui.note("Session not found. Check the ID and selected server.")
+        elif not result.calls:
+            ui.note("No visible Inference calls. Check gateway capture and Quarantine.")
+        else:
+            ui.note("For the next step, run sediment evidence inspect --help.")
         print(content.decode("ascii"))
 
 
-@evidence.command("inspect", help="print one Inference call's part manifest as JSON")
-@click.argument("session_id", metavar="SESSION")
-@click.argument("inference_call_id", metavar="INFERENCE_CALL")
-def inspect(session_id: str, inference_call_id: str) -> None:
-    with _session(session_id) as session:
+@evidence.command(
+    "inspect",
+    short_help="List part references for one call as JSON",
+    help="Read one Inference call's part manifest as JSON with an operator login. Copy references into the selection file for fetch.",
+    epilog="sediment evidence inspect --session-id ID --inference-call-id CALL",
+)
+@click.argument("session", required=False, metavar="[SESSION]")
+@_session_option
+@click.argument("call", required=False, metavar="[INFERENCE_CALL]")
+@click.option(
+    "--inference-call-id", help="Call ID from the inventory in place of INFERENCE_CALL."
+)
+def inspect(
+    session: str | None,
+    session_id: str | None,
+    call: str | None,
+    inference_call_id: str | None,
+) -> None:
+    inference_call_id = named_value(call, inference_call_id, "--inference-call-id")
+    with _session(named_value(session, session_id, "--session-id")) as session:
         call_id = _NON_EMPTY_ID_ADAPTER.validate_python(inference_call_id)
         params = {"session_id": session, "inference_call_id": call_id}
         content = read_evidence("/query/evidence/manifest", params=params)
@@ -153,19 +189,34 @@ def inspect(session_id: str, inference_call_id: str) -> None:
         print(content.decode("ascii"))
 
 
-@evidence.command("fetch", help="write exact selected parts to a private local packet")
-@click.argument("session_id", metavar="SESSION")
+@evidence.command(
+    "fetch",
+    short_help="Save selected parts to a new private packet",
+    help="Use an operator login to save selected parts to a new private packet. Treat the contents as sensitive.",
+    epilog="sediment evidence fetch --session-id ID --references parts.json --output packet.json",
+)
+@click.argument("session", required=False, metavar="[SESSION]")
+@_session_option
 @path_option(
     "--references",
     required=True,
-    help="Selection JSON v1, up to 64 KiB and 1–32 references.",
+    help="Selection JSON v1, up to 64 KiB and 1 to 32 references.",
 )
-@path_option("--output", required=True, help="New private packet file (0600).")
-def fetch(session_id: str, references: Path, output: Path) -> None:
-    with _session(session_id) as session:
+@path_option("--output", "-o", required=True, help="New private packet file (0600).")
+def fetch(
+    session: str | None, session_id: str | None, references: Path, output: Path
+) -> None:
+    with _session(named_value(session, session_id, "--session-id")) as session:
         if os.path.lexists(output):
-            raise ClientError("evidence output already exists")
-        selected = _selection(references)
+            raise ClientError(
+                "evidence output already exists. Choose a new --output path."
+            )
+        try:
+            selected = _selection(references)
+        except (ValueError, TypeError, RecursionError):
+            raise ClientError(
+                "invalid --references file. Use version 1 JSON with 1 to 32 distinct part references."
+            ) from None
         body = json.dumps(
             {
                 "schema_version": 1,

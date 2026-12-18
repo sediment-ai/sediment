@@ -18,13 +18,13 @@ from ._common import Payload, Source, report, since_days
 
 
 @since_days(
-    help=f"window inference calls (and their attributed completions) to the last N days by capture time; default: history through the report time, at most {INFERENCE_REPORT_ROW_LIMIT:,} calls",
+    help=f"Limit calls by capture time. Defaults to all history through report time, up to {INFERENCE_REPORT_ROW_LIMIT:,} calls",
 )
 @click.option(
     "--compare",
     nargs=2,
     metavar="MODEL_A MODEL_B",
-    help="two-proportion z-test of MODEL_A vs MODEL_B on CI pass rate and attribution rate, over the same --org/--since-days window; a model with no data in this window compares as insufficient data, not an error",
+    help="Compare CI pass and Attribution rates with a two-proportion z-test. A missing model yields insufficient data.",
 )
 @report("model")
 def command(
@@ -33,7 +33,7 @@ def command(
     since_days: int | None,
     compare: tuple[str, str] | None,
 ) -> Payload:
-    """Per-model outcome report — attribution, CI, and acceptance by model."""
+    """Compare Attribution, CI and acceptance by model. Empty rows mean no models qualified for this scope."""
     if compare and compare[0] == compare[1]:
         raise ValueError("--compare requires two different model names")
 

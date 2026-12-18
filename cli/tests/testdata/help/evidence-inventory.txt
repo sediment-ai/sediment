@@ -1,6 +1,11 @@
-Usage: sediment evidence inventory [OPTIONS] SESSION
+Usage: sediment evidence inventory [OPTIONS] [SESSION]
 
-  print a complete bounded Session inventory as JSON
+  List visible Inference calls as JSON with an operator login. Check found to
+  distinguish a missing Session from an empty one.
 
 Options:
-  -h, --help  Show this message and exit.
+  --session-id TEXT  Session ID in place of SESSION.
+  -h, --help         Show this message and exit.
+
+Examples:
+  sediment evidence inventory --session-id sediment-demo
