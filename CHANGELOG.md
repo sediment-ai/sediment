@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.0 — 2026-12-18
+
 ### Fixed
 
 - [Login](docs/capture/local.md) keeps the `SEDIMENT_URL` override warning
