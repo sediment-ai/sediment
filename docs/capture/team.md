@@ -1,32 +1,38 @@
 # Enroll a team and roll out capture
 
-Start with a [verified deployment](../operate/deploy.md). Agree with participants
-on repositories, agents and [captured content](../architecture.md#privacy-boundaries-and-ceilings).
-Test one machine before distributing settings to a fleet.
+[Verify the deployment](../operate/deploy.md#verify-the-deployment).
+Agree on repositories, agents and [captured content](../architecture.md#privacy-boundaries-and-ceilings).
+Verify one machine before rolling out to the fleet.
 
 ## Create a capture token for each developer
 
-Use each machine's existing entry in `SEDIMENT_INGEST_TOKENS`. For a new
-machine, generate a unique secret with `openssl rand -hex 32`. Add the name
-and secret to the existing JSON object in the private Compose `.env`.
-Reserve `operator`, `legacy` and `retrieval`. Keep the file mode at `0600`.
+Use one `SEDIMENT_INGEST_TOKENS` entry per machine. For a new machine,
+generate a secret with `openssl rand -hex 32`. Add `"alice-laptop":"<secret>"`
+under a unique name in the existing JSON object. Preserve `gateway` and other
+entries. Reserve `operator`, `legacy` and `retrieval`.
 
-```text
-SEDIMENT_INGEST_TOKENS={"alice-laptop":"<token>","bob-laptop":"<token>"}
-```
+- **Compose** — Edit the private `.env` (mode `0600`), then run
+  `docker compose up -d --no-deps api`.
+- **Bare host** — Stop `sediment server`, edit `~/.sediment/server/server.env`
+  and restart.
 
-Preserve gateway entries. Recreate the API with `docker compose up -d --no-deps api`.
-For `sediment server`, stop the service, edit `~/.sediment/server/server.env`
-and restart. Give each developer only their own token, the HTTPS origin
-and the version from `/health` through a private channel.
+Privately send each developer only their token, the HTTPS origin and
+the version from `/health`.
+
+## Install Sediment on each machine
+
+Follow [local capture](local.md) or distribute the [fleet bundle](#build-the-fleet-bundle)
+and [decision telemetry](#distribute-decision-telemetry). Transcripts require
+individual consent.
 
 ## Configure push and CI capture
 
 Match `SEDIMENT_GITHUB_HOST` to the [checkout hostname](local.md#identify-the-repository).
-For a forge other than `github.com`, [pass the hostname to the API](../operate/deploy.md#deploy-the-api)
-and restart before enabling deliveries.
+For GitHub Enterprise, [pass the host to the API](../operate/deploy.md#deploy-the-api)
+and restart before enabling webhooks.
 
-On each captured GitHub repository, create four webhooks. Set each content type to `application/json` and each secret to `SEDIMENT_GITHUB_WEBHOOK_SECRET` from the private deployment environment:
+Create four GitHub webhooks per repository. Use your API origin,
+`application/json` and the deployment's `SEDIMENT_GITHUB_WEBHOOK_SECRET`.
 
 | Payload URL | Event |
 |---|---|
@@ -35,48 +41,30 @@ On each captured GitHub repository, create four webhooks. Set each content type 
 | `https://sediment-api.example.com/ingest/github/pull-request` | Pull requests |
 | `https://sediment-api.example.com/ingest/github/repository` | Repository changes |
 
-Inspect **Recent Deliveries**. Check the webhook secret if authentication fails.
-After outages, [redeliver failed events](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks).
-For other CI systems, use the [CI endpoint](../reference/api.md#post-ingestci)
-with a dedicated capture token and verified forge identity.
+Check **Recent Deliveries** for authentication failures.
+[Redeliver missed events](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)
+after outages. For other CI systems, send outcomes and verified repository IDs to
+[`/ingest/ci`](../reference/api.md#post-ingestci) with a dedicated capture token.
 
 ## Configure repository mirrors
 
-For private repositories, give the server read-only access to selected
-contents. [Mount the credential file](../operate/deploy.md#configure-private-mirrors)
-or use the bare service account's credential manager. Confirm a successful
-fetch in API logs after a test Push.
-
-## Install Sediment on each machine
-
-Follow [local capture](local.md) in each checkout. For many machines, use the
-[fleet bundle](#build-the-fleet-bundle) for commit markers. Distribute decision
-telemetry separately. Leave transcripts off unless each user opts in.
+For private repositories, [mount read-only credentials](../operate/deploy.md#configure-private-mirrors)
+or use the service account's credential manager. Limit access to selected
+repositories. Confirm a successful fetch in API logs after a test Push.
 
 ## Configure inference-call capture
 
 [Enable LiteLLM](../operate/deploy.md#enable-the-litellm-gateway) or
-[register the callback](../operate/deploy.md#connect-an-existing-litellm-gateway)
-with your existing gateway. Keep provider keys there. Give the callback an
-ingest-only token and the HTTPS API origin. Preserve each developer's chosen model.
-
-The [gateway endpoint](../reference/api.md#post-ingestgateway) needs a real
-Session identifier. If calls are missing, check for `gateway_ingest_skipped_no_session`.
-
-## Capture Compute allocations
-
-For [compute comparisons](../operate/measure-agent-work.md#measure-whether-more-compute-shortens-sessions),
-have the platform [send allocations](../reference/api.md#post-ingestcompute)
-at startup and each resize using the gateway Session ID. Omit unknown limits.
-In randomized comparisons, mark both arms and every resize as randomized.
-Exclude teardown resizes because the report uses the final allocation.
+[add the callback](../operate/deploy.md#connect-an-existing-litellm-gateway)
+to your gateway. Keep provider keys there. Give the callback a capture
+token and API origin. Preserve each developer's model.
 
 ## Distribute gateway routing
 
-Distribute the URL and a non-administrative client credential through managed
-settings. The bundled gateway accepts only its administrative `LITELLM_MASTER_KEY`.
-Restrict that setup to machines you control. Routed requests use the gateway's
-provider key, including for developers with a Claude subscription.
+Use managed settings to supply the gateway URL and a non-administrative
+client credential. **The bundled gateway accepts only its administrative
+`LITELLM_MASTER_KEY`.** Limit it to machines you control. Routed calls use
+the gateway's provider key even for Claude subscribers.
 
 ### Claude Code
 
@@ -87,9 +75,10 @@ Claude desktop uses separate settings.
 
 ### Codex
 
-Codex needs a gateway with a Responses API route for the developer's model. The Compose gateway's configuration routes only `claude-*` models. Distribute these files:
+Codex needs a Responses API route for the chosen model. The bundled gateway
+routes only `claude-*`.
 
-1. A provider in `<Codex home>/config.toml`:
+1. Register the provider in `<Codex home>/config.toml`.
 
    ```toml
    [model_providers.sediment]
@@ -99,7 +88,8 @@ Codex needs a gateway with a Responses API route for the developer's model. The 
    wire_api = "responses"
    ```
 
-2. A `gateway` profile in `<Codex home>/gateway.config.toml` that selects the provider and disables the image tool, which the LiteLLM bridge rejects:
+2. Select it in `<Codex home>/gateway.config.toml`. Disable the image tool
+   because the LiteLLM bridge rejects it.
 
    ```toml
    model_provider = "sediment"
@@ -108,9 +98,8 @@ Codex needs a gateway with a Responses API route for the developer's model. The 
    image_generation = false
    ```
 
-3. `SEDIMENT_GATEWAY_KEY` in the environment that starts Codex.
-
-[Capture Codex work](local.md#codex) adds telemetry to the profile.
+3. Set `SEDIMENT_GATEWAY_KEY` in the launch environment. [Enable telemetry](local.md#codex)
+   on the same `gateway` profile.
 
 ### pi
 
@@ -119,11 +108,35 @@ Add a `sediment` provider to `~/.pi/agent/models.json` with the gateway
 as the `apiKey`. Copy the existing model ID, capabilities and limits into
 `models`. Set the key in the launch environment and [select the provider](local.md#pi).
 
+## Capture Compute allocations
+
+For [compute comparisons](../operate/measure-agent-work.md#measure-whether-more-compute-shortens-sessions),
+[send limits](../reference/api.md#post-ingestcompute) with the gateway Session ID
+at startup and each resize. Omit unknown limits and teardown resizes.
+The report uses the final allocation. In randomized trials, mark both arms
+and every resize as randomized.
+
+## Build the fleet bundle
+
+```bash
+sediment install --fleet --out sediment-fleet --prefix /opt/sediment
+```
+
+The bundle configures commit markers only. Distribute it through mobile device management.
+
+1. Deploy the archive and executable Git template at the same prefix.
+   Merge the Git configuration into system settings, the Claude Code fragment
+   into managed settings and the Codex fragment into user hooks. Preserve unrelated entries.
+2. New clones inherit `post-commit` from `init.templateDir`. In existing
+   clones, run `git init` in place or install individually if a hook exists.
+3. [Set repository identity](local.md#identify-the-repository) in every checkout.
+   Supply `SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN` to Git hooks.
+   Use the full CLI for transcripts and replay.
+
 ## Distribute decision telemetry
 
-The fleet bundle installs commit Attribution hooks only. Distribute decision telemetry separately.
-
-For Claude Code, set this environment for each Claude Code process through shell profiles, MDM, or the agent's service definition:
+For Claude Code, set these variables privately for each process and restart
+the agent. Tool details supply edit paths.
 
 ```bash
 export CLAUDE_CODE_ENABLE_TELEMETRY=1
@@ -135,67 +148,52 @@ export OTEL_LOG_TOOL_DETAILS=1
 export OTEL_RESOURCE_ATTRIBUTES='user.id=<developer>'
 ```
 
-Restart Claude Code after you change its environment. `OTEL_LOG_TOOL_DETAILS=1` lets Sediment record the file path of each edit.
-
-For Codex, Cursor and pi, follow the [agent steps](local.md#what-the-installer-changes).
-
-## Build the fleet bundle
-
-```bash
-sediment install --fleet --out sediment-fleet --prefix /opt/sediment
-```
-
-Deploy the archive and executable Git template to that same prefix on each
-machine through mobile device management. Merge the Git configuration into
-system settings, Claude Code settings into the platform's managed settings
-and the Codex fragment into each user's hooks. Preserve unrelated entries.
-
-New clones get `post-commit` through `init.templateDir`. In existing clones,
-run `git init` in place to copy the template or install individually.
-[Set repository identity](local.md#identify-the-repository) in every checkout.
-Use the full CLI for transcript extraction and replay. Each user
-[opts in separately](local.md#opt-in-to-transcript-capture).
+For Codex, Cursor and pi, follow [local setup](local.md#install-capture).
 
 ## Verify capture
 
-Follow the [scratch branch test](local.md#verify-capture) for each agent.
-Commit each test file before starting the next Session. Schedule `sediment doctor`
-on managed machines to catch configuration drift.
+**Developer.** Repeat the [scratch branch test](local.md#verify-capture)
+for each agent. Commit each file before the next Session. Schedule
+`sediment doctor` to detect configuration drift. Capture credentials can't
+read Facts — send the operator the Session ID and commit SHA.
 
-For each routed model, an operator should confirm the model and provider
-for that exact Session. Keep the response private.
+**Operator.** For each routed model, use an operator token to verify the
+Session's model and provider. Keep the response private.
 
 ```bash
 curl -fsS -H "Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN" \
   "https://sediment-api.example.com/v1/facts/session/<session_id>/inference-calls"
 ```
 
-If the model replies but the call is missing, inspect callback and API logs
-and check the [gateway contract](../reference/api.md#post-ingestgateway).
+If the model replies but the call is missing, check callback and API logs.
+`gateway_ingest_skipped_no_session` means the [gateway](../reference/api.md#post-ingestgateway)
+didn't supply a usable Session ID.
 
 ## Verify forge delivery
 
-From the test checkout, push the approved scratch branch. With an operator login,
-inspect the commit after CI finishes.
-
-```bash
-git push --set-upstream origin HEAD
-sediment commit "$(git rev-parse HEAD)"
-```
-
-Confirm the expected Session and CI outcome. Verify a real pull request merge
-before using [Merge retention](../operate/measure-agent-work.md#measure-retention-through-merge).
+Push the approved scratch branch with `git push --set-upstream origin HEAD`.
+Send the operator the full SHA from `git rev-parse HEAD`. After CI finishes,
+the operator runs `sediment commit <full SHA>`.
+Check the Session and CI outcome. Verify a real pull request merge before
+measuring [Merge retention](../operate/measure-agent-work.md#measure-retention-through-merge).
 
 ## Remove a developer
 
-Drain and stop any replay worker, [uninstall capture](local.md#uninstall-capture)
-in each clone and [revoke the machine token](../operate/maintain.md#rotate-credentials).
+Drain and stop replay, [uninstall capture](local.md#uninstall-capture) in
+each clone and [revoke the token](../operate/maintain.md#rotate-credentials).
 Stored Facts remain.
 
 ## Remove managed capture
 
-1. Retire the distribution policy, remove webhooks and disable CI senders.
-2. Drain workers, remove gateway callbacks and routing, and revoke capture tokens.
-3. Remove distributed telemetry variables and Sediment entries from managed settings and user hooks. Restart agents.
-4. Check `git config --system --get init.templateDir`. Only if the value points to your fleet prefix, remove that exact value with `sudo git config --system --fixed-value --unset-all init.templateDir /opt/sediment/git-template`. Substitute your actual prefix.
-5. [Uninstall local capture](local.md#uninstall-capture) in every clone. Remove the fleet prefix after the last hook stops using it. Revoke Mirror credentials once no repository needs them.
+1. Retire the distribution policy, webhooks and CI senders.
+2. Drain workers, remove gateway callbacks and routing, then revoke capture tokens.
+3. Remove telemetry variables and Sediment settings and hooks. Restart agents.
+4. Check `git config --system --get init.templateDir`. If it points to the
+   fleet template, remove only that value, substituting your prefix.
+
+   ```bash
+   sudo git config --system --fixed-value --unset-all init.templateDir /opt/sediment/git-template
+   ```
+
+5. [Uninstall local capture](local.md#uninstall-capture) in each clone.
+   Remove the prefix after the last hook stops using it. Revoke unused Mirror credentials.

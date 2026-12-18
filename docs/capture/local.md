@@ -1,12 +1,12 @@
 # Capture work on one machine
 
-Agree on the [privacy boundaries](../architecture.md#privacy-boundaries-and-ceilings)
-before you install hooks. Even with transcripts off, tool arguments can contain code.
-For managed machines, follow [team enrollment](team.md).
+Review [what leaves your machine](../architecture.md#privacy-boundaries-and-ceilings)
+before installing hooks. Agent settings apply across repositories. Even with
+transcripts off, tool arguments can include code.
 
 ## Compare integrations
 
-| Agent | Developer decisions | Commit markers | Gateway calls | Optional Edit observations |
+| Agent | Decisions | Commit markers | Gateway calls | Optional Edit observations |
 | --- | --- | --- | --- | --- |
 | [Claude Code](#claude-code) | Accept and reject | Yes | Yes | Yes |
 | [Codex](#codex) | Accept and reject | Yes | Yes | Per authored file |
@@ -14,32 +14,41 @@ For managed machines, follow [team enrollment](team.md).
 | [pi](#pi) | Implicit accepts | Yes | Yes | Yes |
 | [Copilot Chat](#github-copilot-chat) | Accept, reject and retention | No | No | No |
 
-Agents count different actions. Compare decisions within one Agent harness.
-For a new integration, see the [capture client contract](../agents/capture-clients.md).
+Agents count different actions. Compare decisions within one agent. For
+Copilot Chat, go to [telemetry setup](#github-copilot-chat). For a fleet,
+see [team enrollment](team.md).
 
 ## Install the CLI
 
-On macOS or Linux, install Git and curl. Start and close each agent once so its
-configuration directory exists. If you completed the [quickstart](../quickstart.md),
-skip to repository setup. Otherwise use the deployment version, HTTPS origin
-and machine capture token supplied by your operator.
+**After the [quickstart](../quickstart.md)**, keep the server running and
+[skip to repository setup](#identify-the-repository).
+
+For a **team server**, get the HTTPS origin, version and machine token from
+your operator. On macOS or Linux with Git and curl:
 
 ```bash
 curl -fsSL https://sediment.so/install.sh | \
   sh -s -- --capture-only --version '<deployment version>'
 ```
 
-Follow the `PATH` instructions, check `sediment --version` against the server and sign in with your capture token.
+Follow any `PATH` instructions. Clear stale `SEDIMENT_URL` and
+`SEDIMENT_INGEST_TOKEN` overrides. Check the version, then log in with the
+server origin and enter the token at the prompt.
 
 ```bash
+sediment --version
 sediment login https://sediment-api.example.com --capture
 ```
 
-Login verifies ingest access and stores the token in `~/.sediment/config.json` with mode `0600`.
+After `capture credential enrolled for`, confirm the server and organization.
+Login saves the token in `~/.sediment/config.json` (mode `0600`) and
+preserves any operator login.
 
 ## Identify the repository
 
-Before the first commit, get the numeric repository ID from the GitHub repository API. Never derive it from the name or commit history. In each checkout, substitute the verified ID and forge hostname.
+Use the numeric `id` from the GitHub repository API, for example
+`gh api repos/owner/repo --jq .id`. In each checkout, substitute the ID
+and forge host. Never infer IDs from names or history.
 
 ```bash
 git config --local sediment.repositoryProvider github
@@ -48,15 +57,16 @@ git config --local sediment.repositoryId '<numeric repository ID>'
 git config --get-regexp '^sediment\.repository'
 ```
 
-Check all three values. If Git configuration omits a value, `sediment stamp` reads `SEDIMENT_REPOSITORY_PROVIDER`, `SEDIMENT_REPOSITORY_HOST`, or `SEDIMENT_REPOSITORY_ID`. Missing or invalid identity prevents submission.
-
-For GitHub Enterprise, match the operator's `SEDIMENT_GITHUB_HOST`.
-Set `git config sediment.repo owner/repo` if Git has no recognizable origin.
+Check all three settings. Match `sediment.repositoryHost` to the operator's
+`SEDIMENT_GITHUB_HOST`. Without a recognizable origin, also set
+`git config sediment.repo owner/repo`.
 
 ## Install capture
 
-In each checkout, replace `alice` with your developer ID. For Codex, include
-`--codex-profile sediment`. For approved transcript capture, add `--transcripts`.
+Start and close each agent once so Sediment can detect it. Replace `alice`
+with your developer ID. For Codex, add `--codex-profile sediment`, or
+`--codex-profile gateway` for managed routing. Add
+[`--transcripts`](#opt-in-to-transcript-capture) only with consent.
 
 ```bash
 sediment install --user-id alice .
@@ -64,144 +74,149 @@ sediment install --user-id alice .
 sediment doctor .
 ```
 
-Resolve every `FAIL` before restarting agents from this shell. Repeat the same
-options on reinstall, including after moving the CLI. Omitting the user ID clears it.
-See [install options](../reference/cli.md#sediment-install) for managed environments.
+Fix every `FAIL` and start your agent from this shell. After moving the CLI,
+reinstall with the [same options](../reference/cli.md#sediment-install).
+Omitting `--user-id` clears the ID.
 
 ## What the installer changes
 
-The installer updates shell profiles, private environment files, user-level agent
-settings and the checkout's `post-commit` hook. For non-shell hooks, add the
-printed command manually. The hook runs the Attribution stamper and preserves
-the prior exit status. It writes no Git notes.
-
-A hooked tool marks a Session in the working tree. The next commit consumes
-pending markers even if someone else commits. A marker can reflect a read-only
-command. See [Attribution](../architecture.md#attribution).
+Sediment updates shell profiles, private environment files, agent settings
+and `post-commit`. Non-shell hooks need the printed command added manually.
+The hook preserves the prior exit status. Even read-only tools can mark
+Sessions. The next commit submits pending markers regardless of who commits.
+[Attribution](../architecture.md#attribution) estimates which calls
+contributed code.
 
 ### Claude Code
 
-Start `claude` in the checkout. The `PostToolUse` entry in `~/.claude/settings.json`
-marks edits, writes, notebook edits and all Bash commands. The shell environment
-enables OpenTelemetry tool details for path recovery. Restart existing Sessions
-to load the variables.
-
-With transcripts enabled, Claude Code also uses pre-edit snapshots to measure
-external line changes and can record Rejected edits and Retry linkages.
-External changes can come from formatters or other agents.
+Start `claude` in the checkout. Restart existing Sessions to load telemetry
+that supplies file paths. `PostToolUse` in `~/.claude/settings.json` marks
+edits, writes, notebook edits and Bash. With transcripts, pre-edit snapshots
+help count external changes, including formatter edits. Sediment can also
+record Rejected edits and Retry linkages.
 
 ### Codex
 
-Use `codex --profile sediment -C .` and review the hooks in `/hooks`.
-For a managed gateway, use `gateway` for both install and launch.
-The profile under `CODEX_HOME` (default `~/.codex`) stores a literal token.
-Keep it private and reinstall after rotation. Choose another profile if it
-already has unrelated OpenTelemetry settings.
+Use the same profile for install and launch. Choose a fresh name if it
+already has unrelated telemetry. Profiles under `CODEX_HOME` (default
+`~/.codex`) hold tokens — keep them private and reinstall after rotation.
 
-Every `PostToolUse` can mark a Session. Test decisions with `apply_patch`.
-An interactive rejection can go unreported. Transcript extraction skips
-delete-only patches. This procedure covers Codex CLI 0.153.4.
+In Codex CLI 0.153.4, run `codex --profile sediment -C .`, review and trust
+Sediment in `/hooks`, then test `apply_patch`. Every `PostToolUse` can mark
+a Session. Interactive rejections can go unreported. Transcript extraction
+skips delete-only patches.
 
 ### Cursor
 
-Quit the desktop app completely, then open the checkout with `cursor .`.
-Hooks in `~/.cursor/hooks.json` read `env.sh` directly. If you manage the
-environment yourself, supply the endpoint and capture token to Cursor.
-
-Ask Agent to write a file. A successful `Write` records an implicit accept.
-A failed write or accepted Tab edit marks only the Session. Use the conversation
-ID to check delivery.
+Quit Cursor, then run `cursor .`. Hooks in `~/.cursor/hooks.json` read
+`env.sh`. With `--no-env`, supply the endpoint and token to Cursor. A
+successful Agent `Write` records an implicit accept. Failed writes and
+accepted Tab edits only mark the Session. Use the conversation ID to verify it.
 
 ### pi
 
-Use pi 0.84.1 or later with Node 24.5+ or 22.20+ on the corresponding release line.
-Check the extension path in `~/.pi/agent/settings.json`. Start `pi` or select
-the managed provider with `pi --provider sediment --model '<model ID>'`.
-Both failed and successful `edit` and `write` calls mark Sessions.
-
-With `SEDIMENT_PI_TRANSCRIPTS=1`, extraction runs at shutdown. Keep fork
-parents alongside transcripts. On a persistent one-task host, you can set
-`SEDIMENT_EXTRACT_ON_SETTLE=1`. The first observed file state wins.
+Use pi 0.84.1+ with Node 24.5–24.x or 22.20–22.x. Check the extension in
+`~/.pi/agent/settings.json`. Run `pi` or, for a managed gateway,
+`pi --provider sediment --model '<model ID>'`. Successful and failed `edit`
+and `write` calls mark Sessions.
+[Transcript extraction](../../shims/pi/README.md#opt-in-to-edit-observations)
+runs at shutdown. Keep fork parents beside transcripts. The first
+observation wins.
 
 ### GitHub Copilot Chat
 
-Configure [Copilot telemetry](https://code.visualstudio.com/docs/agents/guides/monitoring-agents)
-or a collector to send authenticated OTLP HTTP/JSON logs to
-[the logs endpoint](../reference/api.md#post-v1logs). Include edit feedback,
-inline completion and edit survival events. Traces alone lack those decisions.
-The installer doesn't configure Copilot Chat. Copilot CLI is outside this integration.
+Configure [VS Code telemetry](https://code.visualstudio.com/docs/agents/guides/monitoring-agents)
+or a collector manually. Send authenticated OTLP HTTP/JSON logs to
+[`/v1/logs`](../reference/api.md#post-v1logs) with edit feedback, inline
+completion and edit survival events. Traces alone lack decisions. Copilot
+CLI is unsupported. [Verify decision counts](#verify-capture).
 
 ## Opt in to transcript capture
 
-Add `--transcripts` to your install command, reload the environment and restart
-the agent. This sends applied text and observed file contents at Session end.
-With `--no-env`, supply `SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN`
-yourself, plus the pi opt-in when applicable. To capture full model exchanges,
-ask your operator to [route the agent through a gateway](team.md#distribute-gateway-routing).
+`--transcripts` sends applied text and observed file contents at Session end.
+Reinstall with the flag, reload `env.sh` and restart the agent. With `--no-env`,
+supply `SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN`, plus
+`SEDIMENT_PI_TRANSCRIPTS=1` for pi. Full model exchanges require
+[gateway routing](team.md#distribute-gateway-routing).
 
 ## Verify capture
 
-Ask the agent to create a small file on a scratch branch. End the Session,
-commit that file and inspect `tail -n 20 ~/.sediment/attribution.log`.
-Look for `observation-delivered` and `delivery_status=acknowledged`.
-Queued deliveries still need replay.
+On a scratch branch, ask the agent to create a small file. End the Session.
+For agents with commit markers, commit the file and check
+`tail -n 20 ~/.sediment/attribution.log`.
 
-An operator can check the Session ID from the `mark` entry after telemetry
-flushes. A capture login can't read Facts. For Codex, Cursor or pi, substitute
-the agent and Session ID in this example.
+- **Commit** — Match the Session ID from `mark` and the commit SHA to
+  `observation-delivered` with `"delivery_status": "acknowledged"`.
+  Queued entries need [replay](#preserve-prepared-payloads-through-outages).
+- **Decision** — Wait for telemetry to flush. A capture token can't read
+  Facts. Give the operator the Session ID and SHA to check the
+  [Session timeline](../reference/api.md#get-querysessionsession_id).
+
+With a local operator login, verify Codex, Cursor or pi while the test
+commit is still `HEAD`:
 
 ```bash
 sediment doctor . --agent codex --session-id '<session_id>'
 ```
 
-Include the transcript or inference checks if enabled. For Claude Code and
-Copilot Chat, compare `sediment facts` before and after an isolated test.
-Look for more Developer decisions. Counts alone can't identify a Session.
+Expect a decision and an observation for `HEAD`. For Codex or pi, add
+`--transcripts` or `--inference-calls` if enabled. For Claude Code or
+Copilot Chat, send the operator the Session ID after an isolated edit. With
+a local operator login and database access, you can also compare
+`developer_decisions` in `sediment facts` before and after. Counts alone
+can't identify a Session.
 
 ## Repair or recover capture
 
-If a stamp failed, compare the logged commit with `git rev-parse HEAD`.
-Fix connectivity or repository identity and run `sediment stamp` only if
-HEAD still matches. Pause commits and recover pending stamps before upgrades.
-Upgrade all worktrees together. Older clients can erase newer markers.
+If a stamp fails, pause commits. Check connectivity and repository identity.
+Missing Git settings fall back to `SEDIMENT_REPOSITORY_PROVIDER`,
+`SEDIMENT_REPOSITORY_HOST` and `SEDIMENT_REPOSITORY_ID`. Invalid or
+incomplete identity blocks delivery.
+
+Run `sediment stamp` only if `git rev-parse HEAD` matches the logged SHA.
+Recover pending stamps before upgrading all worktrees together. Older
+clients can erase newer markers.
 
 ### Recover transcript pairs
 
-If a Claude Code or pi Session ended without running its extractor, run the extractor on the saved transcript. Set `--agent` to `claude-code` or `pi`:
+If extraction missed Session end, set `SID` and `FILE` to the Session ID
+and transcript path. Use `claude-code` or `pi`.
 
 ```bash
 printf '{"session_id":"%s","transcript_path":"%s"}' "$SID" "$FILE" \
   | sediment transcript --agent claude-code
 ```
 
-The extractor reads the files in their current state, so later edits can lower the retention score. Rerunning is safe; the database keeps one copy of each Fact.
+Reruns deduplicate Facts. The extractor reads current files, so later edits
+can lower retention.
 
 ### Preserve prepared payloads through outages
 
-With participant approval, set `SEDIMENT_DELIVERY_DIR` to the same absolute
-persistent path for sender and worker. Let the sender create the private
-directory on encrypted storage. Queued bodies can contain credentials and code.
+With consent, set `SEDIMENT_DELIVERY_DIR` to the same absolute path for
+sender and worker. Let the sender create the private directory on persistent
+encrypted storage. Queued payloads can contain credentials and code. This
+buffer covers commit observations, pi decisions, transcripts and LiteLLM
+callbacks. Check native telemetry, Cursor hooks and webhooks separately.
 
-The buffer covers commit observations, pi decisions, transcripts and LiteLLM
-callbacks. Native telemetry, Cursor hooks and webhooks need separate checks.
-Run `sediment delivery replay --watch` as the sender under a supervisor.
-LiteLLM runs its own worker.
+- Run `sediment delivery replay --watch` as the sender under a supervisor.
+  LiteLLM runs its own worker. Refresh worker credentials after rotation.
+- Check `sediment delivery status`. If status shows `best_effort`, the API
+  accepted a direct send without durable buffer recovery — repair storage
+  before relying on replay. If the buffer reports a storage error, repair
+  directory access. For blocked entries, fix credentials or API errors,
+  stop the worker and run `sediment delivery replay --retry-blocked` until
+  none remain. Restart the worker.
+- Before upgrading, drain with the old CLI and stop replay. Use a new
+  directory when moving from buffer version 1 to 2.
 
-Inspect `sediment delivery status`. On `best_effort`, repair directory access.
-If entries block, fix the credentials or API, stop the worker and run
-`sediment delivery replay --retry-blocked` until the blocked count clears.
-Restart the worker. Full buffers reject new payloads. Entries expire after
-24 hours. Allow up to 2,048 entries or 256 MiB, with 8 MiB per entry.
-The worker backs off up to 60 seconds between retries. Content-free receipts
-last up to seven days. Refresh the worker's credentials after rotation.
-Before upgrading, drain with the old CLI and stop replay.
-Use a fresh directory when moving from a version 1 buffer to version 2.
+Full buffers reject new payloads at 2,048 entries or 256 MiB. Each entry
+holds up to 8 MiB and expires after 24 hours. Retries back off up to 60
+seconds. Content-free receipts last up to seven days.
 
 ## Uninstall capture
 
-Run `sediment uninstall /path/to/repo` in each enrolled clone. To remove
-user-level hooks, environment files and managed Codex telemetry across all
-repositories, include `--agents`. Use the CLI installation that registered pi.
-Review skipped profiles for remaining tokens. Remove only Sediment's blocks
-from those files. Clear any manually configured environment and restart agents.
-Logout alone leaves hooks and their credentials in place.
+Run `sediment uninstall /path/to/repo` in each clone. Add `--agents` to
+remove user hooks, environment files and managed Codex telemetry **across
+all repositories**. Use the CLI that registered pi. Remove only Sediment's
+blocks from skipped profiles, clear manual settings and restart agents.
+`logout` alone leaves hooks and their tokens active.

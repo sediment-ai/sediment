@@ -1,95 +1,116 @@
 # Measure agent work
 
-Use the [operator shell](deploy.md#set-up-an-operator-shell) and replace
-`acme` with your organization. Check [agent coverage](../capture/local.md#compare-integrations)
-before comparing groups. Missing evidence leaves an outcome unknown.
-
-See [report options](../reference/cli.md#sediment-report) and
-[artifact definitions](../reference/schema.md) for the detailed contracts.
+For [CLI reports](../reference/cli.md#sediment-report), use the
+[operator shell](deploy.md#set-up-an-operator-shell) and replace `acme`
+with your organization. For [HTTP reports](#query-reports-over-http),
+use an operator token. Check [agent coverage](../capture/local.md#compare-integrations)
+before comparing groups.
 
 ## Compare model outcomes
 
-For each model, the report counts captured and attributed Inference calls, explicit Developer decisions, CI outcomes, and final Fate. Each repository commit contributes at most one CI trial per model, even when multiple files or calls link to it. A trial requires a Session-to-commit observation and a resolved CI verdict.
+Substitute two captured model names.
+
 ```bash
-sediment report model \
-  --org acme \
-  --since-days 30 \
-  --compare model-a model-b
+sediment report model --org acme --since-days 30 --compare model-a model-b
 ```
-Check sample sizes and compare within repositories. A trend can reverse
-when you pool repositories. Use the adjusted significance result for the
-two metrics. Repeated tests across windows can still produce false positives.
+
+| Metric | What counts |
+| --- | --- |
+| Attribution rate | Attributed calls divided by captured calls. Missing evidence makes this a lower bound. |
+| CI pass rate | Passed trials divided by resolved trials. Each attributed repository commit with a Session observation and resolved verdict counts once per model. |
+
+Check sample sizes, explicit decisions and edit Fate. Compare within
+repositories before pooling them. An overall trend can reverse within
+groups. Use adjusted significance for the two metrics. Testing many
+windows still risks false positives.
 
 ## Find where accepted work stops
-Run `sediment report lifecycle --org acme --json > lifecycle.json`.
-The lifecycle report follows accepted work from decision to commit, pull request, CI, and merge. Each part has its own unit and denominator, so don't add one part's counts to another's.
 
-- Cursor and pi accepts, and automatic Codex approvals, are implicit. They don't enter `accepted_work`. Investigate them through `session_attrition`.
-- `session_commit_unobserved` counts accepted work with no observed commit. Missing commit evidence doesn't prove abandonment.
-- External line counts in `edit_retention` show that something other than the agent changed the file. They don't identify who.
-- If `merge_durability` carries `partial_pull_request_history`, use it to investigate, not to rank repositories, models, or agents.
+```bash
+sediment report lifecycle --org acme --json
+```
+
+Follow decisions through commit, pull request, CI and merge. Each stage
+has its own denominator. Never sum counts across stages.
+
+| Field | Interpretation |
+| --- | --- |
+| `accepted_work` | Explicit accepts. For Cursor, pi and automatic Codex approvals, check `session_attrition`. |
+| `session_commit_unobserved` | No observed commit. The work may still have shipped. |
+| `edit_retention` | External line changes can include formatters. You can't infer authorship. |
+| `merge_durability` | Use results flagged `partial_pull_request_history` for investigation only. Avoid ranking groups. |
 
 ## Find accepted Sessions without a commit
-Run `sediment report abandonment --org acme`.
-`accepted_session_outcomes` marks a Session committed when capture observed a commit. A Session without that evidence stays `attribution_unavailable`. It isn't counted as abandoned.
+
+Run `sediment report abandonment --org acme`. In `accepted_session_outcomes`,
+only Sessions with an observed commit count as committed. The rest stay
+`attribution_unavailable`. Missing evidence doesn't prove abandonment.
 
 ## Check Attribution coverage
+
 Run `sediment report attribution-share --org acme --target-margin 0.1`.
-Check the share of `git_notes` evidence by repository. A drop can indicate missing [Session-to-commit observations](../architecture.md#attribution).
+A drop in the share of `git_notes` matches can indicate missing [commit observations](../architecture.md#attribution).
+Check hooks and delivery in the affected repository.
 
 ## Measure retention through merge
-After the deployment has received pull-request merge webhooks, run `sediment report merge-retention --org acme`.
-Compare retained additions at final head and merge. Review skips and membership first. Rebases can remove ancestry. Low retention identifies neither an error nor its author.
+
+After receiving merge webhooks, run `sediment report merge-retention --org acme`.
+Check skips and commit membership first. Rebases can break ancestry.
+Compare retained additions at final head and merge. Low retention alone
+can't tell you whether the code was wrong or who changed it.
 
 ## Measure whether more compute shortens Sessions
-Compare CPU and memory allocations within the same workload. Run `sediment report compute --org acme --since-days 30`.
 
-Group Sessions by final allocation, including resizes. Compare elapsed time
-and model latency separately. Gaps between calls can include human waiting.
+Run `sediment report compute --org acme --since-days 30`.
+Compare similar workloads by final CPU and memory allocation, including resizes.
+Separate elapsed time from model latency. Gaps can include human waiting.
+
 A negative median difference means the second group finished sooner.
-An interval crossing zero leaves the direction uncertain.
-
-Only randomized assignments support causal comparisons. Check whether later
-resizes moved Sessions out of their assigned groups. An agent may request
-more compute because the task is harder.
+An interval crossing zero leaves direction uncertain. For causal claims,
+require randomized assignment and check whether resizes changed groups.
+Harder tasks can prompt requests for more compute.
 
 ## Investigate a failed CI run
-These HTTP routes require the operator token. Capture tokens can't read them.
-1. List failures for a repository and time window:
-   ```bash
-   curl --get \
-     --header "Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN" \
-     --data-urlencode "repo=acme/backend" \
-     --data-urlencode "captured_after=2026-09-05T11:00:00Z" \
-     --data-urlencode "captured_before=2026-09-05T13:00:00Z" \
-     "https://sediment.example.com/query/ci/failures"
-   ```
-2. Follow the returned commit query to inspect attributed calls and decisions.
-3. Check the Session's commit observations, Pushes and CI outcomes in the
-   [query API](../reference/api.md). Attribution alone can't establish causation.
+
+With an operator token, substitute your API host, repository and time window.
+
+```bash
+curl -fsS --get \
+  --header "Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN" \
+  --data-urlencode "repo=acme/backend" \
+  --data-urlencode "captured_after=2026-09-05T11:00:00Z" \
+  --data-urlencode "captured_before=2026-09-05T13:00:00Z" \
+  "https://sediment.example.com/query/ci/failures"
+```
+
+Follow the returned commit query to inspect attributed calls and decisions.
+Check [Session observations, Pushes and CI outcomes](../reference/api.md#endpoints)
+before drawing conclusions. Attribution alone can't establish causation.
 
 ## Query reports over HTTP
-Two report routes serve bounded windows without shell access: [`GET /v1/reports/model-outcomes`](../reference/api.md#get-v1reportsmodel-outcomes) and [`GET /v1/reports/accepted-work-lifecycle`](../reference/api.md#get-v1reportsaccepted-work-lifecycle). Use an operator token. HTTP cohorts include the start and exclude the end.
-Later evidence through the report cutoff can still resolve outcomes.
 
-Scoped reports select decisions and edits for the selected Sessions. Earlier
-calls can still make a decision ambiguous. CI resolution includes every visible
-attempt through the cutoff for each relevant run, even if an attempt names a
-different commit. CI skip counts still describe the organization. An unrelated
-run can change these counts without changing the selected model's verdicts.
+Request [model outcomes](../reference/api.md#get-v1reportsmodel-outcomes)
+or [accepted work](../reference/api.md#get-v1reportsaccepted-work-lifecycle).
+The cohort includes the start and excludes the end. Evidence through the
+cutoff can still resolve earlier outcomes.
 
-When the evidence cutoff follows the cohort, attribution only needs Pushes
-within reach of the selected calls. Model attribution share uses a separate
-window ending at the cutoff and the preceding 28-day baseline. Only repositories
-with a current share row need baseline Pushes. Scoring uses organization
-activity in the Jaccard window and calls from linked Sessions for the longer
-git-notes window. Both stop at the cutoff. Historical reports rebuild repository evidence at the cutoff even
-when given a previous report's context. A late CI retry remains eligible
-even in the gap between these windows.
+- Decisions and edits come from selected Sessions. Earlier calls can
+  make a decision ambiguous.
+- CI includes all visible attempts for relevant runs through the cutoff,
+  even across commits and time windows. CI skip counts cover the organization.
+- Attribution scores eligible Pushes against organization calls in the
+  Jaccard window and linked Sessions in the longer `git_notes` window.
+  Both stop at the cutoff. Attribution share compares a separate window
+  ending there with the prior 28 days for the same repositories.
 
-A report can still exceed its evidence limit if a selected Session, the
-attribution share baseline or the required repository witnesses are too large.
-Narrow the cohort and check the evidence cutoff before retrying.
+Historical reports rebuild repository evidence at the cutoff. If a report
+exceeds its limits, narrow the cohort and check the cutoff. A single Session,
+baseline or repository history can still exceed the budget.
 
 ## Keep a result reproducible
-With each result, keep the command, its window and `as_of`, the Sediment version, and the result's policy, Provenance, quarantine revision, and skip counts. To reproduce it later, you also need the database backup and the mirrors from that time.
+
+Reports recompute from visible Facts. Quarantine changes the next report;
+it does not rewrite a prior saved file. Save the command, window, `as_of`,
+version, Policy, [Provenance](../reference/schema.md), Quarantine revision
+and skip counts with the report. Preserve a matching database backup and
+Mirrors.
