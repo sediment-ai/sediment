@@ -275,7 +275,10 @@ def test_delivery_failure_retains_markers(tmp_path, monkeypatch, capsys):
     assert [m["session_id"] for m in markers(repo)] == ["first"]
 
 
-def test_marker_replace_failure_preserves_population(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("operation", ["replace", "fsync"])
+def test_marker_write_failure_preserves_population(
+    tmp_path, monkeypatch, capsys, operation
+):
     repo = h.make_repo(tmp_path / "repo")
     mark(repo)
     before = h.marker_file(repo).read_bytes()
@@ -284,13 +287,16 @@ def test_marker_replace_failure_preserves_population(tmp_path, monkeypatch, caps
     def fail(*args, **kwargs):
         raise OSError("private payload")
 
-    monkeypatch.setattr(mod.os, "replace", fail)
+    monkeypatch.setattr(mod.os, operation, fail)
     monkeypatch.setattr(
         sys, "stdin", io.StringIO(json.dumps({"session_id": "later", "cwd": str(repo)}))
     )
     assert mod.cmd_mark("codex") == 0
     assert h.marker_file(repo).read_bytes() == before
-    assert "marker_write_failed" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "marker_write_failed" in captured.err
+    log = (tmp_path / "test.log").read_text()
+    assert "private payload" not in captured.out + captured.err + log
     assert not list(h.git_dir(repo).glob(".sediment-sessions.*.tmp"))
 
 
@@ -390,27 +396,6 @@ def test_marker_lock_deadline_and_stable_inode(tmp_path):
     assert not h.marker_file(repo).exists()
     mark(repo, "later")
     assert lock_path.stat().st_ino == inode
-
-
-def test_file_sync_failure_leaves_previous_complete_population(
-    tmp_path, monkeypatch, capsys
-):
-    repo = h.make_repo(tmp_path / "repo")
-    mark(repo)
-    before = h.marker_file(repo).read_bytes()
-    mod = h.attribution
-
-    def fail(fd):
-        raise OSError("private payload")
-
-    monkeypatch.setattr(mod.os, "fsync", fail)
-    monkeypatch.setattr(
-        sys, "stdin", io.StringIO(json.dumps({"session_id": "later", "cwd": str(repo)}))
-    )
-    assert mod.cmd_mark("codex") == 0
-    assert h.marker_file(repo).read_bytes() == before
-    assert "marker_write_failed" in capsys.readouterr().err
-    assert not list(h.git_dir(repo).glob(".sediment-sessions.*.tmp"))
 
 
 def test_unwritable_diagnostic_path_remains_fail_soft(tmp_path, monkeypatch, capsys):

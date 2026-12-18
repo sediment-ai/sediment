@@ -367,14 +367,16 @@ def analyze_file(path: Path) -> FileMetrics:
     )
 
 
-def _iter_python_files(roots: tuple[str, ...]) -> list[Path]:
+def iter_python_files(roots: tuple[str, ...], checkout: Path = ROOT) -> list[Path]:
     files: list[Path] = []
     for root in roots:
-        base = ROOT / root
+        base = checkout / root
         if not base.exists():
             continue
         for path in sorted(base.rglob("*.py")):
-            if any(part in {"tests", "alembic", "fixtures"} for part in path.parts):
+            if {"tests", "alembic", "fixtures"}.intersection(
+                path.relative_to(checkout).parts
+            ):
                 continue
             files.append(path)
     return files
@@ -385,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", action="store_true", help="print summary metrics")
     args = parser.parse_args(argv)
 
-    prod_metrics = [analyze_file(path) for path in _iter_python_files(PROD_ROOTS)]
+    prod_metrics = [analyze_file(path) for path in iter_python_files(PROD_ROOTS)]
     prod_any = sum(item.any_refs for item in prod_metrics)
 
     failures: list[str] = []
