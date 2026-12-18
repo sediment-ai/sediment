@@ -1,14 +1,8 @@
 # How Sediment works
 
-Sediment records what happened during coding Sessions. You can inspect that
-evidence directly, compare outcomes under a Policy or build training datasets.
-For example, an agent can propose a patch, a developer can accept it, and
-CI can fail on the resulting commit. Each observation remains useful even if
-your criteria for training change.
-
-The API appends Facts to PostgreSQL. Readers can select evidence directly.
-Derivations combine visible Facts, Git history and Policy to produce reports
-and training artifacts.
+A developer can accept a patch that later fails CI. Sediment stores both
+observations as immutable **Facts**. You can inspect them directly or
+change the **Policy** that interprets them for reports and training.
 
 <!-- render: beautiful-mermaid -->
 
@@ -28,132 +22,114 @@ flowchart TD
   D -->|Recovery pairs| E
 ```
 
-## Facts
-
-A Fact records an observation. PostgreSQL stores only append-only domain
-evidence. A Session owns developer Facts and requires a real Session ID.
-Observation times bound the Session. If known user identities conflict,
-the Session stops identifying a single user.
-
-Database UNIQUE indexes deduplicate keyed Facts on redelivery. Keyless Facts
-can repeat. Quarantine appends an exclusion or release. Its latest action
-determines visibility without changing the original Fact.
-
-Sediment indexes each distinct output tool-call ID and the model call ID
-when present. It writes up to 1,000 IDs per batch in the transaction that
-stores the Inference call. [Alias lookups](adr/0023-indexed-call-identifiers.md)
-can check ownership without reading message bodies.
-
-Inference call summary reads accept up to 30,000 Fact IDs and 50,000 Session
-IDs. Each filter uses one PostgreSQL array parameter. If you supply both
-filters, a call must match both. An empty filter selects no calls.
-
-Repository identity combines the organization with the provider, host and
-immutable repository ID. A rename changes the label. Reusing a name or
-sharing a Git commit doesn't establish the same repository lifetime.
-
 ## Capture
 
-[Local hooks](capture/local.md) mark Sessions and send typed events.
-Translators normalize vendor logs into Developer decisions. A human can
-explicitly accept or reject a proposal. A successful automated write can
-produce an implicit accept. Compare decisions within one Agent harness.
+| Source | What Sediment records |
+| --- | --- |
+| [Agent hooks and telemetry](capture/local.md) | Session markers and Developer decisions. Translators normalize vendor logs. A successful write can count as an implicit accept. |
+| [Optional transcripts](capture/local.md#opt-in-to-transcript-capture) | Applied text and later file contents. Claude Code can also report external line counts, Rejected edits and Retry linkages. |
+| [Model gateway](capture/team.md#configure-inference-call-capture) | Inference calls with typed inputs and outputs. A model reply alone doesn't confirm delivery. |
+| [Platform](capture/team.md#capture-compute-allocations) | Session CPU and memory allocations. |
+| [Forge and CI](capture/team.md#configure-push-and-ci-capture) | Pushes, pull request revisions and merges, repository renames and CI outcomes. A Push triggers a Git Mirror refresh. The Mirror supplies diffs. |
 
-Opt-in transcript extraction pairs applied text with the file observed at
-Session end. A Derivation computes the Edit retention score and Fate.
-Claude Code can also record external line counts, Rejected edits and Retry
-linkages. A missing observation window leaves external changes unknown.
-A formatter can change a file just as a person can.
+Compare decisions within one Agent harness. Edit retention and Fate derive
+from observed text. A formatter can change a file, and a missing observation
+window leaves external changes unknown.
 
-A [gateway](capture/team.md#configure-inference-call-capture) captures typed
-model inputs and outputs as Inference calls. The platform can report Compute
-allocations for the same Session. A successful model response alone tells
-you nothing about delivery to Sediment.
+## Facts
 
-Forge webhooks record Pushes, pull request revisions and merges, repository
-renames and CI outcomes. A Push triggers a background Mirror refresh.
-The Push records a ref change. The Mirror supplies the actual diff.
+PostgreSQL UNIQUE indexes deduplicate keyed Facts. Keyless Facts can repeat.
+Quarantine appends an exclusion or release. The latest action controls
+visibility without rewriting the Fact.
+
+- **Session** — Developer Facts require a real Session ID. Observation times
+  bound the Session. Conflicting known users permanently clear its user ID.
+- **Repository** — The organization, provider, host and immutable repository ID
+  identify one repository across renames. A name or commit alone cannot.
+
+Sediment [indexes](adr/0023-indexed-call-identifiers.md) distinct output
+tool-call IDs and the model call ID with each Inference call. Batches of
+up to 1,000 IDs share the call's transaction. Readers can check ownership
+without loading messages. Summary reads accept up to 30,000 Fact IDs and
+50,000 Session IDs, each as one PostgreSQL array. Filters intersect.
+An empty filter matches nothing.
 
 ## Attribution
 
-The Attribution stamper submits pending Session markers after a commit.
-A Session-to-commit observation establishes an association. Even a read-only
-tool can leave a marker. Attribution estimates which Inference call contributed
-to each changed file.
+After a commit, the Attribution stamper submits pending Session markers
+over HTTP. Even a read-only tool can leave a marker. The observation links
+a Session to a commit without proving which call contributed code.
 
-For each eligible file in a Push, Sediment compares nonblank added lines
-against model text and string values in tool arguments. Reasoning and tool
-results stay out of the comparison.
+To estimate that contribution for each file in a Push, Sediment compares
+nonblank additions with model text and strings in tool arguments. It
+excludes reasoning and tool results. Each method has its own Policy
+threshold and time window.
 
-1. Try calls in observed Sessions first. The historical source name is
-   `git_notes` even though the hook sends HTTP events.
-2. If none qualifies, try Jaccard token overlap across the organization's
-   calls. This fallback discounts Confidence by the similarity score.
-3. If neither meets its Policy threshold and time window, leave the file
-   unattributed. Keep at most one Attribution per repository, commit and path.
+1. Try calls from observed Sessions (`git_notes` in reports).
+2. If none qualify, compare tokens across the organization's calls
+   (`jaccard`). Similarity discounts Confidence for these matches.
+3. Keep at most one match per repository, commit and path. If neither
+   method finds a qualifying call, leave the file unattributed.
 
-A rebase can separate a commit from its original observation. A falling
-share of observed matches can indicate missing hooks or delivery failures.
-Similarity can't replace a missing observation in a factual Session outcome.
+Rebases can separate commits from observations. If `git_notes` coverage
+falls, check hooks and delivery. Similarity alone can't establish that a
+Session reached a commit.
 
 ## Derivation
 
-A run reads one repeatable-read snapshot of visible Facts and Quarantine
-actions. It locks relevant Mirrors in repository order to keep Git objects
-stable. Given the same evidence and Policy, results are independent of
-ingest order and wall time.
+A Derivation reads one repeatable-read snapshot of visible Facts and Quarantine
+actions. It locks Mirrors in repository order to stabilize Git history.
+The same evidence and Policy give the same result regardless of wall
+time or ingest order.
 
-An **Attributed completion** connects an Inference call to decisions,
-retention and Verifier results. Ambiguous attachments drop under Unique-or-drop.
-A **Rollout** orders a Session's Turns. When the next input doesn't replay
-the prior conversation and output, a new Segment starts. Both Segments
-remain available for review.
-
-CI outcomes describe individual attempts. CI resolution groups attempts by
-provider run and orders them by attempt number. A resolved verdict, its
-reliability and the Confidence in a training label answer different questions.
-
-For [scoped training](adr/0030-scoped-training-evidence.md), Sediment
-expands matching Sessions and includes competing candidates and historical
-alias witnesses from across the organization. The bundle records the Policy
-digest, source cutoff, Quarantine revision and Mirror revisions. Its Session
-split keeps a Session together across artifacts. Similar tasks in different
-Sessions can still cross the split.
+- An **Attributed completion** joins one Inference call to decisions,
+  retention and Verifier results. Sediment skips ambiguous matches.
+- A **Rollout** orders a Session's Turns. A new Segment starts when an
+  input doesn't replay the previous conversation and output.
+- **CI resolution** groups attempts by provider run and orders them by
+  attempt number. Reliability can discount Confidence without changing
+  the verdict.
 
 ## Export
 
-Each [training objective](exports/training-data.md) applies its own Evidence
-recipe. A retained edit might qualify for imitation while providing no
-contrasting preference. Recovery derives failed and passing commit pairs
-directly from Facts and Git history. [Consumer profiles](exports/consumers.md)
-adapt the resulting rows to a tested downstream contract.
-
 [Reports](operate/measure-agent-work.md) recompute outcomes on demand.
-[Evidence reads](operate/resume-with-evidence.md) select exact captured parts.
-Neither requires training data. A missing tool result can't be reconstructed
-unless a captured request includes it.
+[Evidence reads](operate/resume-with-evidence.md) return captured parts.
+A tool result is available only if a captured request includes it.
+
+Each [training objective](exports/training-data.md) has its own Evidence
+recipe. A retained edit can qualify for imitation without a contrasting
+response for preference training. Recovery pairs come directly from Facts
+and Git history. [Consumer profiles](exports/consumers.md) adapt rows to
+specific loaders and formats.
+
+[Scoped bundles](adr/0030-scoped-training-evidence.md) include whole matching
+Sessions and the competing calls, historical identifiers and repository
+evidence needed to resolve them. The manifest records the cutoff, Policy
+digest, Quarantine revision and Mirror revisions. The split keeps each
+Session together. Similar tasks in different Sessions can cross the split.
 
 ## Privacy boundaries and ceilings
 
-A commit observation carries identifiers. Claude Code and Codex decision
-telemetry can include patch text even with transcripts off. Their Translators
-remove account email and account identifiers but preserve explicit user IDs.
-Transcript extraction can send file contents and refused proposals. Gateway
-capture can expose full prompts and responses.
+| Channel | What the server can receive |
+| --- | --- |
+| Commit observation | Session, repository and commit identifiers |
+| Claude Code and Codex telemetry | Tool arguments and patch text even with transcripts off. |
+| Transcripts | Applied edits, file contents and refused proposals |
+| Gateway | Full prompts and responses |
 
-Basic redaction replaces recognized credentials before storage. It can miss
-secrets. Protect Mirrors, exports and [sender buffers](capture/local.md#preserve-prepared-payloads-through-outages)
-separately. The optional SQLite buffer holds prepared requests for replay
-and can contain unredacted data.
+Before storage, Claude Code and Codex Translators remove account email and
+account IDs but keep explicit user IDs. Basic redaction replaces recognized
+credentials and can miss secrets.
+
+Protect Mirrors, exports and [sender buffers](capture/local.md#preserve-prepared-payloads-through-outages)
+separately. The optional SQLite buffer can hold unredacted requests.
 
 ## Network and trust boundaries
 
-The API authenticates capture separately from operator reads. A retrieval
-token limits an agent to granted Sessions. Reads share bounded worker slots
-and can fail as a whole when the request exceeds a limit. See the
-[API reference](reference/api.md) and [deployment controls](operate/security.md).
+[Credentials](operate/security.md#separate-the-credentials) control who
+can send, read or retrieve evidence. Agent retrieval stays within granted
+Sessions. Reports and evidence reads share limited [API capacity](operate/security.md#bound-api-work).
 
 Sediment sends no analytics. Installation can download dependencies and
-PostgreSQL binaries. Mirror fetches contact configured Git hosts. Evidence
-reads make no model call. If an agent forwards evidence to a model, the
-configured model endpoint determines where it goes.
+PostgreSQL. Mirrors contact configured Git hosts. Reading evidence makes
+no model call. An agent can forward that evidence to its model endpoint.

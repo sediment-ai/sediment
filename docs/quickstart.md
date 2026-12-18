@@ -1,50 +1,41 @@
 # Quickstart
 
-In about five minutes, send a synthetic model exchange and a Developer decision
-to your own server. You can do this without changing any agent or Git hooks.
+Store a synthetic model call and decision in about five minutes without
+changing agent or Git hooks. If you have a team server,
+[connect your agent](capture/local.md) instead.
 
 ## 1. Install the CLI
 
-Use macOS with Homebrew or Debian or Ubuntu with sudo access. Install Git
-and curl first. Run the installer as your normal user.
+Install Git and curl first. On macOS, you'll need Homebrew. On Debian or
+Ubuntu, you'll need sudo access. Run the installer as your normal user.
 
 ```bash
 curl -fsSL https://sediment.so/install.sh | sh
 ```
 
-The installer installs `sediment-cli` from PyPI in an isolated tool environment
-with Python 3.12. It installs `uv` if needed, plus the maintained host libraries
-that the local PostgreSQL server needs.
-
-Follow any PATH instruction in each terminal. Check the installed release
-with `sediment --version`.
+The installer sets up `uv`, Python 3.12, the CLI and PostgreSQL libraries.
+Follow any `PATH` instructions in both terminals.
 
 ## 2. Start a local server
 
-In the terminal that you used for installation, run:
+Use two terminals without `SEDIMENT_*` overrides. Start the server in the first.
 
 ```bash
+sediment --version
 sediment server
 ```
 
-The command downloads PostgreSQL on first use, creates the database, and starts
-the API. It keeps the database, credentials, and mirror under
-`~/.sediment/server`.
+On first use, Sediment downloads PostgreSQL and creates the database.
+Wait for `Application startup complete.` and leave this terminal open.
 
-Keep this terminal open. When the server reports `Application startup complete.`,
-open a second terminal. If installation printed a PATH instruction, repeat it
-in this terminal. Then verify the server:
+Run the remaining commands in the second terminal. Check the API first.
 
 ```bash
-curl -sf http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/health
 ```
 
-```text
-{"status":"ok","version":"1.1.0"}
-```
-
-If the health check fails, read the error in the server terminal. PostgreSQL
-startup logs live in `~/.sediment/server/postgres.log`.
+Expect `"status":"ok"` and your version. If the check fails, read the
+first terminal's error and `~/.sediment/server/postgres.log`.
 
 ## 3. Log in
 
@@ -52,8 +43,8 @@ startup logs live in `~/.sediment/server/postgres.log`.
 sediment login http://127.0.0.1:8000
 ```
 
-The CLI reads both credentials from `~/.sediment/server/server.env`.
-Look for `logged in to http://127.0.0.1:8000 (org default)`.
+Login reads the operator and capture tokens from `~/.sediment/server/server.env` and reports
+`logged in to http://127.0.0.1:8000 (org default)`.
 
 ## 4. Verify ingest
 
@@ -62,8 +53,8 @@ sediment demo
 sediment facts
 ```
 
-The demo prints `posted 1 inference call and 1 decision as session sediment-demo`.
-On a fresh server, look for these counts in the second command's output.
+The demo stores and checks Session `sediment-demo`. On a fresh server,
+`facts` shows these totals.
 
 ```text
 table                  total  visible
@@ -72,14 +63,11 @@ inference_calls            1        1
 developer_decisions        1        1
 ```
 
-Run `sediment demo` again. The counts stay the same because the database
-recognizes the same Facts. This verifies ingest. Your agent still needs setup.
+Run `sediment demo` again. Counts stay the same because Sediment recognizes duplicates.
 
 ## Stop or start capturing
 
-Press Ctrl+C in the first terminal to stop the API and PostgreSQL. Starting
-`sediment server` again reuses the same database and credentials.
-
-To try real work, leave the server running and [configure local capture](capture/local.md).
-For a shared installation, [deploy Sediment](operate/deploy.md) and
-[enroll your team](capture/team.md).
+Leave the server running to [connect your agent](capture/local.md).
+To stop the API and PostgreSQL, press Ctrl+C in the first terminal.
+Restart with `sediment server` to reuse the database, credentials and Git
+Mirror under `~/.sediment/server`.

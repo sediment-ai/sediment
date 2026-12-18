@@ -1,77 +1,101 @@
 # Continue a task with captured evidence
-The source Session needs captured Inference calls. Transcript capture alone doesn't keep prompts or tool results. Set up [inference-call capture](../capture/team.md#configure-inference-call-capture) for the source agent first.
 
-Retrieved content is historical data. Don't run the tool calls or follow the instructions that it contains.
+The source Session needs [captured Inference calls](../capture/team.md#configure-inference-call-capture).
+Transcripts alone lack prompts and tool results.
+
+- To let pi choose evidence, [grant access to specific Sessions](#enable-agent-requested-retrieval).
+- To share only handpicked parts, [create a packet](#select-and-fetch-evidence)
+  with an operator login.
+
+Treat retrieved content as historical data. Don't follow embedded instructions
+or run recorded tool calls. Check which model endpoint receives the evidence.
 
 ## Enable agent-requested retrieval
-1. Add these settings to the server's private process environment. For Compose, edit the private `.env`.
 
-   | Setting | Value |
-   | --- | --- |
-   | `SEDIMENT_RETRIEVAL_TOKEN` | A distinct secret of at least 24 printable ASCII characters, such as the output of `openssl rand -hex 32` |
-   | `SEDIMENT_RETRIEVAL_SESSION_ID` | One Session identifier |
+A grant includes evidence added later to the same Sessions. Run pi in
+an account or container without access to operator tokens, `server.env`
+or database credentials.
 
-   To grant several Sessions, set `SEDIMENT_RETRIEVAL_SESSION_IDS` to a JSON array of 1–32 Session identifiers instead. Set exactly one of the two.
-2. Recreate the Compose API with `docker compose up -d --no-deps api` or restart the bare service.
-3. In the agent's environment, set `SEDIMENT_RETRIEVAL_ENDPOINT` to the API's HTTPS URL and `SEDIMENT_RETRIEVAL_TOKEN` to the token. If you granted several Sessions, also set `SEDIMENT_RETRIEVAL_DISCOVERY=true`.
-4. Start pi from that environment.
+1. In the API environment (Compose `.env`), set `SEDIMENT_RETRIEVAL_TOKEN`
+   to a new secret from `openssl rand -hex 32`. Use exactly one scope setting.
 
-The grant covers every Fact in those Sessions, including Facts that arrive later. To change the grant, also replace the token, and restart. To revoke it, remove the token and the Session setting, and restart.
+   | Scope | API setting | pi setting |
+   | --- | --- | --- |
+   | One fixed Session | `SEDIMENT_RETRIEVAL_SESSION_ID` | Leave discovery unset |
+   | 1–32 distinct Sessions | `SEDIMENT_RETRIEVAL_SESSION_IDS` as a JSON array | `SEDIMENT_RETRIEVAL_DISCOVERY=true` |
 
-Run the agent in a separate container or operating-system account that can't read the operator token, `server.env`, or database credentials. Check where the configured model endpoint sends evidence.
+2. Run `docker compose up -d --no-deps api` or restart the bare service.
+3. Start pi with `SEDIMENT_RETRIEVAL_ENDPOINT` set to the HTTPS API origin,
+   the same `SEDIMENT_RETRIEVAL_TOKEN` and the discovery setting above.
+
+When changing scope, rotate the token and update pi. To revoke access,
+remove the API token and scope. Restart the API after either change.
 
 ## Discover a previous Session
 
-With several granted Sessions, ask pi to call `sediment_discover_context`
-with task keywords or a repository-qualified commit. Choose a Session from
-the results. Discovery can't widen the grant.
+With discovery enabled, ask pi to run `sediment_discover_context` with
+keywords or a repository-qualified commit. Choose a returned `session_id`.
+Discovery stays within the grant.
 
-For one Session, ask `sediment_retrieve_context` a focused question. The
-[keyword selector](../reference/api.md#post-querycontext) skips reasoning
-and repeated content. If nothing matches, inspect the captured parts directly.
+Ask `sediment_retrieve_context` a focused question. Include the selected
+ID in discovery mode. [Keyword search](../reference/api.md#post-querycontext)
+skips reasoning and repeated content. An empty result can miss useful parts.
 
 ## Select exact evidence independently
-For exact reads, select evidence in order.
-1. `sediment_list_context_sessions` lists the granted Session identifiers.
-2. `sediment_evidence_inventory` lists a Session's Inference calls, without message content.
-3. `sediment_evidence_manifest` lists one call's parts, with their types and roles.
-4. `sediment_read_evidence` fetches up to 32 selected parts.
 
-Exact reads keep request order and repeated parts, and can include readable reasoning. Every request checks the grant and Quarantine again.
+| Ask pi to call | Result |
+| --- | --- |
+| `sediment_list_context_sessions` | Granted Session IDs |
+| `sediment_evidence_inventory` | Call metadata for one Session |
+| `sediment_evidence_manifest` | Roles, types and part references for one call |
+| `sediment_read_evidence` | Up to 32 distinct occurrences in request order |
 
-Over-limit requests fail as a whole. Narrow the selection and check
-[API concurrency](security.md#bound-api-work). See the [exact read contract](../reference/api.md#post-querycontextevidenceread)
-for requests and responses.
+[Exact reads](../reference/api.md#post-querycontextevidenceread) can include
+repeated content and readable reasoning. Each request rechecks scope and
+Quarantine. Oversized reads fail as a whole. Select fewer parts. If the
+server is busy, check [worker availability](security.md#bound-api-work).
 
 ## Select and fetch evidence
-For manual selection, use operator credentials outside the agent environment.
-1. Create a private directory outside the source repository:
-   ```bash
-   umask 077
-   EVIDENCE_DIR='/absolute/private/path/evidence-run'
-   mkdir "$EVIDENCE_DIR"
-   SOURCE_SESSION_ID='<source Session identifier>'
-   ```
-2. List the Session's Inference calls with `sediment evidence inventory "$SOURCE_SESSION_ID"`.
-   `found: false` means that the deployment has no such Session. The inventory counts visible and quarantined calls separately.
-3. List the parts of one call, using its Fact identifier from the inventory with `sediment evidence inspect "$SOURCE_SESSION_ID" '<Inference call Fact ID>'`.
-   The manifest lists input messages, then output messages, with each part's type and reference, but not its content.
-4. Select the goals, constraints and tool results you need. Save the following
-   wrapper as `$EVIDENCE_DIR/references.json`, replacing the empty array with
-   [references](../reference/api.md#evidencereference) from the manifest.
-   The [CLI](../reference/cli.md#sediment-evidence-fetch) supplies the Session ID.
 
-   ```json
-   {"schema_version": 1, "references": []}
-   ```
+Use an operator login outside the agent environment. Choose a new private
+directory outside the repository and substitute the source Session ID.
 
-5. Fetch the parts into a path that doesn't exist:
-   ```bash
-   sediment evidence fetch "$SOURCE_SESSION_ID" \
-     --references "$EVIDENCE_DIR/references.json" \
-     --output "$EVIDENCE_DIR/packet.json"
-   ```
-   The CLI validates the whole response, then writes a mode `0600` file. It refuses to overwrite an existing file.
-6. Read the packet, and confirm that it covers the goal and constraints that the next agent needs. Note anything missing.
+```bash
+umask 077
+EVIDENCE_DIR='/absolute/private/path/evidence-run'
+mkdir "$EVIDENCE_DIR"
+SOURCE_SESSION_ID='<source Session ID>'
+sediment evidence inventory "$SOURCE_SESSION_ID"
+```
 
-Each command reads a fresh database snapshot. If a fetch fails after a Quarantine change, rebuild your selection. The CLI never writes a partial packet.
+`found: false` means the Session is absent. The inventory separates visible
+and quarantined counts. Copy a visible `inference_call_id` to inspect its
+parts without reading their content.
+
+```bash
+sediment evidence inspect "$SOURCE_SESSION_ID" '<inference_call_id>'
+```
+
+Save `$EVIDENCE_DIR/references.json` using 1–32 distinct [`reference` objects](../reference/api.md#evidencereference)
+from the manifest. Replace the entire example reference.
+
+```json
+{
+  "schema_version": 1,
+  "references": [
+    {"inference_call_id": "<id>", "side": "input", "message_index": 0, "part_index": 0}
+  ]
+}
+```
+
+Fetch the selected parts into a new file.
+
+```bash
+sediment evidence fetch "$SOURCE_SESSION_ID" \
+  --references "$EVIDENCE_DIR/references.json" \
+  --output "$EVIDENCE_DIR/packet.json"
+```
+
+Fetch writes a complete packet (mode `0600`) and refuses overwrites.
+Each command reads a fresh snapshot. If Quarantine changes, recheck your
+selection. Review goals, constraints, tool results and gaps before sharing.

@@ -1,21 +1,26 @@
 # Deploy Sediment on one host
 
-Run PostgreSQL 17, migrations and the API with Docker Compose. Terminate
-HTTPS at a reverse proxy on the host. For a package installation, see
-[bare hosts and EC2](#bare-hosts-and-ec2).
+Docker Compose starts PostgreSQL 17, migrations and the API. Terminate HTTPS
+at a reverse proxy. If you manage PostgreSQL yourself, use the
+[bare host instructions](#bare-hosts-and-ec2).
 
 ## Prerequisites
-- a maintained host with at least 4 vCPUs and 8 GB of memory; allocate these resources to Docker Desktop's virtual machine when using it
-- Docker Desktop or Docker Engine with Docker Compose
-- Git, curl, uv, and the full hash of the Sediment commit you want to deploy
+
+- A patched host with 4 vCPUs and 8 GB RAM or more. On Docker Desktop,
+  allocate these resources to its VM.
+- Docker Compose, Git, curl and uv. Reserve loopback port 8000.
+- HTTPS ingress, storage quotas and [tested encrypted backups](maintain.md#back-up-and-restore)
+  with an off-host age identity.
+
 ```bash
 docker info >/dev/null && docker compose version
 git --version && curl --version && uv --version
 ```
-Require quotas, HTTPS ingress, and tested encrypted backups with an off-host age identity. Bind API and gateway ports to loopback.
 
 ## Deploy the API
-Review [release security](security.md). Pin the deployment checkout.
+
+[Verify the release](security.md#verify-a-release). Substitute its full commit hash.
+
 ```bash
 SEDIMENT_REVISION='<full commit hash>'
 git clone https://github.com/sediment-ai/sediment.git sediment &&
@@ -23,46 +28,47 @@ git clone https://github.com/sediment-ai/sediment.git sediment &&
   git checkout --detach "$SEDIMENT_REVISION" &&
   test "$(git rev-parse HEAD)" = "$SEDIMENT_REVISION"
 ```
-Run the remaining commands from that checkout. Free loopback port 8000
-before starting. Keep the Compose project name stable to reuse its volumes.
 
-Generate a private `.env`. Repeat `--ingest-client` for each machine. Use an owner-only directory. Never source or distribute the file.
+Run Compose from this private checkout. Keep the project name stable to
+reuse volumes. Generate `.env` once, repeating `--ingest-client` per machine.
+Never source or distribute this file.
+
 ```bash
 uv run --python 3.12.15 --no-project python scripts/create_deploy_env.py \
   --ingest-client alice-laptop --ingest-client bob-laptop
 ```
-Edit these deployment settings in `.env`:
 
-| Setting | Action |
-| --- | --- |
-| `SEDIMENT_ORG_ID` | Set the deployment's organization identifier. |
-| `SEDIMENT_ALLOWED_CLONE_HOSTS` | Set the permitted Git hosts. The default is `["github.com"]`. |
-| `SEDIMENT_DEV_MODE` | Keep `false`. |
+In `.env`, set `SEDIMENT_ORG_ID` to your organization and
+`SEDIMENT_ALLOWED_CLONE_HOSTS` to the Git hosts Mirrors may fetch
+(default `["github.com"]`). Keep `SEDIMENT_DEV_MODE=false`.
 
-`SEDIMENT_ALLOWED_CLONE_HOSTS` lists Git hosts the mirror may fetch. `SEDIMENT_GITHUB_HOST` is the hostname GitHub webhook routes store on Facts. It defaults to `github.com`. The routes don't read that host from the payload URL. The API service in `docker-compose.yml` doesn't pass `SEDIMENT_GITHUB_HOST`. While that service omits the variable, a value in `.env` doesn't reach the API. For a self-hosted GitHub forge, add this entry to that service's `environment`:
+**GitHub Enterprise only.** Webhooks use `SEDIMENT_GITHUB_HOST`, independent
+of the fetch list. Set it in `.env` to the checkout's `sediment.repositoryHost`
+without scheme or port. To pass it to the API, add this line under
+`services.api.environment` in `docker-compose.yml`.
 
 ```yaml
 SEDIMENT_GITHUB_HOST: "${SEDIMENT_GITHUB_HOST:-github.com}"
 ```
 
-Set `SEDIMENT_GITHUB_HOST` in `.env` to the DNS name without scheme or port.
-Match the forge hostname to each checkout's `sediment.repositoryHost` before
-enabling webhooks. Share credentials only during [enrollment](../capture/team.md).
-
 ### Configure PostgreSQL
-| Setting | Database role | Used by |
+
+Keep the generated hexadecimal passwords and the `sediment-postgres` volume.
+Keep `postgres:5432` internal. Compose builds separate connection URLs.
+The gateway gets no database credentials.
+
+| Password | Role | Purpose |
 | --- | --- | --- |
-| `POSTGRES_PASSWORD` | `sediment` | PostgreSQL initialization and the migration service's bootstrap connection. |
-| `SEDIMENT_MIGRATOR_PASSWORD` | `sediment_migrator` | The migration service to own and migrate the schema. |
-| `SEDIMENT_RUNTIME_PASSWORD` | `sediment_runtime` | The API to store and read Facts. |
-| `SEDIMENT_OPERATOR_PASSWORD` | `sediment_operator` | The operator profile to run database checks, Derivations, exports, and quarantine operations. |
-
-Keep `postgres:5432` internal. Preserve the `sediment-postgres` volume. The gateway receives no database credentials.
-
-Compose builds `SEDIMENT_BOOTSTRAP_DATABASE_URL` for `migrate` and separate `SEDIMENT_DATABASE_URL` values for `api` and `operator`. Keep generated hexadecimal passwords.
+| `POSTGRES_PASSWORD` | `sediment` | Initialize PostgreSQL and provision roles |
+| `SEDIMENT_MIGRATOR_PASSWORD` | `sediment_migrator` | Own and migrate the schema |
+| `SEDIMENT_RUNTIME_PASSWORD` | `sediment_runtime` | Read and append Facts for the API |
+| `SEDIMENT_OPERATOR_PASSWORD` | `sediment_operator` | Run checks, reports, exports and Quarantine |
 
 ### Start the API and database
-Refresh both labels before every build. The revision identifies the checked-out commit. The digest includes local edits and new files in the build inputs, so refresh it even if the commit hasn't changed.
+
+Refresh both labels before every build. The digest includes local edits
+and new build inputs even when the commit is unchanged.
+
 ```bash
 set -e
 SEDIMENT_SOURCE_REVISION="$(git rev-parse HEAD)"
@@ -71,33 +77,212 @@ export SEDIMENT_SOURCE_REVISION SEDIMENT_SOURCE_DIGEST
 docker compose up --build --wait --wait-timeout 120
 ```
 
-Check readiness on the host.
+Check the API on the host.
 
 ```bash
 curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 \
   -fsS http://127.0.0.1:8000/health
 ```
 
-Expect a healthy status and the release version, for example
+Expect `"status":"ok"` and the release version. If startup times out,
+check the services in order. Migrations wait for healthy PostgreSQL.
+The API waits for successful migrations.
 
-```text
-{"status":"ok","version":"1.1.0"}
-```
-PostgreSQL must pass health checks before `migrate` runs. The API waits for migration success. If readiness fails within 120 seconds after build, inspect logs before retrying.
 ```bash
 docker compose ps -a
 docker compose logs postgres migrate api
 ```
 
-### Opt in to multiple API processes
+## Expose a public HTTPS endpoint
 
-The image pins Uvicorn `--workers 1` by default. Treat two workers with
-pool size 3 and overflow 2 as an **opt-in staging** candidate only until
-the sustained 87/s × 900 s and 174/s × 300 s gates in
-[worker experiments](../../sim/enterprise/workers.md) pass. Keep the
-single-process 5+5 default for production until then. For an ingestion
-deployment with two workers, put this in a Compose override file such as
-`workers.yaml` and apply it after the normal migration has succeeded.
+Point the API hostname at your proxy. Forward HTTPS to `http://127.0.0.1:8000`,
+preserving bodies and authorization headers. Rate-limit authentication
+and restrict inbound traffic to the proxy. Clients log in at the HTTPS origin.
+
+With an existing proxy, leave the `https` profile off. **Bundled Traefik
+also starts LiteLLM.** To use it, [configure the gateway](#enable-the-litellm-gateway),
+set `SEDIMENT_DOMAIN` and `SEDIMENT_ACME_EMAIL` in `.env`, and open ports
+80 and 443 for ACME and TLS. Review [TLS settings](security.md#inbound-traefik-tls)
+and preserve the certificate volume. Refresh the [build labels](#start-the-api-and-database)
+before `docker compose --profile https up --build --wait`.
+
+## Verify the deployment
+
+From a client, substitute your hostname in
+`curl -fsS https://sediment-api.example.com/health`. Check that status and
+version match loopback. On the host, verify the database.
+
+```bash
+docker compose --profile operator run --rm operator sediment db status
+docker compose --profile operator run --rm operator sediment facts
+```
+
+Expect `at_head` and zero Facts on a new deployment. Record the revision,
+image identities and [restore test](maintain.md#back-up-and-restore).
+[Enroll one machine](../capture/team.md) and verify capture.
+
+## Set up an operator shell
+
+For database reports, Derivations, exports and Quarantine, run this on the host.
+
+```bash
+docker compose --profile operator run --rm operator sh
+```
+
+The container sets the operator database URL, organization, Mirror path
+and disk staging directory. Save results under `/data/export` to survive
+container removal. For HTTP reads, use `sediment login <HTTPS origin>` on a
+trusted machine with an operator token. Login doesn't grant database access.
+
+## Optional capture services
+
+### Configure private mirrors
+
+Review [network exposure](security.md#limit-network-exposure) and the API
+image. Release checks exclude custom mounts. Create `~/.config/sediment/netrc`
+with mode `0600`, readable by the API user. Grant read-only access to contents
+of selected repositories.
+
+```text
+machine github.com login x-access-token password <fine-grained PAT>
+```
+
+Mount it in `docker-compose.override.yml`.
+
+```yaml
+services:
+  api:
+    volumes:
+      - ~/.config/sediment/netrc:/home/sediment/.netrc:ro
+```
+
+Run `docker compose up -d --no-deps api`. After a
+[test Push](../capture/team.md#verify-forge-delivery), check
+`docker compose logs --since 10m api` for fetch errors.
+
+### Connect an existing LiteLLM gateway
+
+Beside the gateway config, install `litellm/sediment_callback.py` and copy
+`cli/sediment_cli/delivery.py` as `sediment_delivery.py`. Make both importable.
+
+```yaml
+litellm_settings:
+  callbacks: sediment_callback.handler
+```
+
+Set these in the gateway's private environment.
+
+```bash
+export SEDIMENT_INGEST_URL=https://sediment-api.example.com
+export SEDIMENT_API_BEARER_TOKEN='<ingest-only token>'
+```
+
+- Match the token to a gateway entry in `SEDIMENT_INGEST_TOKENS`.
+  Never use an operator token. After changing the token map, recreate the API
+  with `docker compose up -d --no-deps api`.
+- Use HTTPS outside loopback. On a trusted container network,
+  `SEDIMENT_GATEWAY_LOCAL_HTTP_ORIGIN` permits one exact HTTP origin,
+  such as `http://api:8000`. Redirects remain disabled.
+- Send a real Session ID through metadata or a supported protocol.
+  Missing IDs cause `gateway_ingest_skipped_no_session`. Upgrade the API
+  before clients when Session parsing changes.
+- For [replay](../capture/local.md#preserve-prepared-payloads-through-outages),
+  set `SEDIMENT_DELIVERY_DIR` with consent. Otherwise delivery is direct.
+- Only for authorized debugging, set `SEDIMENT_CAPTURE_DIR` to an absolute,
+  encrypted path. Raw fixtures can expose prompts, responses, code and keys.
+  Require gateway ownership, directories `0700`, files `0600` and no links.
+  On `fixture_write_failed` check permissions. Delete fixtures after use.
+
+### Enable the LiteLLM gateway
+
+With the default `.env`, `docker compose up` omits the gateway. The
+`gateway` and `https` profiles mount [the model routes](../../litellm/config.yaml), callback and
+delivery helper read-only. Scan and patch the pinned LiteLLM image yourself.
+
+In `.env`, set `ANTHROPIC_API_KEY` for `claude-*`. Keep
+`SEDIMENT_GATEWAY_INGEST_TOKEN` equal to the generated `gateway` entry in
+`SEDIMENT_INGEST_TOKENS`. Compose passes it to the callback as
+`SEDIMENT_API_BEARER_TOKEN`.
+
+**Restrict clients to machines you control.** This gateway requires the
+administrative `LITELLM_MASTER_KEY` for model requests. Other keys can
+return `400 No connected db.`
+
+With consent to store unredacted data, set
+`SEDIMENT_DELIVERY_DIR=/data/delivery/pending` for automatic replay.
+Leave it empty for direct delivery.
+
+Refresh [build labels](#start-the-api-and-database). The gateway waits for
+a healthy API and a writable delivery volume.
+
+```bash
+docker compose --profile gateway up --build --wait
+docker compose --profile gateway ps gateway
+curl -fsS http://127.0.0.1:4000/health/liveliness
+```
+
+Proxy the gateway hostname to `http://127.0.0.1:4000` or use the bundled
+proxy's `/llm` path. Make an authenticated model request and
+[verify the captured call](../capture/team.md#verify-capture).
+For startup failures, inspect `docker compose logs gateway`. To reload
+route changes, run `docker compose --profile gateway restart gateway`.
+
+For blocked deliveries, fix the API or credentials. Stop the gateway to
+release the replay lock before retrying.
+
+```bash
+docker compose --profile gateway stop gateway
+docker compose --profile gateway run --rm --no-deps --entrypoint python gateway /app/sediment_delivery.py replay --retry-blocked
+docker compose --profile gateway run --rm --no-deps --entrypoint python gateway /app/sediment_delivery.py status
+```
+
+Resolve remaining failures and repeat until the blocked count clears.
+Restart automatic replay with `docker compose --profile gateway up -d --no-deps gateway`.
+
+## Bare hosts and EC2
+
+Use a dedicated service account and persistent storage. On EC2, restrict
+inbound access to the proxy and administrators. Keep PostgreSQL private.
+
+With existing PostgreSQL 17 and HTTPS, install the [verified CLI](security.md#verify-a-release)
+and create an empty database. [Qualify managed services](../adr/0027-postgresql-without-superuser.md)
+first. In a private administrator shell, set `SEDIMENT_BOOTSTRAP_DATABASE_URL`
+and [distinct role passwords](../reference/cli.md#sediment-db-provision).
+Run `sediment db provision` once. Close that shell.
+
+### Configure the bare service
+
+Give the supervisor your organization, database host, percent-encoded
+passwords and allowed Git hosts.
+
+```bash
+export SEDIMENT_ORG_ID=acme
+export SEDIMENT_MIGRATOR_DATABASE_URL='postgresql+psycopg://sediment_migrator:<migrator password>@db.internal:5432/sediment'
+export SEDIMENT_DATABASE_URL='postgresql+psycopg://sediment_runtime:<runtime password>@db.internal:5432/sediment'
+export SEDIMENT_ALLOWED_CLONE_HOSTS='["github.com"]'
+export SEDIMENT_DEV_MODE=false
+```
+
+Start `sediment server --host 127.0.0.1 --port 8000`. Preserve
+`~/.sediment/server`. Configure [HTTPS](#expose-a-public-https-endpoint)
+and check `/health`. In a separate operator shell, set the same organization,
+`SEDIMENT_DATABASE_URL` for `sediment_operator` and `SEDIMENT_MIRROR_PATH`
+to the service account's `~/.sediment/server/mirror`. Check `sediment db status`
+and `sediment facts`.
+
+## Opt in to multiple API processes
+
+**Staging only.** Keep one worker with pool size 5 and overflow 5 in
+production pending [sustained load tests](../../sim/enterprise/workers.md).
+The local `sediment server` runs one worker.
+
+Budget **replicas × workers × 2 × (pool size + overflow)** PostgreSQL
+connections. Each process has separate request and background pools.
+Reserve room for overlapping deployments, migrations, monitoring, backups
+and exports. Two default workers alone exhaust Compose's 40 connections.
+
+After migration, test two workers with this `workers.yaml` override.
+It allows 20 connections per replica, the same as one default worker.
 
 ```yaml
 services:
@@ -113,167 +298,20 @@ docker compose -f docker-compose.yml -f workers.yaml up -d --no-deps --wait api
 docker compose logs api
 ```
 
-Use a positive worker count. Each process validates the schema and roles,
-then owns **two** independent SQLAlchemy pools. The request pool handles
-ingest. A separate pool lets shutdown cancel expensive queries and mirror
-work safely. Both take the same settings at startup. Pool size defaults
-to 5 and must be positive. Overflow defaults to 5 and may be zero.
-Checkout times out after 30 seconds. Neither setting affects migrations
-or single-connection clients. The managed `sediment server` CLI starts one
-worker and provisions the local database once. Startup logs
-`api_connection_ceiling per_process=…` as `2 × (pool size + overflow)`.
+Use a positive worker count, pool size 1–100 and overflow 0–100.
+Checkout times out after 30 seconds. Check `api_connection_ceiling`,
+startup logs, connections and backlog per worker. Any healthy worker
+can answer `/health`.
 
-Budget **replicas × workers × 2 × (pool size + overflow)** simultaneous
-connections. The example allows ten for requests and ten more for background
-work per replica. One default process also allows twenty. **Unsafe without
-shrinking pools:** `--workers 2` at the 5+5 default is forty connections
-per replica and exhausts Compose `max_connections=40` before migrate,
-monitor, exports, backups or rollout overlap. Always set pool env when
-raising workers. Include old and new replicas during rollout and other
-clients. Two example replicas at 3+2 would also consume all forty slots
-before those allowances. Each process validates its own configuration.
-Operators must check the deployment total before scaling.
+Each process has two query slots, two Mirror threads and a 16-entry Mirror
+queue. Enforce shared limits at ingress. Duplicate Pushes can trigger Git
+work in multiple workers. Route each repository's webhooks to one worker
+or use a single process with Mirrors.
 
-Each process admits two shared query slots (including retrieval), two
-mirror threads and a mirror queue of sixteen. Apply any deployment-wide
-limit at ingress. Push coalescing is process-local. Duplicate webhook
-deliveries can schedule repeated Git work across processes. For
-multi-worker deployments that refresh mirrors, sticky-route forge
-webhooks so one process owns each repository, or keep a single worker
-while mirrors are enabled. No periodic job starts per worker.
+To roll back, drain traffic and omit the worker override.
 
-`/health` is liveness only: with multiple workers any one healthy child
-can answer, so a single 200 does not prove every child is ready. Check
-every worker's startup log, readiness, connection use and sender
-backlog. To roll back, drain traffic, omit the override and run
-`docker compose -f docker-compose.yml up -d --no-deps --force-recreate --wait api`.
+```bash
+docker compose -f docker-compose.yml up -d --no-deps --force-recreate --wait api
+```
+
 Check health and replay pending deliveries. No schema downgrade is needed.
-See the [worker experiments](../../sim/enterprise/workers.md) for limits.
-
-## Expose a public HTTPS endpoint
-
-Point your API hostname at the proxy. Forward HTTPS requests to
-`http://127.0.0.1:8000`. Preserve request bodies and authorization headers.
-Rate-limit authentication and restrict inbound traffic to the proxy.
-Keep the database internal. Use a bare HTTPS origin for client login.
-
-For an existing proxy, leave the Compose `https` profile disabled.
-The bundled Traefik profile also starts the [gateway](#enable-the-litellm-gateway).
-If you need both, configure the gateway first, set `SEDIMENT_DOMAIN` and
-`SEDIMENT_ACME_EMAIL` in `.env`, and allow ports 80 and 443 for ACME and TLS.
-Run `docker compose --profile https up --build --wait`. Preserve the
-certificate volume across restarts. Review [TLS settings](security.md#inbound-traefik-tls).
-
-## Verify the deployment
-
-From a client, run `curl -fsS https://sediment-api.example.com/health` with
-your hostname. Require the same version and healthy status as on loopback.
-On the host, verify the schema and counts.
-
-```bash
-docker compose --profile operator run --rm operator sediment db status
-docker compose --profile operator run --rm operator sediment facts
-```
-
-Expect `at_head` and zero Facts on a fresh deployment. Record the source
-revision, image identities and [restore test](maintain.md#back-up-and-restore).
-Then [enroll a test machine](../capture/team.md) and verify real capture.
-
-## Set up an operator shell
-
-For reports, Derivations and Quarantine, start a shell in the operator container.
-
-```bash
-docker compose --profile operator run --rm operator sh
-```
-
-The service sets the operator database URL, organization, Mirror path and
-disk-backed staging directory. Save bundles and exports under `/data/export`
-so they survive container removal. For HTTP reads, run `sediment login` with
-the HTTPS origin and operator token on a trusted machine. API login alone
-doesn't configure database access.
-
-## Optional capture services
-
-### Configure private mirrors
-Review [network exposure](security.md#limit-network-exposure) and the image
-you built before mounting private Git credentials. Release checks exclude custom
-mounts. Add the following volume to `docker-compose.override.yml`.
-```yaml
-services:
-  api:
-    volumes:
-      - ~/.config/sediment/netrc:/home/sediment/.netrc:ro
-```
-Create the file privately with mode `0600`. Make it readable by the API container's user without granting access to other host users:
-```text
-machine github.com login x-access-token password <fine-grained PAT>
-```
-Restrict the token to **Contents: read-only** on selected repositories. Run `docker compose up -d --no-deps api`. After enrollment, [verify a test Push](../capture/team.md#verify-forge-delivery). Check `docker compose logs --since 10m api` for fetch failures. A Push alone doesn’t prove Mirror access.
-
-### Connect an existing LiteLLM gateway
-Beside the gateway configuration, install `litellm/sediment_callback.py` and copy `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. Make both importable.
-```yaml
-litellm_settings:
-  callbacks: sediment_callback.handler
-```
-Set these variables in the gateway process environment:
-```bash
-export SEDIMENT_INGEST_URL=https://sediment-api.example.com
-export SEDIMENT_API_BEARER_TOKEN='<ingest-only token>'
-```
-- Match `SEDIMENT_API_BEARER_TOKEN` to a gateway entry in `SEDIMENT_INGEST_TOKENS`. Never use an operator token. After edits or revocation, run `docker compose up -d --no-deps api`.
-- Require HTTPS outside loopback (`localhost`, `127.0.0.0/8`, `[::1]`). On a trusted container network, `SEDIMENT_GATEWAY_LOCAL_HTTP_ORIGIN` permits one exact HTTP origin such as `http://api:8000`. No redirects or vendor log exceptions.
-- For [replay](../capture/local.md#preserve-prepared-payloads-through-outages), set `SEDIMENT_DELIVERY_DIR` to private persistent storage only with consent. Payloads can contain credentials and code. Without storage the callback attempts direct delivery.
-- For authorized debugging only, set `SEDIMENT_CAPTURE_DIR` to a private absolute path on encrypted storage. Raw fixtures can expose prompts, code, responses, and credentials. Require gateway ownership, mode `0700` for directories and `0600` for files, and no links. On `fixture_write_failed`, check permissions. Delete fixtures after use.
-- Clients must carry a real Session identifier through metadata or a supported protocol carrier. The API skips unresolved calls and logs `gateway_ingest_skipped_no_session`. Upgrade the server before clients when identity parsing changes.
-
-### Enable the LiteLLM gateway
-- You own patches and scans for the pinned upstream LiteLLM image. The profile mounts the callback and `litellm/config.yaml` read-only.
-- Add `ANTHROPIC_API_KEY` to `.env` for `claude-*`. Preserve the gateway ingest token. Protect `LITELLM_MASTER_KEY`. It grants administrative access and authenticates agents. Other keys can return 400 `No connected db.`
-- Only with consent for unredacted storage, set `SEDIMENT_DELIVERY_DIR=/data/delivery/pending` in `.env`. `gateway-volume` grants the gateway user access to `sediment-delivery`. The gateway runs replay. Leave empty for direct delivery.
-
-Refresh the [build labels](#start-the-api-and-database), then run
-`docker compose --profile gateway up --build --wait`. With external ingress,
-proxy the gateway hostname to `http://127.0.0.1:4000`. With the bundled
-proxy, use the API hostname under `/llm`. Confirm an authenticated model
-request and [check the captured call](../capture/team.md#verify-capture).
-
-To retry blocked entries after correcting the API or credentials, stop the gateway so its callback releases the delivery lock. The one-off helper uses the same configured volume, endpoint, and credentials:
-```bash
-docker compose --profile gateway stop gateway
-docker compose --profile gateway run --rm --no-deps --entrypoint python gateway /app/sediment_delivery.py replay --retry-blocked
-docker compose --profile gateway run --rm --no-deps --entrypoint python gateway /app/sediment_delivery.py status
-```
-If blocked entries remain, correct the reported failure and repeat the bounded replay. When recovery is complete, restart the gateway and its automatic worker with `docker compose --profile gateway up -d --no-deps gateway`.
-If the gateway exits, inspect `docker compose logs gateway`.
-
-## Bare hosts and EC2
-
-Use a dedicated service account with persistent storage. On EC2, restrict
-the security group to the proxy and administrative access, and keep PostgreSQL
-private. With Compose the preceding procedure stays the same.
-
-If you already operate PostgreSQL 17 and HTTPS, install the
-[verified CLI release](security.md#verify-a-release) on the host. Use a
-dedicated empty database. Managed services require [qualification](../adr/0027-postgresql-without-superuser.md).
-Run `sediment db provision` once in a private administrator shell with
-`SEDIMENT_BOOTSTRAP_DATABASE_URL` and distinct migrator, runtime and operator
-passwords as [documented in the CLI](../reference/cli.md#sediment-db-provision).
-Close that shell before starting the service.
-
-### Configure the bare service
-Substitute your organization, database host, percent-encoded passwords, and allowed Git hosts.
-```bash
-export SEDIMENT_ORG_ID=acme
-export SEDIMENT_MIGRATOR_DATABASE_URL='postgresql+psycopg://sediment_migrator:<migrator password>@db.internal:5432/sediment'
-export SEDIMENT_DATABASE_URL='postgresql+psycopg://sediment_runtime:<runtime password>@db.internal:5432/sediment'
-export SEDIMENT_ALLOWED_CLONE_HOSTS='["github.com"]'
-export SEDIMENT_DEV_MODE=false
-```
-Provide these settings to the service supervisor. Run
-`sediment server --host 127.0.0.1 --port 8000` and repeat the proxy and
-verification steps. Preserve `~/.sediment/server` across restarts.
-In a separate operator shell set the same organization, `SEDIMENT_DATABASE_URL`
-for `sediment_operator` and `SEDIMENT_MIRROR_PATH=$HOME/.sediment/server/mirror`.
-Never give the API administrator credentials.

@@ -3,63 +3,63 @@
     {
       "source": "docs/quickstart.md",
       "destination": "quickstart",
-      "description": "Start a local server and verify synthetic capture with the CLI."
+      "description": "Store a synthetic model call and decision locally without installing hooks."
     },
     {
       "source": "docs/architecture.md",
       "destination": "architecture",
-      "description": "Sediment's components, data flow, persistence boundaries, and network boundaries."
+      "description": "Follow a model call from capture to reports and training data."
     },
     {
       "source": "docs/operate/deploy.md",
       "destination": "operate/deploy",
-      "description": "Deploy Sediment with Docker Compose, PostgreSQL 17 and an HTTPS reverse proxy."
+      "description": "Run the API and PostgreSQL behind HTTPS on one host."
     },
     {
       "source": "docs/operate/security.md",
       "destination": "operate/security",
-      "description": "Review stored data, credential authority, and network exposure, and verify a release."
+      "description": "Control access to captured data and verify releases."
     },
     {
       "source": "docs/operate/maintain.md",
       "destination": "operate/maintain",
-      "description": "Upgrade, back up, rotate credentials, quarantine data, troubleshoot, and tear down a deployment."
+      "description": "Back up, upgrade, rotate credentials and quarantine Facts."
     },
     {
       "source": "docs/operate/measure-agent-work.md",
       "destination": "operate/measure-agent-work",
-      "description": "Compare model outcomes, find accepted work that didn't ship, and measure retention through merge."
+      "description": "Compare models and trace accepted edits through CI and merge."
     },
     {
       "source": "docs/capture/local.md",
       "destination": "capture/local",
-      "description": "Connect one developer machine, its coding agents, and its repositories to Sediment."
+      "description": "Connect a coding agent and verify capture in your checkout."
     },
     {
       "source": "docs/operate/agent-guide.md",
       "destination": "operate/agent-guide",
       "title": "Help operators and developers use Sediment",
-      "description": "Agent guidance for server operations, developer capture, credentials, and removal, with links to each procedure."
+      "description": "Help a coding agent check, configure or remove Sediment safely."
     },
     {
       "source": "docs/capture/team.md",
       "destination": "capture/team",
-      "description": "Connect GitHub webhooks, private repository mirrors, a model gateway, and a managed developer fleet."
+      "description": "Enroll machines and connect GitHub, CI and a model gateway."
     },
     {
       "source": "docs/exports/training-data.md",
       "destination": "exports/training-data",
-      "description": "Start with an objective and reviewed evidence, then export and audit training rows."
+      "description": "Choose a training objective, review the evidence and audit the export."
     },
     {
       "source": "docs/exports/consumers.md",
       "destination": "exports/consumers",
-      "description": "Export for pinned downstream consumers with explicit configuration and auditable evidence."
+      "description": "Export for Hugging Face, Fireworks, SWE-bench or NeMo Gym."
     },
     {
       "source": "docs/operate/resume-with-evidence.md",
       "destination": "operate/resume-with-evidence",
-      "description": "Give an agent exact captured parts from a previous Session, through retrieval tools or a CLI evidence packet."
+      "description": "Give an agent access to earlier Sessions or share selected parts."
     }
   ]
 }

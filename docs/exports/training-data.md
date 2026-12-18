@@ -1,50 +1,28 @@
 # Build and export training data
 
-Choose the target you want to train. A Developer decision, an Edit observation
-and a CI outcome can describe the same change. Each Evidence recipe decides
-which of them count toward its objective.
+Each objective uses its own Evidence recipe. One accepted response may
+qualify for imitation. Preference training needs a contrasting response.
 
-| Goal | Objective | Evidence to check first |
+| Goal | Export | Required evidence |
 | --- | --- | --- |
-| Imitate a response | [SFT](#sft-and-diff-sft) | Explicit approval, retained edits or a clean CI pass |
+| Imitate a response | [SFT](#sft-and-diff-sft) | Explicit acceptance, retained edits or a clean CI pass, depending on recipe |
 | Produce a patch | [Diff-SFT](#sft-and-diff-sft) | SFT eligibility plus attributed file diffs |
-| Prefer one response over another | [DPO](#dpo) | Contrasting labels for identical inputs and model |
+| Prefer one response | [DPO](#dpo) | Contrasting labels for identical inputs and model |
 | Learn a fix | [Recovery](#recovery) | Failure followed by a pass on a descendant commit |
-| Evaluate tasks or trajectories | [RLVR](#rlvr) | Rollout Segments, recorded Verifier results and optional Reference patches |
+| Evaluate tasks or trajectories | [RLVR](#rlvr) | Verifier results or Rollout Segments, depending on target |
 
-For command options use the [CLI reference](../reference/cli.md#sediment-export).
-For wire contracts use the [schema reference](../reference/schema.md).
-For a supported downstream loader use [consumer profiles](consumers.md).
+See [export options](../reference/cli.md#sediment-export), [row schemas](../reference/schema.md)
+and [consumer profiles](consumers.md).
 
 ## Prepare the export
 
-[Verify capture](../capture/team.md#verify-capture) and open the
-[operator shell](../operate/deploy.md#set-up-an-operator-shell).
-Check that the organization, database and Mirror root refer to the same deployment.
-An API login alone can't provide that access.
+[Verify capture](../capture/team.md#verify-capture). In the [operator shell](../operate/deploy.md#set-up-an-operator-shell),
+check that the organization, database and Mirrors belong to one deployment.
+You need direct database access.
 
-Use a private, persistent directory with room for staging and the saved files.
-Budget for both at once. Sediment compresses large private records independently.
-The 8 GiB scratch limit covers their stored lengths. Before publishing a v5
-bundle, Sediment checks that a fresh offline snapshot fits that allowance.
-The destination needs room for the complete uncompressed bundle, which can
-be larger. Publication renames the completed sibling directory in place.
-
-If Sediment cannot roll back a partial write, it stops using the entire
-private stage. Resolve the storage error and rerun the command to start
-with fresh staging.
-
-A disk error can leave a private directory after a forced stop. Check the
-destination before retrying and remove abandoned siblings only when you
-know the writer has stopped.
-
-The 512 MiB record, 256 MiB Session input/output and 128 MiB training
-group checks still use uncompressed sizes. DPO, SFT and diff-SFT charge
-live bundle stages, projected rows and their JSONL output together.
-If a complete group exceeds a limit, the command fails. No partial group
-qualifies. See the [staging measurements](../../sim/export-staging.md).
-For Compose, run the following commands in the operator container. On a bare
-host, substitute a private writable directory for `/data/export`.
+Use fresh private paths. Bundles can contain prompts, code and tool results.
+Keep them out of logs and source control. On bare hosts, replace `/data/export`
+with persistent storage and use a disk-backed `TMPDIR`. Compose configures both.
 
 ```bash
 umask 077
@@ -54,47 +32,31 @@ OUT="$ROOT/training"
 mkdir -p "$ROOT/derived" "$OUT"
 ```
 
-Keep temporary storage on disk. Compose sets `TMPDIR` for you.
-Use fresh destinations for each run. Bundles can include prompts, code,
-responses and tool results. Keep them out of shared logs and source control.
+Budget space for [staging](#storage-limits) and the uncompressed output
+at the same time. For [Recovery](#recovery), skip the bundle.
 
 ## Build a bundle
 
-For SFT, diff-SFT, DPO and RLVR, freeze the evidence once and reuse the
-reviewed bundle. [Recovery](#recovery) reads live Facts directly.
+`sediment derive` freezes the organization's visible history by default.
+To narrow it, add [`--since`, `--until` or `--users`](../reference/cli.md#sediment-derive)
+to the command below. Use timezone-aware completion times. The window
+includes the start and excludes the end. For a custom split, [set the Policy](#set-derivation-policy) first.
 
 ```bash
 sediment derive --out "$BUNDLE"
 ```
 
-The default includes the organization's full history. For a narrower cohort,
-choose [Derivation options](../reference/cli.md#sediment-derive) before building.
-Time windows include the start and exclude the end. Use timezone-aware times.
-One matching call retains the complete Rollout, but all its users must qualify.
-Sediment expands matching Sessions and checks earlier aliases, competing
-calls, repository history and complete CI runs. Session ids use the same
-50,000-call budget. Alias lookups still stop at 30,000 keys. A narrow cohort
-can still exceed a limit if its dependencies are large. Exclusions and skips
-cover the evaluated Sessions and their dependencies.
-
-Use bundle v5 with this reader. Rebuild older bundles from Facts and review
-the new cutoff and Quarantine revision. V4 declared all organization call and
-repository identities. V5 carries the identities needed for the selected evidence.
-
-Every v5 `manifest.json` must include `unique_alias_owners`. It contains
-sorted, distinct SHA-256 digests binding each historically unique Decision
-alias to its Inference call. Use `[]` only when no lookup found a unique
-owner. A missing field invalidates the bundle. Rebuild preliminary v5
-bundles that lack it. The [offline evidence contract](../adr/0030-scoped-training-evidence.md)
-defines the encoding and witness rules. The reader
-checks the cohort, the producer's unique alias declarations and agreement
-on CI attempts across artifacts. It cannot authenticate a producer or
-recover evidence omitted from all views.
+One matching Turn retains the whole Rollout if all users qualify.
+Sediment checks complete Sessions, earlier identifiers, competing calls,
+repository history and CI retries. Even a narrow selection can exceed
+the 50,000-call budget shared with Session IDs or the 30,000-key alias limit.
+Skips and exclusions cover the evaluated Sessions and their dependencies.
 
 ### Set Derivation policy
 
-For a custom split, save a private `derivation-policy.toml` and add
-`--policy ./derivation-policy.toml` to the build command.
+To reserve about 10% of Sessions for evaluation, save this as a private
+`derivation-policy.toml` and add `--policy ./derivation-policy.toml` to
+`sediment derive`. Zero disables the split.
 
 ```toml
 schema_version = 1
@@ -103,133 +65,144 @@ schema_version = 1
 eval_fraction = 0.1
 ```
 
-This reserves about a tenth of Sessions for evaluation. Zero disables the split.
-To compare policies, run both against the same isolated restore with Mirror
-updates paused. Use matching cohorts and separate destinations. Compare
-resolved Policy digests and exclusions before comparing rows.
+Compare policies on one isolated restore with Mirror updates paused.
+Use identical cohorts and separate destinations. Compare Policy digests
+and exclusions before comparing rows.
 
 ### Inspect the bundle
 
-1. Check the organization, cohort and source cutoff in `manifest.json`.
-   The cutoff is the latest visible source timestamp.
-2. Record the Policy digest, implementation versions, Quarantine revision
-   and Mirror revisions. Keep the manifest and all six JSONL files together.
-3. Review skips separately from cohort exclusions. Missing Mirrors can reduce
-   Attribution. Unmatched decisions may indicate missing gateway calls.
-4. Inspect representative Attributed completions and Rollouts privately.
-   If continuity broke, check each Segment before treating it as a trajectory.
+1. Check the organization, cohort and source cutoff (latest visible timestamp)
+   in `manifest.json`. Keep it with all six JSONL files. Record the Policy
+   digest, implementation versions, Quarantine revision and Mirror revisions.
+2. Review skips separately from cohort exclusions. Missing Mirrors can reduce
+   Attribution. Unmatched decisions can indicate missing gateway calls.
+3. Inspect representative Attributed completions and Rollouts privately.
+   Treat separate Segments as breaks in continuity.
 
-Exports validate the bundle and never fall back to live Facts when supplied
-with `--from`. Bundles omit patches. Preserve the original Mirrors for diff-SFT
-and the Sediment and SWE-bench RLVR targets, including parent commits.
+Use bundle v5. Rebuild older bundles and any v5 missing `unique_alias_owners`.
+The [offline contract](../adr/0030-scoped-training-evidence.md) checks
+identifier ownership, scope and CI consistency. It can't authenticate the
+producer or detect evidence omitted everywhere.
+
+**`--from` uses the frozen bundle.** Rebuild to include later Facts or
+Quarantine changes. Bundles omit patches. Preserve the original Mirrors
+and parent commits for diff-SFT and the Sediment and SWE-bench RLVR targets.
 
 ## SFT and diff-SFT
 
-Use supervised fine-tuning for one eligible response per Inference call.
+For supervised fine-tuning, choose one recipe. Both require Confidence
+of at least 0.6 by default. Explicit rejection, abandonment or any
+resolved workflow failure vetoes either recipe.
+
+| Recipe | Eligibility |
+| --- | --- |
+| `sft_curated` | Explicit human acceptance or an accepted edit with at least 80% retention |
+| `sft_verified` | A clean resolved CI pass |
+
+SFT exports one response per eligible Inference call.
 
 ```bash
 sediment export sft --from "$BUNDLE" --recipe sft_curated --out "$OUT/sft"
 ```
 
-`sft_curated` admits a human-explicit accept or an accepted edit with at
-least 80% retention. For verified imitation, select `sft_verified`, which
-requires a clean resolved CI pass. Both require Confidence of at least 0.6
-by default. Explicit rejection, abandonment or any resolved workflow
-failure vetoes both recipes.
-
-For the same eligibility rules with a patch target, run the following command.
+Diff-SFT exports a patch under the same rules.
 
 ```bash
 sediment export diff-sft --from "$BUNDLE" --recipe sft_curated --out "$OUT/diff"
 ```
 
-Diff-SFT selects complete sections in commit order. If any attributed file
-lacks a patch section, the exporter skips the sample. Check the Mirror before
-changing eligibility criteria.
+Diff-SFT keeps sections in commit order and skips the sample if any
+attributed file lacks a section. Check the Mirror first.
 
 ## DPO
 
-For direct preference optimization, start with independent human decisions.
+Direct preference optimization compares responses from the same model
+to structurally identical input messages. The responses must still differ
+after mapping.
 
 ```bash
 sediment export dpo --from "$BUNDLE" --recipe dpo_human --out "$OUT/dpo"
 ```
 
-The chosen and rejected responses must differ after mapping. They must share
-a model and structurally identical input messages. An explicit accept and
-reject can qualify even if the developer never saw the responses side by side.
-Implicit accepts, corrective prompts and Retry linkages alone can't label a pair.
+- `dpo_human` pairs an explicit accept with an explicit reject. Independent
+  decisions count. Implicit accepts, corrective prompts and Retry linkages
+  alone can't label a pair.
+- `dpo_outcome` pairs a clean CI pass with a clean failure. Ambiguous verdicts
+  and suspected flakes supply neither label.
 
-For CI labels, select `dpo_outcome`. Pair a clean pass with a clean failure.
-Ambiguous verdicts and suspected flakes supply neither label. A pair never
-mixes CI and human labels. A populated SFT dataset can yield zero DPO pairs.
-
-When investigating low yield, check Prompt buckets and the candidate cap.
-The default evaluates up to three pairs per bucket, including declined pairs.
+Pairs never mix sources. If yield is low, check Prompt buckets. The default
+evaluates up to three candidate pairs per bucket, including declines.
 
 ### Migrate retained DPO exports
 
-For recipe v1 or schema v3 rows, re-export from the canonical evidence.
-The v2 consumer profiles require recipe v2 and canonical DPO schema v4.
-Keep original exports intact for audit.
+Consumer profiles v2 require recipe v2 and canonical DPO schema v4.
+Re-export recipe v1 or schema v3 rows from source evidence.
+Keep originals for audit.
 
 ## Recovery
 
-Run this in the database-connected operator shell. The reviewed bundle and
-its cohort don't constrain Recovery. Ensure both commits and their ancestry
-are available in the Mirror.
+**Recovery reads live Facts and ignores bundle filters.** Use the operator
+shell. The Mirror must contain both commits and their ancestry.
 
 ```bash
 sediment export recovery --out "$OUT/recovery"
 ```
 
-The exporter pairs the last failure with the next pass on a descendant
-commit within the same provider and workflow. When both workflow IDs are
-absent, paths can establish lineage. Names alone can't. Check derivation
-skips separately from row skips. Same-commit reruns, ambiguous outcomes,
-suspected flakes and oversized diffs can reduce yield.
+Sediment pairs the last failure with the next pass on a descendant commit
+in the same provider and workflow. If both workflow IDs are absent, paths
+can establish lineage. Names alone can't. Check Derivation and row skips
+separately for same-commit reruns, ambiguous results, flakes and oversized diffs.
 
 ## RLVR
 
-For reinforcement learning from verifiable rewards, start with the native
-target to review both tasks and trajectories.
+For reinforcement learning from verifiable rewards, inspect native tasks
+and trajectories first.
 
 ```bash
 sediment export rlvr --target sediment --from "$BUNDLE" --out "$OUT/rlvr"
 ```
 
-- `sediment` exports tasks with recorded pass or failure evidence and
-  Rollout Segments with captured Turns. Review their counts independently.
-- `swe-bench` requires a terminal pass and a resolvable Reference patch.
-  A historical patch doesn't prove the repair is correct.
-- `nemo-gym` exports Segments without needing a Mirror for bundle reads.
-  A resolved pass maps to Reward 1 and a failure to 0. Missing verdicts
-  leave Reward absent. The consumer profile requires numeric Reward.
+| Target | What to check |
+| --- | --- |
+| `sediment` | Count tasks with recorded verdicts separately from Rollout Segments with captured Turns. |
+| `swe-bench` | Requires a terminal pass and a resolvable Reference patch. A historical patch doesn't establish correctness. |
+| `nemo-gym` | Bundle reads need no Mirror. Pass maps to Reward 1 and failure to 0. Missing verdicts leave Reward absent. The consumer profile requires numeric Reward. |
 
-For reruns, set `SEDIMENT_VERIFIER_COMMANDS_FILE` to a TOML file like this
-one after confirming the command for each repository.
+For reruns, verify each repository's command and set
+`SEDIMENT_VERIFIER_COMMANDS_FILE` to a TOML file like this one.
 
 ```toml
 [repos."owner/repo"]
 verification_command = "pytest -q"
 ```
 
-Sediment preserves recorded results independently. It never infers a command
-from workflow YAML or runs the supplied command.
+Sediment keeps recorded results separate. It neither infers commands from
+workflow YAML nor runs them.
 
 ## Audit the split before training
 
-1. Inspect the paths printed by this run. Empty partitions can produce no file.
-   After an interruption use a fresh destination. Some writers replace each
-   file independently.
-2. Review exclusions for unsupported Unicode and non-finite numbers. A pair
-   can fail because of either member. Keep input, bucket and row counts separate.
-3. Check task and repository overlap against your benchmark manifest. The
-   Eval split isolates Sessions. A DPO or Recovery pair goes to evaluation
-   if either resolvable member does. Recovery defaults to training when no
-   Session resolves.
-4. Check label contrast, model balance and the size of the labeled evaluation
-   population. Keep audit evidence out of trainer inputs.
-5. Retain the bundle, command, recipe, diagnostics, benchmark manifest,
-   Mirror revisions and published files together. For live exports keep
-   a matching database backup.
+1. Check the paths printed by this run. Empty partitions may produce no file.
+   After interruptions, use fresh paths. Some writers replace files independently.
+2. Inspect exclusions for unsupported Unicode and non-finite numbers.
+   Either member can disqualify a pair. Separate input, bucket and row counts.
+3. Check task and repository overlap against your benchmark manifest.
+   The split isolates Sessions. DPO and Recovery pairs enter evaluation
+   if either resolved member does. Recovery defaults to training if neither resolves.
+4. Check label contrast, model balance and labeled evaluation size.
+   Keep audit evidence out of trainer inputs.
+5. Save the command, recipe, diagnostics, benchmark manifest, bundle, Mirror
+   revisions and published files together. For live exports, save a matching
+   database backup.
+
+## Storage limits
+
+[Private staging](../../sim/export-staging.md) allows 8 GiB of stored data,
+including compressed records. SFT, diff-SFT and DPO count live bundle stages,
+projected rows and JSONL output together. Uncompressed limits are 512 MiB per
+record, 256 MiB per Session input/output and 128 MiB per training group.
+Oversized groups fail as a whole.
+
+Before publishing a v5 bundle, Sediment checks that a fresh offline snapshot
+fits, then renames the completed sibling directory. If storage fails, fix
+the error and rerun with fresh staging. Remove abandoned directories only
+after the writer stops.
