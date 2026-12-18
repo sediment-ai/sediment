@@ -10,8 +10,6 @@
 [![PyPI](https://img.shields.io/pypi/v/sediment-cli?release=1.1.0)](https://pypi.org/project/sediment-cli/)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue)](CONTRIBUTING.md)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
-[![Follow @sedimentai on X](https://img.shields.io/badge/Follow-%40sedimentai-000000?logo=x&logoColor=white)](https://x.com/sedimentai)
-[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/ZJPePGGuma)
 
 [Website](https://sediment.so) |
 [Documentation](https://docs.sediment.so) |
@@ -21,42 +19,40 @@
 
 Sediment is an open-source, self-hosted evidence store for coding agents.
 
-Record model calls, code changes, developer decisions, and check results on
-your own infrastructure. Connect them to measure agent performance, recover
-context, and build training datasets.
+Connect model calls, code changes, developer decisions, and CI results on
+your own infrastructure. See what developers accepted, what passed CI,
+and what made it into the merged code.
 
 ## Why Sediment?
 
-- [Compare model outcomes](docs/operate/measure-agent-work.md) by repository and CI pass rate.
-- [Track accepted edits](docs/operate/measure-agent-work.md#measure-retention-through-merge) through review and merge.
-- [Find rework](docs/operate/measure-agent-work.md#find-where-accepted-work-stops) in rejected proposals, retries and rewritten edits.
-- [Resume a task](docs/operate/resume-with-evidence.md) with exact evidence from a previous Session.
-- [Build training datasets](docs/exports/training-data.md) from reviewed responses, patches and CI outcomes.
+- [Compare models](docs/operate/measure-agent-work.md#compare-model-outcomes) by CI pass rate across repositories.
+- [Track edits](docs/operate/measure-agent-work.md#measure-retention-through-merge) through acceptance, review, and merge.
+- [Find rework](docs/operate/measure-agent-work.md#find-where-accepted-work-stops) in rejected, retried, and rewritten edits.
+- [Resume tasks](docs/operate/resume-with-evidence.md) with context from previous sessions.
+- [Build training datasets](docs/exports/training-data.md) from real development work.
 
 <!-- docs-home:end -->
 
 ## Example
 
-Comparing two models on synthetic data, 30 calls each:
+Compare two models on synthetic data.
 
-```text
-$ sediment report model --org acme --compare claude-sonnet-4-5 gpt-5-codex
-...
-compare: claude-sonnet-4-5 vs gpt-5-codex
-metric           prop_a   prop_b     diff       h   ci_low  ci_high       z   p_value        sig    n_a    n_b
-ci_pass_rate      87.5%    72.2%   +15.3%  +0.388    -9.3%   +39.8%    1.25    0.2121         no     24     18  small n, less reliable
-attribution_rate    80.0%    60.0%   +20.0%  +0.442    -2.6%   +42.6%    1.69    0.0910         no     30     30
+```sh
+sediment report model --org acme --compare claude-sonnet-4-5 gpt-5-codex
 ```
+
+| Metric | Claude Sonnet 4.5 | GPT-5 Codex |
+| --- | ---: | ---: |
+| Model calls | 30 | 30 |
+| Calls attributed to commits | 80% | 60% |
+| CI pass rate | 87.5% (21/24) | 72.2% (13/18) |
+
+Neither difference is statistically significant.
+[Learn how to interpret the results](docs/operate/measure-agent-work.md#compare-model-outcomes).
 
 ## Get started
 
-Install the CLI from PyPI with Python 3.12.
-
-```sh
-pipx install sediment-cli    # or: uv tool install sediment-cli
-```
-
-Or use the [installer](install.sh) to set up the CLI and its dependencies.
+Run the [installer](install.sh) on macOS, Debian, or Ubuntu.
 
 ```sh
 curl -fsSL https://sediment.so/install.sh | sh
@@ -68,10 +64,12 @@ Start the local server.
 sediment server
 ```
 
-- [Run the five-minute demo](docs/quickstart.md).
-- [Set up local capture](docs/capture/local.md) for Claude Code, Codex, Cursor, pi or Copilot Chat.
+[Run the five-minute demo](docs/quickstart.md) with synthetic data.
+No agent configuration required.
+
+- [Configure capture](docs/capture/local.md) for Claude Code, Codex, Cursor, pi, or Copilot Chat.
+- [Review what gets captured](docs/architecture.md#privacy-boundaries-and-ceilings).
 - [Deploy Sediment](docs/operate/deploy.md) and [enroll your team](docs/capture/team.md).
-- Using a coding agent? Give it `sediment guide`.
 
 ## Architecture
 
@@ -98,3 +96,6 @@ sediment server
 Copyright (C) 2026 PAULSEN'S LLC. Sediment is licensed under
 [AGPL-3.0](LICENSE). Harness shims under `shims/` use the
 [MIT license](shims/pi/LICENSE).
+
+[![Follow @sedimentai on X](https://img.shields.io/badge/Follow-%40sedimentai-000000?logo=x&logoColor=white)](https://x.com/sedimentai)
+[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/ZJPePGGuma)
