@@ -85,10 +85,8 @@ def measure(root: Path):
         occurrences = Counter()
         for row, name in names(ast.parse(source)):
             occurrences[name] += 1
-            if occurrences[name] > 1:
-                name += f"#{occurrences[name]}"
             score = scores[path, row]
-            functions[rel, name] = row, score
+            functions[rel, name, occurrences[name]] = row, score
             print(f"    {row} {name} C901={score}")
     print(
         f"package lines={lines} branches={branches.total()} functions={len(functions)}"
@@ -97,19 +95,19 @@ def measure(root: Path):
 
 
 def regressions(base, head):
-    # Match in place first. A move can spend a removed allowance only once.
+    # Definition order distinguishes repeats within a file, never across moves.
     missing = base.keys() - head.keys()
-    removed = Counter(name for _, name in missing)
-    added = Counter(name for _, name in head.keys() - base.keys())
+    removed = Counter(name for _, name, _ in missing)
+    added = Counter(name for _, name, _ in head.keys() - base.keys())
     moves = {
-        name: base[path, name]
-        for path, name in missing
+        name: base[path, name, occurrence]
+        for path, name, occurrence in missing
         if removed[name] == added[name] == 1
     }
-    for (path, name), (row, score) in head.items():
+    for (path, name, occurrence), (row, score) in head.items():
         if score <= LIMIT:
             continue
-        previous = base.get((path, name), moves.get(name))
+        previous = base.get((path, name, occurrence), moves.get(name))
         old = previous[1] if previous else LIMIT
         if score > old:
             label = "base" if previous else "new function limit"

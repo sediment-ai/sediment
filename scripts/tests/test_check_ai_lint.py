@@ -346,3 +346,18 @@ def test_cli_complexity_follows_moves_without_granting_copies_a_budget(tmp_path)
     assert failures() == []
     original.write_text(source)
     assert "new function limit 10 -> 11" in failures()[0]
+
+
+def test_cli_ambiguous_moves_cannot_inherit_complexity_by_definition_order(tmp_path):
+    package = tmp_path / check_cli.CLI
+    package.mkdir(parents=True)
+    original = package / "original.py"
+    definition = "    def decide(x):\n" + "        if x: return x\n" * 11
+    original.write_text(f"if flag:\n{definition}else:\n{definition}")
+    base = check_cli.measure(tmp_path)
+    assert not list(check_cli.regressions(base, base))
+
+    original.rename(package / "moved.py")
+    failures = list(check_cli.regressions(base, check_cli.measure(tmp_path)))
+    assert len(failures) == 2
+    assert all("new function limit 10 -> 12 (+2)" in failure for failure in failures)
