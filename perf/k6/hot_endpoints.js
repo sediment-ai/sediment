@@ -8,7 +8,8 @@ import { SharedArray } from "k6/data";
 import { Trend, Counter, Rate } from "k6/metrics";
 
 const catalog = new SharedArray("catalog", function () {
-  return [JSON.parse(open("../fixtures/seed_catalog.json"))];
+  const catalogPath = __ENV.PERF_CATALOG_PATH || "../results/seed_catalog.json";
+  return [JSON.parse(open(catalogPath))];
 })[0];
 
 const BASE = __ENV.PERF_BASE_URL || catalog.base_url || "http://127.0.0.1:18000";

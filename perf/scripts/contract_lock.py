@@ -18,8 +18,13 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from catalog_io import catalog_path  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "fixtures"
 CONTRACTS = ROOT / "contracts"
 LOCK_PATH = CONTRACTS / "hot_endpoints.lock.json"
 
@@ -294,7 +299,7 @@ def record(base: str, catalog: dict[str, object], operator: str, ingest: str) ->
     payload = {
         "version": 1,
         "base_url_note": "loopback only; path+status+headers+body digest are authoritative",
-        "catalog_sha256": (FIXTURES / "seed_catalog.sha256").read_text().strip(),
+        "catalog_sha256": hashlib.sha256(catalog_path().read_bytes()).hexdigest(),
         "cases": snapshots,
     }
     LOCK_PATH.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
@@ -307,25 +312,18 @@ def verify(
     catalog: dict[str, object],
     operator: str,
     ingest: str,
-    *,
-    allow_catalog_drift: bool = False,
 ) -> int:
     if not LOCK_PATH.exists():
         print(f"missing lock {LOCK_PATH}; run with --record once", file=sys.stderr)
         return 2
     expected = json.loads(LOCK_PATH.read_text())
-    catalog_sha = (FIXTURES / "seed_catalog.sha256").read_text().strip()
+    catalog_sha = hashlib.sha256(catalog_path().read_bytes()).hexdigest()
     if expected.get("catalog_sha256") != catalog_sha:
-        if not allow_catalog_drift:
-            print(
-                "seed catalog digest changed; refuse to verify against a new seed",
-                file=sys.stderr,
-            )
-            return 1
         print(
-            "catalog digest drifted (fact ids); continuing with canonical body checks",
+            "generated seed catalog digest changed; refuse to verify against a new seed",
             file=sys.stderr,
         )
+        return 1
     cases = {case["name"]: case for case in _build_cases(catalog, operator, ingest)}
     failures = 0
     for snap in expected["cases"]:
@@ -377,17 +375,12 @@ def main() -> int:
         or os.environ.get("SEDIMENT_API_BEARER_TOKEN", ""),
     )
     parser.add_argument("--record", action="store_true")
-    parser.add_argument(
-        "--allow-catalog-drift",
-        action="store_true",
-        help="CI reseeds mint new fact ids; keep status/header/canonical body checks.",
-    )
     args = parser.parse_args()
-    catalog_path = FIXTURES / "seed_catalog.json"
-    if not catalog_path.exists():
-        print(f"missing {catalog_path}; run seed_api.py first", file=sys.stderr)
+    generated = catalog_path()
+    if not generated.exists():
+        print(f"missing {generated}; run seed_api.py first", file=sys.stderr)
         return 2
-    catalog = json.loads(catalog_path.read_text())
+    catalog = json.loads(generated.read_text())
     if args.record:
         return record(args.base_url, catalog, args.operator_token, args.ingest_token)
     return verify(
@@ -395,7 +388,6 @@ def main() -> int:
         catalog,
         args.operator_token,
         args.ingest_token,
-        allow_catalog_drift=args.allow_catalog_drift,
     )
 
 

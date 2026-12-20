@@ -8,14 +8,20 @@ import argparse
 import json
 import os
 import statistics
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from catalog_io import catalog_path  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "fixtures"
 
 
 def _timed_get(url: str, token: str | None) -> tuple[int, float, int]:
@@ -56,7 +62,7 @@ def main() -> int:
     parser.add_argument("--iterations", type=int, default=40)
     parser.add_argument("--out", default=str(ROOT / "results" / "profile.json"))
     args = parser.parse_args()
-    catalog = json.loads((FIXTURES / "seed_catalog.json").read_text())
+    catalog = json.loads(catalog_path().read_text())
     sid = (catalog.get("path_sessions") or catalog["sessions"])[0]
     if "/" in sid:
         raise SystemExit("path session ids must not contain '/'")

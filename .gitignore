@@ -21,6 +21,7 @@ docker-compose.override.yml
 node_modules/
 
 # Local k6 summaries (baselines and contracts stay tracked).
+perf/results/seed_catalog.json
 perf/results/*.summary.json
 perf/results/after_*.normalized.json
 perf/results/baseline*.normalized.json

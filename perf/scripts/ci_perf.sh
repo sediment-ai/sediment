@@ -17,6 +17,7 @@ export PERF_ARRIVAL_RATE="${PERF_ARRIVAL_RATE:-4}"
 export PERF_DURATION="${PERF_DURATION:-100s}"
 export PERF_VUS="${PERF_VUS:-8}"
 export PERF_MAX_VUS="${PERF_MAX_VUS:-16}"
+export PERF_CATALOG_PATH="${PERF_CATALOG_PATH:-$RESULTS/seed_catalog.json}"
 
 # Match the dimensions used when the contract lock and p99 baseline were frozen.
 uv run --directory "$ROOT" python "$PERF/scripts/seed_api.py" \
@@ -25,7 +26,7 @@ uv run --directory "$ROOT" python "$PERF/scripts/seed_api.py" \
   --ci-repos "${PERF_SEED_CI_REPOS:-400}" \
   --seed "${PERF_SEED:-520}" --lock-history
 
-uv run --directory "$ROOT" python "$PERF/scripts/contract_lock.py" --allow-catalog-drift
+uv run --directory "$ROOT" python "$PERF/scripts/contract_lock.py"
 "$PERF/scripts/run_load.sh" ci_run_a
 "$PERF/scripts/run_load.sh" ci_run_b
 uv run --directory "$ROOT" python "$PERF/scripts/check_p99_regression.py" \

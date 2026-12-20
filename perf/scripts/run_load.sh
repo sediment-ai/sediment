@@ -11,7 +11,9 @@ LABEL="${1:-run}"
 OUT="$RESULTS/${LABEL}.summary.json"
 NORM="$RESULTS/${LABEL}.normalized.json"
 export PERF_BASE_URL PERF_OPERATOR_TOKEN
+export PERF_CATALOG_PATH="${PERF_CATALOG_PATH:-$RESULTS/seed_catalog.json}"
 k6 run \
+  --env PERF_CATALOG_PATH="$PERF_CATALOG_PATH" \
   --summary-export "$OUT" \
   --env PERF_BASE_URL="$PERF_BASE_URL" \
   --env PERF_OPERATOR_TOKEN="$PERF_OPERATOR_TOKEN" \

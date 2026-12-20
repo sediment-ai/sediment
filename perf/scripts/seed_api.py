@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Seed a local Sediment API with diverse Facts for load and contract tests.
 
-Writes fixtures under perf/fixtures/ for k6 and the contract lock. Uses only
-HTTP ingest against a loopback API; never touches external services.
+Rebuilds the seed catalog from the fixed seed inputs and writes it to a
+gitignored results path. Uses only HTTP ingest against a loopback API.
 """
 
 from __future__ import annotations
@@ -18,7 +18,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from sim.capacity_workload import payloads
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPT_DIR.parents[1]
+for _path in (_SCRIPT_DIR, _REPO_ROOT):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+from catalog_io import catalog_path  # noqa: E402
+from sim.capacity_workload import payloads  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures"
@@ -47,6 +54,70 @@ def _post(base: str, path: str, token: str, body: object) -> tuple[int, object]:
         except json.JSONDecodeError:
             payload = {"detail": raw.decode("utf-8", "replace")}
         return exc.code, payload
+
+
+def build_seed_catalog(
+    *,
+    sessions: int,
+    calls: int,
+    ci_repos: int,
+    seed: int,
+) -> dict[str, object]:
+    """Build the load catalog from the same fixed seed inputs as ingest."""
+    developers = max(2, sessions // 3)
+    session_ids = [
+        str(
+            next(
+                payloads(
+                    session,
+                    calls,
+                    seed=seed,
+                    developers=developers,
+                    per_developer=3,
+                )
+            )["trace_id"]
+        )
+        for session in range(sessions)
+    ]
+    ci_runs: list[dict[str, str]] = []
+    commit_shas: list[str] = []
+    for index in range(ci_repos):
+        sha = f"{index + 1:040x}"
+        commit_shas.append(sha)
+        result = "failed" if index % 5 == 0 else "passed"
+        ci_runs.append(
+            {
+                "provider": "jenkins",
+                "run_id": f"perf-run-{index:04d}",
+                "repo": f"synthetic/tasks-{index % 17}",
+                "repository_provider": "github",
+                "repository_host": "github.com",
+                "repository_id": str(520 + index),
+                "commit_sha": sha,
+                "result": result,
+            }
+        )
+    path_sessions = [sid for sid in session_ids if "/" not in sid]
+    return {
+        "sessions": session_ids,
+        "path_sessions": path_sessions,
+        "commit_shas": commit_shas,
+        "ci_runs": ci_runs,
+        "primary_repo": {
+            "repo": ci_runs[0]["repo"],
+            "repository_provider": "github",
+            "repository_host": "github.com",
+            "repository_id": ci_runs[0]["repository_id"],
+        },
+        "failed_ci": [row for row in ci_runs if row["result"] == "failed"][:50],
+        "seed": seed,
+        "sessions_count": len(session_ids),
+        "ci_count": len(ci_runs),
+    }
+
+
+def encode_catalog(catalog: dict[str, object]) -> str:
+    return json.dumps(catalog, indent=2, sort_keys=True) + "\n"
 
 
 def _get(base: str, path: str, token: str | None) -> tuple[int, dict[str, str], bytes]:
@@ -163,7 +234,6 @@ def main() -> int:
         print("operator and ingest tokens are required", file=sys.stderr)
         return 2
 
-    FIXTURES.mkdir(parents=True, exist_ok=True)
     session_ids: list[str] = []
     call_ids: dict[str, list[str]] = {}
     commit_shas: list[str] = []
@@ -299,30 +369,28 @@ def main() -> int:
     if not path_sessions:
         print("no slash-free session ids available for path routes", file=sys.stderr)
         return 1
-    catalog = {
-        "base_url": args.base_url,
-        "sessions": session_ids,
-        "path_sessions": path_sessions,
-        "call_ids": call_ids,
-        "commit_shas": commit_shas,
-        "ci_runs": ci_runs,
-        "primary_repo": {
-            "repo": ci_runs[0]["repo"],
-            "repository_provider": "github",
-            "repository_host": "github.com",
-            "repository_id": ci_runs[0]["repository_id"],
-        },
-        "failed_ci": [row for row in ci_runs if row["result"] == "failed"][:50],
-        "seed": args.seed,
-        "sessions_count": len(session_ids),
-        "ci_count": len(ci_runs),
-    }
-    catalog_path = FIXTURES / "seed_catalog.json"
-    catalog_path.write_text(json.dumps(catalog, indent=2, sort_keys=True) + "\n")
-    digest = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
-    (FIXTURES / "seed_catalog.sha256").write_text(digest + "\n")
+    catalog = build_seed_catalog(
+        sessions=args.sessions,
+        calls=args.calls,
+        ci_repos=args.ci_repos,
+        seed=args.seed,
+    )
+    if catalog["sessions"] != session_ids or catalog["ci_runs"] != ci_runs:
+        print(
+            "seeded identifiers drifted from the fixed catalog inputs", file=sys.stderr
+        )
+        return 1
+    if catalog["path_sessions"] != path_sessions:
+        print("path session ids drifted from the fixed catalog inputs", file=sys.stderr)
+        return 1
+    encoded = encode_catalog(catalog)
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    destination = catalog_path()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(encoded)
     print(
-        f"wrote {catalog_path} sessions={len(session_ids)} ci={len(ci_runs)} sha256={digest}"
+        f"wrote {destination} sessions={len(session_ids)} "
+        f"ci={len(ci_runs)} sha256={digest}"
     )
 
     # Warm-path probe so operators can confirm the API answers before load tests.
