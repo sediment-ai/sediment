@@ -58,6 +58,7 @@ jobs:
           docker run --detach --name sediment-perf-postgres \
             -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql/data \
             -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
+            -e POSTGRES_INITDB_ARGS="--locale=C --encoding=UTF8" \
             sediment-perf-postgres -c timezone=Europe/London
           for _ in {1..60}; do
             if docker exec sediment-perf-postgres pg_isready -h 127.0.0.1 -U postgres -d postgres; then
@@ -82,6 +83,8 @@ jobs:
       - name: Compare two matched trials per revision
         run: |
           set -euo pipefail
+          # Let overloaded control requests finish before the next isolated route.
+          export PERF_STAGE_DRAIN_S=15
           out="$RUNNER_TEMP"
           for run in base-a candidate-a candidate-b base-b; do
             args=()

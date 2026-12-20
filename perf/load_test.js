@@ -93,6 +93,10 @@ function buildScenarios() {
       gracefulStop: `${Math.max(4, ep.gap || GAP_S)}s`,
     };
     offset += DURATION_S + (ep.gap || GAP_S);
+    // An interrupted k6 request can leave work running on the control server.
+    if (["query_ci_outcome", "query_ci_failures", "query_session_dossier"].includes(ep.name)) {
+      offset += Number(__ENV.PERF_STAGE_DRAIN_S || "0");
+    }
   }
   scenarios["all_together"] = {
     executor: "constant-arrival-rate",

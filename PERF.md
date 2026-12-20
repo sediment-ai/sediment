@@ -67,6 +67,95 @@ Only the target rates and route names come from the old baseline file.
 Control overload is reported separately so it cannot excuse candidate
 errors. Latency percentiles cover successful responses only.
 
+## Matched rerun on 26103b0
+
+We ran two sequential local trials each for main, #578 and rebased #579.
+All six used the same manifest, fixed arrival rates, single production
+Uvicorn process and disposable PostgreSQL databases with UTF8 and C locale.
+The #578 checkout was 2bbf90d. Its apps and packages match 93bec3d.
+The benchmarks use #579's workload across all revisions. The smaller
+#578 fixture is only for its own contract replay.
+
+Each cell gives the worse of the two p50, p95 and p99 readings in ms,
+in that order. The gap is the absolute difference between main p99s.
+Changes compare the worse p99s with main. An upward arrow indicates
+a breach of the gate. All isolated routes recorded zero errors in both
+trials on each revision. The slowest isolated routes have only 16 to 33
+observations per run, so a single request can move p99 substantially.
+
+| Endpoint | Main | #578 | #579 | Main p99 gap | #579 p99 change |
+|---|---:|---:|---:|---:|---:|
+| v1_me | 1.70 / 3.80 / 5.61 | 2.03 / 3.02 / 3.84 | 2.35 / 3.02 / 4.10 | 2.80 | -26.8% |
+| v1_facts | 36.89 / 37.93 / 51.73 | 36.31 / 37.64 / 50.07 | 11.45 / 13.53 / 20.03 | 1.01 | -61.3% |
+| v1_session_facts | 6.15 / 7.36 / 8.59 | 5.50 / 7.69 / 8.53 | 5.53 / 6.54 / 8.29 | 0.15 | -3.4% |
+| v1_session_inference_calls | 5.57 / 6.85 / 7.64 | 5.19 / 6.89 / 7.58 | 5.70 / 7.50 / 9.43 | 0.31 | +23.5% ↑ |
+| query_ci_outcome | 235.98 / 246.29 / 262.06 | 235.32 / 263.12 / 269.10 | 42.08 / 54.25 / 62.01 | 17.91 | -76.3% |
+| query_ci_failures | 159.35 / 217.22 / 222.41 | 152.54 / 207.05 / 211.56 | 40.21 / 47.54 / 49.66 | 12.67 | -77.7% |
+| query_session_dossier | 251.64 / 292.28 / 295.69 | 247.32 / 288.74 / 300.01 | 64.23 / 76.37 / 85.29 | 13.42 | -71.2% |
+| query_commit | 72.40 / 78.14 / 79.94 | 71.47 / 74.67 / 75.35 | 50.80 / 53.95 / 69.46 | 1.71 | -13.1% |
+| query_evidence_inventory | 11.10 / 13.29 / 14.11 | 11.08 / 13.02 / 14.13 | 8.03 / 9.36 / 13.77 | 0.60 | -2.4% |
+| query_evidence_manifest | 9.52 / 12.17 / 13.84 | 10.62 / 12.25 / 16.07 | 7.79 / 9.41 / 13.29 | 0.12 | -3.9% |
+| query_evidence_read | 10.22 / 12.43 / 13.36 | 10.28 / 11.90 / 12.51 | 7.31 / 9.24 / 11.23 | 0.53 | -16.0% |
+| query_context_discover | 57.25 / 61.27 / 61.85 | 55.86 / 60.23 / 63.10 | 51.92 / 56.48 / 59.70 | 1.00 | -3.5% |
+| query_context_selected | 19.94 / 22.47 / 23.66 | 19.02 / 22.24 / 24.48 | 16.72 / 19.54 / 22.34 | 0.12 | -5.6% |
+| reports_model_outcomes | 301.61 / 382.59 / 396.02 | 287.91 / 379.53 / 386.19 | 246.10 / 338.53 / 343.40 | 13.80 | -13.3% |
+| combined | 48.52 / 8425.62 / 9815.63 | 32.48 / 2513.41 / 3062.32 | 7.44 / 48.09 / 304.05 | 28.94 | -96.9% |
+
+| Mixed trial | Requests | HTTP 503 | Dropped | Successful p99 ms |
+|---|---:|---:|---:|---:|
+| Main A | 274 | 111 (40.5%) | 21 | 9815.63 |
+| Main B | 274 | 111 (40.5%) | 21 | 9786.70 |
+| #578 A | 300 | 97 (32.3%) | 0 | 3062.32 |
+| #578 B | 301 | 94 (31.2%) | 0 | 2790.87 |
+| #579 A | 300 | 0 | 0 | 292.56 |
+| #579 B | 301 | 0 | 0 | 304.05 |
+
+Main and #578 could not serve the offered load. The 96.9% and 90.1%
+mixed p99 reductions compare successful requests only. The rejection and
+drop counts above are part of the result. The local gate still failed on
+Session inference calls at 9.43 ms against a 7.94 ms ceiling. Mixed gains
+cannot offset that breach.
+
+### Follow-up experiments
+
+* The first rebased pair reached 302.04 ms mixed p99 without errors.
+  Session facts, Session inference calls and evidence inventory missed
+  their ceilings. Reusing parameterized SQL for Session counts and
+  inventory targeted 7 and 12 ms. The next pair reached 8.72 and 10.63 ms.
+* Reusing summary and evidence statements lowered Session inference
+  calls from 8.02 to 7.38 ms and manifest from 14.03 to 10.36 ms in the
+  next pair. These statements retain no credentials, IDs or results.
+  Context discovery and selection missed their ceilings in that pair.
+* Combining context checks targeted 58 and 21 ms. We reverted it after
+  measuring 61.74 and 23.24 ms with new misses on Session facts and
+  evidence reads. Emitting short ASCII JSON strings in one chunk targeted
+  the same numbers and achieved 59.70 and 22.34 ms. Large values still
+  escape in bounded fragments. Validation checks non-finite numbers even
+  after crossing the response budget.
+* Moving two in-memory dependency checks off the thread pool targeted
+  7.5 ms on Session inference calls and reached 7.92 ms. We reverted
+  this change as discovery and selection rose to 64.70 and 33.01 ms.
+
+The first hosted comparison stopped when main rejected all 30 Session
+dossier requests in one trial. The gate requires successful observations
+on both sides. Hosted PostgreSQL now uses the local UTF8 and C settings.
+Hosted k6 also leaves 15 additional idle seconds after each of the two
+CI queries and the Session dossier to drain outstanding requests.
+All revisions get the same idle periods and arrival rates.
+
+### Isolated Session inference call follow-up
+
+A separate 30-second check used the same Session rotation at 40 RPS
+in main, #578, #579, #579, #578, main order. Each run completed 1,200
+or 1,201 requests without errors. The short-run regression did not
+reproduce. The longer check does not replace the gate.
+
+| Revision | Worse p50 ms | Worse p95 ms | p99 A / B ms |
+|---|---:|---:|---:|
+| Main | 5.81 | 7.11 | 7.94 / 7.99 |
+| #578 | 5.51 | 7.02 | 7.86 / 7.32 |
+| #579 | 5.36 | 6.79 | 7.64 / 7.14 |
+
 ## Historical experiment on d63f4c7
 
 This report records the end-to-end latency optimization of Sediment's 14 read-only HTTP endpoints against a production-mode server and PostgreSQL 17. Every optimization preserves exact HTTP status codes, response headers, and JSON payloads verified by an immutable 101-case contract lock (`perf/contract_snapshot.json`) recorded once before any code changed.
