@@ -1,6 +1,106 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # API performance report
 
+## Correctness review and read-only rerun
+
+The original fast path in 79028e8 skipped two observable checks. It returned
+CI data for an ID with no declared repository name and returned HTTP 200
+instead of 409 for an oversized evidence population. Both CI routes now
+check visibility, capture time and the separate source-role and rename
+limits in the request snapshot. An exact ID can skip full resolution when
+a visible CI Fact declares a name. Without that proof the complete resolver
+checks other Facts and renames. Slug selectors still use the complete resolver.
+
+The SQL summary counts both pull request roles and caps each population
+at the limit plus one. It also gets the latest evidence time across the
+whole organization for implicit boundaries. It shares only the SQL statement.
+No evidence or response is cached between requests.
+
+### How to read these measurements
+
+Each cell shows **p50 / p95 / p99 in ms**, using the worse of two runs
+for each percentile. The gap is the absolute difference in base p99.
+The three revisions are the PR base (26103b0), the original PR (79028e8)
+and the correction. Tests used one local Uvicorn process, PostgreSQL 17.12,
+CPython 3.12.16 and k6 2.4.0 on a shared macOS arm64 host. Each revision
+used its own disposable cluster on loopback.
+
+The original report below included a gateway POST and an accumulated database.
+The read-only comparisons exclude that POST, rotate IDs globally across
+virtual users and count any non-200 response as an error. The previous
+1,302 to 71 ms result cannot be used as the baseline for these runs.
+
+### PR fixture
+
+The two 20-second runs used the CI settings of 4 iterations/s, nine GETs
+per iteration, 24 Sessions, 12 calls per Session, one additional setup call
+and 400 CI outcomes. The load driver used 80 distinct runs and commits,
+16 path-safe Sessions and 50 failure selectors before wrapping.
+
+| Endpoint | Base | Original PR | Corrected | Base p99 gap | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ci_failures | 14.32 / 32.03 / 34.50 | 2.46 / 2.84 / 3.33 | 3.18 / 3.59 / 3.85 | 0.30 | 0.0 |
+| ci_outcome | 15.70 / 18.06 / 36.24 | 4.15 / 4.77 / 5.82 | 4.00 / 4.53 / 4.86 | 0.33 | 0.0 |
+| commit | 18.95 / 21.61 / 38.51 | 18.86 / 20.97 / 38.18 | 18.81 / 20.36 / 24.76 | 13.41 | 0.0 |
+| evidence | 3.59 / 4.34 / 5.72 | 3.77 / 4.30 / 4.89 | 3.61 / 3.98 / 4.65 | 1.03 | 0.0 |
+| facts | 8.05 / 8.79 / 9.38 | 9.23 / 9.99 / 10.71 | 9.77 / 10.93 / 16.83 | 0.30 | 0.0 |
+| facts_session | 3.74 / 4.35 / 4.64 | 4.18 / 5.20 / 5.60 | 4.30 / 4.97 / 5.16 | 0.00 | 0.0 |
+| health | 0.88 / 1.09 / 1.96 | 1.14 / 2.18 / 2.68 | 1.25 / 2.00 / 2.13 | 0.56 | 0.0 |
+| me | 1.10 / 1.28 / 1.46 | 1.38 / 1.98 / 2.24 | 1.39 / 1.76 / 1.93 | 0.15 | 0.0 |
+| session_dossier | 30.25 / 31.99 / 37.02 | 31.82 / 34.56 / 48.60 | 31.97 / 34.11 / 52.50 | 4.62 | 0.0 |
+| combined | 8.05 / 30.58 / 33.47 | 3.96 / 31.94 / 34.25 | 3.91 / 32.10 / 33.78 | 0.06 | 0.0 |
+
+### Independent fixture
+
+The cross-check used 100 Sessions, 800 Inference calls, 100 Session commit
+observations and 400 CI outcomes. Each 25-second run scheduled 24 GETs/s
+over 600 distinct paths. The independent pre-change contract lock covers
+611 paths with operator, ingest-only and anonymous requests. All 1,833
+variants matched before and under load, including full response bytes
+with deterministic IDs, timestamps and a fixed Session link clock.
+
+| Endpoint | Base | Original PR | Corrected | Base p99 gap | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| inventory | 3.73 / 4.17 / 6.71 | 4.88 / 6.09 / 7.41 | 5.37 / 6.38 / 6.87 | 2.30 | 0 |
+| session | 34.96 / 36.93 / 58.00 | 39.84 / 43.98 / 59.35 | 41.67 / 45.66 / 73.86 | 20.58 | 0 |
+| commit | 15.56 / 27.39 / 34.51 | 15.93 / 20.10 / 37.55 | 17.03 / 23.72 / 47.00 | 2.57 | 0 |
+| outcome | 20.20 / 24.69 / 40.71 | 4.98 / 5.61 / 5.72 | 5.21 / 5.72 / 8.22 | 0.88 | 0 |
+| failures | 19.20 / 36.12 / 38.66 | 3.67 / 4.57 / 5.72 | 5.16 / 6.05 / 6.73 | 0.39 | 0 |
+| evidence | 4.49 / 4.94 / 5.50 | 5.95 / 7.42 / 8.12 | 6.31 / 7.54 / 7.66 | 0.31 | 0 |
+| combined | 17.64 / 35.62 / 38.54 | 5.47 / 41.20 / 43.89 | 5.98 / 43.38 / 46.41 | 0.29 | 0 |
+
+### What the correction retains
+
+On the PR fixture, the correction retained 98% of the CI failures p99
+saving and all of the CI outcome saving. Combined p99 moved from 33.47 ms
+on base to 33.78 ms after correction. The p95 rose from 30.58 to 32.10 ms.
+There was no overall gain to retain in either clean replay.
+
+On the independent workload, the correction retained 93% of the CI outcome
+p99 reduction and 97% of the CI failures reduction. Retention divides
+the base-to-corrected saving by the base-to-original saving.
+Combined p99 increased from 38.54 to 46.41 ms. The original PR also
+regressed in this mix. The individual CI gains do not establish an
+overall speedup. The mixed run fails the no-regression criterion.
+
+### Outstanding fixture failure
+
+The PR's original lock expects 638 Inference calls, including 73 in its
+first path-safe Session. Its documented clean seed produces 289 and 13.
+This also changes the compatibility endpoint's expected 409 into a 200.
+The same eight fields fail with identical actual values on the unmodified
+base, the original PR and the correction. The original [CI failure](https://github.com/sediment-ai/sediment/actions/runs/50667249145)
+shows the same differences. The lock was preserved. Local timing runs were
+performed separately from this failed check. CI still enforces the lock.
+Recover the original fixture before treating that check as reproducible.
+
+---
+
+## Historical measurements from 79028e8
+
+The following sections describe the earlier experiment before the
+correctness review and the change to read-only k6 traffic.
+
 Playbook run on branch `cursor/api-perf-hot-endpoints-e8ea` against a local
 production-like Sediment API (`sediment server`) and its managed PostgreSQL 17
 seed database. Load tests never leave this environment.
@@ -95,9 +195,9 @@ Post-fix-1 dual runs (kept optimization) noise floor: **30.2 ms**
 | session_dossier | 4.8→48.1 | 1223.7→72.9 | **1294.8→101.8** | 0→0 |
 | **combined** | 49.3→6.4 | 1135.4→49.5 | **1302.1→71.1** | 0→0 |
 
-Combined p99 improved **~18.3×** (1302 ms → 71 ms). Commit/session p50 rose
-because the system stopped queueing behind org-wide identity scans: every
-request now does its real work instead of waiting.
+The original run reported a combined p99 change from 1302 ms to 71 ms.
+That result predates the contract corrections and is not reproducible
+with the clean fixture above.
 
 ## Traces (where the p99 went)
 
@@ -115,7 +215,7 @@ After the kept fix, complete-identity CI paths only take
 the population. Remaining session_dossier ~100 ms p99 is dossier/timeline
 assembly (not addressed without structural changes).
 
-## Kept fixes
+## Original optimization (superseded)
 
 ### Fix 1 — Skip org-wide repository context on complete-identity CI reads
 

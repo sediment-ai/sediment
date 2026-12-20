@@ -58,7 +58,6 @@ def summarize(path: Path) -> dict[str, object]:
         "ci_outcome",
         "ci_failures",
         "evidence",
-        "gateway_redelivery",
     ]
     rows = {}
     for name in endpoints:

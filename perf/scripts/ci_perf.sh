@@ -25,7 +25,7 @@ uv run --directory "$ROOT" python "$PERF/scripts/seed_api.py" \
   --ci-repos "${PERF_SEED_CI_REPOS:-400}" \
   --seed "${PERF_SEED:-520}"
 
-# One-time lock ingest so gateway redelivery stays stored:false under load.
+# Preserve the frozen inventory counts during fixture setup.
 uv run --directory "$ROOT" python - <<'PY'
 import json, os, urllib.request
 cat = json.load(open("perf/fixtures/seed_catalog.json"))
