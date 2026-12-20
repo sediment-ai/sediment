@@ -75,6 +75,7 @@ from sediment_derive.inference_call import (
     inference_user_id,
 )
 
+from sediment_derive import repository_context
 from sediment_derive.repository_context import (
     read_repository_context,
     read_repository_witness_context,
@@ -1066,6 +1067,27 @@ def _push_summary(push: StoredPushSummary) -> PushSummary:
     )
 
 
+def _ci_repository(
+    snapshot,
+    repo: RequiredRepoSlug | None,
+    identity: RepositoryIdentity | None,
+    as_of: datetime | None,
+) -> tuple[RepositoryKey | None, datetime]:
+    if repo is None:
+        key = RepositoryKey(settings.org_id, identity) if identity is not None else None
+        boundary = snapshot.repository_context_as_of(
+            settings.org_id,
+            as_of=as_of,
+            ci_repository=repository_read_key(key) if key is not None else None,
+            limit=repository_context.REPOSITORY_IDENTITY_LIMIT,
+        )
+        if boundary is not None:
+            return key, boundary
+    # Slugs and IDs without a direct CI name need the complete name history.
+    context = read_repository_context(snapshot, settings.org_id, as_of=as_of)
+    return _query_repository(context, repo, identity), context.as_of
+
+
 @router.get(
     "/ci/outcome",
     response_model=CIOutcomeFound | CIOutcomeNotFound,
@@ -1099,26 +1121,7 @@ def query_ci_outcome(
     identity = _selector_identity(repository_provider, repository_host, repository_id)
     try:
         with store.read_snapshot() as snapshot:
-            # Complete identity (or no selector) needs only the evidence boundary,
-            # not the org-wide name-resolution population. Slug resolution still
-            # requires read_repository_context.
-            if repo is None:
-                boundary = (
-                    as_of.astimezone(UTC)
-                    if as_of is not None
-                    else snapshot.repository_context_as_of(settings.org_id)
-                )
-                key = (
-                    RepositoryKey(settings.org_id, identity)
-                    if identity is not None
-                    else None
-                )
-            else:
-                context = read_repository_context(
-                    snapshot, settings.org_id, as_of=as_of
-                )
-                boundary = context.as_of
-                key = _query_repository(context, repo, identity)
+            key, boundary = _ci_repository(snapshot, repo, identity, as_of)
             if key is None and (repo is not None or identity is not None):
                 outcome = None
             else:
@@ -1206,15 +1209,7 @@ def query_ci_failures(
     boundary = as_of if as_of is not None else captured_before
     try:
         with store.read_snapshot() as snapshot:
-            if identity is not None and repo is None:
-                key = RepositoryKey(settings.org_id, identity)
-                evidence_as_of = boundary.astimezone(UTC)
-            else:
-                context = read_repository_context(
-                    snapshot, settings.org_id, as_of=boundary
-                )
-                key = _query_repository(context, repo, identity)
-                evidence_as_of = context.as_of
+            key, evidence_as_of = _ci_repository(snapshot, repo, identity, boundary)
             if key is None:
                 if cursor is not None:
                     _decode_ci_cursor(cursor, "")

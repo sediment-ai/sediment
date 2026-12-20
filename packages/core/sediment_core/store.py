@@ -19,6 +19,7 @@ from pydantic import Field, TypeAdapter
 from sqlalchemy import (
     Table,
     and_,
+    bindparam,
     case,
     column as sql_column,
     event,
@@ -1714,35 +1715,45 @@ class _FactReadMixin:
         with self._conn() as connection:
             return connection.scalar(select(func.greatest(*latest)))
 
-    def repository_context_as_of(self, org_id: str) -> datetime:
-        """Newest visible repository-identity evidence time without loading rows.
+    def repository_context_as_of(
+        self,
+        org_id: str,
+        *,
+        as_of: datetime | None = None,
+        ci_repository: RepositoryReadKey | None = None,
+        limit: int = REPOSITORY_IDENTITY_LIMIT,
+    ) -> datetime | None:
+        """Check both context limits and return the authoritative read boundary.
 
-        Matches ``read_repository_context``'s implicit boundary when ``as_of`` is
-        omitted: the max ``captured_at`` across identity source tables and
-        renames. Used by hot CI lookups that already have a complete identity
-        selector and do not need the full name-resolution population.
+        For an exact ID, return None unless a visible named CI Fact proves it.
+        Other Facts may still declare that identity, requiring full resolution.
         """
-        latest = []
-        for kind in sorted(
-            {
-                FactTable.REPOSITORY_RENAMES,
-                *(kind for kind, _ in _REPOSITORY_SOURCE_ROLES),
-            },
-            key=lambda item: item.value,
-        ):
-            table = _FACT_TABLES[kind]
-            latest.append(
-                select(table.c.captured_at)
-                .where(*_fact_conditions(org_id, kind, False))
-                .order_by(table.c.captured_at.desc())
-                .limit(1)
-                .scalar_subquery()
-            )
+        through = as_of or datetime.max.replace(tzinfo=UTC)
+        _repository_read_bounds(through, limit)
+        provider, host, identifier = (
+            _REPOSITORY_READ_KEY.validate_python(ci_repository)
+            if ci_repository is not None
+            else (None, None, None)
+        )
         with self._conn() as connection:
-            value = connection.scalar(select(func.greatest(*latest)))
-        if value is None:
-            return datetime.min.replace(tzinfo=UTC)
-        return value.astimezone(UTC)
+            sources, renames, latest, named = connection.execute(
+                _CI_CONTEXT_SUMMARY,
+                dict(
+                    tenant=org_id,
+                    through=through,
+                    ceiling=limit + 1,
+                    requested_provider=provider,
+                    requested_host=host,
+                    requested_id=identifier,
+                ),
+            ).one()
+        if sources > limit or renames > limit:
+            raise OperationalReportLimitExceeded(
+                "repository evidence population exceeds limit"
+            )
+        if ci_repository is not None and not named:
+            return None
+        return (as_of or latest or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
 
     def read_training_sessions(
         self,
@@ -4459,6 +4470,59 @@ def _fact_conditions(
         table.c.org_id == org_id,
         latest_action.is_distinct_from(QuarantineAction.QUARANTINE.value),
     )
+
+
+def _ci_context_summary():
+    """Build a parameterized statement only. All evidence stays snapshot-local."""
+
+    def branch(kind):
+        table = _FACT_TABLES[kind]
+        named = false()
+        if kind == FactTable.CI_OUTCOMES:
+            named = and_(
+                table.c.repository_provider == bindparam("requested_provider"),
+                table.c.repository_host == bindparam("requested_host"),
+                table.c.repository_id == bindparam("requested_id"),
+                table.c.repo != "",
+            )
+        return select(table.c.captured_at, named.label("named")).where(
+            *_fact_conditions(bindparam("tenant"), kind, False),
+            table.c.captured_at <= bindparam("through"),
+        )
+
+    # Each pull request contributes both base and head, even for equal IDs.
+    # The resolver bounds source roles and renames independently.
+    sources = (
+        union_all(*(branch(kind) for kind, _ in _REPOSITORY_SOURCE_ROLES))
+        .limit(bindparam("ceiling"))
+        .subquery()
+    )
+    renames = (
+        branch(FactTable.REPOSITORY_RENAMES).limit(bindparam("ceiling")).subquery()
+    )
+    rename_stats = (
+        select(func.count().label("n"), func.max(renames.c.captured_at).label("latest"))
+        .select_from(renames)
+        .subquery()
+    )
+    source_stats = (
+        select(
+            func.count().label("n"),
+            func.max(sources.c.captured_at).label("latest"),
+            func.bool_or(sources.c.named).label("named"),
+        )
+        .select_from(sources)
+        .subquery()
+    )
+    return select(
+        source_stats.c.n,
+        rename_stats.c.n,
+        func.greatest(source_stats.c.latest, rename_stats.c.latest),
+        source_stats.c.named,
+    ).select_from(source_stats.join(rename_stats, true()))
+
+
+_CI_CONTEXT_SUMMARY = _ci_context_summary()
 
 
 def _count_table_totals_and_visible(

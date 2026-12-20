@@ -34,6 +34,7 @@ from sediment_core import (
     InferenceMessage,
     Push,
     RejectedEdit,
+    RepositoryRename,
     RetryLinkage,
     TextPart,
 )
@@ -225,6 +226,119 @@ def test_query_commit_unattributed(client: TestClient, tmp_path) -> None:
     body = resp.json()
     assert body["commit_sha"] == unknown
     assert body["attributed"] is False
+
+
+_CI_IDENTITY = {
+    "repository_provider": "github",
+    "repository_host": "github.com",
+    "repository_id": "101",
+}
+_CI_RUN = {"provider": "github_actions", "run_id": "run/42", "run_attempt": 2}
+_CI_WINDOW = {
+    "captured_after": "2026-09-01T00:00:00Z",
+    "captured_before": "2026-09-10T00:00:00Z",
+}
+
+
+@pytest.mark.parametrize(
+    "endpoint,params", [("outcome", _CI_RUN), ("failures", _CI_WINDOW)]
+)
+def test_exact_ci_selector_requires_a_visible_name(client, endpoint, params):
+    store = app.state.fact_store
+    outcome = _ci_outcome(repo="")
+    store.store_ci_outcome(outcome)
+
+    def found(**filters):
+        response = client.get(
+            f"/query/ci/{endpoint}",
+            params={**params, **_CI_IDENTITY, **filters},
+            headers=AUTH,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        return body["found"] if endpoint == "outcome" else bool(body["outcomes"])
+
+    assert not found()
+    later = outcome.captured_at + timedelta(hours=1)
+    # A rename alone can authorize an otherwise unnamed CI repository.
+    store.store_repository_rename(
+        RepositoryRename(
+            org_id=ORG,
+            rename_id="rename",
+            old_repo="testorg/old",
+            new_repo=REPO,
+            captured_at=later,
+            **_CI_IDENTITY,
+        )
+    )
+    assert found()
+    assert not found(as_of=outcome.captured_at.isoformat())
+    store.quarantine_fact(ORG, FactTable.REPOSITORY_RENAMES, "rename", reason="invalid")
+    assert not found()
+    store.store_ci_outcome(
+        _ci_outcome(run_id="other", outcome_id="other", captured_at=later)
+    )
+    assert found()
+    assert not found(as_of=outcome.captured_at.isoformat())
+    store.quarantine_fact(ORG, FactTable.CI_OUTCOMES, "other", reason="invalid")
+    assert not found()
+
+
+@pytest.mark.parametrize(
+    "endpoint,params",
+    [
+        ("outcome", _CI_RUN),
+        ("outcome", {**_CI_RUN, **_CI_IDENTITY}),
+        ("failures", {**_CI_WINDOW, **_CI_IDENTITY}),
+    ],
+)
+def test_ci_selector_keeps_population_limit(client, monkeypatch, endpoint, params):
+    from sediment_derive import repository_context
+
+    monkeypatch.setattr(repository_context, "REPOSITORY_IDENTITY_LIMIT", 1)
+    store = app.state.fact_store
+    outcome = _ci_outcome()
+    store.store_ci_outcome(outcome)
+    store.store_ci_outcome(
+        _ci_outcome(
+            run_id="other",
+            outcome_id="other",
+            repository_id="102",
+            captured_at=outcome.captured_at + timedelta(hours=1),
+        )
+    )
+    path = f"/query/ci/{endpoint}"
+    response = client.get(path, params=params, headers=AUTH)
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"reason": "repository_evidence_limit"}
+    historical = client.get(
+        path, params={**params, "as_of": outcome.captured_at.isoformat()}, headers=AUTH
+    )
+    assert historical.status_code == 200
+    store.quarantine_fact(ORG, FactTable.CI_OUTCOMES, "other", reason="invalid")
+    assert client.get(path, params=params, headers=AUTH).status_code == 200
+
+
+def test_ci_exact_lookup_keeps_global_capture_boundary(client: TestClient) -> None:
+    store = app.state.fact_store
+    outcome = _ci_outcome()
+    store.store_ci_outcome(outcome)
+    store.store_ci_outcome(
+        _ci_outcome(
+            outcome_id="newer",
+            run_id="other",
+            repository_id="202",
+            repo="testorg/other",
+            captured_at=outcome.captured_at + timedelta(hours=1),
+        )
+    )
+    full = client.get("/query/ci/outcome", params=_CI_RUN, headers=AUTH)
+    exact = client.get(
+        "/query/ci/outcome", params={**_CI_RUN, **_CI_IDENTITY}, headers=AUTH
+    )
+    assert exact.status_code == full.status_code == 200
+    assert exact.content == full.content
+    assert "13%3A00%3A00" in exact.json()["outcome"]["commit_query"]
 
 
 def test_query_ci_outcome_by_exact_run_identity(client: TestClient) -> None:

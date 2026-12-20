@@ -444,3 +444,37 @@ def test_concurrent_competing_repository_claims_keep_one_ci_identity(postgres_st
     assert sum(receipt is not None and receipt.stored for receipt in receipts) == 1
     assert receipts.count(None) == 1
     assert len(postgres_store.read_ci_outcomes("acme")) == 1
+
+
+def test_ci_boundary_counts_both_roles_even_when_ids_match(postgres_store):
+    postgres_store.store_pull_request_revision(revision(head_repository_id="12345"))
+    with postgres_store.read_snapshot() as snapshot:
+        with pytest.raises(core.OperationalReportLimitExceeded):
+            snapshot.repository_context_as_of("acme", limit=1)
+        assert snapshot.repository_context_as_of("acme", limit=2) == T0
+
+
+def test_ci_boundary_has_separate_visible_rename_limit(postgres_store):
+    postgres_store.store_ci_outcome(ci())
+    for index in range(2):
+        postgres_store.store_repository_rename(
+            core.RepositoryRename(
+                org_id="acme",
+                rename_id=f"rename-{index}",
+                old_repo=f"acme/name-{index}",
+                new_repo=f"acme/name-{index + 1}",
+                captured_at=T0 + timedelta(hours=index + 1),
+                **IDENTITY,
+            )
+        )
+    through = T0 + timedelta(hours=1)
+    with postgres_store.read_snapshot() as snapshot:
+        assert (
+            snapshot.repository_context_as_of("acme", as_of=through, limit=1) == through
+        )
+        with pytest.raises(core.OperationalReportLimitExceeded):
+            snapshot.repository_context_as_of("acme", limit=1)
+    postgres_store.quarantine_fact(
+        "acme", core.FactTable.REPOSITORY_RENAMES, "rename-1", reason="invalid"
+    )
+    assert postgres_store.repository_context_as_of("acme", limit=1) == through

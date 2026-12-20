@@ -12,9 +12,9 @@
 
 ### Changed
 
-- Complete-identity CI outcome and failure queries skip the org-wide repository
-  name-resolution population and use a cheap evidence boundary instead. Slug
-  resolution is unchanged; response bodies stay the same.
+- CI outcome and failure queries check repository evidence limits in SQL.
+  Exact IDs with a visible CI name skip full name resolution. Other selectors
+  retain the existing name and history checks.
 
 ## 1.2.0 — 2026-12-18
 
