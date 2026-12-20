@@ -39,6 +39,24 @@ ME_CASES = {
 }
 
 
+def first_difference(expected, actual, path="response"):
+    """Locate drift in synthetic data without printing response bodies."""
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        for key in sorted(expected.keys() | actual.keys()):
+            if key not in expected or key not in actual:
+                return f"{path}.{key} missing from one response"
+            if expected[key] != actual[key]:
+                return first_difference(expected[key], actual[key], f"{path}.{key}")
+    if isinstance(expected, list) and isinstance(actual, list):
+        for i, (left, right) in enumerate(zip(expected, actual, strict=False)):
+            if left != right:
+                return first_difference(left, right, f"{path}[{i}]")
+        return f"{path} length {len(expected)} vs {len(actual)}"
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        return f"{path} {expected} vs {actual}"
+    return path
+
+
 def check_control(case_id, frozen, live):
     """Require exactly the release changes between d63f4c7 and 26103b0."""
     expected = deepcopy(frozen)
@@ -56,7 +74,9 @@ def check_control(case_id, frozen, live):
                 raise ValueError("unexpected original policy")
             row["provenance"]["policy_version"] = "5"
     if expected != live:
-        raise ValueError(f"{case_id}: control diverged from the historical contract")
+        raise ValueError(
+            f"{case_id}: control diverged at {first_difference(expected, live)}"
+        )
 
 
 @contextmanager
@@ -101,7 +121,9 @@ def verify(control, candidate):
         with httpx.Client(base_url=candidate, timeout=30) as client:
             actual = _execute_case(client, request, TOKENS)
         if original != actual:
-            raise ValueError(f"{cid}: candidate differs from the live control")
+            raise ValueError(
+                f"{cid}: candidate differs at {first_difference(original, actual)}"
+            )
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         list(workers.map(check, cases.items()))
