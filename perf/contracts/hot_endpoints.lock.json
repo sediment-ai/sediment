@@ -1,0 +1,260 @@
+{
+  "base_url_note": "loopback only; path+status+headers+body digest are authoritative",
+  "cases": [
+    {
+      "body_bytes": 33,
+      "body_preview": "{\"status\":\"ok\",\"version\":\"1.2.0\"}",
+      "body_sha256": "6e9cc25d74b64e533e10e8bd44b2e7b540c155d1d5eba73abcf1bc119b2c84c8",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "health",
+      "path": "/health",
+      "status": 200
+    },
+    {
+      "body_bytes": 84,
+      "body_preview": "{\"org_id\":\"default\",\"version\":\"1.2.0\",\"authority\":\"operator\",\"client_id\":\"operator\"}",
+      "body_sha256": "51da78c8962bb59a40f12b6961f902977fe2ed7dff2ea8bf8aa8005d80044ddb",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "me_operator",
+      "path": "/v1/me",
+      "status": 200
+    },
+    {
+      "body_bytes": 80,
+      "body_preview": "{\"org_id\":\"default\",\"version\":\"1.2.0\",\"authority\":\"ingest\",\"client_id\":\"legacy\"}",
+      "body_sha256": "4b43e9d38ed089792c87351525d751f68287ce2888bba7d3a47fa15377c42142",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "me_ingest",
+      "path": "/v1/me",
+      "status": 200
+    },
+    {
+      "body_bytes": 26,
+      "body_preview": "{\"detail\":\"Invalid token\"}",
+      "body_sha256": "947442391553f0f9e3112e6cf5ffe068350ca91d21705b4dd9b4c9b2d984061f",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "me_unauth",
+      "path": "/v1/me",
+      "status": 401
+    },
+    {
+      "body_bytes": 26,
+      "body_preview": "{\"detail\":\"Invalid token\"}",
+      "body_sha256": "947442391553f0f9e3112e6cf5ffe068350ca91d21705b4dd9b4c9b2d984061f",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "me_bad_token",
+      "path": "/v1/me",
+      "status": 401
+    },
+    {
+      "body_bytes": 585,
+      "body_preview": "{\"sessions\":24,\"tables\":{\"inference_calls\":{\"total\":638,\"visible\":638},\"developer_decisions\":{\"total\":12,\"visible\":12},\"ci_outcomes\":{\"total\":400,\"visible\":400},\"pushes\":{\"total\":0,\"visible\":0},\"pull_request_merges\":{\"total\":0,\"visible\":0},\"pull_request_revisions\":{\"total\":0,\"visible\":0},\"edit_observations\":{\"total\":0,\"visible\":0},\"rejected_edits\":{\"total\":0,\"visible\":0},\"retry_linkages\":{\"total\":0,\"visible\":0},\"session_commit_observations\":{\"total\":0,\"visible\":0},\"repository_renames\":{\"total\":0,\"visible\":0",
+      "body_sha256": "a3049369e7dd2b690974ec179f8a9ac9eef7196f0b8a2f9ec4a80b9f171ed3ed",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "facts",
+      "path": "/v1/facts",
+      "status": 200
+    },
+    {
+      "body_bytes": 40,
+      "body_preview": "{\"detail\":\"Operator authority required\"}",
+      "body_sha256": "f3954584e7fd17ef41914406c438d9b35335900e6207dc6bed48830edb214c1a",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "facts_forbidden_ingest",
+      "path": "/v1/facts",
+      "status": 403
+    },
+    {
+      "body_bytes": 326,
+      "body_preview": "{\"session_id\":\"76638a7e-e8f9-5abe-98e5-5e41225aa49f\",\"tables\":{\"inference_calls\":{\"total\":73,\"visible\":73},\"developer_decisions\":{\"total\":1,\"visible\":1},\"edit_observations\":{\"total\":0,\"visible\":0},\"rejected_edits\":{\"total\":0,\"visible\":0},\"retry_linkages\":{\"total\":0,\"visible\":0},\"compute_allocations\":{\"total\":0,\"visible\":0}}}",
+      "body_sha256": "53cb50749a9587d9676719010c26453d4ef298b0373d02bebdc8da146c729af7",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "facts_session",
+      "path": "/v1/facts/session/76638a7e-e8f9-5abe-98e5-5e41225aa49f",
+      "status": 200
+    },
+    {
+      "body_bytes": 16010,
+      "body_preview": "{\"session_id\":\"76638a7e-e8f9-5abe-98e5-5e41225aa49f\",\"inference_calls\":[{\"inference_call_id\":\"7ed678e5-6f9d-4720-95c4-b208cd018e18\",\"model_call_id\":\"capacity/history/call-1-0\",\"gateway_provider\":\"litellm\",\"model_provider\":\"openai\",\"model\":\"gpt-4o\",\"input_tokens\":null,\"output_tokens\":null,\"duration_ms\":6},{\"inference_call_id\":\"0f873c40-dd0f-4d86-91c2-b7ea79e8f18a\",\"model_call_id\":\"capacity/history/call-1-1\",\"gateway_provider\":\"litellm\",\"model_provider\":\"openai\",\"model\":\"gpt-4o\",\"input_tokens\":null,\"output_to",
+      "body_sha256": "bf222b1b5ba482f412725a6d9d792c61fd0c3385ecbbc2b8011df781d55df655",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "facts_session_inference",
+      "path": "/v1/facts/session/76638a7e-e8f9-5abe-98e5-5e41225aa49f/inference-calls",
+      "status": 200
+    },
+    {
+      "body_bytes": 52,
+      "body_preview": "{\"detail\":\"Session exceeds the compatibility limit\"}",
+      "body_sha256": "4dc8f717f412e7f1edf584196efea402ed20a2a75aa80ee0b29a5e826899936b",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "facts_session_compat",
+      "path": "/v1/facts/session/76638a7e-e8f9-5abe-98e5-5e41225aa49f/compatibility-evidence",
+      "status": 409
+    },
+    {
+      "body_bytes": 16556,
+      "body_preview": "{\"found\":true,\"session_id\":\"76638a7e-e8f9-5abe-98e5-5e41225aa49f\",\"first_observed_at\":\"2026-12-20T18:46:27.144112Z\",\"last_observed_at\":\"2026-12-20T18:50:10.931207Z\",\"coverage\":{\"inference_calls\":{\"total\":73,\"visible\":73,\"quarantined\":0},\"developer_decisions\":{\"total\":1,\"visible\":1,\"quarantined\":0},\"edit_observations\":{\"total\":0,\"visible\":0,\"quarantined\":0},\"rejected_edits\":{\"total\":0,\"visible\":0,\"quarantined\":0},\"retry_linkages\":{\"total\":0,\"visible\":0,\"quarantined\":0},\"compute_allocations\":{\"total\":0,\"visib",
+      "body_sha256": "aad35581f43279d1e2133c6f169358343ac403a31d18c1fbd2983205d230afa9",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "session_dossier",
+      "path": "/query/session/76638a7e-e8f9-5abe-98e5-5e41225aa49f",
+      "status": 200
+    },
+    {
+      "body_bytes": 40,
+      "body_preview": "{\"detail\":\"Operator authority required\"}",
+      "body_sha256": "f3954584e7fd17ef41914406c438d9b35335900e6207dc6bed48830edb214c1a",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "session_dossier_forbidden",
+      "path": "/query/session/76638a7e-e8f9-5abe-98e5-5e41225aa49f",
+      "status": 403
+    },
+    {
+      "body_bytes": 982,
+      "body_preview": "{\"commit_sha\":\"0000000000000000000000000000000000000001\",\"attributed\":false,\"repos\":[{\"repo\":\"synthetic/tasks-0\",\"repository_identity\":{\"provider\":\"github\",\"host\":\"github.com\",\"repository_id\":\"520\"},\"observed_repo_slugs\":[\"synthetic/tasks-0\"],\"inference_calls\":[],\"decisions\":0,\"observed_sessions\":[],\"session_commit_unobserved\":0,\"ci_outcomes\":[{\"schema_version\":2,\"repository_provider\":\"github\",\"repository_host\":\"github.com\",\"repository_id\":\"520\",\"outcome_id\":\"9a72f034-da9d-4e6b-9685-5f8ceece89db\",\"org_id\":\"",
+      "body_sha256": "36345a14299f91a0fb4814c4e99284eeb750db168866ce637a54886f2e8ea0d4",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "commit_query",
+      "path": "/query/commit/0000000000000000000000000000000000000001",
+      "status": 200
+    },
+    {
+      "body_bytes": 982,
+      "body_preview": "{\"commit_sha\":\"0000000000000000000000000000000000000001\",\"attributed\":false,\"repos\":[{\"repo\":\"synthetic/tasks-0\",\"repository_identity\":{\"provider\":\"github\",\"host\":\"github.com\",\"repository_id\":\"520\"},\"observed_repo_slugs\":[\"synthetic/tasks-0\"],\"inference_calls\":[],\"decisions\":0,\"observed_sessions\":[],\"session_commit_unobserved\":0,\"ci_outcomes\":[{\"schema_version\":2,\"repository_provider\":\"github\",\"repository_host\":\"github.com\",\"repository_id\":\"520\",\"outcome_id\":\"9a72f034-da9d-4e6b-9685-5f8ceece89db\",\"org_id\":\"",
+      "body_sha256": "36345a14299f91a0fb4814c4e99284eeb750db168866ce637a54886f2e8ea0d4",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "commit_query_selected",
+      "path": "/query/commit/0000000000000000000000000000000000000001?repository_provider=github&repository_host=github.com&repository_id=520",
+      "status": 200
+    },
+    {
+      "body_bytes": 707,
+      "body_preview": "{\"found\":true,\"outcome\":{\"outcome_id\":\"9a72f034-da9d-4e6b-9685-5f8ceece89db\",\"provider\":\"jenkins\",\"run_id\":\"perf-run-0000\",\"run_attempt\":1,\"repo\":\"synthetic/tasks-0\",\"commit_sha\":\"0000000000000000000000000000000000000001\",\"branch\":\"main\",\"result\":\"failed\",\"workflow_name\":\"ci-0\",\"workflow_id\":null,\"run_url\":null,\"provider_result\":null,\"error_type\":null,\"pr_number\":null,\"captured_at\":\"2026-12-20T18:46:29.125239Z\",\"commit_query\":\"/query/commit/0000000000000000000000000000000000000001?repository_provider=github",
+      "body_sha256": "b1350e39f3cd0efd869cedbe35572426f16c5d52b1577a1f02a23bdc709ccd34",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "ci_outcome",
+      "path": "/query/ci/outcome?provider=jenkins&run_id=perf-run-0000&run_attempt=1&repository_provider=github&repository_host=github.com&repository_id=520",
+      "status": 200
+    },
+    {
+      "body_bytes": 727,
+      "body_preview": "{\"result\":\"failed\",\"outcomes\":[{\"outcome_id\":\"9a72f034-da9d-4e6b-9685-5f8ceece89db\",\"provider\":\"jenkins\",\"run_id\":\"perf-run-0000\",\"run_attempt\":1,\"repo\":\"synthetic/tasks-0\",\"commit_sha\":\"0000000000000000000000000000000000000001\",\"branch\":\"main\",\"result\":\"failed\",\"workflow_name\":\"ci-0\",\"workflow_id\":null,\"run_url\":null,\"provider_result\":null,\"error_type\":null,\"pr_number\":null,\"captured_at\":\"2026-12-20T18:46:29.125239Z\",\"commit_query\":\"/query/commit/0000000000000000000000000000000000000001?repository_provider",
+      "body_sha256": "bf7fd86ffb85fee119a01028e5695ee3c968ba0b2448da7b10bb8743216ad27e",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "ci_failures",
+      "path": "/query/ci/failures?captured_after=2020-01-01T00%3A00%3A00%2B00%3A00&captured_before=2030-01-01T00%3A00%3A00%2B00%3A00&repository_provider=github&repository_host=github.com&repository_id=520&result=failed&limit=20",
+      "status": 200
+    },
+    {
+      "body_bytes": 10529,
+      "body_preview": "{\"session_id\":\"76638a7e-e8f9-5abe-98e5-5e41225aa49f\",\"quarantine_revision\":0,\"found\":true,\"visible_inference_calls\":73,\"quarantined_inference_calls\":0,\"calls\":[{\"inference_call_id\":\"7ed678e5-6f9d-4720-95c4-b208cd018e18\",\"observed_at\":\"2026-12-20T18:46:27.144112Z\",\"model_provider\":\"openai\",\"model\":\"gpt-4o\"},{\"inference_call_id\":\"0f873c40-dd0f-4d86-91c2-b7ea79e8f18a\",\"observed_at\":\"2026-12-20T18:46:27.149103Z\",\"model_provider\":\"openai\",\"model\":\"gpt-4o\"},{\"inference_call_id\":\"d5a26d4c-c66b-466e-8342-b1f8d9b63a",
+      "body_sha256": "d47ead8d6cffa9c46faa500d60cc5e44426d46fd68482e560f3ee8da50cf3fed",
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "evidence_inventory",
+      "path": "/query/evidence?session_id=76638a7e-e8f9-5abe-98e5-5e41225aa49f",
+      "status": 200
+    },
+    {
+      "body_bytes": 66,
+      "body_preview": "{\"detail\":\"must be a full-length commit sha (40 or 64 hex chars)\"}",
+      "body_sha256": "5715ea11025dea92170094b749aa83f1ea050342b965d37c7c9fae47d56dfe91",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "bad_sha",
+      "path": "/query/commit/not-a-sha",
+      "status": 422
+    },
+    {
+      "body_bytes": 79,
+      "body_preview": "{\"detail\":[{\"type\":\"json_invalid\",\"loc\":[\"body\",1],\"msg\":\"JSON decode error\"}]}",
+      "body_sha256": "0765bacfae63f83ffac5b7abad162e38f8619892c7bbe9e9fd4c2a916fbfb147",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "POST",
+      "name": "gateway_bad_json",
+      "path": "/ingest/gateway",
+      "status": 422
+    },
+    {
+      "body_bytes": 222,
+      "body_preview": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"query\",\"cohort_start\"],\"msg\":\"Field required\"},{\"type\":\"missing\",\"loc\":[\"query\",\"cohort_end\"],\"msg\":\"Field required\"},{\"type\":\"missing\",\"loc\":[\"query\",\"as_of\"],\"msg\":\"Field required\"}]}",
+      "body_sha256": "f0589c11b4f5d85bd1331d40de11ef492e436c2c1262e0642778e6cf4db0bc11",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "model_outcomes_missing_scope",
+      "path": "/v1/reports/model-outcomes",
+      "status": 422
+    },
+    {
+      "body_bytes": 16331,
+      "body_preview": "{\"found\":true,\"session_id\":\"6fdc3113-e5a7-522a-8571-f450cb8f0739\",\"first_observed_at\":\"2026-12-20T18:46:27.232066Z\",\"last_observed_at\":\"2026-12-20T18:47:16.095156Z\",\"coverage\":{\"inference_calls\":{\"total\":72,\"visible\":72,\"quarantined\":0},\"developer_decisions\":{\"total\":1,\"visible\":1,\"quarantined\":0},\"edit_observations\":{\"total\":0,\"visible\":0,\"quarantined\":0},\"rejected_edits\":{\"total\":0,\"visible\":0,\"quarantined\":0},\"retry_linkages\":{\"total\":0,\"visible\":0,\"quarantined\":0},\"compute_allocations\":{\"total\":0,\"visib",
+      "body_sha256": "db8592860889c4086c0c967bc2110eb464769ea1f5bf9c1c7e61cd641cea3788",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "method": "GET",
+      "name": "session_dossier_second",
+      "path": "/query/session/6fdc3113-e5a7-522a-8571-f450cb8f0739",
+      "status": 200
+    }
+  ],
+  "catalog_sha256": "148d0edf252e721c0486820d6b71d620fa59db65583525e7c57e22bb1bd3a41b",
+  "version": 1
+}

@@ -1,0 +1,88 @@
+{
+  "combined": {
+    "error_rate": 0.0,
+    "http_req_failed": 0,
+    "p50_ms": 6.408802,
+    "p95_ms": 49.89544325,
+    "p99_ms": 71.14695333
+  },
+  "endpoints": {
+    "ci_failures": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 4.365674,
+      "p95_ms": 6.093646,
+      "p99_ms": 11.548504199999995
+    },
+    "ci_outcome": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 7.758028,
+      "p95_ms": 10.333695,
+      "p99_ms": 14.1865276
+    },
+    "commit": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 36.062558,
+      "p95_ms": 53.481659,
+      "p99_ms": 119.49956039999996
+    },
+    "evidence": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 7.410834,
+      "p95_ms": 14.26852,
+      "p99_ms": 55.33006715000003
+    },
+    "facts": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 9.288323,
+      "p95_ms": 12.664986,
+      "p99_ms": 18.258526599999904
+    },
+    "facts_session": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 4.787287,
+      "p95_ms": 6.839595,
+      "p99_ms": 8.753544080000013
+    },
+    "gateway_redelivery": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 3.673161,
+      "p95_ms": 7.395739,
+      "p99_ms": 8.981260399999996
+    },
+    "health": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 0.8331284999999999,
+      "p95_ms": 1.1784014,
+      "p99_ms": 17.0515503999996
+    },
+    "me": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 0.9548535,
+      "p95_ms": 1.4360492499999997,
+      "p99_ms": 2.333391799999997
+    },
+    "session_dossier": {
+      "count": 181.0,
+      "error_rate": 0.0,
+      "p50_ms": 49.578005000000005,
+      "p95_ms": 73.21639964999999,
+      "p99_ms": 114.49060617
+    }
+  },
+  "label": "post_fix1_kept_conservative",
+  "methodology": {
+    "arrival_rate": 4,
+    "duration": "45s",
+    "note": "per-endpoint p99 is max across kept dual runs"
+  },
+  "version": 1
+}

@@ -20,6 +20,15 @@ compose.override.yml
 docker-compose.override.yml
 node_modules/
 
+# Local k6 summaries (baselines and contracts stay tracked).
+perf/results/*.summary.json
+perf/results/after_*.normalized.json
+perf/results/baseline*.normalized.json
+perf/results/post_*.normalized.json
+perf/results/profile_*.json
+perf/results/noise_floor*.json
+perf/contracts/*.raw-pre-canonical.json
+
 # Local tooling and per-deployment config — never tracked.
 .deepsec/
 .kiro/

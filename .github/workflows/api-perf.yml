@@ -1,0 +1,81 @@
+name: API performance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "apps/api/**"
+      - "packages/core/**"
+      - "perf/**"
+      - ".github/workflows/api-perf.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/api/**"
+      - "packages/core/**"
+      - "perf/**"
+      - ".github/workflows/api-perf.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-perf-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hot-endpoints:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ${{ vars.SEDIMENT_CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          python-version: "3.12.16"
+      - name: Install maintained Linux libraries
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq5 libxml2 libzstd1 liblz4-1 zlib1g
+      - name: Install k6
+        env:
+          K6_VERSION: "0.54.0"
+        run: |
+          curl -fsSL "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin --strip-components=1 "k6-v${K6_VERSION}-linux-amd64/k6"
+          k6 version
+      - run: uv sync --locked
+      - name: Seed local API and gate p99
+        env:
+          PERF_ROOT: ${{ runner.temp }}/sediment-perf
+          PERF_RESULTS_DIR: ${{ runner.temp }}/sediment-perf-results
+          PERF_ARRIVAL_RATE: "4"
+          PERF_DURATION: "20s"
+          PERF_VUS: "8"
+          PERF_MAX_VUS: "16"
+          PERF_SEED_SESSIONS: "24"
+          PERF_SEED_CALLS: "12"
+          PERF_SEED_CI_REPOS: "400"
+          PERF_SEED: "520"
+        run: |
+          set -euo pipefail
+          mkdir -p "$PERF_ROOT" "$PERF_RESULTS_DIR"
+          uv run sediment server --root "$PERF_ROOT" --host 127.0.0.1 --port 18000 &
+          server_pid=$!
+          cleanup() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:18000/health >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:18000/health >/dev/null
+          # shellcheck disable=SC1090
+          set -a
+          # shellcheck source=/dev/null
+          source "$PERF_ROOT/server.env"
+          set +a
+          export PERF_BASE_URL=http://127.0.0.1:18000
+          export PERF_OPERATOR_TOKEN="$SEDIMENT_OPERATOR_TOKEN"
+          export PERF_INGEST_TOKEN="$SEDIMENT_API_BEARER_TOKEN"
+          chmod +x perf/scripts/ci_perf.sh perf/scripts/run_load.sh
+          ./perf/scripts/ci_perf.sh
