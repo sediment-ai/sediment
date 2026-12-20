@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from itertools import groupby
 from typing import Annotated, Literal, TypeVar
 
@@ -747,27 +748,19 @@ class _FactReadMixin:
         org_id, session_id = _evidence_scope(org_id, session_id)
         inference_call_id = _EVIDENCE_ID.validate_python(inference_call_id)
         with self._snap() as snapshot:
-            conditions = _evidence_conditions(org_id, session_id, {inference_call_id})
-            count, size, revision = _evidence_preflight_with_revision(
-                snapshot._connection,
-                org_id,
-                conditions,
-                (*_EVIDENCE_METADATA_TEXT_COLUMNS, "input_messages", "output_messages"),
+            params = {
+                "tenant": org_id,
+                "requested_session": session_id,
+                "requested_calls": [inference_call_id],
+            }
+            stats, content = _evidence_statements(
+                ("input_messages", "output_messages"), manifest=True
             )
+            count, size, revision = snapshot._connection.execute(stats, params).one()
             if not count:
                 raise EvidenceReadError("evidence_unavailable")
-            _check_evidence_bytes(size)
-            row = (
-                snapshot._connection.execute(
-                    select(
-                        *_evidence_metadata_columns(),
-                        inference_calls.c.input_messages,
-                        inference_calls.c.output_messages,
-                    ).where(*conditions)
-                )
-                .mappings()
-                .one()
-            )
+            _check_evidence_bytes(int(size))
+            row = snapshot._connection.execute(content, params).mappings().one()
             return project_evidence_manifest(
                 session_id,
                 revision,
@@ -797,37 +790,22 @@ class _FactReadMixin:
             total_bytes = 0
             revision: int | None = None
             for sides, identifiers in sorted(groups.items()):
-                conditions = _evidence_conditions(org_id, session_id, identifiers)
-                columns = tuple(f"{side}_messages" for side in sides)
-                if revision is None:
-                    _, size, revision = _evidence_preflight_with_revision(
-                        snapshot._connection,
-                        org_id,
-                        conditions,
-                        ("inference_call_id", *columns),
-                    )
-                else:
-                    _, size = _evidence_preflight(
-                        snapshot._connection,
-                        conditions,
-                        ("inference_call_id", *columns),
-                    )
-                total_bytes += size
-                statements.append(
-                    (
-                        sides,
-                        select(
-                            inference_calls.c.inference_call_id,
-                            inference_calls.c.observed_at,
-                            *(inference_calls.c[name] for name in columns),
-                        ).where(*conditions),
-                    )
+                params = {
+                    "tenant": org_id,
+                    "requested_session": session_id,
+                    "requested_calls": sorted(identifiers),
+                }
+                stats, content = _evidence_statements(
+                    tuple(f"{side}_messages" for side in sides), manifest=False
                 )
+                _, size, revision = snapshot._connection.execute(stats, params).one()
+                total_bytes += int(size)
+                statements.append((sides, content, params))
             # Preflight every selected source before transferring any source column.
             _check_evidence_bytes(total_bytes)
             sources = {}
-            for sides, statement in statements:
-                for row in snapshot._connection.execute(statement).mappings():
+            for sides, statement, params in statements:
+                for row in snapshot._connection.execute(statement, params).mappings():
                     for side in sides:
                         sources[(row["inference_call_id"], side)] = (
                             EvidenceMessageSource(
@@ -1974,16 +1952,13 @@ class _FactReadMixin:
         with self._snap() as snapshot:
             if limit is not None and (type(limit) is not int or limit <= 0):
                 raise ValueError("Inference call cohort limit must be positive")
-            conditions = list(
-                _fact_conditions(org_id, FactTable.INFERENCE_CALLS, False)
-            )
-            # The two accepted filters together can exceed 65,535 scalar binds.
-            selected_ids = None
-            selected_sessions = None
+            params: dict[str, object] = {"tenant": org_id}
             if inference_call_ids is not None:
-                selected_ids = _validated_identity_filter(inference_call_ids)
+                params["requested_calls"] = _validated_identity_filter(
+                    inference_call_ids
+                )
             if session_ids is not None:
-                selected_sessions = _validated_single_column_ids(
+                params["requested_sessions"] = _validated_single_column_ids(
                     session_ids,
                     limit=INFERENCE_REPORT_ROW_LIMIT,
                     label="Inference call session filter",
@@ -1996,44 +1971,22 @@ class _FactReadMixin:
                     raise ValueError(
                         "observed_between lower bound must precede upper bound"
                     )
-                conditions.extend(
-                    [
-                        inference_calls.c.observed_at >= lower,
-                        inference_calls.c.observed_at < upper,
-                    ]
-                )
-            # Empty filters select nothing; still validate the other filter first.
-            if (selected_ids is not None and not selected_ids) or (
-                selected_sessions is not None and not selected_sessions
+                params.update(observed_from=lower, observed_until=upper)
+            # Validate all filters before short-circuiting an empty selection.
+            if (
+                params.get("requested_calls") == ()
+                or params.get("requested_sessions") == ()
             ):
                 return []
-            if selected_ids is not None:
-                call_id = inference_calls.c.inference_call_id
-                conditions.append(
-                    call_id == literal(selected_ids, type_=ARRAY(call_id.type)).any_()
-                )
-            if selected_sessions is not None:
-                session_id = inference_calls.c.session_id
-                conditions.append(
-                    session_id
-                    == literal(selected_sessions, type_=ARRAY(session_id.type)).any_()
-                )
-            statement = (
-                select(
-                    *(
-                        inference_calls.c[name]
-                        for name in InferenceCallSummary.__dataclass_fields__
-                    )
-                )
-                .where(*conditions)
-                .order_by(
-                    inference_calls.c.observed_at,
-                    inference_calls.c.inference_call_id,
-                )
-            )
             if limit is not None:
-                statement = statement.limit(limit + 1)
-            rows = snapshot._connection.execute(statement).mappings().all()
+                params["row_limit"] = limit + 1
+            statement = _inference_summary_statement(
+                by_time=observed_between is not None,
+                by_call=inference_call_ids is not None,
+                by_session=session_ids is not None,
+                bounded=limit is not None,
+            )
+            rows = snapshot._connection.execute(statement, params).mappings().all()
             if limit is not None and len(rows) > limit:
                 raise OperationalReportLimitExceeded(
                     f"Inference call cohort exceeds {limit}"
@@ -3854,21 +3807,6 @@ def _evidence_metadata(row: Mapping) -> EvidenceCallMetadata:
     )
 
 
-def _evidence_preflight(
-    connection: Connection, conditions: list, columns: tuple[str, ...]
-) -> tuple[int, int]:
-    """Count opaque stored bytes without transferring any variable-width field."""
-    size = sum(
-        func.coalesce(func.octet_length(inference_calls.c[name]), 0) for name in columns
-    )
-    count, total = connection.execute(
-        select(func.count(), func.coalesce(func.sum(size), 0))
-        .select_from(inference_calls)
-        .where(*conditions)
-    ).one()
-    return int(count), int(total)
-
-
 def _check_evidence_bytes(size: int) -> None:
     if size > evidence.EVIDENCE_SOURCE_BYTES_LIMIT:
         raise EvidenceReadError(
@@ -4578,6 +4516,35 @@ def _fact_conditions(
     )
 
 
+@lru_cache(maxsize=16)
+def _inference_summary_statement(
+    *, by_time: bool, by_call: bool, by_session: bool, bounded: bool
+):
+    """Reuse only SQL shapes. All values come from the current snapshot read."""
+    calls = inference_calls.c
+    statement = select(
+        *(calls[name] for name in InferenceCallSummary.__dataclass_fields__)
+    ).where(*_fact_conditions(bindparam("tenant"), FactTable.INFERENCE_CALLS, False))
+    if by_time:
+        statement = statement.where(
+            calls.observed_at >= bindparam("observed_from"),
+            calls.observed_at < bindparam("observed_until"),
+        )
+    # The two accepted filters together can exceed 65,535 scalar binds.
+    if by_call:
+        key = calls.inference_call_id
+        statement = statement.where(
+            key == bindparam("requested_calls", type_=ARRAY(key.type)).any_()
+        )
+    if by_session:
+        key = calls.session_id
+        statement = statement.where(
+            key == bindparam("requested_sessions", type_=ARRAY(key.type)).any_()
+        )
+    statement = statement.order_by(calls.observed_at, calls.inference_call_id)
+    return statement.limit(bindparam("row_limit")) if bounded else statement
+
+
 def _ci_context_summary():
     """Build a parameterized statement only. All evidence stays snapshot-local."""
 
@@ -4639,17 +4606,22 @@ def _quarantine_revision_subquery(org_id: str):
     )
 
 
-def _evidence_preflight_with_revision(
-    connection: Connection,
-    org_id: str,
-    conditions: list,
-    columns: tuple[str, ...],
-) -> tuple[int, int, int]:
-    """Count opaque stored bytes and read org quarantine revision in one round-trip."""
+@lru_cache(maxsize=4)
+def _evidence_statements(message_columns: tuple[str, ...], *, manifest: bool):
+    """Prepare the manifest and three possible side selections, without request data."""
+    org_id = bindparam("tenant")
+    conditions = _evidence_conditions(org_id, bindparam("requested_session"))
+    conditions.append(
+        inference_calls.c.inference_call_id.in_(
+            bindparam("requested_calls", expanding=True)
+        )
+    )
+    metadata = _EVIDENCE_METADATA_TEXT_COLUMNS if manifest else ("inference_call_id",)
+    columns = (*metadata, *message_columns)
     size = sum(
         func.coalesce(func.octet_length(inference_calls.c[name]), 0) for name in columns
     )
-    count, total, revision = connection.execute(
+    stats = (
         select(
             func.count(),
             func.coalesce(func.sum(size), 0),
@@ -4657,8 +4629,11 @@ def _evidence_preflight_with_revision(
         )
         .select_from(inference_calls)
         .where(*conditions)
-    ).one()
-    return int(count), int(total), int(revision)
+    )
+    content = select(
+        *(inference_calls.c[name] for name in (*columns, "observed_at"))
+    ).where(*conditions)
+    return stats, content
 
 
 def _fact_table_count_branches(
