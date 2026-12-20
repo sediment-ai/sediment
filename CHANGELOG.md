@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Performance
+
+- Reduce repository resolution and inventory work on API reads while
+  preserving repository evidence limits and historical visibility.
+- Add a [read-only performance gate](PERF.md) and frozen HTTP checks.
+
 ### Added
 
 - Contributors can [compare CLI complexity and startup](CONTRIBUTING.md#cli-complexity-and-startup)

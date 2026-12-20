@@ -2828,3 +2828,55 @@ def test_postgres_quarantine_writers_succeed_against_head_database(
         ]
     finally:
         engine.dispose()
+
+
+def test_count_fact_inventory_runs_in_one_sql_statement(
+    postgres_store, postgres_engine
+) -> None:
+    postgres_store.store_inference_call(_inference_call(inference_call_id="inv-call-1"))
+    postgres_store.store_push(_push(push_id="inv-push-1"))
+    postgres_store.quarantine_fact(
+        "acme", FactTable.INFERENCE_CALLS, "inv-call-1", reason="audit"
+    )
+    statements: list[str] = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(postgres_engine, "before_cursor_execute", record)
+    try:
+        inventory = postgres_store.count_fact_inventory("acme")
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", record)
+    assert len(statements) == 1
+    assert inventory["sessions"] == 1
+    assert inventory["quarantine_revision"] >= 1
+    assert inventory["tables"]["inference_calls"] == {"total": 1, "visible": 0}
+    assert inventory["tables"]["pushes"] == {"total": 1, "visible": 1}
+
+
+def test_session_dossier_timeline_coalesces_visible_tables(
+    postgres_store, postgres_engine
+) -> None:
+    call = _inference_call(inference_call_id="tl-call-1", session_id="tl-session")
+    decision = _decision(decision_id="tl-dec-1", session_id="tl-session")
+    postgres_store.store_inference_call(call)
+    postgres_store.store_decision(decision)
+    statements: list[str] = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        if not statement.lstrip().upper().startswith(("SET ", "SELECT SET_CONFIG")):
+            statements.append(statement)
+
+    event.listen(postgres_engine, "before_cursor_execute", record)
+    try:
+        dossier = postgres_store.read_session_dossier("acme", "tl-session")
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", record)
+    assert dossier is not None
+    assert [row.fact_id for row in dossier.timeline] == ["tl-dec-1", "tl-call-1"]
+    assert all(row.occurred_at == T0 for row in dossier.timeline)
+    timeline_queries = [sql for sql in statements if "json_build_array" in sql]
+    assert len(timeline_queries) == 1
+    assert "rejected_edits" not in timeline_queries[0]
+    assert "retry_linkages" not in timeline_queries[0]

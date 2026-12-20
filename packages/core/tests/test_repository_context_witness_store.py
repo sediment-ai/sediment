@@ -239,3 +239,44 @@ def test_witness_reader_validates_boundary_org_and_key_budget(postgres_store):
                 (FactTable.CI_OUTCOMES, str(index), "repo") for index in range(50_001)
             },
         )
+
+
+def test_repository_context_as_of_tracks_visible_facts(postgres_store):
+    assert postgres_store.repository_context_as_of(ORG) == (
+        datetime.min.replace(tzinfo=UTC)
+    )
+    t1 = T0 + timedelta(hours=1)
+    t2 = T0 + timedelta(hours=2)
+    postgres_store.store_push(push("p1", captured_at=T0))
+    postgres_store.store_ci_outcome(ci("c1", captured_at=t1))
+    postgres_store.store_repository_rename(
+        RepositoryRename(
+            rename_id="r1",
+            org_id=ORG,
+            old_repo="acme/old",
+            new_repo="acme/project",
+            captured_at=t2,
+            **IDENTITY,
+        )
+    )
+    postgres_store.store_push(
+        push("other-p", org_id="other", captured_at=T0 + timedelta(hours=5))
+    )
+    assert postgres_store.repository_context_as_of(ORG) == t2
+    postgres_store.quarantine_fact(
+        ORG, FactTable.REPOSITORY_RENAMES, "r1", reason="hide rename"
+    )
+    assert postgres_store.repository_context_as_of(ORG) == t1
+    postgres_store.release_fact(
+        ORG, FactTable.REPOSITORY_RENAMES, "r1", reason="restore rename"
+    )
+    assert postgres_store.repository_context_as_of(ORG) == t2
+
+
+def test_read_pushes_preserves_serialized_clone_url_losslessly(postgres_store):
+    exotic_url = 'https://github.com/acme/project\x00\ud800"quoted".git'
+    postgres_store.store_push(push("p-exotic", clone_url=exotic_url, captured_at=T0))
+    rows = postgres_store.read_pushes(ORG, captured_through=T0)
+    assert len(rows) == 1
+    assert rows[0].clone_url == exotic_url
+    assert rows[0].captured_at == T0

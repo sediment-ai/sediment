@@ -1,0 +1,162 @@
+# Read endpoint performance
+
+## Correctness on main 26103b0
+
+PR #579 originally branched from d63f4c7 (0.8.0). The rebase keeps main's
+1.2.0 API, worker admission, scoped report derivations, repository filters,
+timestamp handling and evidence validation. The original measurements later
+in this file describe a different API and are historical.
+
+* CI reads and Session dossiers check the full organization-wide count of
+  visible source roles and the separate rename limit before using compact
+  evidence. Both roles of a pull request count. A Session without commits
+  still checks these limits. Oversize requests must return 409.
+* An exact CI selector requires a visible name at the requested boundary.
+  When CI cannot prove that name, the resolver checks other evidence and
+  renames. A later or quarantined name cannot authorize an earlier read.
+  A missing explicit boundary uses the latest visible repository capture.
+* The store groups inventory counts, batches visible timeline reads and
+  combines evidence size checks with the Quarantine revision read. Timestamp
+  columns stay native to preserve the driver's timezone and ordering.
+  The API still checks the total evidence size before reading source content.
+* The old report and attribution shortcuts conflicted with newer evidence
+  scoping and skip accounting. Main's derivations remain in place. No
+  migration, runtime upgrade, timeout, retry or cross-request data cache
+  was added.
+
+## Frozen contracts
+
+The 21-case [#578 lock](perf/contracts/hot_endpoints.lock.json) and
+101-case [#579 lock](perf/contract_snapshot.json) are unchanged from
+93bec3d and be8e6cd. Each uses its own disposable database. The first
+replays 638 Inference calls during setup. The second uses 250 Sessions,
+2,500 calls, 3,000 CI outcomes and 40 Quarantine records. The PostgreSQL
+timezone is Europe/London, matching the historical offsets and cursors.
+
+The strict standalone #579 verifier reports five differences on unchanged
+main. The [paired verifier](perf/verify_pair.py) checks all 101 responses
+on the base and the candidate against one database. It requires equality
+of status, tracked headers and parsed bodies using the original dynamic
+Session link normalization. The control must also match the frozen responses
+with exactly these release changes allowed.
+
+* Four successful `/v1/me` cases changed version from 0.8.0 to 1.2.0.
+* One model report moved policy 4 to 5 and removed `signal_funnel` and
+  `stratification`. These fields must be absent on both current APIs.
+  The rest of the report is checked in full.
+
+## Running the gate
+
+[CI](.github/workflows/perf.yml) creates isolated local databases, checks
+both contracts, then runs two fixed-rate k6 trials per revision in
+base, candidate, candidate, base order. Only read routes are measured.
+The three POST queries retrieve evidence or context. Setup writes are
+complete before measurement. Each trial has 14 isolated eight-second
+stages followed by 15 seconds at 20 requests per second across all routes.
+
+The [gate](perf/gate.py) checks both candidate trials, every route and
+the combined stage. It rejects missing or invalid measurements, rate
+changes, incomplete candidate counts, errors and dropped arrivals.
+The p99 ceiling is the slower control p99 plus the absolute gap between
+the two controls. There is no extra percentage or millisecond allowance.
+Only the target rates and route names come from the old baseline file.
+Control overload is reported separately so it cannot excuse candidate
+errors. Latency percentiles cover successful responses only.
+
+## Historical experiment on d63f4c7
+
+This report records the end-to-end latency optimization of Sediment's 14 read-only HTTP endpoints against a production-mode server and PostgreSQL 17. Every optimization preserves exact HTTP status codes, response headers, and JSON payloads verified by an immutable 101-case contract lock (`perf/contract_snapshot.json`) recorded once before any code changed.
+
+### Stack and benchmark setup
+
+- **Server**: `uvicorn sediment_api.main:app` with `SEDIMENT_DEV_MODE=false`, `SEDIMENT_ENABLE_DOCS=false`, and least-privilege `sediment_runtime` role provisioned by `sediment db provision`.
+- **Runtime**: Python 3.12.16, FastAPI 0.165.2, Starlette 1.9.0, Uvicorn 0.55.0 (pure asyncio, no `uvloop` or `httptools`), Pydantic 2.14.4 (`pydantic-core` 2.50.5), SQLAlchemy 2.1.9, Psycopg 3.3.9 (pure-Python `pq_ctypes`, no `psycopg-c`), PostgreSQL 17.12.
+- **Load generator**: `k6` (`constant-arrival-rate` scenarios in `perf/load_test.js`). Each endpoint runs in its own isolated arrival-rate stage, followed by an `ALL_TOGETHER` stage at 20 requests per second (RPS) across all 14 endpoints.
+- **Dataset**: Deterministic 20,742-row PostgreSQL database (`perf/seed_perf_db.py`) spanning all 15 tables (8 repositories including 2 renames, 250 Sessions, 2,500 Inference calls, 5,000 aliases, 2,500 Developer decisions, 1,250 Edit observations, 500 Rejected edits, 500 Retry linkages, 500 Compute allocations, 1,500 Pushes, 1,500 Session commit observations, 3,000 CI outcomes, 400 pull request merges, 800 pull request revisions, and 40 Quarantine records including 8 releases), followed by `VACUUM ANALYZE`.
+- **Path diversity**: Every endpoint cycles across 16 to 100 distinct parameter combinations from `perf/manifest.json` so response caching can't skew results.
+- **Contract lock**: `perf/contract_lock.py` asserts exact HTTP status, `content-type`, `cache-control`, and body equality across 101 cases covering operator, retrieval, and ingest credentials, missing authentication, and invalid inputs. The lock runs at concurrency 2 after every change and is never re-recorded.
+- **Noise floor**: Measured as the gap between two consecutive baseline k6 runs (`baseline_run1` and `baseline_run2`) on untouched code. A fix stays only if target p99 improves by more than 5% and more than the endpoint's noise floor without degrading other endpoints.
+
+Write and ingest endpoints are excluded from load testing.
+
+### Before and after by endpoint
+
+Baseline values report the mean of the two pre-change runs; the noise floor column reports the absolute and relative gap between those two runs. After values come from the final kept iteration (Iteration 12). Latency is measured over HTTP 200 responses; error rates and HTTP 503 counts appear in their own columns.
+
+| Endpoint | RPS | Baseline p50 (ms) | Baseline p95 (ms) | Baseline p99 (ms) | Noise floor (ms / %) | Baseline err % | After p50 (ms) | After p95 (ms) | After p99 (ms) | After err % | p99 change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v1_me` | 60 | 2.10 | 3.46 | 4.66 | 2.59 / 55.6% | 0.0% | 2.25 | 2.92 | 3.44 | 0.0% | -26.2% |
+| `v1_facts` | 20 | 37.64 | 40.17 | 49.66 | 2.94 / 5.9% | 0.0% | 10.54 | 13.05 | 14.52 | 0.0% | -70.8% |
+| `v1_session_facts` | 40 | 5.65 | 8.39 | 9.49 | 0.11 / 1.2% | 0.0% | 5.43 | 7.52 | 8.21 | 0.0% | -13.4% |
+| `v1_session_inference_calls` | 40 | 5.10 | 6.88 | 7.77 | 0.36 / 4.7% | 0.0% | 5.17 | 6.87 | 7.53 | 0.0% | -3.2% |
+| `query_ci_outcome` | 4 | 5208.35 | 8239.55 | 8264.46 | 80.73 / 1.0% | 0.0% | 24.48 | 27.23 | 27.71 | 0.0% | -99.7% |
+| `query_ci_failures` | 4 | 5307.37 | 7287.81 | 7562.06 | 750.00 / 9.9% | 0.0% | 24.47 | 30.38 | 31.03 | 0.0% | -99.6% |
+| `query_session_dossier` | 4 | 644.28 | 767.27 | 777.15 | 6.33 / 0.8% | 28.8% | 40.06 | 42.38 | 63.20 | 0.0% | -91.9% |
+| `query_commit` | 4 | 63.93 | 75.99 | 78.89 | 1.34 / 1.7% | 0.0% | 28.79 | 31.55 | 31.84 | 0.0% | -59.6% |
+| `query_evidence_inventory` | 15 | 9.22 | 11.29 | 13.15 | 1.71 / 13.0% | 0.0% | 10.29 | 12.51 | 13.47 | 0.0% | +2.4% |
+| `query_evidence_manifest` | 15 | 8.41 | 10.87 | 12.27 | 0.48 / 3.9% | 0.0% | 9.69 | 11.38 | 11.73 | 0.0% | -4.4% |
+| `query_evidence_read` | 15 | 8.62 | 10.92 | 11.54 | 0.64 / 5.6% | 0.0% | 9.58 | 11.77 | 12.62 | 0.0% | +9.3% |
+| `query_context_discover` | 4 | 56.39 | 60.15 | 62.62 | 2.59 / 4.1% | 0.0% | 49.22 | 53.86 | 54.49 | 0.0% | -13.0% |
+| `query_context_selected` | 8 | 15.37 | 18.84 | 20.13 | 4.62 / 23.0% | 0.0% | 17.21 | 20.09 | 20.47 | 0.0% | +1.7% |
+| `reports_model_outcomes` | 2 | 1747.75 | 2163.65 | 2205.09 | 111.40 / 5.1% | 50.0% | 317.36 | 355.20 | 360.41 | 0.0% | -83.7% |
+| **`ALL_TOGETHER`** | **20** | **45.67** | **8880.78** | **10512.83** | **437.78 / 4.2%** | **38.4%** | **8.14** | **37.71** | **340.89** | **0.0%** | **-96.8%** |
+
+Under the combined 20 RPS workload (`ALL_TOGETHER`), p99 fell from **10,512.83 ms to 340.89 ms (-96.8%, 30.8x faster)**, p95 fell from **8,880.78 ms to 37.71 ms (-99.6%)**, and HTTP 503 capacity rejections dropped from **38.4% to 0.0%** across all 15 scenarios.
+
+On `query_evidence_read` and `query_evidence_inventory`, the database and Python execution time measures 1.12 ms and 1.55 ms directly; the remaining 8 to 10 ms comes from process-worker IPC overhead mandated by ADR 0020 (`docs/adr/0020-bounded-derivation-execution.md`).
+
+### Baseline trace findings
+
+Tracing the untouched endpoints with `perf/trace_endpoints.py` and `cProfile` isolated six root causes behind the baseline p99 latencies:
+
+1. **Full-org repository-identity scans on single-resource operational queries**: `query_ci_outcome`, `query_ci_failures`, and `query_session_dossier` called `read_repository_context` (loading all 7,200 repository-bearing Fact rows and validating each through Pydantic) instead of `read_repository_witness_context` (already sanctioned for operational queries by ADR 0024). That drove ~600 ms of Python CPU per request and starved the two worker slots (`QUERY_SLOTS = 2`), producing 7 to 8 second queues and 28.8% to 38.4% HTTP 503 responses.
+2. **Correlated per-row `fact_quarantine` SubPlan**: `_fact_conditions` and `_count_table_totals_and_visible` evaluated a correlated `NOT EXISTS` subquery with `ORDER BY quarantine_revision DESC LIMIT 1` for every scanned row.
+3. **Pure-Python `psycopg` cell decoding overhead**: Without `psycopg-c`, `pq_ctypes.get_value` ran ~1 microsecond per cell across tens of thousands of cells in wide read queries (`read_repository_identities`, `read_ci_outcome_projections`, `read_pushes`, `read_session_commit_observations`).
+4. **Per-character Python loops on hot validators**: `_scalar_identity` and `normalize_commit_sha` ran per-character Python generator expressions over hundreds of thousands of identifiers and SHAs per report.
+5. **Redundant SQL round-trips and per-statement `set_config` calls**: `read_repository_context_witnesses` issued 7 separate `DISTINCT ON` queries (14 round-trips with `set_config`), `_session_dossier_timeline` issued 5 separate timeline queries (10 round-trips), and `count_fact_inventory` issued 3 queries.
+6. **Redundant derivation work inside `reports_model_outcomes`**: `derive_attribution_share_result` ran `_scope_candidates` (re-reading and re-tokenizing all Inference calls) even when no repository had an open mirror, and `generate_operational_model_report` ran `derive_ci_resolution_result` twice over all 3,000 CI outcomes.
+
+### Kept optimizations
+
+Each change passed unit tests, the 101-case concurrent contract lock, and a full k6 run before being kept.
+
+| Iter | Target | Change | Predicted p99 gain | Actual p99 gain |
+|---:|---|---|---|---|
+| 1 | `query_ci_outcome`, `query_ci_failures`, `query_session_dossier` | Switched the three operational endpoints in `apps/api/sediment_api/routers/query.py` to `read_repository_witness_context` and added `FactStore.read_latest_repository_captured_at` (`packages/core/sediment_core/store.py`) for unbounded `as_of` in `query_ci_outcome`. | `query_ci_outcome` / `query_ci_failures` < 150 ms; `query_session_dossier` < 150 ms with 0% 503s | `query_ci_outcome` 8264 → 86.2 ms (-99.0%); `query_ci_failures` 7562 → 67.5 ms (-99.1%); `query_session_dossier` 777 → 122.7 ms & 503s 28.8% → 0%; `ALL_TOGETHER` 10513 → 988.9 ms & 503s 38.4% → 0% |
+| 2 | `v1_facts`, `query_commit`, `query_ci_outcome`, `query_session_dossier` | Replaced correlated per-row `fact_quarantine` `NOT EXISTS` SubPlans in `_fact_conditions` and `_count_table_totals_and_visible` (`packages/core/sediment_core/store.py`) with non-correlated `DISTINCT ON` `NOT IN` and a shared `active_quarantined` CTE. | `v1_facts` -50% to -65%; `query_commit` -25% to -35% | `v1_facts` 49.3 → 18.8 ms (-61.9%); `query_ci_outcome` 86.2 → 51.0 ms (-40.8%); `query_commit` 79.8 → 53.8 ms (-32.6%); `query_session_dossier` 122.7 → 101.4 ms (-17.4%) |
+| 3 | `reports_model_outcomes`, `ALL_TOGETHER` | Added an `isascii()` fast path and C-level `encode("utf-8")` surrogate check in `_scalar_identity` (`packages/core/sediment_core/models.py`). | `reports_model_outcomes` -8% to -15% | `reports_model_outcomes` 2347.7 → 2117.8 ms (-9.8%); `ALL_TOGETHER` 933.4 → 854.0 ms (-8.5%, p95 -23.8%) |
+| 4 | `reports_model_outcomes`, `query_ci_failures`, `query_context_discover` | Added request-local canonical validation caches in `build_repository_context` and an exact-signature fast path in `RepositoryContext.resolve_fact` (`packages/derive/sediment_derive/repository_identity.py`), with zero cross-request retention. | `reports_model_outcomes` -25% to -35% | `reports_model_outcomes` 2117.8 → 1377.3 ms (-35.0%); `query_ci_failures` 65.2 → 46.5 ms (-28.8%); `query_context_discover` 78.3 → 58.3 ms (-25.5%); `ALL_TOGETHER` 854.0 → 685.1 ms (-19.8%, p95 -41.0%) |
+| 5 | `query_ci_outcome`, `query_commit`, `query_session_dossier` | Unified 7 separate table-role `DISTINCT ON` queries in `read_repository_context_witnesses` (`packages/core/sediment_core/store.py`) into one `UNION ALL` statement with a shared `active_q` CTE and `GROUP BY` `min(pk)` HashAggregate. | `query_ci_outcome` / `query_commit` -40% to -55% | `query_ci_outcome` 51.7 → 22.4 ms (-56.7%); `query_commit` 52.9 → 26.9 ms (-49.1%); `query_session_dossier` 99.4 → 78.4 ms (-21.1%, p50 -41%); `query_ci_failures` p95 46.0 → 26.7 ms (-42.0%) |
+| 7 | `query_context_discover`, `query_context_selected`, `query_evidence_*` | Cached hashable union and generic contracts in `_class_adapter`, removed `asdict` deep-copy before validation, and replaced recursive `_json_chunks` with a direct bounded ASCII writer in `packages/core/sediment_core/evidence.py`. | Context and evidence endpoints -6% to -12% | `query_context_discover` 51.6 → 47.6 ms (-7.6%); `query_context_selected` 17.7 → 15.9 ms (-9.9%); `query_ci_failures` 45.0 → 39.7 ms (-11.7%); `query_evidence_manifest` 12.2 → 11.2 ms (-8.7%); `ALL_TOGETHER` p95 85.8 → 75.3 ms (-12.2%) |
+| 8 | `reports_model_outcomes`, `ALL_TOGETHER` | Packed wide rows in `read_repository_identities` (one `UNION ALL`) and `read_ci_outcome_projections` (`packages/core/sediment_core/store.py`) into `json_build_array(...)::text` with lossless `_unquote_serialized_text`, reducing pure-Python `pq_ctypes.get_value` calls by 10x to 25x. | `reports_model_outcomes` -20% to -30% | `reports_model_outcomes` 1982.8 → 1410.6 ms (-28.9%, 503s 37.5% → 12.5%); `ALL_TOGETHER` 811.4 → 637.1 ms (-21.5%, p95 75.3 → 58.1 ms) |
+| 9 | `query_session_dossier`, `v1_facts`, `query_evidence_*` | Coalesced `_session_dossier_timeline`'s 5 queries into one `UNION ALL` (skipping zero-visible tables), short-circuited empty `compute_allocations`, empty `observations`, and empty `repository_commits` in `apps/api/sediment_api/routers/query.py` and `packages/core/sediment_core/store.py`, and folded `sessions` + `quarantine_revision` into `count_fact_inventory`. | `query_session_dossier` 42 to 50 ms (-27% to -38%); `v1_facts` 12 to 13.5 ms (-18% to -28%) | `query_session_dossier` 68.5 → 42.9 ms (-37.5%); `v1_facts` 16.6 → 13.8 ms (-16.8%); `reports_model_outcomes` dropped to 0.0% 503s; `ALL_TOGETHER` 637.1 → 544.4 ms (-14.6%) |
+| 10 | `reports_model_outcomes`, `ALL_TOGETHER` | Checked `mirrors.open_repository(key)` before `_scope_candidates` in `_derive_attribution_share_result` (`packages/derive/sediment_derive/attribution_share.py`) so mirror-absent orgs don't re-read and re-tokenize all Inference calls. | `reports_model_outcomes` 360 to 430 ms (-35% to -45%); `ALL_TOGETHER` 340 to 400 ms | `reports_model_outcomes` 657.3 → 480.0 ms (-27.0%); `ALL_TOGETHER` 544.4 → 443.8 ms (-18.5%, p95 52.5 → 48.1 ms) |
+| 11 | `reports_model_outcomes`, `ALL_TOGETHER` | Reused `AttributedCompletionAssemblyResult.ci_resolution` between `assemble_attributed_completions_result` (`packages/export/sediment_export/attributed_completions.py`) and `build_model_report_result` (`packages/export/sediment_export/outcome_report.py`), and added a single-outcome fast path in `_run_identity` (`packages/derive/sediment_derive/ci_resolution.py`). | `reports_model_outcomes` 380 to 420 ms (-13% to -21%); `ALL_TOGETHER` 360 to 400 ms | `reports_model_outcomes` 480.0 → 397.4 ms (-17.2%); `ALL_TOGETHER` 443.8 → 387.0 ms (-12.8%, p95 48.1 → 31.8 ms) |
+| 12 | `reports_model_outcomes`, `ALL_TOGETHER` | Replaced the per-character generator in `normalize_commit_sha` (`packages/core/sediment_core/models.py`) with a compiled regex, and packed `_query_fact_models` (`packages/core/sediment_core/store.py`) with `json_build_array(...)::text` while retaining full Pydantic validation and lossless `_SerializedText` decoding. | `reports_model_outcomes` 310 to 350 ms (-12% to -22%); `ALL_TOGETHER` 310 to 345 ms | `reports_model_outcomes` 397.4 → 360.4 ms (-9.3%, p50 359.7 → 317.4 ms); `ALL_TOGETHER` 387.0 → 340.9 ms (-11.9%) |
+
+### Reverted experiments
+
+- **Iteration 6 (reverted)**: Deduplicated `derive_ci_resolution_result` and simplified tuple sorting in `packages/derive/sediment_derive/ci_resolution.py` while `reports_model_outcomes` was still at 1,989 ms p99. The ~60 ms savings yielded only a 3.0% p99 improvement on `reports_model_outcomes` (1,988.7 → 1,928.7 ms) and 4.3% on `ALL_TOGETHER`, both below the 5% and noise-floor threshold. Reverted immediately. Once Iterations 8 to 10 cut `reports_model_outcomes` to 480 ms, the same duplicate CI resolution became ~17% of total latency and passed the gate cleanly as Iteration 11.
+
+### Structural changes awaiting approval
+
+None of the following changes were applied because they modify dependencies, database migrations, runtime concurrency limits, caching architecture, or deployment topology. They are ranked by expected p99 impact on top of the Iteration 12 baseline.
+
+| Rank | Structural change | Affected endpoints | Expected p99 impact | Trade-offs and ADR constraints |
+|---:|---|---|---|---|
+| 1 | **Native C/Rust extensions (`psycopg[c]` + `uvicorn[standard]` with `uvloop` and `httptools`)** | All 14 endpoints, led by `reports_model_outcomes` and `query_context_discover` | `reports_model_outcomes` 360 → ~220–260 ms (-30% to -40%); `ALL_TOGETHER` 341 → ~210–250 ms; `v1_me` 3.4 → ~1.5–2.0 ms | Adds compiled wheels to `pyproject.toml` and `uv.lock`; eliminates the pure-Python `pq_ctypes` layer and lets `_query_fact_models` avoid JSON array packing overhead. |
+| 2 | **Composite and covering PostgreSQL indexes (new Alembic migration)** | `query_ci_outcome`, `query_ci_failures`, `query_commit`, `query_session_dossier`, `query_evidence_*`, `v1_facts` | `query_ci_outcome` / `query_ci_failures` / `query_commit` 28–32 → ~12–18 ms (-40% to -50%); `query_session_dossier` 63 → ~25–35 ms | Requires a new migration adding covering indexes on `fact_quarantine (org_id, fact_table, fact_id, quarantine_revision DESC) INCLUDE (action)`, `ci_outcomes (org_id, result, captured_at DESC, outcome_id DESC)`, and `(org_id, repository_provider, repository_host, repository_id, commit_sha)` on `ci_outcomes`, `pushes`, and `session_commit_observations`. Adds write overhead on ingest. |
+| 3 | **Horizontal API replicas and tunable `QUERY_SLOTS`** | `reports_model_outcomes`, `query_session_dossier`, `ALL_TOGETHER` under spike traffic | Absorbs 2x to 4x higher concurrent report and query arrival rates without HTTP 503 rejections; cuts queuing tail under burst load | ADR 0020 pins `QUERY_SLOTS = 2` per single-host deployment (`apps/api/tests/test_evidence_workers.py`). Scaling beyond 2 requires updating ADR 0020 or running multiple API replicas behind a load balancer with spare headroom. |
+| 4 | **Shared read-through cache keyed by `(org_id, quarantine_revision, as_of_bucket)`** | `v1_facts`, `query_ci_outcome`, `query_commit`, `reports_model_outcomes` | `v1_facts` 14.5 → ~3–5 ms; repeated `reports_model_outcomes` windows 360 → ~5–15 ms | ADR 0001 forbids persisted derived state and ADR 0020 forbids cross-request evidence caching. Requires explicit invalidation on Fact ingest and Quarantine writes (keyed by `quarantine_revision` + latest `captured_at`). |
+| 5 | **PostgreSQL read replicas, co-located region, and HTTP/2 + TLS 1.3 at edge** | All read endpoints in multi-node production | Isolates heavy analytical scans (`reports_model_outcomes`) from ingest write latency; eliminates cross-AZ RTT and TLS handshake overhead on remote CLI calls | Adds replica lag management (needs `LSN` or `quarantine_revision` fence for read-your-writes on `v1_facts/session/{id}`) and reverse-proxy/edge termination (Caddy, Envoy, or ALB with TLS 1.3 session resumption and HTTP/2). |
+| 6 | **Prepared statements (`prepare_threshold=1`) and connection warm-up on startup** | Cold-start p99 across all endpoints | Eliminates first-request SQL planning and connection setup spikes right after deploy | Requires tuning `prepare_threshold` on `create_postgres_engine` and executing a startup warm-up pool checkout before readiness reports healthy; note PgBouncer transaction pooling requires `prepare_threshold=None`. |
+
+### Recommended API design changes (not made)
+
+These changes alter HTTP response schemas, defaults, or wire framing and were therefore excluded from this work:
+
+1. **Field selection (`?fields=`) and summary-only views**: `GET /query/session/{session_id}` and `GET /reports/model-outcomes` always return full timelines, stratification checks, and funnel breakdowns. Letting callers request a subset (for example `?fields=coverage,gaps,attributed_commits` or `?include=rows`) cuts both server serialization and payload transfer when a dashboard or CLI command needs only summary counts.
+2. **Batch and expand endpoints**: Callers reconciling a set of commits or sessions issue N separate requests to `GET /query/commit/{sha}` or `GET /query/evidence`. A bounded batch endpoint (for example `POST /query/commits/batch` up to 50 SHAs) amortizes witness-context resolution (`read_repository_witness_context`) once per batch instead of once per commit.
+3. **Smaller default pages and cursor pagination on session timelines**: `GET /query/session/{session_id}` returns up to 500 timeline events in one response. Defaulting to a smaller page (for example 100 events) with a `(occurred_at, event_type, fact_id)` keyset cursor caps tail serialization cost on long Sessions.
+4. **Streaming responses (NDJSON or SSE) for reports and context discovery**: `POST /query/context/discover` and `GET /reports/model-outcomes` buffer the entire JSON document before writing the first byte. Streaming rows as NDJSON lowers time-to-first-byte and peak worker memory.
+5. **Conditional GET (`ETag` / `If-None-Match`) keyed on `quarantine_revision` and latest `captured_at`**: Returning `304 Not Modified` on `GET /v1/facts`, `GET /query/evidence`, and historical `GET /reports/model-outcomes` avoids recomputing and re-sending unchanged payloads when no new Facts or Quarantine actions arrived.

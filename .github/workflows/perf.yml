@@ -1,0 +1,101 @@
+name: Performance gate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "apps/api/**"
+      - "packages/**"
+      - "perf/**"
+      - ".github/workflows/perf.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "apps/api/**"
+      - "packages/**"
+      - "perf/**"
+      - ".github/workflows/perf.yml"
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  perf:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ${{ vars.SEDIMENT_CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          python-version: "3.12.16"
+      - run: uv sync --locked
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'main' }}
+          path: .perf-control
+          persist-credentials: false
+      - run: uv sync --locked --directory .perf-control
+      - run: .venv/bin/python -m pytest -q perf/test_gate.py
+      - name: Install k6
+        run: |
+          set -euo pipefail
+          version=0.54.0
+          curl -fsSL "https://github.com/grafana/k6/releases/download/v$version/k6-v$version-linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin --strip-components=1 "k6-v$version-linux-amd64/k6"
+          k6 version
+      - name: Start the maintained PostgreSQL test image
+        run: |
+          set -euo pipefail
+          docker build --pull -f docker/postgres/Dockerfile -t sediment-perf-postgres .
+          docker run --detach --name sediment-perf-postgres \
+            -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql/data \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
+            sediment-perf-postgres -c timezone=Europe/London
+          for _ in {1..60}; do
+            if docker exec sediment-perf-postgres pg_isready -h 127.0.0.1 -U postgres -d postgres; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs sediment-perf-postgres
+          exit 1
+      - name: Check frozen fixtures against the base and candidate
+        run: |
+          set -euo pipefail
+          db=postgresql+psycopg://postgres:postgres@127.0.0.1:5432
+          docker exec sediment-perf-postgres createdb -U postgres sediment_legacy
+          .venv/bin/python perf/verify_pair.py --legacy --control .perf-control \
+            --database-url "$db/sediment_legacy"
+          .venv/bin/python perf/seed_perf_db.py --admin-url "$db/postgres" \
+            --manifest "$RUNNER_TEMP/manifest.json"
+          cmp "$RUNNER_TEMP/manifest.json" perf/manifest.json
+          .venv/bin/python perf/verify_pair.py --control "$PWD/.perf-control" \
+            --database-url "$db/sediment_perf"
+      - name: Compare two matched trials per revision
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP"
+          for run in base-a candidate-a candidate-b base-b; do
+            args=()
+            python=.venv/bin/python
+            if [[ $run == base-* ]]; then
+              python=.perf-control/.venv/bin/python
+              args+=(--control-run)
+            fi
+            "$python" perf/run_perf.py --load-test "${args[@]}" \
+              --database-url postgresql+psycopg://postgres:postgres@127.0.0.1:5432/sediment_perf \
+              --summary-out "$out/$run.json" --api-log "$out/$run.log"
+          done
+          .venv/bin/python perf/gate.py --control "$out"/base-{a,b}.json \
+            --candidate "$out"/candidate-{a,b}.json
+      - name: Stop the PostgreSQL test image
+        if: always()
+        run: docker rm -f sediment-perf-postgres || true

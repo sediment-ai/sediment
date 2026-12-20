@@ -75,8 +75,8 @@ from sediment_derive.inference_call import (
     inference_user_id,
 )
 
+from sediment_derive import repository_context
 from sediment_derive.repository_context import (
-    read_repository_context,
     read_repository_witness_context,
 )
 from sediment_derive.context_retrieval import (
@@ -1066,6 +1066,32 @@ def _push_summary(push: StoredPushSummary) -> PushSummary:
     )
 
 
+def _ci_repository(
+    snapshot,
+    repo: RequiredRepoSlug | None,
+    identity: RepositoryIdentity | None,
+    as_of: datetime | None,
+) -> tuple[RepositoryKey | None, datetime]:
+    if repo is None:
+        key = RepositoryKey(settings.org_id, identity) if identity is not None else None
+        boundary = snapshot.repository_context_as_of(
+            settings.org_id,
+            as_of=as_of,
+            ci_repository=repository_read_key(key) if key is not None else None,
+            limit=repository_context.REPOSITORY_IDENTITY_LIMIT,
+        )
+        if boundary is not None:
+            return key, boundary
+    # Slugs and IDs without a direct CI name need the complete name history.
+    boundary = snapshot.repository_context_as_of(
+        settings.org_id, as_of=as_of, limit=repository_context.REPOSITORY_IDENTITY_LIMIT
+    )
+    context = read_repository_witness_context(
+        snapshot, settings.org_id, as_of=boundary, source_keys=set()
+    )
+    return _query_repository(context, repo, identity), context.as_of
+
+
 @router.get(
     "/ci/outcome",
     response_model=CIOutcomeFound | CIOutcomeNotFound,
@@ -1099,12 +1125,7 @@ def query_ci_outcome(
     identity = _selector_identity(repository_provider, repository_host, repository_id)
     try:
         with store.read_snapshot() as snapshot:
-            context = read_repository_context(snapshot, settings.org_id, as_of=as_of)
-            key = (
-                _query_repository(context, repo, identity)
-                if repo is not None or identity is not None
-                else None
-            )
+            key, boundary = _ci_repository(snapshot, repo, identity, as_of)
             if key is None and (repo is not None or identity is not None):
                 outcome = None
             else:
@@ -1116,7 +1137,7 @@ def query_ci_outcome(
                     repository_key=repository_read_key(key)
                     if key is not None
                     else None,
-                    captured_through=context.as_of,
+                    captured_through=boundary,
                 )
     except RepositoryReadAmbiguous:
         raise HTTPException(
@@ -1131,7 +1152,7 @@ def query_ci_outcome(
             CIOutcomeNotFound(found=False), CIOutcomeFound | CIOutcomeNotFound
         )
     return _query_response(
-        CIOutcomeFound(found=True, outcome=_ci_summary(outcome, as_of=context.as_of)),
+        CIOutcomeFound(found=True, outcome=_ci_summary(outcome, as_of=boundary)),
         CIOutcomeFound | CIOutcomeNotFound,
     )
 
@@ -1192,8 +1213,7 @@ def query_ci_failures(
     boundary = as_of if as_of is not None else captured_before
     try:
         with store.read_snapshot() as snapshot:
-            context = read_repository_context(snapshot, settings.org_id, as_of=boundary)
-            key = _query_repository(context, repo, identity)
+            key, evidence_as_of = _ci_repository(snapshot, repo, identity, boundary)
             if key is None:
                 if cursor is not None:
                     _decode_ci_cursor(cursor, "")
@@ -1204,7 +1224,7 @@ def query_ci_failures(
             filter_key = _ci_filter_key(
                 repository_key=key,
                 org_id=settings.org_id,
-                as_of=context.as_of,
+                as_of=evidence_as_of,
                 quarantine_revision=snapshot.quarantine_revision(settings.org_id),
                 captured_after=captured_after,
                 captured_before=captured_before,
@@ -1220,7 +1240,7 @@ def query_ci_failures(
                 repository_key=repository_read_key(key),
                 result=result,
                 captured_between=(captured_after, captured_before),
-                captured_through=context.as_of,
+                captured_through=evidence_as_of,
                 before=before,
                 workflow_name=workflow_name,
                 pr_number=pr_number,
@@ -1238,7 +1258,7 @@ def query_ci_failures(
     return _query_response(
         CIOutcomePage(
             result=result,
-            outcomes=[_ci_summary(outcome, as_of=context.as_of) for outcome in page],
+            outcomes=[_ci_summary(outcome, as_of=evidence_as_of) for outcome in page],
             next_cursor=next_cursor,
         ),
         CIOutcomePage,
@@ -1314,50 +1334,73 @@ def _run_session_query(
         if dossier is None:
             return SessionDossierNotFound(found=False)
 
-        allocations = snapshot.read_compute_allocations(
-            settings.org_id, session_ids={session_id}, limit=_SESSION_DOSSIER_LIMIT
+        allocations = (
+            snapshot.read_compute_allocations(
+                settings.org_id, session_ids={session_id}, limit=_SESSION_DOSSIER_LIMIT
+            )
+            if dossier.coverage["compute_allocations"].visible > 0
+            else []
         )
-        # One request boundary and complete context precede the Session filter.
+        # The limit applies to the organization even for a Session without commits.
         boundary = datetime.now(UTC)
-        context = read_repository_context(snapshot, settings.org_id, as_of=boundary)
+        snapshot.repository_context_as_of(
+            settings.org_id,
+            as_of=boundary,
+            limit=repository_context.REPOSITORY_IDENTITY_LIMIT,
+        )
         observations = snapshot.read_session_commit_observations(
             settings.org_id,
             session_ids={session_id},
             as_of=boundary,
             limit=_SESSION_DOSSIER_LIMIT,
         )
-        binding_result = bind_session_commit_keys_result(
-            observations,
-            settings.org_id,
-            as_of=boundary,
-            repository_context=context,
-        )
-        bindings = binding_result.bindings
-        attributed_commits = [
-            AttributedCommitSummary(
-                repo=context.repo_for(commit.repository),
-                commit_sha=commit.commit_sha,
-                repository_identity=commit.repository.identity,
-                attribution_sources=[],
-                minimum_similarity=None,
-                maximum_similarity=None,
-                attributed_files=None,
-                session_commit_observation_ids=tuple(
-                    sorted({item.observation_id for item in facts})
-                ),
+        if observations:
+            context = read_repository_witness_context(
+                snapshot,
+                settings.org_id,
+                as_of=boundary,
+                source_keys={
+                    (FactTable.SESSION_COMMIT_OBSERVATIONS, row.observation_id, "repo")
+                    for row in observations
+                },
             )
-            for (commit, _session), facts in bindings.items()
-        ]
-        repository_commits = {
-            (repository_read_key(commit.repository), commit.commit_sha)
-            for commit, _session in bindings
-        }
-        pushes, ci_outcomes = snapshot.read_delivery_summaries(
-            settings.org_id,
-            repository_commits=repository_commits,
-            captured_through=boundary,
-            limit=_SESSION_DOSSIER_LIMIT,
-        )
+            binding_result = bind_session_commit_keys_result(
+                observations,
+                settings.org_id,
+                as_of=boundary,
+                repository_context=context,
+            )
+            bindings = binding_result.bindings
+            repository_skipped = dict(binding_result.skipped)
+            attributed_commits = [
+                AttributedCommitSummary(
+                    repo=context.repo_for(commit.repository),
+                    commit_sha=commit.commit_sha,
+                    repository_identity=commit.repository.identity,
+                    attribution_sources=[],
+                    minimum_similarity=None,
+                    maximum_similarity=None,
+                    attributed_files=None,
+                    session_commit_observation_ids=tuple(
+                        sorted({item.observation_id for item in facts})
+                    ),
+                )
+                for (commit, _session), facts in bindings.items()
+            ]
+            repository_commits = {
+                (repository_read_key(commit.repository), commit.commit_sha)
+                for commit, _session in bindings
+            }
+            pushes, ci_outcomes = snapshot.read_delivery_summaries(
+                settings.org_id,
+                repository_commits=repository_commits,
+                captured_through=boundary,
+                limit=_SESSION_DOSSIER_LIMIT,
+            )
+        else:
+            attributed_commits = []
+            repository_skipped = {}
+            pushes, ci_outcomes = [], []
     gap_pairs: tuple[tuple[str, SessionGap], ...] = (
         ("inference_calls", "no_inference_calls_observed"),
         ("developer_decisions", "no_developer_decisions_observed"),
@@ -1410,7 +1453,7 @@ def _run_session_query(
         ],
         attributed_commits=attributed_commits,
         session_commit_unobserved=int(not attributed_commits),
-        repository_skipped=dict(binding_result.skipped),
+        repository_skipped=repository_skipped,
         pushes=[_push_summary(push) for push in pushes],
         ci_outcomes=[
             _session_ci_summary(outcome, as_of=boundary) for outcome in ci_outcomes
