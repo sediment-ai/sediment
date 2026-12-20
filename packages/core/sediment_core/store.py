@@ -715,54 +715,9 @@ class _FactReadMixin:
     ) -> EvidenceInventory:
         org_id, session_id = _evidence_scope(org_id, session_id)
         with self._snap() as snapshot:
-            active_q = _active_quarantined_select(org_id).subquery("ev_inv_q")
-            size_expr = sum(
-                func.coalesce(func.octet_length(inference_calls.c[name]), 0)
-                for name in _EVIDENCE_METADATA_TEXT_COLUMNS
-            )
-            stats = (
-                select(
-                    func.count().label("total"),
-                    (func.count() - func.count(active_q.c.fact_id)).label("visible"),
-                    func.coalesce(
-                        func.sum(
-                            case(
-                                (active_q.c.fact_id.is_(None), size_expr),
-                                else_=0,
-                            )
-                        ),
-                        0,
-                    ).label("size"),
-                )
-                .select_from(
-                    inference_calls.outerjoin(
-                        active_q,
-                        and_(
-                            active_q.c.fact_table == FactTable.INFERENCE_CALLS.value,
-                            active_q.c.fact_id == inference_calls.c.inference_call_id,
-                        ),
-                    )
-                )
-                .where(
-                    inference_calls.c.org_id == org_id,
-                    inference_calls.c.session_id == session_id,
-                )
-                .subquery()
-            )
-            found_sq = (
-                select(1)
-                .select_from(sessions)
-                .where(sessions.c.org_id == org_id, sessions.c.session_id == session_id)
-                .exists()
-            )
+            params = {"tenant": org_id, "requested_session": session_id}
             revision, found, total, count, size = snapshot._connection.execute(
-                select(
-                    _quarantine_revision_subquery(org_id),
-                    found_sq,
-                    stats.c.total,
-                    stats.c.visible,
-                    stats.c.size,
-                )
+                _INVENTORY_STATS, params
             ).one()
             revision = int(revision)
             found = bool(found)
@@ -774,9 +729,8 @@ class _FactReadMixin:
                 _check_evidence_bytes(int(size))
                 quarantined = int(total) - count_int
                 if count_int > 0:
-                    conditions = _evidence_conditions(org_id, session_id)
                     rows = snapshot._connection.execute(
-                        select(*_evidence_metadata_columns()).where(*conditions)
+                        _INVENTORY_METADATA, params
                     ).mappings()
                     calls = [_evidence_metadata(row) for row in rows]
             return project_evidence_inventory(
@@ -4346,7 +4300,7 @@ def _session_dossier_coverage(
     connection: Connection, org_id: str, session_id: str
 ) -> dict[str, SessionFactCoverage]:
     counts = _count_table_totals_and_visible(
-        connection, org_id, tuple(_SESSION_FACT_TABLES), session_id=session_id
+        connection, org_id, _SESSION_FACT_TABLE_ORDER, session_id=session_id
     )
     return {
         fact_table.value: SessionFactCoverage(
@@ -4743,6 +4697,72 @@ def _fact_table_count_branches(
     return subqueries
 
 
+def _inventory_statements():
+    org_id = bindparam("tenant")
+    session_id = bindparam("requested_session")
+    active_q = _active_quarantined_select(org_id).subquery("ev_inv_q")
+    size_expr = sum(
+        func.coalesce(func.octet_length(inference_calls.c[name]), 0)
+        for name in _EVIDENCE_METADATA_TEXT_COLUMNS
+    )
+    stats = (
+        select(
+            func.count().label("total"),
+            (func.count() - func.count(active_q.c.fact_id)).label("visible"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (active_q.c.fact_id.is_(None), size_expr),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("size"),
+        )
+        .select_from(
+            inference_calls.outerjoin(
+                active_q,
+                and_(
+                    active_q.c.fact_table == FactTable.INFERENCE_CALLS.value,
+                    active_q.c.fact_id == inference_calls.c.inference_call_id,
+                ),
+            )
+        )
+        .where(
+            inference_calls.c.org_id == org_id,
+            inference_calls.c.session_id == session_id,
+        )
+        .subquery()
+    )
+    found_sq = (
+        select(1)
+        .select_from(sessions)
+        .where(sessions.c.org_id == org_id, sessions.c.session_id == session_id)
+        .exists()
+    )
+    preflight = select(
+        _quarantine_revision_subquery(org_id),
+        found_sq,
+        stats.c.total,
+        stats.c.visible,
+        stats.c.size,
+    )
+    metadata = select(*_evidence_metadata_columns()).where(
+        *_evidence_conditions(org_id, session_id)
+    )
+    return preflight, metadata
+
+
+_INVENTORY_STATS, _INVENTORY_METADATA = _inventory_statements()
+_SESSION_COUNTS = union_all(
+    *_fact_table_count_branches(
+        bindparam("tenant"),
+        _SESSION_FACT_TABLE_ORDER,
+        session_id=bindparam("requested_session"),
+    )
+)
+
+
 def _count_org_fact_inventory(
     connection: Connection, org_id: str
 ) -> tuple[dict[FactTable, tuple[int, int]], int, int]:
@@ -4793,8 +4813,15 @@ def _count_table_totals_and_visible(
     session_id: str | None = None,
 ) -> dict[FactTable, tuple[int, int]]:
     """Count total and visible rows across Fact tables in one UNION ALL query."""
-    subqueries = _fact_table_count_branches(org_id, fact_tables, session_id=session_id)
-    rows = connection.execute(union_all(*subqueries)).mappings()
+    if session_id is not None and tuple(fact_tables) == _SESSION_FACT_TABLE_ORDER:
+        rows = connection.execute(
+            _SESSION_COUNTS, {"tenant": org_id, "requested_session": session_id}
+        ).mappings()
+    else:
+        branches = _fact_table_count_branches(
+            org_id, fact_tables, session_id=session_id
+        )
+        rows = connection.execute(union_all(*branches)).mappings()
     return {
         _FACT_TABLE_BY_VALUE[row["fact_table"]]: (
             int(row["total"]),
