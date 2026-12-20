@@ -83,16 +83,18 @@ Combined p99 increased from 38.54 to 46.41 ms. The original PR also
 regressed in this mix. The individual CI gains do not establish an
 overall speedup. The mixed run fails the no-regression criterion.
 
-### Outstanding fixture failure
+### Fixture recovery
 
 The PR's original lock expects 638 Inference calls, including 73 in its
 first path-safe Session. Its documented clean seed produces 289 and 13.
 This also changes the compatibility endpoint's expected 409 into a 200.
 The same eight fields fail with identical actual values on the unmodified
 base, the original PR and the correction. The original [CI failure](https://github.com/sediment-ai/sediment/actions/runs/50667249145)
-shows the same differences. The lock was preserved. Local timing runs were
-performed separately from this failed check. CI still enforces the lock.
-Recover the original fixture before treating that check as reproducible.
+shows the same differences. The tables above predate recovery.
+The original disposable server retained the missing k6 history. The
+[fixture setup](perf/README.md#frozen-fixture) now restores the inventory
+before testing. All 21 cases passed against the base and corrected API
+without changing the lock or verifier.
 
 ---
 

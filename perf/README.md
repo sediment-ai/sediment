@@ -18,6 +18,21 @@ charges.
 | `perf/baselines/` | Kept-optimization p99 targets and noise floor |
 | `perf/contracts/` | Frozen contract lock. Never overwrite it. |
 
+## Frozen fixture
+
+Use a fresh disposable database for each comparison. The original contract
+was recorded after k6 added 349 gateway calls. CI passes `--lock-history`
+to replay these synthetic inputs and one final setup call after the 288
+regular calls. `fixtures/lock_history.json` maps zero-based Session indexes
+to k6 iteration numbers and ordered virtual user IDs. The call key is
+`perf-k6-{iteration}-{virtual user ID}`. Ordering matters for the locked
+inference list. The two slash-containing Sessions use deterministic numeric
+order because their lists are outside the locked paths.
+
+The expected inventory is 638 calls, including 73 and 72 in the first two
+path-safe Sessions. Setup completes before contract verification. k6 only
+issues GETs. Keep the original lock and its canonicalization unchanged.
+
 ## Local loop
 
 ```bash

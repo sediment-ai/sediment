@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -68,6 +69,64 @@ def _get(base: str, path: str, token: str | None) -> tuple[int, dict[str, str], 
         )
 
 
+def _historical_call(sid: str, call_key: str) -> dict[str, object]:
+    payload = {
+        "id": f"chatcmpl-{call_key}",
+        "litellm_call_id": call_key,
+        "trace_id": sid,
+        "end_user": "capacity/developer-0001",
+        "messages": [{"role": "user", "content": "perf lock redelivery"}],
+        "response": {
+            "id": f"chatcmpl-{call_key}",
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                    "index": 0,
+                }
+            ],
+            "created": 1735689600,
+        },
+        "startTime": 1735689600,
+        "endTime": 1735689601,
+        "completionStartTime": 1735689600.5,
+        "response_time": 0.5,
+        "status": "success",
+        "status_fields": {"llm_api_status": "success"},
+        "metadata": {
+            "user_api_key_user_id": "capacity/developer-0001",
+            "user_api_key_end_user_id": "capacity/developer-0001",
+            "requester_metadata": {
+                "user_id": "capacity/developer-0001",
+                "session_id": sid,
+            },
+        },
+        "hidden_params": {},
+    }
+    return {
+        "provider": "litellm",
+        "session_id": sid,
+        "user_id": payload["end_user"],
+        "payload": payload,
+    }
+
+
+def _seed_lock_history(base: str, token: str, sessions: list[str]) -> None:
+    # The original lock followed a mixed k6 run. Reproduce its Facts once,
+    # before measurement. The inference list preserves per-Session order.
+    history = json.loads((FIXTURES / "lock_history.json").read_text())
+    calls = [
+        (sessions[row["session_index"]], f"perf-k6-{row['iteration']}-{vu}")
+        for row in history
+        for vu in row["vus"]
+    ]
+    calls.append((sessions[1], "capacity/history/call-perf-lock-0"))
+    for sid, key in calls:
+        status, body = _post(base, "/ingest/gateway", token, _historical_call(sid, key))
+        if status != 200:
+            raise RuntimeError(f"history seed failed {key=} {status=} {body=}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -87,7 +146,19 @@ def main() -> int:
     parser.add_argument("--calls", type=int, default=12)
     parser.add_argument("--ci-repos", type=int, default=400)
     parser.add_argument("--seed", type=int, default=520)
+    parser.add_argument("--lock-history", action="store_true")
     args = parser.parse_args()
+    if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/?", args.base_url):
+        parser.error("use a disposable loopback server at http://127.0.0.1:PORT")
+    if args.lock_history and (args.sessions, args.calls, args.ci_repos, args.seed) != (
+        24,
+        12,
+        400,
+        520,
+    ):
+        parser.error(
+            "the frozen contract requires 24 Sessions, 12 calls, 400 CI repos and seed 520"
+        )
     if not args.operator_token or not args.ingest_token:
         print("operator and ingest tokens are required", file=sys.stderr)
         return 2
@@ -219,6 +290,9 @@ def main() -> int:
         if status != 200:
             print(f"events failed status={status} body={body}", file=sys.stderr)
             return 1
+
+    if args.lock_history:
+        _seed_lock_history(args.base_url, args.ingest_token, session_ids)
 
     # Path-parameter routes cannot carry '/' (Starlette rejects %2F in segments).
     path_sessions = [sid for sid in session_ids if "/" not in sid]
