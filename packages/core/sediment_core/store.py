@@ -2613,8 +2613,12 @@ class FactStore(_FactReadMixin):
                     )
                 else:
                     returned = Counter(row[0] for row in connection.execute(statement))
-                for values in chunk:
-                    key = row_key(values) if row_key is not None else values[id_field]
+                for row_values in chunk:
+                    key = (
+                        row_key(row_values)
+                        if row_key is not None
+                        else row_values[id_field]
+                    )
                     did_store = returned[key] > 0
                     stored.append(did_store)
                     if did_store:
