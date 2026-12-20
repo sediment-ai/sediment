@@ -1714,6 +1714,36 @@ class _FactReadMixin:
         with self._conn() as connection:
             return connection.scalar(select(func.greatest(*latest)))
 
+    def repository_context_as_of(self, org_id: str) -> datetime:
+        """Newest visible repository-identity evidence time without loading rows.
+
+        Matches ``read_repository_context``'s implicit boundary when ``as_of`` is
+        omitted: the max ``captured_at`` across identity source tables and
+        renames. Used by hot CI lookups that already have a complete identity
+        selector and do not need the full name-resolution population.
+        """
+        latest = []
+        for kind in sorted(
+            {
+                FactTable.REPOSITORY_RENAMES,
+                *(kind for kind, _ in _REPOSITORY_SOURCE_ROLES),
+            },
+            key=lambda item: item.value,
+        ):
+            table = _FACT_TABLES[kind]
+            latest.append(
+                select(table.c.captured_at)
+                .where(*_fact_conditions(org_id, kind, False))
+                .order_by(table.c.captured_at.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+        with self._conn() as connection:
+            value = connection.scalar(select(func.greatest(*latest)))
+        if value is None:
+            return datetime.min.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
     def read_training_sessions(
         self,
         org_id: str,

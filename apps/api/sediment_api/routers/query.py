@@ -1099,12 +1099,26 @@ def query_ci_outcome(
     identity = _selector_identity(repository_provider, repository_host, repository_id)
     try:
         with store.read_snapshot() as snapshot:
-            context = read_repository_context(snapshot, settings.org_id, as_of=as_of)
-            key = (
-                _query_repository(context, repo, identity)
-                if repo is not None or identity is not None
-                else None
-            )
+            # Complete identity (or no selector) needs only the evidence boundary,
+            # not the org-wide name-resolution population. Slug resolution still
+            # requires read_repository_context.
+            if repo is None:
+                boundary = (
+                    as_of.astimezone(UTC)
+                    if as_of is not None
+                    else snapshot.repository_context_as_of(settings.org_id)
+                )
+                key = (
+                    RepositoryKey(settings.org_id, identity)
+                    if identity is not None
+                    else None
+                )
+            else:
+                context = read_repository_context(
+                    snapshot, settings.org_id, as_of=as_of
+                )
+                boundary = context.as_of
+                key = _query_repository(context, repo, identity)
             if key is None and (repo is not None or identity is not None):
                 outcome = None
             else:
@@ -1116,7 +1130,7 @@ def query_ci_outcome(
                     repository_key=repository_read_key(key)
                     if key is not None
                     else None,
-                    captured_through=context.as_of,
+                    captured_through=boundary,
                 )
     except RepositoryReadAmbiguous:
         raise HTTPException(
@@ -1131,7 +1145,7 @@ def query_ci_outcome(
             CIOutcomeNotFound(found=False), CIOutcomeFound | CIOutcomeNotFound
         )
     return _query_response(
-        CIOutcomeFound(found=True, outcome=_ci_summary(outcome, as_of=context.as_of)),
+        CIOutcomeFound(found=True, outcome=_ci_summary(outcome, as_of=boundary)),
         CIOutcomeFound | CIOutcomeNotFound,
     )
 
@@ -1192,8 +1206,15 @@ def query_ci_failures(
     boundary = as_of if as_of is not None else captured_before
     try:
         with store.read_snapshot() as snapshot:
-            context = read_repository_context(snapshot, settings.org_id, as_of=boundary)
-            key = _query_repository(context, repo, identity)
+            if identity is not None and repo is None:
+                key = RepositoryKey(settings.org_id, identity)
+                evidence_as_of = boundary.astimezone(UTC)
+            else:
+                context = read_repository_context(
+                    snapshot, settings.org_id, as_of=boundary
+                )
+                key = _query_repository(context, repo, identity)
+                evidence_as_of = context.as_of
             if key is None:
                 if cursor is not None:
                     _decode_ci_cursor(cursor, "")
@@ -1204,7 +1225,7 @@ def query_ci_failures(
             filter_key = _ci_filter_key(
                 repository_key=key,
                 org_id=settings.org_id,
-                as_of=context.as_of,
+                as_of=evidence_as_of,
                 quarantine_revision=snapshot.quarantine_revision(settings.org_id),
                 captured_after=captured_after,
                 captured_before=captured_before,
@@ -1220,7 +1241,7 @@ def query_ci_failures(
                 repository_key=repository_read_key(key),
                 result=result,
                 captured_between=(captured_after, captured_before),
-                captured_through=context.as_of,
+                captured_through=evidence_as_of,
                 before=before,
                 workflow_name=workflow_name,
                 pr_number=pr_number,
@@ -1238,7 +1259,7 @@ def query_ci_failures(
     return _query_response(
         CIOutcomePage(
             result=result,
-            outcomes=[_ci_summary(outcome, as_of=context.as_of) for outcome in page],
+            outcomes=[_ci_summary(outcome, as_of=evidence_as_of) for outcome in page],
             next_cursor=next_cursor,
         ),
         CIOutcomePage,

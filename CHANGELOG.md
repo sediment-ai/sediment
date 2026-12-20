@@ -6,6 +6,15 @@
 
 - Contributors can [compare CLI complexity and startup](CONTRIBUTING.md#cli-complexity-and-startup)
   with a Git revision using `uv run python -m scripts.check_cli --base origin/main`.
+- Local API performance harness under `perf/` with k6 load tests, an HTTP
+  contract lock, and a CI p99 regression gate. Methodology and results are in
+  [PERF.md](PERF.md).
+
+### Changed
+
+- Complete-identity CI outcome and failure queries skip the org-wide repository
+  name-resolution population and use a cheap evidence boundary instead. Slug
+  resolution is unchanged; response bodies stay the same.
 
 ## 1.2.0 — 2026-12-18
 
