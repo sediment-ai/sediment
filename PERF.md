@@ -141,7 +141,12 @@ dossier requests in one trial. The gate requires successful observations
 on both sides. Hosted PostgreSQL now uses the local UTF8 and C settings.
 Hosted k6 also leaves 15 additional idle seconds after each of the two
 CI queries and the Session dossier to drain outstanding requests.
-All revisions get the same idle periods and arrival rates.
+All revisions get the same idle periods and arrival rates. A subsequent
+[hosted run](https://github.com/sediment-ai/sediment/actions/runs/50696001495)
+saw two 503s in 16 model report requests and nine in 301 mixed requests
+on the candidate. The workflow now finishes collecting the other trials
+when a failed run produced a summary. Any such candidate failure still
+fails the job. No server limits or arrival rates changed.
 
 ### Isolated Session inference call follow-up
 

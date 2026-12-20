@@ -86,6 +86,7 @@ jobs:
           # Let overloaded control requests finish before the next isolated route.
           export PERF_STAGE_DRAIN_S=15
           out="$RUNNER_TEMP"
+          failed=0
           for run in base-a candidate-a candidate-b base-b; do
             args=()
             python=.venv/bin/python
@@ -93,12 +94,18 @@ jobs:
               python=.perf-control/.venv/bin/python
               args+=(--control-run)
             fi
-            "$python" perf/run_perf.py --load-test "${args[@]}" \
+            if ! "$python" perf/run_perf.py --load-test "${args[@]}" \
               --database-url postgresql+psycopg://postgres:postgres@127.0.0.1:5432/sediment_perf \
-              --summary-out "$out/$run.json" --api-log "$out/$run.log"
+              --summary-out "$out/$run.json" --api-log "$out/$run.log"; then
+              # Finish the pair only when k6 produced a summary. A failed
+              # candidate remains a failure even if the numeric gate passes.
+              test -s "$out/$run.json" || exit 1
+              failed=1
+            fi
           done
           .venv/bin/python perf/gate.py --control "$out"/base-{a,b}.json \
             --candidate "$out"/candidate-{a,b}.json
+          exit "$failed"
       - name: Stop the PostgreSQL test image
         if: always()
         run: docker rm -f sediment-perf-postgres || true
