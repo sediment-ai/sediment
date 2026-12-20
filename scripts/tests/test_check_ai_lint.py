@@ -4,26 +4,20 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
-import sys
-from pathlib import Path
 
 import pytest
 
-_SCRIPT_PATH = Path(__file__).resolve().parents[1] / "check_ai_lint.py"
-_SPEC = importlib.util.spec_from_file_location("check_ai_lint", _SCRIPT_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-_MODULE = importlib.util.module_from_spec(_SPEC)
-sys.modules["check_ai_lint"] = _MODULE
-_SPEC.loader.exec_module(_MODULE)
+from scripts import check_ai_lint, check_cli
 
 
 def _check(rel_path: str, source: str) -> list[str]:
-    return _MODULE._check_ast_rules(rel_path, ast.parse(source, filename=rel_path))
+    return check_ai_lint._check_ast_rules(
+        rel_path, ast.parse(source, filename=rel_path)
+    )
 
 
 def _any_count(source: str) -> int:
-    return _MODULE.count_any_refs(ast.parse(source))
+    return check_ai_lint.count_any_refs(ast.parse(source))
 
 
 def test_boundary_violation_rejected() -> None:
@@ -324,4 +318,46 @@ def test_inner_type_adapter_rejected_including_lru_cache_and_aliases() -> None:
 
 
 def test_repo_passes_ai_lint_gate() -> None:
-    assert _MODULE.main([]) == 0
+    assert check_ai_lint.main([]) == 0
+
+
+def test_cli_complexity_follows_moves_without_granting_copies_a_budget(tmp_path):
+    # Checkout ancestors must not count as excluded source directories.
+    root = tmp_path / "tests" / "repo"
+    package = root / check_cli.CLI
+    package.mkdir(parents=True)
+    original = package / "original.py"
+    moved = package / "moved.py"
+    branch = "    if x: return x\n"
+    source = "def decide(x):\n" + branch * 11
+    original.write_text(source)
+    base = check_cli.measure(root)
+
+    def failures():
+        return list(check_cli.regressions(base, check_cli.measure(root)))
+
+    original.rename(moved)
+    assert failures() == []
+    moved.write_text(source + branch)
+    assert failures() == [
+        "'cli/sediment_cli/moved.py':1 decide C901 base 12 -> 13 (+1)"
+    ]
+    moved.write_text(source.removesuffix(branch))
+    assert failures() == []
+    original.write_text(source)
+    assert "new function limit 10 -> 11" in failures()[0]
+
+
+def test_cli_ambiguous_moves_cannot_inherit_complexity_by_definition_order(tmp_path):
+    package = tmp_path / check_cli.CLI
+    package.mkdir(parents=True)
+    original = package / "original.py"
+    definition = "    def decide(x):\n" + "        if x: return x\n" * 11
+    original.write_text(f"if flag:\n{definition}else:\n{definition}")
+    base = check_cli.measure(tmp_path)
+    assert not list(check_cli.regressions(base, base))
+
+    original.rename(package / "moved.py")
+    failures = list(check_cli.regressions(base, check_cli.measure(tmp_path)))
+    assert len(failures) == 2
+    assert all("new function limit 10 -> 12 (+2)" in failure for failure in failures)

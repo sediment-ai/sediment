@@ -109,6 +109,7 @@ uv run --locked ty check @scripts/ty-files.txt
 uv run python scripts/check_dead_symbols.py
 uv run python scripts/check_duplicate_functions.py
 uv run python scripts/check_ai_lint.py
+uv run python -m scripts.check_cli --base origin/main
 uv run python scripts/add_spdx.py --check
 uv run python scripts/check_docs.py --base origin/main
 uv run python scripts/dump_openapi.py --check
@@ -146,6 +147,53 @@ To reproduce a security failure, use the commands and tool versions in
 [the security workflow](.github/workflows/security.yml). Maintainers follow
 [the release skill](.skills/sediment-release/SKILL.md) for qualification
 and publication.
+
+### CLI complexity and startup
+
+Run the CLI comparison above after fetching main. Full pull request and
+merge queue preflight use the event's base SHA. The script reads that
+revision from Git and compares it with your working tree, including new
+files. Merging an improvement lowers the next baseline automatically.
+There is no snapshot to refresh.
+
+At `adfd339`, `cli/sediment_cli` had 8,391 physical Python lines (including
+comments and blanks), 878 branches and 347 functions. The report sums
+Ruff PLR0912 function branch counts by file and package and lists each
+function's McCabe score (C901). Nested decisions can contribute to the
+enclosing score. The scan skips tests, fixtures, migrations (`alembic`),
+`generated/` and `*_generated.py`. Line and branch totals are informational.
+The regular CLI Ruff branch limit still applies.
+
+Keep C901 at 10 or below. Existing functions above 10 may hold or reduce
+their score. The check matches path and qualified name, then follows
+unique one-to-one moves by qualified name. Copies, renames and ambiguous
+moves get the new-function limit. Read the failing location and delta.
+Separate independent decisions where that improves clarity. To retain
+necessary validation or safety checks above budget, propose a narrow
+exception in `scripts/check_cli.py::regressions` with the exact function,
+score, rationale and removal condition. Include a regression test and
+obtain maintainer approval. An inline `noqa` cannot waive the comparison.
+
+The same interpreter and locked dependencies run both trees in alternating
+fresh processes with a temporary home outside a repository. After one warm-up
+run of `--help` per tree, compare three samples per command in milliseconds
+and the median change. The Codex `mark` hook reads a synthetic Session
+with no repository to update.
+Treat timing as informational until repeated runs show normal variance.
+Run `uv run pytest cli/tests/test_cli_help.py -k startup` to identify
+unexpected database, server or training imports. Defer those imports
+until a command needs them.
+
+The failure tests in `cli/tests/` cover the following paths.
+
+- `test_attribution.py` and `test_attribution_concurrency.py` check failed
+  private writes, marker replacement, safe diagnostics and concurrent refresh.
+- `test_delivery_transport.py` checks exact bytes, credential rotation,
+  SQLite contention without a second POST, expiry, bounded DNS waits and
+  simultaneous connections. `test_delivery_stateful.py` combines queue
+  faults and replay across deadlines.
+- `test_transcript.py::test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack`
+  drops the response after commit and verifies replay against PostgreSQL.
 
 ## Commits
 
