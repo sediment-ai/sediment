@@ -9,7 +9,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
+from math import sqrt
 from pathlib import Path
+from statistics import NormalDist
 from tempfile import TemporaryDirectory
 
 import httpx
@@ -57,6 +59,14 @@ def first_difference(expected, actual, path="response"):
     return path
 
 
+def zero_success_interval(n, z):
+    """Wilson bounds for the three fixed zero-attribution rows only."""
+    scale = 1 + z * z / n
+    center = z * z / (2 * n) / scale
+    width = z * sqrt(z * z / (4 * n) / n) / scale
+    return [max(0.0, center - width), center + width]
+
+
 def check_control(case_id, frozen, live):
     """Require exactly the release changes between d63f4c7 and 26103b0."""
     expected = deepcopy(frozen)
@@ -73,6 +83,17 @@ def check_control(case_id, frozen, live):
             if row["provenance"]["policy_version"] != "4":
                 raise ValueError("unexpected original policy")
             row["provenance"]["policy_version"] = "5"
+            # NormalDist.inv_cdf differs between arm64 macOS and x86 Linux.
+            # Authenticate the old bounds before using this host's exact z.
+            n = row.get("completions")
+            if n in (80, 81, 82) and row["attributed_inference_calls"] == 0:
+                if row["attribution_rate_ci"] != zero_success_interval(
+                    n, 1.9599639845400534
+                ):
+                    raise ValueError("unexpected historical Wilson bounds")
+                row["attribution_rate_ci"] = zero_success_interval(
+                    n, NormalDist().inv_cdf(0.975)
+                )
     if expected != live:
         raise ValueError(
             f"{case_id}: control diverged at {first_difference(expected, live)}"

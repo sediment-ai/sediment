@@ -43,7 +43,11 @@ with exactly these release changes allowed.
 * Four successful `/v1/me` cases changed version from 0.8.0 to 1.2.0.
 * One model report moved policy 4 to 5 and removed `signal_funnel` and
   `stratification`. These fields must be absent on both current APIs.
-  The rest of the report is checked in full.
+  For three zero-attribution rows the verifier checks the original Wilson
+  bounds, then calculates exact bounds using the host's normal quantile.
+  The frozen lower bound for 80 trials is zero on macOS. Linux main
+  returned 3.47e-18. The live comparison permits no rounding difference
+  between revisions. All other fields must match the lock.
 
 ## Running the gate
 

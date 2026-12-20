@@ -88,3 +88,25 @@ def test_policy_change_does_not_hide_report_differences():
     live["body"]["report"]["rows"][0]["count"] = 18
     with pytest.raises(ValueError):
         check_control(cid, old, live)
+
+
+def test_report_rounding_is_exact_for_the_host():
+    import json
+    from statistics import NormalDist
+
+    from verify_pair import PERF, check_control, zero_success_interval
+
+    cid = "reports_model_outcomes:window_0__primary"
+    frozen = json.loads((PERF / "contract_snapshot.json").read_text())[cid]["response"]
+    live = deepcopy(frozen)
+    report = live["body"]["report"]
+    del report["signal_funnel"], report["stratification"]
+    for row in report["rows"]:
+        row["provenance"]["policy_version"] = "5"
+        row["attribution_rate_ci"] = zero_success_interval(
+            row["completions"], NormalDist().inv_cdf(0.975)
+        )
+    check_control(cid, frozen, live)
+    report["rows"][0]["attribution_rate_ci"][0] += 1e-20
+    with pytest.raises(ValueError, match="attribution_rate_ci"):
+        check_control(cid, frozen, live)
