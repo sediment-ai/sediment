@@ -1,7 +1,123 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # API performance report
 
-## Correctness review and read-only rerun
+## Rerun with the restored fixture
+
+CI now seeds 288 regular Inference calls, 349 calls from the original
+k6 workload and one setup call. The first two path-safe Sessions have
+73 and 72 calls respectively. The [fixture inputs](perf/fixtures/lock_history.json)
+preserve the order of calls in the locked responses. Sessions with slashes
+use numeric virtual user order for the extra calls. Their lists are outside
+the locked paths. No measured request writes data.
+
+The frozen lock and verifier are byte-for-byte unchanged from 79028e8.
+All 21 cases passed on each revision, including the compatibility route's
+409. CI continues to allow the seed catalog digest to differ because
+fresh databases assign new Fact IDs. The verifier still checks every
+locked status, selected header and canonical body digest.
+
+### Nine GETs per iteration
+
+Each revision used a fresh disposable PostgreSQL cluster and one Uvicorn
+process. The client ran two 20-second k6 trials at four iterations per
+second on loopback. Each cell gives the worse **p50 / p95 / p99 in ms**
+across the two trials. The gap is the absolute difference between the two
+base p99s in ms. Combined percentiles use all requests in each run.
+Base is 26103b0, original PR is 79028e8 and corrected is 72c7d3e.
+All three used the same GET driver and restored fixture.
+
+| Endpoint | Base | Original PR | Corrected | Base p99 gap | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ci_failures | 17.09 / 20.00 / 47.81 | 3.33 / 3.85 / 5.13 | 4.14 / 5.02 / 5.78 | 2.28 | 0.0 |
+| ci_outcome | 18.00 / 19.99 / 44.90 | 5.24 / 5.87 / 7.79 | 5.03 / 5.78 / 6.32 | 0.04 | 0.0 |
+| commit | 20.74 / 45.95 / 49.30 | 21.11 / 23.55 / 50.23 | 20.65 / 23.13 / 31.71 | 2.07 | 0.0 |
+| evidence | 5.04 / 6.16 / 6.40 | 5.02 / 6.00 / 6.52 | 4.86 / 6.60 / 7.29 | 0.03 | 0.0 |
+| facts | 5.84 / 6.83 / 7.25 | 5.80 / 6.91 / 7.44 | 6.08 / 7.41 / 23.05 | 0.28 | 0.0 |
+| facts_session | 3.51 / 4.23 / 4.44 | 3.61 / 4.51 / 5.53 | 3.31 / 4.40 / 4.76 | 0.42 | 0.0 |
+| health | 0.73 / 0.93 / 1.27 | 0.77 / 1.05 / 1.30 | 0.67 / 1.03 / 1.69 | 0.14 | 0.0 |
+| me | 0.84 / 1.08 / 1.39 | 0.92 / 1.16 / 1.43 | 0.84 / 1.22 / 2.78 | 0.18 | 0.0 |
+| session_dossier | 28.66 / 30.57 / 32.33 | 29.53 / 33.76 / 57.67 | 29.05 / 32.65 / 58.33 | 1.77 | 0.0 |
+| combined | 5.95 / 29.16 / 45.26 | 4.87 / 29.78 / 33.74 | 4.80 / 29.38 / 32.46 | 1.27 | 0.0 |
+
+Combined p99 fell 28.3%, clearing the 1.27 ms base gap. Combined
+p95 rose 0.22 ms. The corrected API retained 98% of the CI failures
+p99 saving and exceeded the original CI outcome saving. The biggest
+remaining p99 increases were Session dossier (+26.00 ms) and Facts
+(+15.80 ms). The overall result fails the no-regression rule.
+
+The [first hosted run](https://github.com/sediment-ai/sediment/actions/runs/50674925324)
+passed the contract and failed the Facts gate. Facts p95 was 8.41 and
+8.45 ms, but p99 jumped from 9.76 to 34.23 ms. With 81 samples, k6
+interpolated p99 between the two slowest responses, including a 96.01 ms
+maximum. Local Facts p99 also varied from 8.14 to 23.05 ms. CI now
+runs 100 seconds at the same rate to cover all 400 CI selectors and
+commits. The existing thresholds and both-run checks are unchanged.
+The tables here retain the original 20-second windows for comparison.
+
+### Rejected inventory change
+
+I predicted that reusing the full inventory SQL statement with a bound
+organization ID would reduce Facts p95 from 7.41 to 5 ms and p99 from
+23.05 to 7 ms. All 21 contract cases passed before the two 20-second
+trials. The worse p95 and p99 were 4.95 and 6.43 ms respectively. The p99 saving exceeded
+the 14.91 ms gap between the preceding corrected runs. However, Session
+Facts p99 rose from 4.76 to 31.21 ms and Commit rose from 31.71 to
+48.11 ms. Combined p99 moved just 0.40 ms within a 0.99 ms gap. The
+change was reverted. No product code changed during fixture recovery.
+
+### Independent six-route check
+
+This separate fixture uses 100 Sessions, 800 Inference calls and 400 CI
+outcomes. Each revision ran twice at 24 requests/s for 25 seconds. All
+1,833 pre-change checks passed before and under load on both revisions.
+The table uses the same worse-of-two convention.
+
+| Endpoint | Base | Corrected | Base p99 gap | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| inventory | 4.13 / 4.91 / 5.35 | 3.90 / 4.75 / 5.87 | 0.16 | 0 |
+| session | 33.31 / 37.21 / 61.45 | 34.01 / 38.31 / 69.35 | 13.74 | 0 |
+| commit | 17.25 / 31.39 / 45.12 | 17.95 / 27.82 / 41.77 | 6.56 | 0 |
+| outcome | 21.48 / 23.64 / 47.35 | 5.54 / 6.50 / 10.16 | 4.09 | 0 |
+| failures | 20.70 / 27.27 / 51.17 | 4.90 / 5.75 / 6.62 | 2.62 | 0 |
+| evidence | 5.13 / 6.57 / 14.38 | 5.15 / 6.67 / 10.61 | 5.45 | 0 |
+| combined | 19.85 / 34.13 / 48.55 | 5.47 / 34.99 / 39.99 | 2.40 | 0 |
+
+The earlier combined p99 regression from 38.54 to 46.41 ms did not
+repeat. This time p99 fell 17.6%, while p95 rose 0.86 ms. Session p99
+rose 7.90 ms, within its 13.74 ms base gap. Inventory p99 rose 0.52 ms,
+above its 0.16 ms gap. This fails the strict no-regression rule.
+The CI routes show the most consistent savings across runs.
+
+### What happened at the tail
+
+A separate diagnostic replay timed SQL execution, repository context
+construction, identity resolution, rendering and generation-2 Python
+garbage collections. It used the same six-route workload. The table
+shows one observed server request at the nearest-rank p99 per route
+on the corrected API, in ms. Other includes connection checkout, row
+decoding outside the context helper, routing and response handling.
+GC overlaps the stage where it ran and is already in the total.
+
+| Route | SQL | Context | Resolution | Render | Other | Total | GC overlap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inventory | 1.72 | 0 | 0 | 0 | 4.34 | 6.06 | 0 |
+| Session | 5.80 | 9.14 | 34.83 | 3.27 | 9.97 | 63.01 | 27.57 |
+| Commit | 4.34 | 7.66 | 26.59 | 0.19 | 3.72 | 42.50 | 23.81 |
+| CI outcome | 3.20 | 0 | 0 | 1.10 | 5.28 | 9.58 | 0 |
+| CI failures | 2.76 | 0 | 0 | 0.11 | 2.71 | 5.59 | 0 |
+| Evidence | 1.55 | 0 | 0 | 0.92 | 5.57 | 8.04 | 0 |
+
+Full collections fell from 11 on base to five on the PR in 601 requests.
+The three slowest PR Session requests overlapped 26.6–27.9 ms collections.
+The other two collections overlapped Commit reads. The CI optimization
+skips full identity resolution for eligible requests. Session and Commit
+still build that context. With about six requests in the slowest 1%,
+which routes encounter a collection can move combined p99 substantially.
+This explains observed spikes. The earlier untraced run cannot establish
+how much of its regression came from GC. No GC settings, timeouts,
+retries, schema or API behavior changed in this fixture repair.
+
+## Earlier correctness review and read-only rerun
 
 The original fast path in 79028e8 skipped two observable checks. It returned
 CI data for an ID with no declared repository name and returned HTTP 200
