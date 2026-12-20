@@ -10,11 +10,13 @@ preserve the order of calls in the locked responses. Sessions with slashes
 use numeric virtual user order for the extra calls. Their lists are outside
 the locked paths. No measured request writes data.
 
-The frozen lock and verifier are byte-for-byte unchanged from 79028e8.
+The frozen lock cases are unchanged from 79028e8. The catalog digest in
+the lock now names the generated catalog, which omits per-run Fact IDs.
 All 21 cases passed on each revision, including the compatibility route's
-409. CI continues to allow the seed catalog digest to differ because
-fresh databases assign new Fact IDs. The verifier still checks every
-locked status, selected header and canonical body digest.
+409. `seed_api.py` rebuilds that catalog from seed `520` into a gitignored
+results path. The verifier refuses a catalog digest that does not match
+the lock, and still checks every locked status, selected header and
+canonical body digest.
 
 ### Nine GETs per iteration
 
@@ -384,6 +386,6 @@ Ranked by expected combined / hot-endpoint p99 impact. **Not applied.**
 ## CI gate
 
 `.github/workflows/api-perf.yml` seeds a disposable local server, verifies the
-contract lock (with catalog-id drift allowed), runs dual k6 loads, and fails if
+contract lock against the generated catalog, runs dual k6 loads, and fails if
 p99 exceeds `perf/baselines/hot_endpoints.json` by more than
 `perf/baselines/noise_floor.json`.

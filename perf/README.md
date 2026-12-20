@@ -10,7 +10,7 @@ charges.
 | Path | Role |
 | --- | --- |
 | `perf/k6/hot_endpoints.js` | Loopback GETs at a fixed arrival rate across distinct query parameters |
-| `perf/scripts/seed_api.py` | Seeds a realistic org of Sessions, calls, and CI outcomes |
+| `perf/scripts/seed_api.py` | Seeds a realistic org and writes a generated catalog under the results directory |
 | `perf/scripts/contract_lock.py` | Records/verifies status, headers, and canonical body digests |
 | `perf/scripts/run_load.sh` | Runs k6 and writes normalized p50/p95/p99 summaries |
 | `perf/scripts/ci_perf.sh` | Seed → contract → dual load → p99 regression gate |
@@ -31,7 +31,8 @@ order because their lists are outside the locked paths.
 
 The expected inventory is 638 calls, including 73 and 72 in the first two
 path-safe Sessions. Setup completes before contract verification. k6 only
-issues GETs. Keep the original lock and its canonicalization unchanged.
+issues GETs. Keep the original lock cases and canonicalization unchanged.
+The seed catalog is generated on each run and is not tracked.
 
 ## Local loop
 
@@ -40,6 +41,7 @@ export PERF_BASE_URL=http://127.0.0.1:18000
 export PERF_OPERATOR_TOKEN=...   # from the server.env of the perf root
 export PERF_INGEST_TOKEN=...
 ./perf/scripts/ci_perf.sh
+# The catalog is generated at perf/results/seed_catalog.json (gitignored).
 ```
 
 See [PERF.md](../PERF.md) for methodology, kept fixes, and structural proposals.
