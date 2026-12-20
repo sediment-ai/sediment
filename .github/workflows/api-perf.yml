@@ -50,7 +50,7 @@ jobs:
           PERF_ROOT: ${{ runner.temp }}/sediment-perf
           PERF_RESULTS_DIR: ${{ runner.temp }}/sediment-perf-results
           PERF_ARRIVAL_RATE: "4"
-          PERF_DURATION: "20s"
+          PERF_DURATION: "100s"
           PERF_VUS: "8"
           PERF_MAX_VUS: "16"
           PERF_SEED_SESSIONS: "24"

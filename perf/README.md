@@ -43,3 +43,9 @@ export PERF_INGEST_TOKEN=...
 ```
 
 See [PERF.md](../PERF.md) for methodology, kept fixes, and structural proposals.
+
+CI runs two 100-second windows at four iterations per second. That
+covers the 400 distinct CI runs and commits in the seed once per window.
+The old 20-second window sampled about 80 requests per route, putting
+the maximum directly into k6's interpolated p99. Both windows count
+all requests, including slow responses. Thresholds are unchanged.
