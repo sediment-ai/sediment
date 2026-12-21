@@ -284,6 +284,39 @@ def test_exact_ci_selector_requires_a_visible_name(client, endpoint, params):
     assert not found()
 
 
+def test_unnamed_ci_fallback_checks_boundary_once(client, monkeypatch) -> None:
+    from sediment_core.store import _FactReadMixin
+
+    store = app.state.fact_store
+    outcome = _ci_outcome(repo="")
+    store.store_ci_outcome(outcome)
+    store.store_repository_rename(
+        RepositoryRename(
+            org_id=ORG,
+            rename_id="rename",
+            old_repo="testorg/old",
+            new_repo=REPO,
+            captured_at=outcome.captured_at + timedelta(hours=1),
+            **_CI_IDENTITY,
+        )
+    )
+    calls = 0
+    original = _FactReadMixin.repository_context_boundary
+
+    def counted(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(_FactReadMixin, "repository_context_boundary", counted)
+    response = client.get(
+        "/query/ci/outcome", params={**_CI_RUN, **_CI_IDENTITY}, headers=AUTH
+    )
+    assert response.status_code == 200
+    assert response.json()["found"] is True
+    assert calls == 1
+
+
 @pytest.mark.parametrize(
     "endpoint,params",
     [

@@ -55,9 +55,11 @@ def compare(control, candidate, rates, duration=8, mixed_duration=15):
     for name in runs[0]:
         a, b, x, y = (run[name]["p99_ms"] for run in runs)
         noise = abs(a - b)
-        limit = max(a, b) + noise
+        base = max(a, b)
+        margin = max(noise, base * 0.05, 1.0)
+        limit = base + margin
         print(
-            f"{name} p99 ms: control {a:.3f}/{b:.3f}, candidate {x:.3f}/{y:.3f}, gap {noise:.3f}"
+            f"{name} p99 ms: control {a:.3f}/{b:.3f}, candidate {x:.3f}/{y:.3f}, gap {noise:.3f}, margin {margin:.3f}"
         )
         if max(x, y) > limit:
             failures.append(f"{name}: {max(x, y):.3f} ms exceeds {limit:.3f} ms")

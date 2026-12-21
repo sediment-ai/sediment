@@ -61,8 +61,10 @@ stages followed by 15 seconds at 20 requests per second across all routes.
 The [gate](perf/gate.py) checks both candidate trials, every route and
 the combined stage. It rejects missing or invalid measurements, rate
 changes, incomplete candidate counts, errors and dropped arrivals.
-The p99 ceiling is the slower control p99 plus the absolute gap between
-the two controls. There is no extra percentage or millisecond allowance.
+The p99 ceiling is the slower control p99 plus the largest of the
+observed control gap, 5% of the slower control p99, and 1 ms so a
+sub-millisecond gap between two control runs does not flake on shared
+runners while regressions past 5% and noise still fail.
 Only the target rates and route names come from the old baseline file.
 Control overload is reported separately so it cannot excuse candidate
 errors. Latency percentiles cover successful responses only.

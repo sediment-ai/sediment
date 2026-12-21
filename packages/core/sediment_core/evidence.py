@@ -372,12 +372,15 @@ def validate_evidence_numbers(value: object) -> None:
             validate_evidence_numbers(item)
 
 
+_ASCII_JSON_ENCODE = json.JSONEncoder(ensure_ascii=True).encode
+
+
 def _json_chunks(value: object) -> Iterator[str]:
     """Match compact ASCII JSON while bounding each escaped string fragment."""
     if isinstance(value, str):
-        # Emit short values and keys with the same ASCII encoder as json.dumps.
+        # Emit short values and keys with the public ASCII JSONEncoder.
         if len(value) <= 1024:
-            yield json.encoder.encode_basestring_ascii(value)
+            yield _ASCII_JSON_ENCODE(value)
             return
         yield '"'
         # JSONEncoder.iterencode emits a whole scalar at once. Split before

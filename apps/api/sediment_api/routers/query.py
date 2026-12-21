@@ -1072,20 +1072,20 @@ def _ci_repository(
     identity: RepositoryIdentity | None,
     as_of: datetime | None,
 ) -> tuple[RepositoryKey | None, datetime]:
-    if repo is None:
-        key = RepositoryKey(settings.org_id, identity) if identity is not None else None
-        boundary = snapshot.repository_context_as_of(
-            settings.org_id,
-            as_of=as_of,
-            ci_repository=repository_read_key(key) if key is not None else None,
-            limit=repository_context.REPOSITORY_IDENTITY_LIMIT,
-        )
-        if boundary is not None:
-            return key, boundary
-    # Slugs and IDs without a direct CI name need the complete name history.
-    boundary = snapshot.repository_context_as_of(
-        settings.org_id, as_of=as_of, limit=repository_context.REPOSITORY_IDENTITY_LIMIT
+    key = (
+        RepositoryKey(settings.org_id, identity)
+        if repo is None and identity is not None
+        else None
     )
+    boundary, named = snapshot.repository_context_boundary(
+        settings.org_id,
+        as_of=as_of,
+        ci_repository=repository_read_key(key) if key is not None else None,
+        limit=repository_context.REPOSITORY_IDENTITY_LIMIT,
+    )
+    if repo is None and (key is None or named):
+        return key, boundary
+    # Slugs and IDs without a direct CI name need the complete name history.
     context = read_repository_witness_context(
         snapshot, settings.org_id, as_of=boundary, source_keys=set()
     )

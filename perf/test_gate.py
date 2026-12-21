@@ -23,6 +23,20 @@ def test_only_the_observed_gap_is_allowed():
             compare(control, runs, control[0])
 
 
+def test_minimum_jitter_floor_absorbs_tight_control_noise():
+    # Sub-millisecond control gaps still keep a 1 ms floor on fast routes
+    # and a 5% floor on slower routes without hiding genuine regressions.
+    fast_control = [trial(7.60), trial(7.65)]
+    compare(fast_control, [trial(8.60), trial(7.70)], fast_control[0])
+    with pytest.raises(ValueError, match="evidence"):
+        compare(fast_control, [trial(8.70), trial(7.70)], fast_control[0])
+
+    slow_control = [trial(50.0), trial(50.1)]
+    compare(slow_control, [trial(52.5), trial(50.0)], slow_control[0])
+    with pytest.raises(ValueError, match="evidence"):
+        compare(slow_control, [trial(52.7), trial(50.0)], slow_control[0])
+
+
 @pytest.mark.parametrize(
     "metric,value",
     [

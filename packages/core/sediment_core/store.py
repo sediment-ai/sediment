@@ -1736,19 +1736,15 @@ class _FactReadMixin:
         with self._conn() as connection:
             return connection.scalar(select(func.greatest(*latest)))
 
-    def repository_context_as_of(
+    def repository_context_boundary(
         self,
         org_id: str,
         *,
         as_of: datetime | None = None,
         ci_repository: RepositoryReadKey | None = None,
         limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ) -> datetime | None:
-        """Check both context limits and return the authoritative read boundary.
-
-        For an exact ID, return None unless a visible named CI Fact proves it.
-        Other Facts may still declare that identity, requiring full resolution.
-        """
+    ) -> tuple[datetime, bool]:
+        """Check both context limits and return ``(boundary, has_named_ci_fact)``."""
         through = as_of or datetime.max.replace(tzinfo=UTC)
         _repository_read_bounds(through, limit)
         provider, host, identifier = (
@@ -1772,9 +1768,28 @@ class _FactReadMixin:
             raise OperationalReportLimitExceeded(
                 "repository evidence population exceeds limit"
             )
+        boundary = (as_of or latest or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
+        return boundary, bool(named)
+
+    def repository_context_as_of(
+        self,
+        org_id: str,
+        *,
+        as_of: datetime | None = None,
+        ci_repository: RepositoryReadKey | None = None,
+        limit: int = REPOSITORY_IDENTITY_LIMIT,
+    ) -> datetime | None:
+        """Check both context limits and return the authoritative read boundary.
+
+        For an exact ID, return None unless a visible named CI Fact proves it.
+        Other Facts may still declare that identity, requiring full resolution.
+        """
+        boundary, named = self.repository_context_boundary(
+            org_id, as_of=as_of, ci_repository=ci_repository, limit=limit
+        )
         if ci_repository is not None and not named:
             return None
-        return (as_of or latest or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
+        return boundary
 
     def read_training_sessions(
         self,
