@@ -620,3 +620,49 @@ def test_zero_activity_repo_never_reaches_alert_check() -> None:
     # current list must therefore never synthesize an alert.
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=1)
     assert check_attribution_share_alerts([], [], policy) == []
+
+
+def test_mirror_absent_explicit_boundary_skips_share_candidate_read(
+    tmp_path: Path, postgres_store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sediment_core.store import _FactSnapshot
+    from sediment_derive import read_repository_context
+    from sediment_derive.attribution_share import derive_attribution_share_result
+
+    now = datetime(2026, 9, 20, 12, tzinfo=UTC)
+    push = Push(
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
+        clone_url="https://github.com/acme-corp/backend-service.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+        captured_at=now - timedelta(hours=1),
+    )
+    postgres_store.store_push(push)
+    postgres_store.store_inference_call(
+        _inference_call("sess-1", MATH, observed_at=now - timedelta(hours=1, minutes=5))
+    )
+    mirrors = MirrorManager(str(tmp_path / "empty-mirrors"))
+
+    def fail_candidate_read(*args: object, **kwargs: object) -> list[object]:
+        raise AssertionError("report_share_candidates should not run without mirrors")
+
+    monkeypatch.setattr(_FactSnapshot, "report_share_candidates", fail_candidate_read)
+    with postgres_store.read_snapshot() as snapshot:
+        context = read_repository_context(snapshot, ORG, as_of=now)
+        res = derive_attribution_share_result(
+            snapshot,
+            mirrors,
+            ORG,
+            pushes=[push],
+            note_session_ids_by_commit={},
+            repository_context=context,
+            as_of=now,
+        )
+    assert res.rows == []
+    assert res.skipped == {"mirror_absent": 1}

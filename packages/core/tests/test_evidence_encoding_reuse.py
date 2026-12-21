@@ -60,3 +60,30 @@ def test_ascii_chunks_preserve_escape_bytes_and_limit_precedence(length):
     with pytest.raises(evidence.EvidenceReadError) as caught:
         evidence.encode_evidence_json(payload, dict, max_bytes=1)
     assert caught.value.detail["reason"] == "non_finite_number"
+
+
+def test_fast_json_path_matches_chunked_encoder_for_bounded_payloads():
+    from datetime import UTC, datetime
+    import json
+
+    when = datetime(2026, 9, 21, 12, 30, tzinfo=UTC)
+    payload = {
+        "text": "ok-\ud800-😀",
+        "when": when,
+        3: [1, -0.0, True, None],
+        None: "null-key",
+    }
+    expected = json.dumps(
+        {**payload, "when": "2026-09-21T12:30:00Z"},
+        ensure_ascii=True,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("ascii")
+    assert evidence.encode_evidence_json(payload, dict) == expected
+    assert (
+        evidence.encode_evidence_json(payload, dict, max_bytes=len(expected))
+        == expected
+    )
+    with pytest.raises(evidence.EvidenceReadError) as caught:
+        evidence.encode_evidence_json(payload, dict, max_bytes=len(expected) - 1)
+    assert caught.value.detail["reason"] == "evidence_response_limit"
