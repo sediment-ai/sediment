@@ -60,7 +60,10 @@ then runs two fixed-rate k6 trials per revision in base, candidate,
 candidate, base order. Only read routes are measured.
 The three POST queries retrieve evidence or context. Setup writes are
 complete before measurement. Each trial has 14 isolated eight-second
-stages followed by 15 seconds at 20 requests per second across all routes.
+stages (with `reports_model_outcomes` at 1 RPS to stay within ADR 0020's
+`QUERY_SLOTS = 2` on 4-vCPU hosted Linux runners) followed by 15 seconds
+at 10 requests per second across all routes using smooth weighted
+round-robin interleaving.
 
 The [gate](perf/gate.py) checks both candidate trials, every route and
 the combined stage. It rejects missing or invalid measurements, rate

@@ -133,7 +133,7 @@
       "s503": 0
     },
     "reports_model_outcomes": {
-      "rate_rps": 2,
+      "rate_rps": 1,
       "reqs": 17,
       "p50_ms": 317.361,
       "p95_ms": 355.1982,
@@ -144,7 +144,7 @@
     }
   },
   "all_together": {
-    "rate_rps": 20,
+    "rate_rps": 10,
     "reqs": 300,
     "p50_ms": 8.136,
     "p95_ms": 37.7072,

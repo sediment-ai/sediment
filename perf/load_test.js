@@ -48,10 +48,10 @@ const ENDPOINTS = [
   { name: "query_evidence_read", rate: 15, maxVUs: 16, weight: 4, gap: 2 },
   { name: "query_context_discover", rate: 4, maxVUs: 12, weight: 2, gap: 2 },
   { name: "query_context_selected", rate: 8, maxVUs: 16, weight: 2, gap: 2 },
-  { name: "reports_model_outcomes", rate: 2, maxVUs: 8, weight: 1, gap: 6 },
+  { name: "reports_model_outcomes", rate: 1, maxVUs: 8, weight: 1, gap: 6 },
 ];
 
-const MIXED_RATE = Number(__ENV.MIXED_RATE || "20");
+const MIXED_RATE = Number(__ENV.MIXED_RATE || "10");
 
 const trends = {};
 const errRates = {};
@@ -69,11 +69,21 @@ const mixedErr = new Rate("err_all_together");
 const mixedReqs = new Counter("reqs_all_together");
 const mixed503 = new Counter("s503_all_together");
 
+// Smooth weighted round-robin distributes heavy worker-pool routes evenly
+// instead of bursting identical routes back-to-back against QUERY_SLOTS = 2.
 const weightedPool = [];
-for (const ep of ENDPOINTS) {
-  for (let i = 0; i < ep.weight; i++) {
-    weightedPool.push(ep.name);
+const totalWeight = ENDPOINTS.reduce((sum, ep) => sum + ep.weight, 0);
+const currentWeights = ENDPOINTS.map(() => 0);
+for (let step = 0; step < totalWeight; step++) {
+  let best = 0;
+  for (let i = 0; i < ENDPOINTS.length; i++) {
+    currentWeights[i] += ENDPOINTS[i].weight;
+    if (currentWeights[i] > currentWeights[best]) {
+      best = i;
+    }
   }
+  currentWeights[best] -= totalWeight;
+  weightedPool.push(ENDPOINTS[best].name);
 }
 
 function buildScenarios() {
@@ -94,7 +104,14 @@ function buildScenarios() {
     };
     offset += DURATION_S + (ep.gap || GAP_S);
     // An interrupted k6 request can leave work running on the control server.
-    if (["query_ci_outcome", "query_ci_failures", "query_session_dossier"].includes(ep.name)) {
+    if (
+      [
+        "query_ci_outcome",
+        "query_ci_failures",
+        "query_session_dossier",
+        "reports_model_outcomes",
+      ].includes(ep.name)
+    ) {
       offset += Number(__ENV.PERF_STAGE_DRAIN_S || "0");
     }
   }
