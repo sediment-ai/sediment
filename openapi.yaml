@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Sediment API
   description: 'Self-hosted ingest: facts in through three doors (ADR 0001)'
-  version: 1.2.0
+  version: 1.2.1
 paths:
   /ingest/gateway:
     post:

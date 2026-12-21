@@ -1,6 +1,6 @@
 [project]
 name = "sediment-api"
-version = "1.2.0"
+version = "1.2.1"
 description = "Sediment ingest API: facts in through three doors"
 requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
@@ -12,10 +12,10 @@ dependencies = [
     "httpx>=0.29.0",
     "uvicorn>=0.54.0,<0.56",
     "pydantic-settings>=2.16.2",
-    "sediment-core==1.2.0",
-    "sediment-capture==1.2.0",
-    "sediment-derive==1.2.0",
-    "sediment-export==1.2.0",
+    "sediment-core==1.2.1",
+    "sediment-capture==1.2.1",
+    "sediment-derive==1.2.1",
+    "sediment-export==1.2.1",
 ]
 
 [project.urls]
