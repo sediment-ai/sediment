@@ -31,6 +31,7 @@ from .github import (
     verify_signature,
 )
 from .otlp import (
+    CodexShellPatchCorrelator,
     OTLPCaptureResult,
     has_first_party_sediment_records,
     parse_otlp_decisions,
@@ -42,6 +43,7 @@ __all__ = [
     "ADAPTERS",
     "MAX_EVENTS_PER_BATCH",
     "MAX_TEXT_BYTES",
+    "CodexShellPatchCorrelator",
     "DeveloperDecisionEvent",
     "EditObservationEvent",
     "EventSkipReason",

@@ -53,8 +53,11 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections import Counter
-from collections.abc import Iterator, Sequence
+import re
+import threading
+import time
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -621,6 +624,12 @@ _CX_SHELL_TOOL = "exec_command"
 # tools, so they skip with otlp_record_unknown_decision, not a quiet-list.
 _CX_ACCEPT = frozenset({"approved", "approved_for_session"})
 _CX_REJECT = frozenset({"denied", "abort"})
+_CX_HEREDOC_RE = re.compile(r"apply_patch <<(?:-)?\s*(?:'([^']+)'|\"([^\"]+)\"|(\w+))")
+
+_CORRELATOR_DEFAULT_TTL_SECONDS = 900.0
+_CORRELATOR_DEFAULT_MAX_ENTRIES = 2_048
+_CORRELATOR_DEFAULT_MAX_BYTES = 8 * 1024 * 1024
+_CORRELATOR_DEFAULT_MAX_ENTRY_BYTES = 512 * 1024
 
 
 def _cx_scrub(attrs: object) -> object:
@@ -633,6 +642,313 @@ def _cx_scrub(attrs: object) -> object:
     if not isinstance(attrs, dict):
         return attrs
     return {k: v for k, v in attrs.items() if k not in _ACCOUNT_IDENTITY_ATTRS}
+
+
+def _cx_session_id(resource: dict[str, object], attrs: dict[str, object]) -> str | None:
+    return _str_or_none(attrs.get(_CX_CONV)) or _str_or_none(resource.get(_CX_CONV))
+
+
+def _cx_estimate_bytes(value: object) -> int:
+    try:
+        return len(
+            json.dumps(value, separators=(",", ":"), default=str).encode("utf-8")
+        )
+    except (TypeError, ValueError):
+        return _CORRELATOR_DEFAULT_MAX_ENTRY_BYTES + 1
+
+
+@dataclass(frozen=True)
+class _PendingCodexDecision:
+    user_id: str | None
+    accepted: bool
+    explicit: bool
+    occurred_at: datetime
+    decision_attrs: dict[str, object]
+    size_bytes: int
+    stored_at: float
+
+
+@dataclass(frozen=True)
+class _PendingCodexResult:
+    files: tuple[str, ...]
+    result_attrs: dict[str, object]
+    size_bytes: int
+    stored_at: float
+
+
+_PendingCodexEntry = _PendingCodexDecision | _PendingCodexResult
+_CodexScopeKey = tuple[str, str, str, str, str]
+
+
+class _CodexShellPatchBatch:
+    """Transactional handle over one OTLP batch's cross-batch correlation updates."""
+
+    def __init__(
+        self,
+        correlator: CodexShellPatchCorrelator,
+        org_id: str,
+        credential: tuple[str, str],
+    ) -> None:
+        self._correlator = correlator
+        self._org_id = org_id
+        self._credential = credential
+        self._restorations: dict[_CodexScopeKey, _PendingCodexEntry | None] = {}
+        self._insertions: dict[_CodexScopeKey, _PendingCodexEntry] = {}
+
+    def _key(self, session_id: str, call_id: str) -> _CodexScopeKey:
+        return (
+            self._org_id,
+            self._credential[0],
+            self._credential[1],
+            session_id,
+            call_id,
+        )
+
+    def __enter__(self) -> _CodexShellPatchBatch:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if exc_type is not None:
+            self._correlator._rollback(self._restorations, self._insertions)
+
+    def pair_decision(
+        self,
+        session_id: str,
+        call_id: str,
+        *,
+        user_id: str | None,
+        accepted: bool,
+        explicit: bool,
+        occurred_at: datetime,
+        decision_attrs: dict[str, object],
+    ) -> _PendingCodexResult | None:
+        key = self._key(session_id, call_id)
+        return self._correlator._pair_decision(
+            key,
+            user_id=user_id,
+            accepted=accepted,
+            explicit=explicit,
+            occurred_at=occurred_at,
+            decision_attrs=decision_attrs,
+            restorations=self._restorations,
+            insertions=self._insertions,
+        )
+
+    def pair_result(
+        self,
+        session_id: str,
+        call_id: str,
+        *,
+        files: tuple[str, ...],
+        result_attrs: dict[str, object],
+    ) -> _PendingCodexDecision | None:
+        key = self._key(session_id, call_id)
+        return self._correlator._pair_result(
+            key,
+            files=files,
+            result_attrs=result_attrs,
+            restorations=self._restorations,
+            insertions=self._insertions,
+        )
+
+    def clear_if_decision(self, session_id: str, call_id: str) -> None:
+        self._correlator._clear(
+            self._key(session_id, call_id),
+            only_decision=True,
+            restorations=self._restorations,
+            insertions=self._insertions,
+        )
+
+    def clear(self, session_id: str, call_id: str) -> None:
+        self._correlator._clear(
+            self._key(session_id, call_id),
+            only_decision=False,
+            restorations=self._restorations,
+            insertions=self._insertions,
+        )
+
+
+class CodexShellPatchCorrelator:
+    """Bounded in-memory correlator for split Codex ``exec_command`` apply_patch exports.
+
+    Isolates entries by ``(org_id, authority, client_id, session_id, call_id)``,
+    scrubs account-identity attributes before retention, and enforces TTL,
+    entry-count, and byte-size ceilings. Process-local only; never persisted.
+    """
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = _CORRELATOR_DEFAULT_TTL_SECONDS,
+        max_entries: int = _CORRELATOR_DEFAULT_MAX_ENTRIES,
+        max_bytes: int = _CORRELATOR_DEFAULT_MAX_BYTES,
+        max_entry_bytes: int = _CORRELATOR_DEFAULT_MAX_ENTRY_BYTES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl_seconds = ttl_seconds
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._max_entry_bytes = max_entry_bytes
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[_CodexScopeKey, _PendingCodexEntry] = OrderedDict()
+        self._total_bytes = 0
+
+    def batch(
+        self,
+        *,
+        org_id: str,
+        credential: tuple[str, str] = ("", ""),
+    ) -> _CodexShellPatchBatch:
+        return _CodexShellPatchBatch(self, org_id, credential)
+
+    def __len__(self) -> int:
+        with self._lock:
+            self._prune_expired(self._clock())
+            return len(self._entries)
+
+    def _prune_expired(self, now: float) -> None:
+        cutoff = now - self._ttl_seconds
+        while self._entries:
+            oldest_key, oldest = next(iter(self._entries.items()))
+            if oldest.stored_at > cutoff:
+                break
+            self._entries.pop(oldest_key)
+            self._total_bytes -= oldest.size_bytes
+
+    def _pop_entry(self, key: _CodexScopeKey) -> _PendingCodexEntry | None:
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._total_bytes -= entry.size_bytes
+        return entry
+
+    def _put_entry(self, key: _CodexScopeKey, entry: _PendingCodexEntry) -> bool:
+        if (
+            entry.size_bytes > self._max_entry_bytes
+            or entry.size_bytes > self._max_bytes
+        ):
+            return False
+        if self._max_entries <= 0:
+            return False
+        self._pop_entry(key)
+        while self._entries and (
+            len(self._entries) >= self._max_entries
+            or self._total_bytes + entry.size_bytes > self._max_bytes
+        ):
+            _, evicted = self._entries.popitem(last=False)
+            self._total_bytes -= evicted.size_bytes
+        self._entries[key] = entry
+        self._total_bytes += entry.size_bytes
+        return True
+
+    def _pair_decision(
+        self,
+        key: _CodexScopeKey,
+        *,
+        user_id: str | None,
+        accepted: bool,
+        explicit: bool,
+        occurred_at: datetime,
+        decision_attrs: dict[str, object],
+        restorations: dict[_CodexScopeKey, _PendingCodexEntry | None],
+        insertions: dict[_CodexScopeKey, _PendingCodexEntry],
+    ) -> _PendingCodexResult | None:
+        with self._lock:
+            now = self._clock()
+            self._prune_expired(now)
+            existing = self._entries.get(key)
+            if isinstance(existing, _PendingCodexResult):
+                self._pop_entry(key)
+                restorations.setdefault(key, existing)
+                insertions.pop(key, None)
+                return existing
+            size_bytes = _cx_estimate_bytes(decision_attrs)
+            pending = _PendingCodexDecision(
+                user_id=user_id,
+                accepted=accepted,
+                explicit=explicit,
+                occurred_at=occurred_at,
+                decision_attrs=decision_attrs,
+                size_bytes=size_bytes,
+                stored_at=now,
+            )
+            restorations.setdefault(key, existing)
+            if self._put_entry(key, pending):
+                insertions[key] = pending
+            return None
+
+    def _pair_result(
+        self,
+        key: _CodexScopeKey,
+        *,
+        files: tuple[str, ...],
+        result_attrs: dict[str, object],
+        restorations: dict[_CodexScopeKey, _PendingCodexEntry | None],
+        insertions: dict[_CodexScopeKey, _PendingCodexEntry],
+    ) -> _PendingCodexDecision | None:
+        with self._lock:
+            now = self._clock()
+            self._prune_expired(now)
+            existing = self._entries.get(key)
+            if isinstance(existing, _PendingCodexDecision):
+                self._pop_entry(key)
+                restorations.setdefault(key, existing)
+                insertions.pop(key, None)
+                return existing
+            size_bytes = _cx_estimate_bytes(result_attrs)
+            pending = _PendingCodexResult(
+                files=files,
+                result_attrs=result_attrs,
+                size_bytes=size_bytes,
+                stored_at=now,
+            )
+            restorations.setdefault(key, existing)
+            if self._put_entry(key, pending):
+                insertions[key] = pending
+            return None
+
+    def _clear(
+        self,
+        key: _CodexScopeKey,
+        *,
+        only_decision: bool,
+        restorations: dict[_CodexScopeKey, _PendingCodexEntry | None],
+        insertions: dict[_CodexScopeKey, _PendingCodexEntry],
+    ) -> None:
+        with self._lock:
+            now = self._clock()
+            self._prune_expired(now)
+            existing = self._entries.get(key)
+            if existing is None:
+                return
+            if only_decision and not isinstance(existing, _PendingCodexDecision):
+                return
+            self._pop_entry(key)
+            restorations.setdefault(key, existing)
+            insertions.pop(key, None)
+
+    def _rollback(
+        self,
+        restorations: dict[_CodexScopeKey, _PendingCodexEntry | None],
+        insertions: dict[_CodexScopeKey, _PendingCodexEntry],
+    ) -> None:
+        with self._lock:
+            now = self._clock()
+            self._prune_expired(now)
+            for key, inserted in insertions.items():
+                if self._entries.get(key) is inserted:
+                    self._pop_entry(key)
+            cutoff = now - self._ttl_seconds
+            restored = False
+            for key, previous in restorations.items():
+                if previous is None or previous.stored_at <= cutoff:
+                    continue
+                if key not in self._entries and self._put_entry(key, previous):
+                    restored = True
+            if restored:
+                self._entries = OrderedDict(
+                    sorted(self._entries.items(), key=lambda item: item[1].stored_at)
+                )
 
 
 def _files_from_v4a(arguments: object) -> list[str]:
@@ -663,9 +979,9 @@ def _v4a_from_shell_arguments(arguments: object) -> str | None:
     """Return a V4A diff from an ``exec_command`` apply_patch invocation.
 
     OpenAI-compatible providers can expose Codex's patch operation through the
-    shell tool. Match only a command whose first nonblank line invokes
-    ``apply_patch`` with a heredoc. A command that mentions or prints patch text
-    is not an edit decision.
+    shell tool. Match only a standalone ``apply_patch`` heredoc containing a
+    complete ``*** Begin Patch`` / ``*** End Patch`` envelope. Commands that
+    echo, pipe, chain, or print patch text are not edit decisions.
     """
     if not isinstance(arguments, str):
         return None
@@ -678,17 +994,85 @@ def _v4a_from_shell_arguments(arguments: object) -> str | None:
     command = parsed.get("cmd")
     if not isinstance(command, str):
         return None
-    first_line = command.lstrip().partition("\n")[0]
-    if not first_line.startswith("apply_patch <<"):
+    lines = command.lstrip().splitlines()
+    while lines[-1:] == [""]:
+        lines.pop()
+    if len(lines) < 5:
         return None
-    return command
+    header = _CX_HEREDOC_RE.fullmatch(lines[0])
+    if header is None:
+        return None
+    delimiter = next(value for value in header.groups() if value is not None)
+    closing = (
+        lines[-1].lstrip("\t") if lines[0].startswith("apply_patch <<-") else lines[-1]
+    )
+    if closing != delimiter:
+        return None
+    patch = lines[1:-1]
+    if len(patch) < 3 or patch[0] != "*** Begin Patch" or patch[-1] != "*** End Patch":
+        return None
+    return "\n".join(patch)
+
+
+def _emit_codex_decisions(
+    out: list[DeveloperDecision],
+    *,
+    org_id: str,
+    session_id: str,
+    user_id: str | None,
+    call_id: str | None,
+    accepted: bool,
+    explicit: bool,
+    occurred_at: datetime,
+    files: Sequence[str],
+    decision_attrs: object,
+    result_attrs: object,
+    position: int,
+    translated_records: set[int] | None,
+) -> None:
+    for file_path in files or ("",):  # one decision per patched file
+        try:
+            out.append(
+                DeveloperDecision(
+                    org_id=org_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    agent_harness=AgentHarness.CODEX,
+                    file_path=file_path,
+                    accepted=accepted,
+                    explicit=explicit,
+                    interaction_mode=InteractionMode.AGENT,
+                    call_id=_id_or_none(call_id),
+                    occurred_at=occurred_at,
+                    # Store scrubbed flattened attrs (not the raw record):
+                    # account identity attributes must not be persisted.
+                    raw={
+                        "decision": decision_attrs,
+                        "result": result_attrs,
+                    },
+                )
+            )
+            if translated_records is not None:
+                translated_records.add(position)
+        except ValidationError:
+            logger.warning(
+                "otlp_record_invalid",
+                extra={
+                    "org_id": org_id,
+                    "source": "codex",
+                    "call_id": call_id,
+                    "record_position": position,
+                    "reason": "invalid_fact",
+                },
+            )
 
 
 def _codex_decisions(
-    payload: dict[str, object],
+    payload: dict[str, object] | Sequence[tuple[dict[str, object], dict[str, object]]],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
+    _shell_patch_batch: _CodexShellPatchBatch | None = None,
 ) -> list[DeveloperDecision]:
     """Translate Codex CLI OTLP logs (``codex.tool_decision``).
 
@@ -698,6 +1082,11 @@ def _codex_decisions(
     ``apply_patch`` sent through ``exec_command``. One patch can touch several
     files → one decision per file. ``source=user`` (reviewed approval) is an
     explicit accept, ``source=config`` (auto-approve) an implicit one.
+
+    When ``_shell_patch_batch`` is provided, ``exec_command`` decision and
+    result records split across separate OTLP exports pair in either order by
+    ``(org_id, credential, session_id, call_id)`` without emitting non-edit
+    shell commands.
 
     The supported Codex interactive patch-approval UI offers **no plain
     deny** — its only reject option ("No, and tell Codex what to do
@@ -711,7 +1100,8 @@ def _codex_decisions(
     Non-patch tools (``exec_command`` reads) are ignored. Best-effort per
     record.
     """
-    results: dict[str, dict[str, object]] = {}
+    results: dict[tuple[str, str], dict[str, object]] = {}
+    shell_results: list[tuple[int, str, str, dict[str, object]]] = []
     decisions: list[
         tuple[int, dict[str, object], dict[str, object], dict[str, object]]
     ] = []
@@ -719,13 +1109,17 @@ def _codex_decisions(
         attrs = _attrs(record.get("attributes"))
         name = attrs.get("event.name")
         if name == _CX_RESULT:
-            call_id = attrs.get("call_id")
-            if isinstance(call_id, str) and call_id:
-                results[call_id] = attrs
+            call_id = _id_or_none(attrs.get("call_id"))
+            session_id = _cx_session_id(resource, attrs)
+            if call_id is not None and session_id is not None:
+                results[(session_id, call_id)] = attrs
+                if attrs.get("tool_name") == _CX_SHELL_TOOL:
+                    shell_results.append((position, session_id, call_id, attrs))
         elif name == _CX_DECISION:
             decisions.append((position, resource, record, attrs))
 
     out: list[DeveloperDecision] = []
+    matched_shell_keys: set[tuple[str, str]] = set()
     for position, resource, record, attrs in decisions:
         tool_name = attrs.get("tool_name")
         if not isinstance(tool_name, str) or tool_name not in {
@@ -766,14 +1160,7 @@ def _codex_decisions(
             continue  # unknown verdict — don't guess
         source = attrs.get("source")
         explicit = isinstance(source, str) and source.casefold() == "user"
-        call_id = _str_or_none(attrs.get("call_id"))
-        result = results.get(call_id) if call_id else None
-        patch = result.get("arguments") if result else None
-        if tool_name == _CX_SHELL_TOOL:
-            patch = _v4a_from_shell_arguments(patch)
-            if patch is None:
-                continue
-        files = _files_from_v4a(patch)
+        call_id = _id_or_none(attrs.get("call_id"))
         # Codex sends timeUnixNano="0" (unset — _occurred_at maps it to None);
         # the real event time is in observedTimeUnixNano.
         occurred = _occurred_at(record.get("timeUnixNano")) or _occurred_at(
@@ -781,48 +1168,136 @@ def _codex_decisions(
         )
         occurred = _required(occurred, "time", "codex", org_id)
         session_id = _required(
-            _str_or_none(attrs.get(_CX_CONV)) or _str_or_none(resource.get(_CX_CONV)),
+            _cx_session_id(resource, attrs),
             "session",
             "codex",
             org_id,
         )
         if occurred is None or session_id is None:
             continue
-        for file_path in files or [""]:  # one decision per patched file
-            try:
-                out.append(
-                    DeveloperDecision(
-                        org_id=org_id,
-                        session_id=session_id,
-                        user_id=_id_or_none(resource.get(_USER)),
-                        agent_harness=AgentHarness.CODEX,
-                        file_path=file_path,
-                        accepted=accepted,
-                        explicit=explicit,
-                        interaction_mode=InteractionMode.AGENT,
-                        call_id=_id_or_none(call_id),
-                        occurred_at=occurred,
-                        # Store scrubbed flattened attrs (not the raw record):
-                        # account identity attributes must not be persisted.
-                        raw={
-                            "decision": _cx_scrub(attrs),
-                            "result": _cx_scrub(result),
-                        },
-                    )
+        user_id = _id_or_none(resource.get(_USER))
+        scrubbed_decision = _cx_scrub(attrs)
+        result = results.get((session_id, call_id)) if call_id else None
+        if tool_name == _CX_SHELL_TOOL:
+            if result is not None:
+                if call_id is not None:
+                    matched_shell_keys.add((session_id, call_id))
+                result_tool = result.get("tool_name")
+                patch = (
+                    _v4a_from_shell_arguments(result.get("arguments"))
+                    if result_tool in (None, _CX_SHELL_TOOL)
+                    else None
                 )
-                if _translated_records is not None:
-                    _translated_records.add(position)
-            except ValidationError:
-                logger.warning(
-                    "otlp_record_invalid",
-                    extra={
-                        "org_id": org_id,
-                        "source": "codex",
-                        "call_id": call_id,
-                        "record_position": position,
-                        "reason": "invalid_fact",
-                    },
+                if patch is None:
+                    if _shell_patch_batch is not None and call_id is not None:
+                        _shell_patch_batch.clear_if_decision(session_id, call_id)
+                    continue
+                if _shell_patch_batch is not None and call_id is not None:
+                    _shell_patch_batch.clear(session_id, call_id)
+                _emit_codex_decisions(
+                    out,
+                    org_id=org_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    call_id=call_id,
+                    accepted=accepted,
+                    explicit=explicit,
+                    occurred_at=occurred,
+                    files=_files_from_v4a(patch),
+                    decision_attrs=scrubbed_decision,
+                    result_attrs=_cx_scrub(result),
+                    position=position,
+                    translated_records=_translated_records,
                 )
+                continue
+            if (
+                _shell_patch_batch is None
+                or call_id is None
+                or not session_id.strip()
+                or not isinstance(scrubbed_decision, dict)
+            ):
+                continue
+            matched_result = _shell_patch_batch.pair_decision(
+                session_id,
+                call_id,
+                user_id=user_id,
+                accepted=accepted,
+                explicit=explicit,
+                occurred_at=occurred,
+                decision_attrs=scrubbed_decision,
+            )
+            if matched_result is None:
+                continue
+            matched_shell_keys.add((session_id, call_id))
+            _emit_codex_decisions(
+                out,
+                org_id=org_id,
+                session_id=session_id,
+                user_id=user_id,
+                call_id=call_id,
+                accepted=accepted,
+                explicit=explicit,
+                occurred_at=occurred,
+                files=matched_result.files,
+                decision_attrs=scrubbed_decision,
+                result_attrs=matched_result.result_attrs,
+                position=position,
+                translated_records=_translated_records,
+            )
+            continue
+
+        patch = result.get("arguments") if result else None
+        _emit_codex_decisions(
+            out,
+            org_id=org_id,
+            session_id=session_id,
+            user_id=user_id,
+            call_id=call_id,
+            accepted=accepted,
+            explicit=explicit,
+            occurred_at=occurred,
+            files=_files_from_v4a(patch),
+            decision_attrs=scrubbed_decision,
+            result_attrs=_cx_scrub(result),
+            position=position,
+            translated_records=_translated_records,
+        )
+
+    if _shell_patch_batch is not None:
+        for position, session_id, call_id, attrs in shell_results:
+            if (session_id, call_id) in matched_shell_keys or not session_id.strip():
+                continue
+            patch = _v4a_from_shell_arguments(attrs.get("arguments"))
+            if patch is None:
+                _shell_patch_batch.clear_if_decision(session_id, call_id)
+                continue
+            scrubbed_result = _cx_scrub(attrs)
+            if not isinstance(scrubbed_result, dict):
+                continue
+            matched_decision = _shell_patch_batch.pair_result(
+                session_id,
+                call_id,
+                files=tuple(_files_from_v4a(patch)),
+                result_attrs=scrubbed_result,
+            )
+            if matched_decision is None:
+                continue
+            matched_shell_keys.add((session_id, call_id))
+            _emit_codex_decisions(
+                out,
+                org_id=org_id,
+                session_id=session_id,
+                user_id=matched_decision.user_id,
+                call_id=call_id,
+                accepted=matched_decision.accepted,
+                explicit=matched_decision.explicit,
+                occurred_at=matched_decision.occurred_at,
+                files=_files_from_v4a(patch),
+                decision_attrs=matched_decision.decision_attrs,
+                result_attrs=scrubbed_result,
+                position=position,
+                translated_records=_translated_records,
+            )
     return out
 
 
@@ -838,19 +1313,31 @@ def parse_otlp_decisions(
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
+    _shell_patch_batch: _CodexShellPatchBatch | None = None,
 ) -> list[DeveloperDecision]:
     """Map an OTLP/JSON ExportLogsServiceRequest into DeveloperDecision facts.
 
     Concatenates every external vendor translator's output; each self-filters
     by event name.
     """
-    return [
-        d
-        for translate in _TRANSLATORS
-        for d in translate(
-            payload, org_id=org_id, _translated_records=_translated_records
-        )
-    ]
+    out: list[DeveloperDecision] = []
+    for translate in _TRANSLATORS:
+        if translate is _codex_decisions:
+            out.extend(
+                _codex_decisions(
+                    payload,
+                    org_id=org_id,
+                    _translated_records=_translated_records,
+                    _shell_patch_batch=_shell_patch_batch,
+                )
+            )
+        else:
+            out.extend(
+                translate(
+                    payload, org_id=org_id, _translated_records=_translated_records
+                )
+            )
+    return out
 
 
 @dataclass(frozen=True)
@@ -883,14 +1370,22 @@ def has_first_party_sediment_records(payload: dict[str, object]) -> bool:
     )
 
 
-def parse_otlp_logs(payload: dict[str, object], *, org_id: str) -> OTLPCaptureResult:
+def parse_otlp_logs(
+    payload: dict[str, object],
+    *,
+    org_id: str,
+    codex_shell_patch_batch: _CodexShellPatchBatch | None = None,
+) -> OTLPCaptureResult:
     """Walk the OTLP envelope once and dispatch external translators over the cached list."""
     counts: Counter[str] = Counter()
     records = list(_iter_records(payload, counts=counts))
     objects = len(records)
     translated: set[int] = set()
     decisions = parse_otlp_decisions(
-        records, org_id=org_id, _translated_records=translated
+        records,
+        org_id=org_id,
+        _translated_records=translated,
+        _shell_patch_batch=codex_shell_patch_batch,
     )
     return OTLPCaptureResult(
         decisions=decisions,

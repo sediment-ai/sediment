@@ -112,10 +112,14 @@ Use the same profile for install and launch. Choose a fresh name if it
 already has unrelated telemetry. Profiles under `CODEX_HOME` (default
 `~/.codex`) hold tokens — keep them private and reinstall after rotation.
 
-In Codex CLI 0.153.4, run `codex --profile sediment -C .`, review and trust
+In Codex CLI 0.153.4+, run `codex --profile sediment -C .`, review and trust
 Sediment in `/hooks`, then test `apply_patch`. Every `PostToolUse` can mark
 a Session. Interactive rejections can go unreported. Transcript extraction
-skips delete-only patches.
+skips delete-only patches. When Codex runs `apply_patch` through
+`exec_command` (Codex CLI 0.179.0+), [`/v1/logs`](../reference/api.md#post-v1logs)
+pairs split `codex.tool_decision` and `codex.tool_result` exports in either
+order inside a bounded, short-lived in-memory buffer (15 minutes, per API
+process, isolated by credential and Session) while ignoring non-edit commands.
 
 ### Cursor
 
@@ -211,7 +215,13 @@ With consent, set `SEDIMENT_DELIVERY_DIR` to the same absolute path for
 sender and worker. Let the sender create the private directory on persistent
 encrypted storage. Queued payloads can contain credentials and code. This
 buffer covers commit observations, pi decisions, transcripts and LiteLLM
-callbacks. Check native telemetry, Cursor hooks and webhooks separately.
+callbacks across local restarts and bounded API outages. Native vendor OTLP
+telemetry (Codex, Claude Code and Copilot Chat), Cursor hooks and webhooks do
+not use `SEDIMENT_DELIVERY_DIR`; verify them separately. Because cross-batch
+Codex `exec_command` `apply_patch` pairing stays in process-local memory on the
+receiving API worker, an API restart, a gap past its 15-minute window, or
+routing split exports to different API workers drops the split pair; once
+paired and stored, PostgreSQL deduplicates redeliveries.
 
 - Run `sediment delivery replay --watch` as the sender under a supervisor.
   In a foreground test, press Ctrl+C to stop after the current request.

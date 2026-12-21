@@ -14,12 +14,21 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sediment_capture import has_first_party_sediment_records, parse_otlp_logs
+from sediment_capture import (
+    CodexShellPatchCorrelator,
+    has_first_party_sediment_records,
+    parse_otlp_logs,
+)
 from sediment_core import DeveloperDecision, FactStore
 from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
-from ..deps import get_store, verify_ingest_token
+from ..deps import (
+    CredentialIdentity,
+    get_codex_shell_patch_correlator,
+    get_store,
+    verify_ingest_token,
+)
 from ..ingest_envelopes import OTLPExportLogsResponse
 from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
@@ -34,7 +43,11 @@ router = APIRouter(tags=["otlp"])
     description=(
         "Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which "
         "means full success. Per-record dedup is invisible to the exporter: a "
-        "redelivered record is counted in the server log, never reported back."
+        "redelivered record is counted in the server log, never reported back. "
+        "Codex shell-wrapped `apply_patch` (`exec_command`) decision and result "
+        "records split across exports are paired in a bounded, short-lived "
+        "in-memory buffer scoped per credential and Session within the receiving "
+        "API process."
     ),
     responses=BODY_TOO_LARGE
     | DATABASE_UNAVAILABLE
@@ -56,8 +69,9 @@ router = APIRouter(tags=["otlp"])
 )
 async def ingest_otlp_logs(
     request: Request,
-    _: None = Depends(verify_ingest_token),
+    identity: CredentialIdentity = Depends(verify_ingest_token),
     store: FactStore = Depends(get_store),
+    correlator: CodexShellPatchCorrelator = Depends(get_codex_shell_patch_correlator),
 ) -> OTLPExportLogsResponse:
     try:
         payload = await request.json()
@@ -79,10 +93,18 @@ async def ingest_otlp_logs(
             detail="first-party OTLP records are not accepted on /v1/logs",
         )
 
-    capture = parse_otlp_logs(payload, org_id=settings.org_id)
-    stored = await run_in_threadpool(
-        _store_translated_decisions, store, capture.decisions
-    )
+    with correlator.batch(
+        org_id=settings.org_id,
+        credential=(identity.authority, identity.client_id),
+    ) as shell_patch_batch:
+        capture = parse_otlp_logs(
+            payload,
+            org_id=settings.org_id,
+            codex_shell_patch_batch=shell_patch_batch,
+        )
+        stored = await run_in_threadpool(
+            _store_translated_decisions, store, capture.decisions
+        )
     record_counts = {
         "received": capture.records_received,
         "translated": capture.records_translated,

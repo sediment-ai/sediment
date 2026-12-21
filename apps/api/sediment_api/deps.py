@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import Depends, Header, HTTPException, Request
-from sediment_capture import verify_signature
+from sediment_capture import CodexShellPatchCorrelator, verify_signature
 from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, FactStore, NonEmptyId
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -202,6 +202,13 @@ def require_context_session(session_id: NonEmptyId) -> None:
 def get_store(request: Request) -> FactStore:
     """Borrow the lifespan-owned PostgreSQL fact store for one request."""
     return request.app.state.fact_store
+
+
+def get_codex_shell_patch_correlator(
+    request: Request,
+) -> CodexShellPatchCorrelator:
+    """Borrow the lifespan-owned bounded OTLP shell-patch correlator."""
+    return request.app.state.codex_shell_patch_correlator
 
 
 async def _read_body_capped(request: Request, limit: int) -> bytearray:

@@ -422,7 +422,10 @@ paths:
         decisions).
       description: 'Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`,
         which means full success. Per-record dedup is invisible to the exporter: a
-        redelivered record is counted in the server log, never reported back.'
+        redelivered record is counted in the server log, never reported back. Codex
+        shell-wrapped `apply_patch` (`exec_command`) decision and result records split
+        across exports are paired in a bounded, short-lived in-memory buffer scoped
+        per credential and Session within the receiving API process.'
       operationId: ingest_otlp_logs_v1_logs_post
       responses:
         '200':
