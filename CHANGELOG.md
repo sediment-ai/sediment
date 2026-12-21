@@ -4,6 +4,13 @@
 
 ### Performance
 
+- Eliminate worker-pool saturation and HTTP 503 rejections on operational
+  model-outcomes reports and mixed read bursts by unifying repository witness
+  queries, batching preflight-checked report cursors, consolidating context
+  preflight queries, removing quadratic edit-retention sibling scanning,
+  caching snapshot-local quarantine revisions, adding a bounded C-JSON fast
+  path for evidence encoding, and enabling `psycopg[binary]` (#584, see
+  [PERF.md](PERF.md)).
 - Reduce repository resolution, SQL round-trip, and JSON encoding work across
   read-only API endpoints while preserving repository evidence limits,
   historical visibility, and HTTP response contracts (see
