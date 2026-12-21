@@ -620,3 +620,170 @@ def test_zero_activity_repo_never_reaches_alert_check() -> None:
     # current list must therefore never synthesize an alert.
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=1)
     assert check_attribution_share_alerts([], [], policy) == []
+
+
+@pytest.mark.parametrize("with_notes", [True, False])
+def test_mirror_absent_explicit_boundary_enforces_limits_without_hydrating(
+    tmp_path: Path, postgres_store, monkeypatch: pytest.MonkeyPatch, with_notes: bool
+) -> None:
+    from sediment_core import store as store_module
+    from sediment_core.store import OperationalReportLimitExceeded
+    from sediment_derive import attribution_share, read_repository_context
+    from sediment_derive.attribution_share import derive_attribution_share_result
+
+    now = datetime(2026, 9, 20, 12, tzinfo=UTC)
+    push = Push(
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
+        clone_url="https://github.com/acme-corp/backend-service.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+        captured_at=now - timedelta(hours=1),
+    )
+    postgres_store.store_push(push)
+    postgres_store.store_inference_call(
+        _inference_call("sess-1", MATH, observed_at=now - timedelta(hours=1, minutes=5))
+    )
+    postgres_store.store_inference_call(
+        _inference_call("sess-2", CART, observed_at=now - timedelta(hours=1, minutes=3))
+    )
+    mirrors = MirrorManager(str(tmp_path / "empty-mirrors"))
+    note_map = {} if with_notes else None
+
+    def fail_hydrate(*args: object, **kwargs: object) -> object:
+        raise AssertionError("candidate payloads must not hydrate without mirrors")
+
+    monkeypatch.setattr(store_module, "_messages", fail_hydrate)
+    monkeypatch.setattr(attribution_share, "tokenize", fail_hydrate)
+
+    with postgres_store.read_snapshot() as snapshot:
+        context = read_repository_context(snapshot, ORG, as_of=now)
+
+        # Over-limit population raises OperationalReportLimitExceeded.
+        with pytest.raises(OperationalReportLimitExceeded):
+            derive_attribution_share_result(
+                snapshot,
+                mirrors,
+                ORG,
+                pushes=[push],
+                candidate_limit=1,
+                note_session_ids_by_commit=note_map,
+                repository_context=context,
+                as_of=now,
+            )
+
+        # Exact-limit and under-limit populations succeed with mirror_absent skip.
+        for limit in (2, 3):
+            res = derive_attribution_share_result(
+                snapshot,
+                mirrors,
+                ORG,
+                pushes=[push],
+                candidate_limit=limit,
+                note_session_ids_by_commit=note_map,
+                repository_context=context,
+                as_of=now,
+            )
+            assert res.rows == []
+            assert res.skipped == {"mirror_absent": 1}
+
+        # Total projection byte budget raises OperationalReportLimitExceeded.
+        monkeypatch.setattr(store_module, "INFERENCE_PROJECTION_BYTES_LIMIT", 10)
+        with pytest.raises(OperationalReportLimitExceeded):
+            derive_attribution_share_result(
+                snapshot,
+                mirrors,
+                ORG,
+                pushes=[push],
+                candidate_limit=10,
+                note_session_ids_by_commit=note_map,
+                repository_context=context,
+                as_of=now,
+            )
+
+        # Per-row byte budget raises OperationalReportLimitExceeded.
+        monkeypatch.setattr(
+            store_module, "INFERENCE_PROJECTION_BYTES_LIMIT", 10_000_000
+        )
+        monkeypatch.setattr(store_module, "INFERENCE_CALL_ROW_BYTES_LIMIT", 10)
+        with pytest.raises(OperationalReportLimitExceeded):
+            derive_attribution_share_result(
+                snapshot,
+                mirrors,
+                ORG,
+                pushes=[push],
+                candidate_limit=10,
+                note_session_ids_by_commit=note_map,
+                repository_context=context,
+                as_of=now,
+            )
+
+
+def test_mirror_absent_explicit_boundary_preserves_note_binding_skips(
+    tmp_path: Path, postgres_store
+) -> None:
+    from sediment_core import FactTable
+    from sediment_derive import read_repository_context
+    from sediment_derive.attribution_share import derive_attribution_share_result
+
+    now = datetime(2026, 9, 20, 12, tzinfo=UTC)
+    push = Push(
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        repository_provider=IDENTITY.provider,
+        repository_host=IDENTITY.host,
+        repository_id=IDENTITY.repository_id,
+        clone_url="https://github.com/acme-corp/backend-service.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+        captured_at=now - timedelta(hours=1),
+    )
+    quarantined_push = push.model_copy(
+        update={
+            "push_id": "push-quarantined-for-note",
+            "after_sha": "b" * 40,
+            "captured_at": now - timedelta(minutes=45),
+        }
+    )
+    postgres_store.store_push(push)
+    postgres_store.store_push(quarantined_push)
+    postgres_store.store_session_commit_observation(
+        SessionCommitObservation(
+            org_id=ORG,
+            repo=REPO,
+            repository_provider=IDENTITY.provider,
+            repository_host=IDENTITY.host,
+            repository_id=IDENTITY.repository_id,
+            commit_sha="b" * 40,
+            session_id="sess-orphan",
+            source_push_id=quarantined_push.push_id,
+            captured_at=now - timedelta(minutes=30),
+        )
+    )
+    postgres_store.quarantine_fact(
+        ORG, FactTable.PUSHES, quarantined_push.push_id, reason="test"
+    )
+    mirrors = MirrorManager(str(tmp_path / "empty-mirrors"))
+
+    with postgres_store.read_snapshot() as snapshot:
+        context = read_repository_context(snapshot, ORG, as_of=now)
+        res = derive_attribution_share_result(
+            snapshot,
+            mirrors,
+            ORG,
+            pushes=[push],
+            candidate_limit=10,
+            note_session_ids_by_commit=None,
+            repository_context=context,
+            as_of=now,
+        )
+    assert res.rows == []
+    assert res.skipped["mirror_absent"] == 1
+    assert res.skipped["repository_source_absent"] == 1

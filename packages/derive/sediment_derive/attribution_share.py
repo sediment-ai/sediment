@@ -266,6 +266,29 @@ def _derive_attribution_share_result(
     if not pushes:
         return result
 
+    mirrored_repos = []
+    for key in sorted(by_repo, key=repository_sort_key):
+        repo = repository_context.repo_for(key)
+        all_repo_pushes = by_repo[key]
+        window_end = all_repo_pushes[-1].captured_at.astimezone(UTC)
+        window_start = window_end - timedelta(days=policy.window_days)
+        repo_pushes = [
+            p
+            for p in all_repo_pushes
+            if window_start <= p.captured_at.astimezone(UTC) <= window_end
+        ]
+        if not repo_pushes:
+            continue
+        mirror = mirrors.open_repository(key)
+        if mirror is None:
+            result.skipped["mirror_absent"] += len(repo_pushes)
+            logger.debug("mirror_absent", extra={"repo": repo})
+            continue
+        mirrored_repos.append(
+            (key, repo, window_start, window_end, repo_pushes, mirror)
+        )
+    check_only = not mirrored_repos and not implicit_boundary
+
     if not implicit_boundary and note_session_ids_by_commit is not None:
         # Jaccard needs organization activity. Only named Sessions can
         # contribute during the longer git-notes lookback.
@@ -284,11 +307,21 @@ def _derive_attribution_share_result(
             windows(attribution_policy.git_notes.lookback_window_minutes),
             {sid for ids in note_session_ids_by_commit.values() for sid in ids},
             candidate_limit,
+            check_only=check_only,
         )
-        candidates = [(call, tokenize(render_scoring_text(call))) for call in calls]
+        candidates = (
+            []
+            if check_only
+            else [(call, tokenize(render_scoring_text(call))) for call in calls]
+        )
     else:
         candidates = _scope_candidates(
-            store, org_id, pushes, attribution_policy, limit=candidate_limit
+            store,
+            org_id,
+            pushes,
+            attribution_policy,
+            limit=candidate_limit,
+            check_only=check_only,
         )
     if implicit_boundary:
         # Repository capture can precede an eligible call in the grace window.
@@ -315,24 +348,7 @@ def _derive_attribution_share_result(
         result.skipped,
     )
 
-    for key in sorted(by_repo, key=repository_sort_key):
-        repo = repository_context.repo_for(key)
-        all_repo_pushes = by_repo[key]
-        window_end = all_repo_pushes[-1].captured_at.astimezone(UTC)
-        window_start = window_end - timedelta(days=policy.window_days)
-        repo_pushes = [
-            p
-            for p in all_repo_pushes
-            if window_start <= p.captured_at.astimezone(UTC) <= window_end
-        ]
-        if not repo_pushes:
-            continue
-        mirror = mirrors.open_repository(key)
-        if mirror is None:
-            result.skipped["mirror_absent"] += len(repo_pushes)
-            logger.debug("mirror_absent", extra={"repo": repo})
-            continue
-
+    for key, repo, window_start, window_end, repo_pushes, mirror in mirrored_repos:
         attributions_by_commit: dict[str, set[AttributionSource]] = defaultdict(set)
         attribution_result = derive_attribution_result(
             store,

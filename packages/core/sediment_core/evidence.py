@@ -437,6 +437,84 @@ def _adapter_for(contract: object) -> TypeAdapter[object]:
     return TypeAdapter(contract)
 
 
+def _encode_evidence_default(value: object) -> object:
+    if isinstance(value, datetime):
+        return _class_adapter(datetime).dump_python(value, mode="json")
+    raise TypeError(f"unsupported query response value: {type(value).__name__}")
+
+
+_FAST_JSON_ENCODE = json.JSONEncoder(
+    ensure_ascii=True,
+    allow_nan=False,
+    separators=(",", ":"),
+    default=_encode_evidence_default,
+).encode
+
+# Cap eager C-encoder allocations even when max_bytes is large or unset so
+# aggregate worst-case encoded output stays strictly bounded in memory.
+_FAST_ENCODE_MAX_BYTES = 512 * 1024
+
+
+def _fast_encode_budget(value: object, remaining: int) -> int:
+    """Return remaining worst-case ASCII JSON byte budget, or -1 if unbounded.
+
+    Each string is capped at 1024 chars (matching _json_chunks scalar splitting)
+    and charged its worst-case ASCII expansion: 6 bytes/char for ASCII controls
+    and 12 bytes/char for supplementary-plane Unicode surrogate pairs.
+    """
+    if isinstance(value, str):
+        if len(value) > 1024:
+            return -1
+        cost = 2 + (6 if value.isascii() else 12) * len(value)
+        return remaining - cost
+    if value is None or isinstance(value, bool):
+        return remaining - 5
+    if isinstance(value, int):
+        cost = (value.bit_length() * 30103) // 100000 + 2
+        return remaining - cost
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise EvidenceReadError("non_finite_number")
+        return remaining - 25
+    if isinstance(value, datetime):
+        return remaining - 40
+    if isinstance(value, (list, tuple)):
+        remaining -= 2 + len(value)
+        if remaining < 0:
+            return -1
+        for item in value:
+            remaining = _fast_encode_budget(item, remaining)
+            if remaining < 0:
+                return -1
+        return remaining
+    if isinstance(value, dict):
+        remaining -= 2 + 2 * len(value)
+        if remaining < 0:
+            return -1
+        for key, item in value.items():
+            if isinstance(key, str):
+                if len(key) > 1024:
+                    return -1
+                remaining -= 2 + (6 if key.isascii() else 12) * len(key)
+            elif key is None or isinstance(key, bool):
+                remaining -= 7
+            elif isinstance(key, int):
+                remaining -= (key.bit_length() * 30103) // 100000 + 4
+            elif isinstance(key, float):
+                if not math.isfinite(key):
+                    raise EvidenceReadError("non_finite_number")
+                remaining -= 27
+            else:
+                raise TypeError("unsupported query response object key")
+            if remaining < 0:
+                return -1
+            remaining = _fast_encode_budget(item, remaining)
+            if remaining < 0:
+                return -1
+        return remaining
+    raise TypeError(f"unsupported query response value: {type(value).__name__}")
+
+
 def encode_evidence_json(
     value: object,
     contract: object,
@@ -452,6 +530,16 @@ def encode_evidence_json(
     adapter = _adapter_for(contract)
     validated = adapter.validate_python(value)
     payload = adapter.dump_python(validated, mode="python", exclude_none=exclude_none)
+    fast_budget = (
+        _FAST_ENCODE_MAX_BYTES
+        if max_bytes is None
+        else min(max(max_bytes, 0), _FAST_ENCODE_MAX_BYTES)
+    )
+    if _fast_encode_budget(payload, fast_budget) >= 0:
+        encoded = _FAST_JSON_ENCODE(payload).encode("ascii")
+        if max_bytes is not None and len(encoded) > max_bytes:
+            raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
+        return encoded
     bounded = bytearray()
     overflow = False
     for chunk in _json_chunks(payload):

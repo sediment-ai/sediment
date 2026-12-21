@@ -950,71 +950,71 @@ class _FactReadMixin:
                     ),
                 )
 
-            anchor = (
-                select(*_repository_projection_columns(FactTable.PUSHES, "repo"))
-                .where(
-                    *_fact_conditions(org_id, FactTable.PUSHES, False),
-                    pushes.c.captured_at <= captured_through,
-                )
-                .subquery("eligible_source_push")
+            repo_rows = (
+                [
+                    _REPOSITORY_READ_KEY.validate_python(key)
+                    for key in sorted(repositories)
+                ]
+                if repositories is not None
+                else None
             )
-            for fact_table, role in _REPOSITORY_SOURCE_ROLES:
-                table = _FACT_TABLES[fact_table]
-                columns = _repository_projection_columns(fact_table, role)
-                state = [
-                    column
-                    for column in columns
-                    if column.name in (*_REPOSITORY_COMPONENTS, "repo")
-                ]
-                statement = select(*columns).where(
-                    *_fact_conditions(org_id, fact_table, False),
-                    table.c.captured_at <= captured_through,
-                )
-                is_observation = fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
-                if is_observation:
-                    statement = statement.outerjoin(
-                        anchor, anchor.c.source_fact_id == table.c.source_push_id
-                    ).add_columns(
-                        *(column.label(f"anchor_{column.name}") for column in anchor.c)
+            has_repos = bool(repo_rows)
+            sorted_slugs = sorted(slugs) if slugs else []
+            has_slugs = bool(sorted_slugs)
+            requested_roles = tuple(sorted(requested))
+            statement = _witness_union_statement(
+                filtered=repositories is not None,
+                has_repos=has_repos,
+                has_slugs=has_slugs,
+                requested_roles=requested_roles,
+            )
+            params: dict[str, object] = {
+                "tenant": org_id,
+                "captured_through": captured_through,
+                "limit_plus_one": limit + 1,
+            }
+            if has_repos and repo_rows is not None:
+                providers, hosts, repo_ids = zip(*repo_rows, strict=True)
+                params["repo_providers"] = list(providers)
+                params["repo_hosts"] = list(hosts)
+                params["repo_ids"] = list(repo_ids)
+            if has_slugs:
+                params["slugs"] = sorted_slugs
+            for idx, role_key in enumerate(requested_roles):
+                params[f"req_ids_{idx}"] = sorted(requested[role_key])
+
+            for row in snapshot._connection.execute(statement, params).mappings():
+                fact_table = _FACT_TABLE_BY_VALUE[row["source_table"]]
+                role = row["role"]
+                payload = {
+                    "org_id": row["org_id"],
+                    "source_fact_id": row["source_fact_id"],
+                    "repo": row["repo"],
+                    "captured_at": row["captured_at"],
+                    "repository_provider": row["repository_provider"],
+                    "repository_host": row["repository_host"],
+                    "repository_id": row["repository_id"],
+                }
+                if fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS:
+                    payload["source_push_id"] = row["source_push_id"]
+                retain(payload, fact_table, role)
+                if (
+                    fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
+                    and row["anchor_source_fact_id"] is not None
+                ):
+                    retain(
+                        {
+                            "org_id": row["anchor_org_id"],
+                            "source_fact_id": row["anchor_source_fact_id"],
+                            "repo": row["anchor_repo"],
+                            "captured_at": row["anchor_captured_at"],
+                            "repository_provider": row["anchor_repository_provider"],
+                            "repository_host": row["anchor_repository_host"],
+                            "repository_id": row["anchor_repository_id"],
+                        },
+                        FactTable.PUSHES,
+                        "repo",
                     )
-                    state.extend(
-                        (
-                            anchor.c.source_fact_id.is_not(None),
-                            anchor.c.repository_provider,
-                            anchor.c.repository_host,
-                            anchor.c.repository_id,
-                            anchor.c.repo,
-                        )
-                    )
-                queries = [
-                    statement.where(selected(columns[4:7], columns[2]))
-                    .distinct(*state)
-                    .order_by(*state, _FACT_PRIMARY_KEYS[fact_table])
-                ]
-                if identifiers := requested.get((fact_table, role)):
-                    queries.append(
-                        statement.where(
-                            _FACT_PRIMARY_KEYS[fact_table].in_(sorted(identifiers))
-                        ).order_by(_FACT_PRIMARY_KEYS[fact_table])
-                    )
-                for query in queries:
-                    for row in snapshot._connection.execute(
-                        query.limit(limit + 1)
-                    ).mappings():
-                        retain(
-                            {column.name: row[column.name] for column in columns},
-                            fact_table,
-                            role,
-                        )
-                        if is_observation and row["anchor_source_fact_id"] is not None:
-                            retain(
-                                {
-                                    column.name: row[f"anchor_{column.name}"]
-                                    for column in anchor.c
-                                },
-                                FactTable.PUSHES,
-                                "repo",
-                            )
 
             rename_state = [
                 repository_renames.c[field]
@@ -1023,12 +1023,12 @@ class _FactReadMixin:
             rename_rows = _bounded_fact_rows(
                 snapshot._connection,
                 select(repository_renames)
+                .ext(distinct_on(*rename_state))
                 .where(
                     *_fact_conditions(org_id, FactTable.REPOSITORY_RENAMES, False),
                     repository_renames.c.captured_at <= captured_through,
                 )
                 .where(selected(rename_state[:3], *rename_state[3:]))
-                .distinct(*rename_state)
                 .order_by(*rename_state, repository_renames.c.rename_id),
                 limit,
                 "Repository rename witness",
@@ -2182,6 +2182,7 @@ class _FactReadMixin:
         limit: int | None = None,
         note_session_ids: set[str] | None = None,
         notes_observed_between: tuple[datetime, datetime] | None = None,
+        check_only: bool = False,
     ) -> list[ReportInferenceCall]:
         with self._snap() as snapshot:
             org_id = _EVIDENCE_ORG.validate_python(org_id)
@@ -2225,7 +2226,11 @@ class _FactReadMixin:
                 population,
             ]
             return _read_report_calls(
-                snapshot._connection, conditions, limit, "Attribution candidate cohort"
+                snapshot._connection,
+                conditions,
+                limit,
+                "Attribution candidate cohort",
+                check_only=check_only,
             )
 
     def read_report_inference_calls(
@@ -3254,6 +3259,8 @@ class _FactSnapshot(_FactReadMixin):
         note_activity: list[tuple[datetime, datetime]],
         sessions: set[str],
         limit: int | None,
+        *,
+        check_only: bool = False,
     ) -> list[ReportInferenceCall]:
         """Apply inclusive scoring windows and Session eligibility before byte and row limits."""
         c = inference_calls.c
@@ -3288,6 +3295,7 @@ class _FactSnapshot(_FactReadMixin):
             (*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False), population),
             limit,
             "Attribution candidate cohort",
+            check_only=check_only,
         )
 
     def report_missing_pushes(
@@ -3560,31 +3568,10 @@ class _FactSnapshot(_FactReadMixin):
 
     @contextmanager
     def _stream_context_scan(self, org_id, session_ids, commit, *, singleton_id=None):
-        revision = self.quarantine_revision(org_id)
         session_conditions = (
             sessions.c.org_id == org_id,
             sessions.c.session_id.in_(session_ids),
         )
-        if singleton_id is not None:
-            exists = self._connection.execute(
-                select(
-                    select(1).select_from(sessions).where(*session_conditions).exists()
-                )
-            ).scalar_one()
-            if not exists:
-                raise EvidenceReadError("evidence_unavailable")
-            found = (singleton_id,)
-            header_size = len(singleton_id.encode("utf-8"))
-            header_largest = 0
-        else:
-            header_bytes = func.octet_length(sessions.c.session_id)
-            header_size, header_largest = self._connection.execute(
-                select(
-                    func.coalesce(func.sum(header_bytes), 0),
-                    func.coalesce(func.max(header_bytes), 0),
-                ).where(*session_conditions)
-            ).one()
-            header_size, header_largest = int(header_size), int(header_largest)
         conditions = [
             *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
             inference_calls.c.session_id.in_(session_ids),
@@ -3602,38 +3589,140 @@ class _FactSnapshot(_FactReadMixin):
             func.octet_length(inference_calls.c[name])
             for name in ("input_messages", "output_messages")
         )
-        count, size, largest, metadata_size = self._connection.execute(
+        active_ic_q = (
             select(
-                func.count(),
-                func.coalesce(func.sum(row_bytes), 0),
-                func.coalesce(func.max(row_bytes), 0),
-                func.coalesce(func.sum(metadata_bytes), 0),
+                fact_quarantine.c.fact_id,
+                fact_quarantine.c.action,
+            )
+            .ext(distinct_on(fact_quarantine.c.fact_id))
+            .where(
+                fact_quarantine.c.org_id == org_id,
+                fact_quarantine.c.fact_table == FactTable.INFERENCE_CALLS.value,
+            )
+            .order_by(
+                fact_quarantine.c.fact_id,
+                fact_quarantine.c.quarantine_revision.desc(),
+            )
+            .subquery()
+        )
+        visible_filter = inference_calls.c.inference_call_id.not_in(
+            select(active_ic_q.c.fact_id).where(
+                active_ic_q.c.action == QuarantineAction.QUARANTINE.value
+            )
+        )
+        calls_stats = (
+            select(
+                func.count().filter(visible_filter).label("visible_count"),
+                func.coalesce(func.sum(row_bytes).filter(visible_filter), 0).label(
+                    "visible_size"
+                ),
+                func.coalesce(func.max(row_bytes).filter(visible_filter), 0).label(
+                    "visible_largest"
+                ),
+                func.coalesce(func.sum(metadata_bytes).filter(visible_filter), 0).label(
+                    "visible_metadata_size"
+                ),
+                func.count().label("total_count"),
             )
             .select_from(inference_calls)
-            .where(*conditions)
-        ).one()
-        count, size, largest, metadata_size = map(
-            int, (count, size, largest, metadata_size)
+            .where(
+                inference_calls.c.org_id == org_id,
+                inference_calls.c.session_id.in_(session_ids),
+            )
+            .subquery("calls_stats")
+        )
+        rev_subq = (
+            select(func.coalesce(func.max(fact_quarantine.c.quarantine_revision), 0))
+            .where(fact_quarantine.c.org_id == org_id)
+            .scalar_subquery()
+            .label("revision")
+        )
+        if singleton_id is not None:
+            session_col_a = (
+                select(1)
+                .select_from(sessions)
+                .where(*session_conditions)
+                .exists()
+                .label("session_a")
+            )
+            session_col_b = literal(0).label("session_b")
+        else:
+            header_bytes = func.octet_length(sessions.c.session_id)
+            session_stats = (
+                select(
+                    func.coalesce(func.sum(header_bytes), 0).label("header_size"),
+                    func.coalesce(func.max(header_bytes), 0).label("header_largest"),
+                )
+                .where(*session_conditions)
+                .subquery("session_stats")
+            )
+            session_col_a = session_stats.c.header_size.label("session_a")
+            session_col_b = session_stats.c.header_largest.label("session_b")
+        matches_statement = None
+        if commit is not None:
+            matches_statement = _context_commit_matches(org_id, session_ids, commit)
+            match_source = matches_statement.subquery("match_source")
+            match_bytes = sum(
+                func.octet_length(match_source.c[name])
+                for name in ("session_id", "observation_id", "source_push_id")
+            )
+            match_stats = select(
+                func.coalesce(func.sum(match_bytes), 0).label("match_size"),
+                func.coalesce(func.max(match_bytes), 0).label("match_largest"),
+            ).subquery("match_stats")
+            match_col_a = match_stats.c.match_size.label("match_a")
+            match_col_b = match_stats.c.match_largest.label("match_b")
+        else:
+            match_col_a = literal(0).label("match_a")
+            match_col_b = literal(0).label("match_b")
+        from_clause = calls_stats
+        if singleton_id is None:
+            from_clause = from_clause.join(session_stats, true())
+        if commit is not None:
+            from_clause = from_clause.join(match_stats, true())
+        preflight = select(
+            rev_subq,
+            session_col_a,
+            session_col_b,
+            calls_stats.c.visible_count,
+            calls_stats.c.visible_size,
+            calls_stats.c.visible_largest,
+            calls_stats.c.visible_metadata_size,
+            calls_stats.c.total_count,
+            match_col_a,
+            match_col_b,
+        ).select_from(from_clause)
+        (
+            revision,
+            session_a,
+            session_b,
+            count,
+            size,
+            largest,
+            metadata_size,
+            total,
+            match_size,
+            match_largest,
+        ) = self._connection.execute(preflight).one()
+        revision = int(revision)
+        self._quarantine_revisions[org_id] = revision
+        if singleton_id is not None:
+            if not session_a:
+                raise EvidenceReadError("evidence_unavailable")
+            found = (singleton_id,)
+            header_size = len(singleton_id.encode("utf-8"))
+            header_largest = 0
+        else:
+            header_size, header_largest = int(session_a), int(session_b)
+        count, size, largest, metadata_size, total = map(
+            int, (count, size, largest, metadata_size, total)
         )
         metadata_size += header_size
         if singleton_id is None:
             size += header_size
             largest = max(largest, header_largest)
         _check_inventory_limit(count)
-        matches_statement = None
         if commit is not None:
-            matches_statement = _context_commit_matches(org_id, session_ids, commit)
-            match_source = matches_statement.subquery()
-            match_bytes = sum(
-                func.octet_length(match_source.c[name])
-                for name in ("session_id", "observation_id", "source_push_id")
-            )
-            match_size, match_largest = self._connection.execute(
-                select(
-                    func.coalesce(func.sum(match_bytes), 0),
-                    func.coalesce(func.max(match_bytes), 0),
-                )
-            ).one()
             size += int(match_size)
             metadata_size += int(match_size)
             largest = max(largest, int(match_largest))
@@ -3646,25 +3735,40 @@ class _FactSnapshot(_FactReadMixin):
                 raise EvidenceReadError(
                     "evidence_source_limit", bytes=amount, limit=limit
                 )
-        if singleton_id is None:
-            with self._connection.execute(
-                select(sessions.c.session_id)
-                .where(*session_conditions)
-                .order_by(sessions.c.session_id)
-            ) as rows:
-                found = tuple(rows.scalars())
-        total = int(
-            self._connection.execute(
-                select(func.count())
-                .select_from(inference_calls)
-                .where(
-                    inference_calls.c.org_id == org_id,
-                    inference_calls.c.session_id.in_(session_ids),
-                )
-            ).scalar_one()
-        )
         matches = {}
-        if matches_statement is not None:
+        if singleton_id is None:
+            if matches_statement is not None:
+                m = matches_statement.subquery("commit_matches")
+                found_list: list[str] = []
+                seen_found: set[str] = set()
+                with self._connection.execute(
+                    select(
+                        sessions.c.session_id,
+                        m.c.observation_id,
+                        m.c.source_push_id,
+                        m.c.captured_at,
+                    )
+                    .select_from(
+                        sessions.outerjoin(m, m.c.session_id == sessions.c.session_id)
+                    )
+                    .where(*session_conditions)
+                    .order_by(sessions.c.session_id)
+                ) as rows:
+                    for sid, obs_id, push_id, cap_at in rows:
+                        if sid not in seen_found:
+                            seen_found.add(sid)
+                            found_list.append(sid)
+                        if obs_id is not None:
+                            matches[sid] = ContextCommitMatch(obs_id, push_id, cap_at)
+                found = tuple(found_list)
+            else:
+                with self._connection.execute(
+                    select(sessions.c.session_id)
+                    .where(*session_conditions)
+                    .order_by(sessions.c.session_id)
+                ) as rows:
+                    found = tuple(rows.scalars())
+        elif matches_statement is not None:
             with self._connection.execute(matches_statement) as rows:
                 matches = {
                     row["session_id"]: ContextCommitMatch(
@@ -3731,6 +3835,16 @@ class _FactSnapshot(_FactReadMixin):
 
     def __init__(self, connection: Connection) -> None:
         self._connection = connection
+        self._quarantine_revisions: dict[str, int] = {}
+
+    def quarantine_revision(self, org_id: str) -> int:
+        # Immutable within one REPEATABLE READ READ ONLY transaction.
+        cached = self._quarantine_revisions.get(org_id)
+        if cached is not None:
+            return cached
+        revision = _quarantine_revision(self._connection, org_id)
+        self._quarantine_revisions[org_id] = revision
+        return revision
 
     @contextmanager
     def _conn(self) -> Iterator[Connection]:
@@ -3925,7 +4039,12 @@ def _time_windows(windows: list[tuple[datetime, datetime]], column):
 
 
 def _read_report_calls(
-    connection: Connection, conditions: Sequence[object], limit: int | None, label: str
+    connection: Connection,
+    conditions: Sequence[object],
+    limit: int | None,
+    label: str,
+    *,
+    check_only: bool = False,
 ) -> list[ReportInferenceCall]:
     statement = (
         select(
@@ -3947,18 +4066,27 @@ def _read_report_calls(
         limit=limit,
         total_bytes_limit=INFERENCE_PROJECTION_BYTES_LIMIT,
     )
-    with connection.execute(statement.execution_options(yield_per=1)) as rows:
-        return [_report_call(row) for row in rows.mappings()]
-
-
-def _report_call(row: Mapping) -> ReportInferenceCall:
-    return ReportInferenceCall(
-        **{
-            **row,
-            "gateway_provider": GatewayProvider(row["gateway_provider"]),
-            "output_messages": _messages(row["output_messages"]),
-        }
-    )
+    if check_only:
+        return []
+    with connection.execute(statement.execution_options(yield_per=256)) as rows:
+        return [
+            ReportInferenceCall(
+                inference_call_id=row[0],
+                org_id=row[1],
+                session_id=row[2],
+                user_id=row[3],
+                gateway_provider=_GATEWAY_PROVIDER_BY_VALUE[row[4]],
+                model_provider=row[5],
+                model=row[6],
+                input_tokens=row[7],
+                output_tokens=row[8],
+                duration_ms=row[9],
+                model_call_id=row[10],
+                observed_at=row[11],
+                output_messages=_messages(row[12]),
+            )
+            for row in rows
+        ]
 
 
 def _inference_content_conditions(
@@ -4529,6 +4657,177 @@ def _fact_conditions(
         table.c.org_id == org_id,
         _FACT_PRIMARY_KEYS[fact_table].not_in(active_quarantined),
     )
+
+
+@lru_cache(maxsize=16)
+def _witness_union_statement(
+    *,
+    filtered: bool,
+    has_repos: bool,
+    has_slugs: bool,
+    requested_roles: tuple[tuple[FactTable, str], ...],
+):
+    """Reuse compiled witness SQL shapes; all values bind per snapshot read."""
+    tenant = bindparam("tenant")
+    captured_through = bindparam("captured_through")
+    limit_plus_one = bindparam("limit_plus_one")
+    active_q = _active_quarantined_cte(tenant, "witness_active_q")
+
+    def not_quarantined(fact_table: FactTable):
+        return _FACT_PRIMARY_KEYS[fact_table].not_in(
+            select(active_q.c.fact_id).where(active_q.c.fact_table == fact_table.value)
+        )
+
+    def selected_filter(components, *labels):
+        if not filtered:
+            return true()
+        clauses = []
+        if has_repos:
+            clauses.append(
+                tuple_(*components).in_(
+                    select(
+                        func.unnest(
+                            bindparam("repo_providers", type_=ARRAY(components[0].type))
+                        ),
+                        func.unnest(
+                            bindparam("repo_hosts", type_=ARRAY(components[1].type))
+                        ),
+                        func.unnest(
+                            bindparam("repo_ids", type_=ARRAY(components[2].type))
+                        ),
+                    )
+                )
+            )
+        if has_slugs:
+            for column in labels:
+                clauses.append(
+                    column == func.any(bindparam("slugs", type_=ARRAY(column.type)))
+                )
+        return or_(*clauses) if clauses else false()
+
+    anchor = (
+        select(*_repository_projection_columns(FactTable.PUSHES, "repo"))
+        .where(
+            pushes.c.org_id == tenant,
+            not_quarantined(FactTable.PUSHES),
+            pushes.c.captured_at <= captured_through,
+        )
+        .cte("eligible_source_push")
+    )
+    requested_index = {role_key: idx for idx, role_key in enumerate(requested_roles)}
+    null_text = null().cast(Text)
+    null_ts = null().cast(pushes.c.captured_at.type)
+    branches = []
+    for fact_table, role in _REPOSITORY_SOURCE_ROLES:
+        table = _FACT_TABLES[fact_table]
+        pk = _FACT_PRIMARY_KEYS[fact_table]
+        columns = _repository_projection_columns(fact_table, role)
+        state = [
+            column
+            for column in columns
+            if column.name in (*_REPOSITORY_COMPONENTS, "repo")
+        ]
+        base_where = (
+            table.c.org_id == tenant,
+            not_quarantined(fact_table),
+            table.c.captured_at <= captured_through,
+        )
+        is_observation = fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
+        req_idx = requested_index.get((fact_table, role))
+        if is_observation:
+            state.extend(
+                (
+                    anchor.c.source_fact_id.is_not(None),
+                    anchor.c.repository_provider,
+                    anchor.c.repository_host,
+                    anchor.c.repository_id,
+                    anchor.c.repo,
+                )
+            )
+            winners = (
+                select(func.min(pk).label("winner_id"))
+                .select_from(
+                    table.outerjoin(
+                        anchor, anchor.c.source_fact_id == table.c.source_push_id
+                    )
+                )
+                .where(*base_where, selected_filter(columns[4:7], columns[2]))
+                .group_by(*state)
+                .limit(limit_plus_one)
+                .subquery()
+            )
+            emit_columns = [
+                literal(fact_table.value).label("source_table"),
+                literal(role).label("role"),
+                *columns,
+                *(column.label(f"anchor_{column.name}") for column in anchor.c),
+            ]
+            branches.append(
+                select(*emit_columns)
+                .select_from(
+                    table.join(winners, pk == winners.c.winner_id).outerjoin(
+                        anchor, anchor.c.source_fact_id == table.c.source_push_id
+                    )
+                )
+                .where(table.c.org_id == tenant)
+            )
+            if req_idx is not None:
+                branches.append(
+                    select(*emit_columns)
+                    .select_from(
+                        table.outerjoin(
+                            anchor,
+                            anchor.c.source_fact_id == table.c.source_push_id,
+                        )
+                    )
+                    .where(
+                        *base_where,
+                        pk
+                        == func.any(
+                            bindparam(f"req_ids_{req_idx}", type_=ARRAY(pk.type))
+                        ),
+                    )
+                    .limit(limit_plus_one)
+                )
+        else:
+            winners = (
+                select(func.min(pk).label("winner_id"))
+                .where(*base_where, selected_filter(columns[4:7], columns[2]))
+                .group_by(*state)
+                .limit(limit_plus_one)
+                .subquery()
+            )
+            emit_columns = [
+                literal(fact_table.value).label("source_table"),
+                literal(role).label("role"),
+                *columns,
+                null_text.label("source_push_id"),
+                null_text.label("anchor_org_id"),
+                null_text.label("anchor_source_fact_id"),
+                null_text.label("anchor_repo"),
+                null_ts.label("anchor_captured_at"),
+                null_text.label("anchor_repository_provider"),
+                null_text.label("anchor_repository_host"),
+                null_text.label("anchor_repository_id"),
+            ]
+            branches.append(
+                select(*emit_columns)
+                .select_from(table.join(winners, pk == winners.c.winner_id))
+                .where(table.c.org_id == tenant)
+            )
+            if req_idx is not None:
+                branches.append(
+                    select(*emit_columns)
+                    .where(
+                        *base_where,
+                        pk
+                        == func.any(
+                            bindparam(f"req_ids_{req_idx}", type_=ARRAY(pk.type))
+                        ),
+                    )
+                    .limit(limit_plus_one)
+                )
+    return union_all(*branches)
 
 
 @lru_cache(maxsize=16)

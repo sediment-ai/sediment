@@ -233,6 +233,77 @@ def _project_fact(fact, role: RepositoryRole) -> RepositoryIdentityEvidence:
     )
 
 
+_VALIDATED_REPOSITORY_FACTS = (
+    Push,
+    CIOutcome,
+    SessionCommitObservation,
+    PullRequestMerge,
+    PullRequestRevision,
+)
+
+
+def _source_key_and_fields(fact, role: RepositoryRole):
+    if role not in ("repo", "head_repo"):
+        raise ValueError("invalid repository role")
+    if isinstance(fact, RepositoryIdentityEvidence):
+        if role != fact.role:
+            raise ValueError("repository role differs from projection")
+        return (
+            (fact.source_table, fact.source_fact_id, role),
+            fact.org_id,
+            fact.repo,
+            fact.repository_provider,
+            fact.repository_host,
+            fact.repository_id,
+            fact.captured_at,
+            fact.source_push_id,
+        )
+    if isinstance(fact, Push):
+        table, fact_id = FactTable.PUSHES, fact.push_id
+    elif isinstance(fact, CIOutcome):
+        table, fact_id = FactTable.CI_OUTCOMES, fact.outcome_id
+    elif isinstance(fact, SessionCommitObservation):
+        table, fact_id = FactTable.SESSION_COMMIT_OBSERVATIONS, fact.observation_id
+    elif isinstance(fact, PullRequestMerge):
+        table, fact_id = FactTable.PULL_REQUEST_MERGES, fact.merge_id
+    elif isinstance(fact, PullRequestRevision):
+        table, fact_id = FactTable.PULL_REQUEST_REVISIONS, fact.revision_id
+    else:
+        raise TypeError("unsupported repository Fact")
+    if role == "head_repo":
+        if not isinstance(fact, (PullRequestMerge, PullRequestRevision)):
+            raise ValueError("repository Fact has no head role")
+        return (
+            (table, fact_id, role),
+            fact.org_id,
+            fact.head_repo,
+            fact.head_repository_provider,
+            fact.head_repository_host,
+            fact.head_repository_id,
+            fact.captured_at,
+            None,
+        )
+    return (
+        (table, fact_id, role),
+        fact.org_id,
+        fact.repo,
+        fact.repository_provider,
+        fact.repository_host,
+        fact.repository_id,
+        fact.captured_at,
+        fact.source_push_id if isinstance(fact, SessionCommitObservation) else None,
+    )
+
+
+def project_validated_fact_evidence(
+    fact, *, role: RepositoryRole = "repo"
+) -> RepositoryIdentityEvidence:
+    """Project an already-validated Fact model without re-running Pydantic validation."""
+    if type(fact) in _VALIDATED_REPOSITORY_FACTS:
+        return _project_fact(fact, role)
+    return _validate_evidence(_project_fact(fact, role))
+
+
 def repository_identity_evidence_of(
     fact, *, role: RepositoryRole = "repo"
 ) -> RepositoryIdentityEvidence:
@@ -253,6 +324,9 @@ class RepositoryContext:
     _names: Mapping[RepositoryKey, tuple[RepoSlug, ...]] = field(repr=False)
     _claims: Mapping[RepoSlug, frozenset[RepositoryIdentity]] = field(repr=False)
     _unsafe_slugs: frozenset[RepoSlug] = field(repr=False)
+    _keys_by_identity: Mapping[RepositoryIdentity, RepositoryKey] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False
+    )
 
     def resolve_source(
         self, source_table: FactTable, source_fact_id: NonEmptyId, *, role="repo"
@@ -267,15 +341,33 @@ class RepositoryContext:
     ) -> RepositoryResolution:
         """Require the supplied Fact's complete projection to match its source."""
         try:
-            projection = _project_fact(fact, role)
-            key = _source_key(projection)
+            (
+                key,
+                org_id,
+                repo,
+                provider,
+                host,
+                repository_id,
+                captured_at,
+                source_push_id,
+            ) = _source_key_and_fields(fact, role)
             row = self._sources.get(key)
             if row is None:
                 # A missing witness cannot establish that caller-supplied keys are valid.
-                _validate_evidence(projection)
-            elif projection.captured_at.utcoffset() is None or _evidence_signature(
-                projection
-            ) != _evidence_signature(row):
+                _validate_evidence(_project_fact(fact, role))
+            elif (
+                captured_at.utcoffset() is None
+                or org_id != row.org_id
+                or repo != row.repo
+                or provider != row.repository_provider
+                or host != row.repository_host
+                or repository_id != row.repository_id
+                or source_push_id != row.source_push_id
+                or (
+                    captured_at is not row.captured_at
+                    and captured_at.astimezone(UTC) != row.captured_at.astimezone(UTC)
+                )
+            ):
                 return RepositoryResolution(reason="repository_identity_conflict")
             return self.resolve_source(key[0], key[1], role=key[2])
         except (ValueError, TypeError, AttributeError, OverflowError):
@@ -288,21 +380,43 @@ class RepositoryContext:
         *,
         repository_identity: RepositoryIdentity | None = None,
     ) -> RepositoryResolution:
-        try:
-            org_id = _ORG.validate_python(org_id)
-            repo = _OPTIONAL_REPO.validate_python(repo)
-        except (ValueError, TypeError):
-            return RepositoryResolution(reason="repository_identity_unresolved")
         if org_id != self.org_id:
-            return RepositoryResolution(reason="repository_identity_unresolved")
+            try:
+                org_id = _ORG.validate_python(org_id)
+            except (ValueError, TypeError):
+                return RepositoryResolution(reason="repository_identity_unresolved")
+            if org_id != self.org_id:
+                return RepositoryResolution(reason="repository_identity_unresolved")
         if repository_identity is None:
+            try:
+                _OPTIONAL_REPO.validate_python(repo)
+            except (ValueError, TypeError):
+                return RepositoryResolution(reason="repository_identity_unresolved")
             return RepositoryResolution(reason="repository_identity_absent")
         if not isinstance(repository_identity, RepositoryIdentity):
             return RepositoryResolution(reason="repository_identity_unresolved")
+        key = self._keys_by_identity.get(repository_identity)
+        if key is None:
+            try:
+                repo = _OPTIONAL_REPO.validate_python(repo)
+            except (ValueError, TypeError):
+                return RepositoryResolution(reason="repository_identity_unresolved")
+            if not repo:
+                return RepositoryResolution(reason="repository_identity_absent")
+            key = RepositoryKey(org_id, repository_identity)
+            names = self._names.get(key, ())
+            if repo not in names:
+                return RepositoryResolution(reason="repository_identity_unresolved")
+            return RepositoryResolution(key, names[0])
+        names = self._names.get(key, ())
+        if isinstance(repo, str) and repo in names:
+            return RepositoryResolution(key, names[0])
+        try:
+            repo = _OPTIONAL_REPO.validate_python(repo)
+        except (ValueError, TypeError):
+            return RepositoryResolution(reason="repository_identity_unresolved")
         if not repo:
             return RepositoryResolution(reason="repository_identity_absent")
-        key = RepositoryKey(org_id, repository_identity)
-        names = self._names.get(key, ())
         if repo not in names:
             return RepositoryResolution(reason="repository_identity_unresolved")
         return RepositoryResolution(key, names[0])
@@ -399,27 +513,6 @@ class RepositoryContext:
         ) != frozenset((result.key.identity,)):
             return RepositoryResolution(reason="repository_mirror_identity_unresolved")
         return result
-
-
-def _source_identity(row, sources, conflicts):
-    """Return effective identity and exact proof, or one source failure."""
-    identity = repository_identity_of(row)
-    proof = (row,)
-    if row.source_table != FactTable.SESSION_COMMIT_OBSERVATIONS:
-        return identity, proof, None
-    if row.source_push_id.startswith("local-post-commit:"):
-        return identity, proof, None
-    source_key = (FactTable.PUSHES, row.source_push_id, "repo")
-    if source_key in conflicts:
-        return None, proof, "repository_identity_conflict"
-    push = sources.get(source_key)
-    if push is None:
-        return identity, proof, "repository_source_absent"
-    proof = tuple(sorted((row, push), key=_evidence_sort_key))
-    source_identity = repository_identity_of(push)
-    if source_identity != identity:
-        return None, proof, "repository_identity_conflict"
-    return source_identity, proof, None
 
 
 def _rename_claims(renames, org_id, boundary):
@@ -540,14 +633,31 @@ def resolve_repository_rows(
     valid_renames, claims, unsafe, rename_conflicts = _rename_claims(
         renames, org_id, boundary
     )
+    # Request-local caches avoid re-validating the same repository triples/keys.
+    identities: dict[tuple[object, object, object], RepositoryIdentity] = {}
+    repo_keys: dict[RepositoryIdentity, RepositoryKey] = {}
+
+    def _identity_for(row: RepositoryIdentityEvidence) -> RepositoryIdentity:
+        raw = (row.repository_provider, row.repository_host, row.repository_id)
+        cached = identities.get(raw)
+        if cached is None:
+            cached = repository_identity_of(row)
+            identities[raw] = cached
+        return cached
+
+    def _key_for(identity: RepositoryIdentity) -> RepositoryKey:
+        cached = repo_keys.get(identity)
+        if cached is None:
+            cached = RepositoryKey(org_id, identity)
+            repo_keys[identity] = cached
+        return cached
+
     names = {}
     for identity, old_repo, new_repo in valid_renames:
-        names.setdefault(RepositoryKey(org_id, identity), set()).update(
-            (old_repo, new_repo)
-        )
+        names.setdefault(_key_for(identity), set()).update((old_repo, new_repo))
     for key, copies in source_copies.items():
         for row in copies:
-            identity = repository_identity_of(row)
+            identity = _identity_for(row)
             if row.repo:
                 claims.setdefault(row.repo, set()).add(identity)
             if key in conflicts:
@@ -555,13 +665,35 @@ def resolve_repository_rows(
     sources = {key: row for key, row in sources.items() if key not in conflicts}
     resolved = {}
     for source_key, row in sources.items():
-        identity, proof, reason = _source_identity(row, sources, conflicts)
+        identity = _identity_for(row)
+        proof: tuple[RepositoryIdentityEvidence, ...] = (row,)
+        reason = None
+        if (
+            row.source_table == FactTable.SESSION_COMMIT_OBSERVATIONS
+            and not row.source_push_id.startswith("local-post-commit:")
+        ):
+            push_key = (FactTable.PUSHES, row.source_push_id, "repo")
+            if push_key in conflicts:
+                identity, reason = None, "repository_identity_conflict"
+            else:
+                push = sources.get(push_key)
+                if push is None:
+                    reason = "repository_source_absent"
+                else:
+                    proof = tuple(sorted((row, push), key=_evidence_sort_key))
+                    source_identity = _identity_for(push)
+                    if source_identity != identity:
+                        identity, reason = None, "repository_identity_conflict"
+                    else:
+                        identity = source_identity
         resolved[source_key] = (identity, proof, reason)
         if reason is not None or not row.repo:
             continue
-        key = RepositoryKey(org_id, identity)
+        key = _key_for(identity)
         names.setdefault(key, set()).add(row.repo)
         claims.setdefault(row.repo, set()).add(identity)
+    names_map = {key: tuple(sorted(value)) for key, value in names.items()}
+    keys_by_identity = {key.identity: key for key in names_map}
     context = RepositoryContext(
         org_id,
         boundary,
@@ -573,9 +705,10 @@ def resolve_repository_rows(
         ),
         MappingProxyType(sources),
         MappingProxyType({}),
-        MappingProxyType({key: tuple(sorted(value)) for key, value in names.items()}),
+        MappingProxyType(names_map),
         MappingProxyType({key: frozenset(value) for key, value in claims.items()}),
         frozenset(unsafe),
+        MappingProxyType(keys_by_identity),
     )
     results = {
         key: RepositoryResolution(reason="repository_identity_conflict")

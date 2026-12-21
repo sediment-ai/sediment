@@ -676,3 +676,34 @@ def test_stream_commit_witness_shares_snapshot_and_parent_visibility(
             assert list(items) == []
     assert after.sessions[0].commit_match is None
     assert after.quarantine_revision > before.quarantine_revision
+
+
+def test_stream_context_scan_consolidates_preflight_queries(
+    postgres_store, postgres_engine
+):
+    postgres_store.store_inference_call(call("a"))
+    observe(postgres_store)
+    with queries(postgres_engine) as recorded:
+        with postgres_store.read_snapshot() as snapshot:
+            with snapshot.stream_context_source("acme", "session") as (_, items):
+                assert len(list(items)) == 4
+    selects = [
+        sql
+        for sql, _, _ in recorded
+        if sql.lstrip().upper().startswith(("SELECT", "WITH")) and sql != "SELECT 1"
+    ]
+    assert len(selects) == 2  # 1 preflight aggregate + 1 yield_per=1 stream
+
+    with queries(postgres_engine) as recorded:
+        with postgres_store.read_snapshot() as snapshot:
+            with snapshot.stream_context_discovery_source(
+                "acme", ["session"], anchor()
+            ) as (meta, items):
+                assert len(list(items)) == 4
+    assert meta.sessions[0].commit_match is not None
+    selects = [
+        sql
+        for sql, _, _ in recorded
+        if sql.lstrip().upper().startswith(("SELECT", "WITH")) and sql != "SELECT 1"
+    ]
+    assert len(selects) == 3  # 1 preflight + 1 session/match join + 1 stream

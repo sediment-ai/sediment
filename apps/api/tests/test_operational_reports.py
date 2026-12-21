@@ -715,3 +715,78 @@ def test_history_uses_projected_evidence_and_only_scores_calls_near_pushes(
     )
     assert result.rows[0].completions == 4
     assert scored == ["1", "2"]
+
+
+def test_model_report_payload_matches_hydrated_report_without_rereading_raw_decisions(
+    tmp_path, postgres_store, postgres_engine
+):
+    from sqlalchemy import event
+
+    from sediment_api.services import operational_reports
+    from sediment_core import (
+        AgentHarness,
+        DeveloperDecision,
+        GatewayProvider,
+        InferenceCall,
+        InferenceMessage,
+        InteractionMode,
+        ToolCallPart,
+    )
+    from sediment_export.outcome_report import base_model_report_payload
+
+    end = datetime(2026, 9, 20, 12, tzinfo=UTC)
+    occurred = end - timedelta(hours=6)
+    postgres_store.store_inference_call(
+        InferenceCall(
+            org_id="acme",
+            session_id="sess-abandoned",
+            inference_call_id="call-1",
+            gateway_provider=GatewayProvider.LITELLM,
+            model="model-a",
+            input_messages=[],
+            output_messages=[
+                InferenceMessage(
+                    role="assistant",
+                    parts=[ToolCallPart(id="tc-1", name="Edit", arguments={})],
+                )
+            ],
+            observed_at=occurred,
+        )
+    )
+    postgres_store.store_decision(
+        DeveloperDecision(
+            org_id="acme",
+            session_id="sess-abandoned",
+            call_id="tc-1",
+            agent_harness=AgentHarness.CLAUDE_CODE,
+            file_path="app.py",
+            accepted=True,
+            explicit=True,
+            interaction_mode=InteractionMode.AGENT,
+            occurred_at=occurred + timedelta(seconds=1),
+            captured_at=occurred + timedelta(seconds=2),
+        )
+    )
+    scope = OperationalReportScope.trailing_days(7, as_of=end)
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    hydrated = base_model_report_payload(
+        operational_reports.generate_operational_model_report(
+            postgres_store, mirrors, "acme", scope
+        ).result
+    )
+    decision_selects = []
+
+    def record_sql(_conn, _cursor, statement, *_args):
+        if "FROM developer_decisions" in statement:
+            decision_selects.append(statement)
+
+    event.listen(postgres_engine, "before_cursor_execute", record_sql)
+    try:
+        payload = operational_reports.model_report_payload(
+            postgres_store, mirrors, "acme", scope
+        )
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", record_sql)
+    assert payload == hydrated
+    assert len(decision_selects) == 1
+    assert "developer_decisions.raw" not in decision_selects[0].partition("FROM")[0]

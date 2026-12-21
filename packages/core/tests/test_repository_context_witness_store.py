@@ -280,3 +280,35 @@ def test_read_pushes_preserves_serialized_clone_url_losslessly(postgres_store):
     assert len(rows) == 1
     assert rows[0].clone_url == exotic_url
     assert rows[0].captured_at == T0
+
+
+def test_witness_read_uses_single_union_query_and_snapshot_caches_quarantine_revision(
+    postgres_store,
+):
+    postgres_store.store_push(push("p1"))
+    postgres_store.store_ci_outcome(ci("c1"))
+    postgres_store.store_session_commit_observation(observation("o1", "p1"))
+    statements = []
+
+    def capture(_connection, _cursor, statement, *_args):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+            statements.append(statement)
+
+    event.listen(postgres_store._engine, "before_cursor_execute", capture)
+    try:
+        with postgres_store.read_snapshot() as snapshot:
+            statements.clear()
+            rows, renames = read(snapshot)
+            witness_queries = list(statements)
+            statements.clear()
+            rev1 = snapshot.quarantine_revision(ORG)
+            rev2 = snapshot.quarantine_revision(ORG)
+            rev_queries = list(statements)
+            postgres_store.quarantine_fact(ORG, FactTable.CI_OUTCOMES, "c1", reason="q")
+            assert snapshot.quarantine_revision(ORG) == rev1
+        assert postgres_store.quarantine_revision(ORG) > rev1
+    finally:
+        event.remove(postgres_store._engine, "before_cursor_execute", capture)
+    assert len(rows) == 3 and renames == []
+    assert len(witness_queries) == 2
+    assert rev1 == rev2 and len(rev_queries) == 1
