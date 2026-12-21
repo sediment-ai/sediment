@@ -15,6 +15,6 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@types/node": "^24.19.5",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
