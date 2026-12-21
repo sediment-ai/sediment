@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- Preserve Codex shell-wrapped `apply_patch` (`exec_command`) decisions when
+  `codex.tool_decision` and `codex.tool_result` arrive in separate OTLP
+  `/v1/logs` export batches, in either order, with per-credential and
+  per-Session isolation, non-edit command filtering, and redelivery
+  deduplication (#577).
+
 ## 1.2.1 — 2026-12-21
 
 ### Performance

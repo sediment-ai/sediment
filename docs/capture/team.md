@@ -99,7 +99,10 @@ routes only `claude-*`.
    ```
 
 3. Set `SEDIMENT_GATEWAY_KEY` in the launch environment. [Enable telemetry](local.md#codex)
-   on the same `gateway` profile.
+   on the same `gateway` profile. If multiple API replicas serve `/v1/logs`,
+   keep Codex OTLP exports sticky per credential (or route `/v1/logs` to one
+   worker) so split `exec_command` `apply_patch` decision and result batches
+   land on the same process.
 
 ### pi
 

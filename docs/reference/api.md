@@ -269,7 +269,7 @@ Status codes:
 
 ## POST /v1/logs
 
-Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
+Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back. Codex shell-wrapped `apply_patch` (`exec_command`) decision and result records split across exports are paired in a bounded, short-lived in-memory buffer scoped per credential and Session within the receiving API process.
 
 **Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
 
