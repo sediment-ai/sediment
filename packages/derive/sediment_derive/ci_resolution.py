@@ -288,6 +288,14 @@ def _run_identity(
     ]
     | None
 ):
+    if len(outcomes) == 1:
+        outcome = outcomes[0]
+        return (
+            outcome.branch,
+            outcome.workflow_id or None,
+            outcome.workflow_name or "",
+            outcome.workflow_path or None,
+        )
     branches = {outcome.branch for outcome in outcomes}
     workflow_ids = {outcome.workflow_id for outcome in outcomes if outcome.workflow_id}
     workflow_names = {

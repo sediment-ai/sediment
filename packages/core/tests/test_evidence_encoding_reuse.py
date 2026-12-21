@@ -39,3 +39,24 @@ def test_encoder_retains_nonclass_contracts_with_unhashable_metadata():
     assert evidence.encode_evidence_json(7, contract) == b"7"
     with pytest.raises(ValidationError):
         evidence.encode_evidence_json("invalid", contract)
+
+
+@pytest.mark.parametrize("length", [0, 1, 1023, 1024, 1025, 4096])
+def test_ascii_chunks_preserve_escape_bytes_and_limit_precedence(length):
+    import json
+
+    payload = {"\ud800": ["😀" * length, '"\\\n\x00', True, None, -0.0, 2**65]}
+    expected = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode(
+        "ascii"
+    )
+    assert (
+        evidence.encode_evidence_json(payload, dict, max_bytes=len(expected))
+        == expected
+    )
+    with pytest.raises(evidence.EvidenceReadError) as caught:
+        evidence.encode_evidence_json(payload, dict, max_bytes=len(expected) - 1)
+    assert caught.value.detail["reason"] == "evidence_response_limit"
+    payload["later"] = [float("nan")]
+    with pytest.raises(evidence.EvidenceReadError) as caught:
+        evidence.encode_evidence_json(payload, dict, max_bytes=1)
+    assert caught.value.detail["reason"] == "non_finite_number"

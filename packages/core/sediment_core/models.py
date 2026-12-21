@@ -37,8 +37,15 @@ def _uuid() -> str:
 
 
 def _scalar_identity(value: str) -> str:
-    if "\x00" in value or any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+    if "\x00" in value:
         raise ValueError("identity must not contain NUL or surrogate code points")
+    if not value.isascii():
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError(
+                "identity must not contain NUL or surrogate code points"
+            ) from None
     return value
 
 
@@ -115,12 +122,15 @@ CIReason = Annotated[
 ]
 
 
+_COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
 def normalize_commit_sha(v: str) -> str:
     """Full-length commit sha, stripped and lowercased; raises ValueError
     otherwise. Public so the fail-soft capture parsers apply the same
     definition and skip-and-log instead of raising."""
     v = v.strip().lower()
-    if len(v) not in (40, 64) or any(c not in "0123456789abcdef" for c in v):
+    if _COMMIT_SHA_RE.fullmatch(v) is None:
         raise ValueError("must be a full-length commit sha (40 or 64 hex chars)")
     return v
 

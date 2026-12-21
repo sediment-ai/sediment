@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Performance
+
+- Reduce repository resolution, SQL round-trip, and JSON encoding work across
+  read-only API endpoints while preserving repository evidence limits,
+  historical visibility, and HTTP response contracts (see
+  [PERF.md](PERF.md)).
+
 ### Added
 
 - Contributors can [compare CLI complexity and startup](CONTRIBUTING.md#cli-complexity-and-startup)

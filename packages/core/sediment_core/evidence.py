@@ -372,9 +372,16 @@ def validate_evidence_numbers(value: object) -> None:
             validate_evidence_numbers(item)
 
 
+_ASCII_JSON_ENCODE = json.JSONEncoder(ensure_ascii=True).encode
+
+
 def _json_chunks(value: object) -> Iterator[str]:
     """Match compact ASCII JSON while bounding each escaped string fragment."""
     if isinstance(value, str):
+        # Emit short values and keys with the public ASCII JSONEncoder.
+        if len(value) <= 1024:
+            yield _ASCII_JSON_ENCODE(value)
+            return
         yield '"'
         # JSONEncoder.iterencode emits a whole scalar at once. Split before
         # escaping so an oversized source part cannot allocate its full encoding.
@@ -411,7 +418,8 @@ def _json_chunks(value: object) -> Iterator[str]:
     elif isinstance(value, float) and not math.isfinite(value):
         raise EvidenceReadError("non_finite_number")
     elif value is None or isinstance(value, (bool, int, float)):
-        yield json.dumps(value, allow_nan=False, separators=(",", ":"))
+        # Non-finite numbers were rejected above. Scalars need no separators.
+        yield json.dumps(value)
     else:
         raise TypeError(f"unsupported query response value: {type(value).__name__}")
 
