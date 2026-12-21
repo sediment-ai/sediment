@@ -69,9 +69,6 @@ sediment server
 [Run the five-minute demo](docs/quickstart.md) with synthetic data.
 No agent configuration required.
 
-On a fresh server, `sediment demo` stores one model call and one developer
-decision. Run it again and the counts stay the same.
-
 - [Configure capture](docs/capture/local.md) for Claude Code, Codex, Cursor, pi, or Copilot Chat.
 - [Review what gets captured](docs/architecture.md#privacy-boundaries-and-ceilings).
 - [Deploy Sediment](docs/operate/deploy.md) and [enroll your team](docs/capture/team.md).
