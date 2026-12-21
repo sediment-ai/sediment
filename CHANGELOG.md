@@ -4,9 +4,10 @@
 
 ### Performance
 
-- Reduce repository resolution and inventory work on API reads while
-  preserving repository evidence limits and historical visibility.
-- Add a [read-only performance gate](PERF.md) and frozen HTTP checks.
+- Reduce repository resolution, SQL round-trip, and JSON encoding work across
+  read-only API endpoints while preserving repository evidence limits,
+  historical visibility, and HTTP response contracts (see
+  [PERF.md](PERF.md)).
 
 ### Added
 
