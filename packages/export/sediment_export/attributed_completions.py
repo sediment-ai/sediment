@@ -338,6 +338,7 @@ def assemble_attributed_completions_result(
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
+    hydrate_raw: bool = True,
 ) -> AttributedCompletionResult:
     """Assemble attribution and explicit-abandonment evidence populations.
 
@@ -369,6 +370,7 @@ def assemble_attributed_completions_result(
             session_commit_observations=session_commit_observations,
             as_of=as_of,
             repository_context=repository_context,
+            hydrate_raw=hydrate_raw,
         )
 
 
@@ -682,6 +684,7 @@ def _assemble_attributed_completions_result(
     session_commit_observations: list[SessionCommitObservation] | None = None,
     as_of: datetime | None = None,
     repository_context: RepositoryContext | None = None,
+    hydrate_raw: bool = True,
 ) -> AttributedCompletionResult:
     """Assemble rows and structured skips inside the caller's snapshot."""
 
@@ -838,8 +841,16 @@ def _assemble_attributed_completions_result(
         result=result,
     )
     result.rows.sort(key=_evidence_sort_key)
-    rows = _hydrate_completion_facts(
-        store, org_id, result.rows, projected_ci=projected_ci, verified_ci=verified_ci
+    rows = (
+        _hydrate_completion_facts(
+            store,
+            org_id,
+            result.rows,
+            projected_ci=projected_ci,
+            verified_ci=verified_ci,
+        )
+        if hydrate_raw
+        else result.rows
     )
 
     logger.info(

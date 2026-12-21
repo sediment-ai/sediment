@@ -437,6 +437,48 @@ def _adapter_for(contract: object) -> TypeAdapter[object]:
     return TypeAdapter(contract)
 
 
+def _encode_evidence_default(value: object) -> object:
+    if isinstance(value, datetime):
+        return _class_adapter(datetime).dump_python(value, mode="json")
+    raise TypeError(f"unsupported query response value: {type(value).__name__}")
+
+
+_FAST_JSON_ENCODE = json.JSONEncoder(
+    ensure_ascii=True,
+    allow_nan=False,
+    separators=(",", ":"),
+    default=_encode_evidence_default,
+).encode
+
+
+def _can_fast_encode(value: object) -> bool:
+    """Return True when all strings are <= 1024 chars and all numbers are finite."""
+    if isinstance(value, str):
+        return len(value) <= 1024
+    if value is None or isinstance(value, (bool, int, datetime)):
+        return True
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise EvidenceReadError("non_finite_number")
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(_can_fast_encode(item) for item in value)
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                if len(key) > 1024:
+                    return False
+            elif isinstance(key, float):
+                if not math.isfinite(key):
+                    raise EvidenceReadError("non_finite_number")
+            elif key is not None and not isinstance(key, (bool, int)):
+                raise TypeError("unsupported query response object key")
+            if not _can_fast_encode(item):
+                return False
+        return True
+    raise TypeError(f"unsupported query response value: {type(value).__name__}")
+
+
 def encode_evidence_json(
     value: object,
     contract: object,
@@ -452,6 +494,11 @@ def encode_evidence_json(
     adapter = _adapter_for(contract)
     validated = adapter.validate_python(value)
     payload = adapter.dump_python(validated, mode="python", exclude_none=exclude_none)
+    if _can_fast_encode(payload):
+        encoded = _FAST_JSON_ENCODE(payload).encode("ascii")
+        if max_bytes is not None and len(encoded) > max_bytes:
+            raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
+        return encoded
     bounded = bytearray()
     overflow = False
     for chunk in _json_chunks(payload):

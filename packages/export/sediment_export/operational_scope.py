@@ -41,7 +41,7 @@ from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
     RepositoryKey,
-    repository_identity_evidence_of,
+    project_validated_fact_evidence,
     repository_read_key,
     resolve_repository_rows,
 )
@@ -132,7 +132,7 @@ class ReportSources:
                     else ("repo",)
                 )
                 for role in roles:
-                    row = repository_identity_evidence_of(fact, role=role)
+                    row = project_validated_fact_evidence(fact, role=role)
                     self.rows[row.source_table, row.source_fact_id, role] = row
                     key = (
                         row.repository_provider,

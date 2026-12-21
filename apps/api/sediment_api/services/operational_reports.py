@@ -104,12 +104,15 @@ def model_report_payload(
     """Return the canonical base JSON payload for one scoped model report."""
 
     return base_model_report_payload(
-        generate_operational_model_report(
+        _generate_operational_model_report(
             store,
             mirrors,
             org_id,
             scope,
             assembly_policy=assembly_policy,
             report_policy=report_policy,
+            supporting_fact_limit=_SUPPORTING_FACT_LIMIT,
+            attribution_share_fn=derive_model_report_attribution_share,
+            hydrate_raw=False,
         ).result
     )

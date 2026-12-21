@@ -455,18 +455,14 @@ def attach_edit_retention(
             continue
         seen.add(key)
         by_call[(o.org_id, o.agent_harness, o.session_id, o.call_id)].append(o)
+    sibling_sets: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
+    for d in decisions:
+        if d.call_id:
+            sibling_sets[(d.org_id, d.agent_harness, d.session_id, d.call_id)].add(
+                d.file_path
+            )
     sibling_paths: dict[tuple[str, str, str, str], frozenset[str]] = {
-        call_key: frozenset(
-            d.file_path
-            for d in decisions
-            if d.call_id
-            and (d.org_id, d.agent_harness, d.session_id, d.call_id) == call_key
-        )
-        for call_key in {
-            (d.org_id, d.agent_harness, d.session_id, d.call_id)
-            for d in decisions
-            if d.call_id
-        }
+        call_key: frozenset(paths) for call_key, paths in sibling_sets.items()
     }
     out: list[DeveloperDecision] = []
     for d in decisions:

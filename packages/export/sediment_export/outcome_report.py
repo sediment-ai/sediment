@@ -1216,6 +1216,7 @@ def generate_operational_model_report(
         ..., tuple[list[RepoAttributionShare], list[AttributionShareAlert]]
     ]
     | None = None,
+    hydrate_raw: bool = True,
 ) -> OperationalModelReport:
     """Build a scoped model report from one Fact and mirror snapshot."""
     boundary = _report_now(
@@ -1252,7 +1253,12 @@ def generate_operational_model_report(
                 scope=scope,
             )
         return _assemble_model_report(
-            evidence, mirrors, share_fn, report_policy, fate_policy
+            evidence,
+            mirrors,
+            share_fn,
+            report_policy,
+            fate_policy,
+            hydrate_raw=hydrate_raw,
         )
 
 
@@ -1264,6 +1270,8 @@ def _assemble_model_report(
     ],
     report_policy: OutcomeReportPolicy | None,
     fate_policy: FatePolicy | None,
+    *,
+    hydrate_raw: bool = True,
 ) -> OperationalModelReport:
     snapshot, org_id = evidence.snapshot, evidence.org_id
     repository_context = evidence.context
@@ -1428,6 +1436,7 @@ def _assemble_model_report(
             session_commit_observations=cohort.commit_observations,
             as_of=now,
             repository_context=repository_context,
+            hydrate_raw=hydrate_raw,
         )
         since_days = scope.cohort_days if scope else None
         attribution_share, attribution_alerts = share_fn(

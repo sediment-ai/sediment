@@ -75,19 +75,22 @@ def _non_empty_id(v: str) -> str:
 NonEmptyId = Annotated[ScalarIdentity, AfterValidator(_non_empty_id)]
 
 
+_FORGE_HOST_RE = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
+)
+_PROVIDER_REPOSITORY_ID_RE = re.compile(r"[1-9][0-9]{0,19}")
+
+
 def _forge_host(value: str) -> str:
     value = value.lower()
-    if len(value) > 253 or not re.fullmatch(
-        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-        r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*",
-        value,
-    ):
+    if len(value) > 253 or not _FORGE_HOST_RE.fullmatch(value):
         raise ValueError("forge host must be an ASCII DNS hostname without a port")
     return value
 
 
 def _provider_repository_id(value: str) -> str:
-    if not re.fullmatch(r"[1-9][0-9]{0,19}", value):
+    if not _PROVIDER_REPOSITORY_ID_RE.fullmatch(value):
         raise ValueError("repository ID must be canonical positive decimal text")
     return value
 
