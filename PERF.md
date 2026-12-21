@@ -24,14 +24,17 @@ in this file describe a different API and are historical.
   migration, runtime upgrade, timeout, retry or cross-request data cache
   was added.
 
-## Frozen contracts
+## Frozen contract
 
-The 21-case [#578 lock](perf/contracts/hot_endpoints.lock.json) and
-101-case [#579 lock](perf/contract_snapshot.json) are unchanged from
-93bec3d and be8e6cd. Each uses its own disposable database. The first
-replays 638 Inference calls during setup. The second uses 250 Sessions,
-2,500 calls, 3,000 CI outcomes and 40 Quarantine records. The PostgreSQL
-timezone is Europe/London, matching the historical offsets and cursors.
+The 101-case [#579 lock](perf/contract_snapshot.json.gz) is stored
+losslessly compressed (exact byte-for-byte gzip of the original lock
+from be8e6cd). It uses a disposable database with 250 Sessions, 2,500
+Inference calls, 3,000 CI outcomes and 40 Quarantine records.
+`perf/seed_perf_db.py` regenerates `perf/manifest.json` deterministically
+and CI checks its digest against [perf/manifest.sha256](perf/manifest.sha256).
+The PostgreSQL timezone is Europe/London, matching the historical offsets
+and cursors. PR #578's smaller 21-case lock was verified during the rebase
+and retired in favor of this unified 101-case lock.
 
 The strict standalone #579 verifier reports five differences on unchanged
 main. The [paired verifier](perf/verify_pair.py) checks all 101 responses
@@ -51,9 +54,10 @@ with exactly these release changes allowed.
 
 ## Running the gate
 
-[CI](.github/workflows/perf.yml) creates isolated local databases, checks
-both contracts, then runs two fixed-rate k6 trials per revision in
-base, candidate, candidate, base order. Only read routes are measured.
+[CI](.github/workflows/perf.yml) creates an isolated local database,
+verifies the deterministic manifest digest and 101-case contract lock,
+then runs two fixed-rate k6 trials per revision in base, candidate,
+candidate, base order. Only read routes are measured.
 The three POST queries retrieve evidence or context. Setup writes are
 complete before measurement. Each trial has 14 isolated eight-second
 stages followed by 15 seconds at 20 requests per second across all routes.
@@ -165,7 +169,7 @@ reproduce. The longer check does not replace the gate.
 
 ## Historical experiment on d63f4c7
 
-This report records the end-to-end latency optimization of Sediment's 14 read-only HTTP endpoints against a production-mode server and PostgreSQL 17. Every optimization preserves exact HTTP status codes, response headers, and JSON payloads verified by an immutable 101-case contract lock (`perf/contract_snapshot.json`) recorded once before any code changed.
+This report records the end-to-end latency optimization of Sediment's 14 read-only HTTP endpoints against a production-mode server and PostgreSQL 17. Every optimization preserves exact HTTP status codes, response headers, and JSON payloads verified by an immutable 101-case contract lock (`perf/contract_snapshot.json.gz`, lossless gzip of the original snapshot) recorded once before any code changed.
 
 ### Stack and benchmark setup
 
@@ -173,7 +177,7 @@ This report records the end-to-end latency optimization of Sediment's 14 read-on
 - **Runtime**: Python 3.12.16, FastAPI 0.165.2, Starlette 1.9.0, Uvicorn 0.55.0 (pure asyncio, no `uvloop` or `httptools`), Pydantic 2.14.4 (`pydantic-core` 2.50.5), SQLAlchemy 2.1.9, Psycopg 3.3.9 (pure-Python `pq_ctypes`, no `psycopg-c`), PostgreSQL 17.12.
 - **Load generator**: `k6` (`constant-arrival-rate` scenarios in `perf/load_test.js`). Each endpoint runs in its own isolated arrival-rate stage, followed by an `ALL_TOGETHER` stage at 20 requests per second (RPS) across all 14 endpoints.
 - **Dataset**: Deterministic 20,742-row PostgreSQL database (`perf/seed_perf_db.py`) spanning all 15 tables (8 repositories including 2 renames, 250 Sessions, 2,500 Inference calls, 5,000 aliases, 2,500 Developer decisions, 1,250 Edit observations, 500 Rejected edits, 500 Retry linkages, 500 Compute allocations, 1,500 Pushes, 1,500 Session commit observations, 3,000 CI outcomes, 400 pull request merges, 800 pull request revisions, and 40 Quarantine records including 8 releases), followed by `VACUUM ANALYZE`.
-- **Path diversity**: Every endpoint cycles across 16 to 100 distinct parameter combinations from `perf/manifest.json` so response caching can't skew results.
+- **Path diversity**: Every endpoint cycles across 16 to 100 distinct parameter combinations from the deterministically generated `perf/manifest.json` (verified against `perf/manifest.sha256`) so response caching can't skew results.
 - **Contract lock**: `perf/contract_lock.py` asserts exact HTTP status, `content-type`, `cache-control`, and body equality across 101 cases covering operator, retrieval, and ingest credentials, missing authentication, and invalid inputs. The lock runs at concurrency 2 after every change and is never re-recorded.
 - **Noise floor**: Measured as the gap between two consecutive baseline k6 runs (`baseline_run1` and `baseline_run2`) on untouched code. A fix stays only if target p99 improves by more than 5% and more than the endpoint's noise floor without degrading other endpoints.
 

@@ -73,16 +73,13 @@ jobs:
           done
           docker logs sediment-perf-postgres
           exit 1
-      - name: Check frozen fixtures against the base and candidate
+      - name: Check frozen contract against the base and candidate
         run: |
           set -euo pipefail
           db=postgresql+psycopg://postgres:postgres@127.0.0.1:5432
-          docker exec sediment-perf-postgres createdb -U postgres sediment_legacy
-          .venv/bin/python perf/verify_pair.py --legacy --control .perf-control \
-            --database-url "$db/sediment_legacy"
           .venv/bin/python perf/seed_perf_db.py --admin-url "$db/postgres" \
-            --manifest "$RUNNER_TEMP/manifest.json"
-          cmp "$RUNNER_TEMP/manifest.json" perf/manifest.json
+            --manifest perf/manifest.json
+          sha256sum -c perf/manifest.sha256
           .venv/bin/python perf/verify_pair.py --control "$PWD/.perf-control" \
             --database-url "$db/sediment_perf"
       - name: Compare two matched trials per revision

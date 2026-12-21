@@ -102,7 +102,7 @@ def main() -> None:
     parser.add_argument("--provision", action="store_true")
     parser.add_argument("--port", type=int, default=8123)
     parser.add_argument("--manifest", default="perf/manifest.json")
-    parser.add_argument("--lock-file", default="perf/contract_snapshot.json")
+    parser.add_argument("--lock-file", default="perf/contract_snapshot.json.gz")
     parser.add_argument("--verify-contract", action="store_true")
     parser.add_argument("--contract-concurrency", type=int, default=1)
     parser.add_argument("--load-test", action="store_true")

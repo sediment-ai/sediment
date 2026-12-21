@@ -8,6 +8,7 @@ the optimization changed observable behavior and must be rejected.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -21,6 +22,14 @@ import httpx
 
 KEY_HEADERS = ("content-type", "cache-control")
 _ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\+00:00$")
+
+
+def load_contract_snapshot(path: Path) -> dict[str, dict[str, object]]:
+    """Read a plain or gzip-compressed frozen contract snapshot."""
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            return json.load(handle)
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _normalize_session_commit_query(url: str) -> str:
@@ -555,7 +564,7 @@ def main() -> None:
     mode.add_argument("--verify", action="store_true")
     parser.add_argument("--base-url", default="http://127.0.0.1:8123")
     parser.add_argument("--manifest", default="perf/manifest.json")
-    parser.add_argument("--lock-file", default="perf/contract_snapshot.json")
+    parser.add_argument("--lock-file", default="perf/contract_snapshot.json.gz")
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument(
         "--operator-token", default=os.environ.get("PERF_OPERATOR_TOKEN", "")
@@ -602,11 +611,16 @@ def main() -> None:
                     "response": _execute_case(client, case, tokens),
                 }
             lock_path.parent.mkdir(parents=True, exist_ok=True)
-            lock_path.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n")
+            serialized = json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
+            if lock_path.suffix == ".gz":
+                with gzip.open(lock_path, "wb", mtime=0) as handle:
+                    handle.write(serialized.encode("utf-8"))
+            else:
+                lock_path.write_text(serialized, encoding="utf-8")
             print(f"Recorded {len(snapshot)} contract cases to {lock_path}")
             return
 
-    expected_all = json.loads(lock_path.read_text())
+    expected_all = load_contract_snapshot(lock_path)
 
     def check_one(item: tuple[str, dict[str, object]]) -> tuple[str, str | None]:
         cid, entry = item

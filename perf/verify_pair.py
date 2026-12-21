@@ -1,22 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check live responses against main and both frozen performance fixtures."""
+"""Check live responses against main and the frozen 101-case contract lock."""
 
 import argparse
 import json
-import os
 import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from math import sqrt
 from pathlib import Path
 from statistics import NormalDist
-from tempfile import TemporaryDirectory
 
 import httpx
 
-from contract_lock import _execute_case
+from contract_lock import _execute_case, load_contract_snapshot
 from run_perf import (
     INGEST_TOKEN,
     OPERATOR_TOKEN,
@@ -129,7 +126,7 @@ def server(tree, port, env):
 
 
 def verify(control, candidate):
-    cases = json.loads((PERF / "contract_snapshot.json").read_text())
+    cases = load_contract_snapshot(PERF / "contract_snapshot.json.gz")
     if len(cases) != 101:
         raise ValueError("incomplete contract")
 
@@ -151,60 +148,25 @@ def verify(control, candidate):
     print("101 live comparisons passed (96 unchanged, 5 with explicit main changes)")
 
 
-def legacy(tree, runtime, directory):
-    env = dict(
-        os.environ,
-        SEDIMENT_DATABASE_URL=runtime,
-        SEDIMENT_ORG_ID="default",
-        SEDIMENT_OPERATOR_TOKEN=OPERATOR_TOKEN,
-        SEDIMENT_API_BEARER_TOKEN=INGEST_TOKEN,
-        SEDIMENT_GITHUB_WEBHOOK_SECRET="local-performance-fixture-secret",
-        PERF_CATALOG_PATH=str(directory / "catalog.json"),
-        PERF_OPERATOR_TOKEN=OPERATOR_TOKEN,
-        PERF_INGEST_TOKEN=INGEST_TOKEN,
-    )
-    with server(tree, 18125, env) as url:
-        env["PERF_BASE_URL"] = url
-        for script, args in (
-            ("seed_api.py", ["--lock-history"]),
-            ("contract_lock.py", []),
-        ):
-            subprocess.run(
-                [sys.executable, PERF / "scripts" / script, *args],
-                env=env,
-                cwd=ROOT,
-                check=True,
-            )
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--control", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, default=ROOT)
     parser.add_argument("--database-url", required=True)
-    parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--manifest", type=Path, default=PERF / "manifest.json")
     args = parser.parse_args()
     from sqlalchemy.engine import make_url
 
     url = make_url(args.database_url)
-    if url.host != "127.0.0.1" or url.database not in {
-        "sediment_perf",
-        "sediment_legacy",
-    }:
+    if url.host != "127.0.0.1" or url.database != "sediment_perf":
         parser.error("expected an isolated loopback fixture")
     runtime = _provision_roles(args.database_url)
-    with TemporaryDirectory() as tmp:
-        if args.legacy:
-            if url.database != "sediment_legacy":
-                parser.error("legacy needs its own empty sediment_legacy database")
-            legacy(args.candidate, runtime, Path(tmp))
-            return
-        env = _api_env(runtime, json.loads((PERF / "manifest.json").read_text()))
-        with (
-            server(args.control, 18123, env) as control,
-            server(args.candidate, 18124, env) as candidate,
-        ):
-            verify(control, candidate)
+    env = _api_env(runtime, json.loads(args.manifest.read_text()))
+    with (
+        server(args.control, 18123, env) as control,
+        server(args.candidate, 18124, env) as candidate,
+    ):
+        verify(control, candidate)
 
 
 if __name__ == "__main__":

@@ -28,3 +28,4 @@ litellm/config.local.yaml
 !.env.example
 .agents/
 skills-lock.json
+perf/manifest.json

@@ -105,13 +105,13 @@ def test_policy_change_does_not_hide_report_differences():
 
 
 def test_report_rounding_is_exact_for_the_host():
-    import json
     from statistics import NormalDist
 
+    from contract_lock import load_contract_snapshot
     from verify_pair import PERF, check_control, zero_success_interval
 
     cid = "reports_model_outcomes:window_0__primary"
-    frozen = json.loads((PERF / "contract_snapshot.json").read_text())[cid]["response"]
+    frozen = load_contract_snapshot(PERF / "contract_snapshot.json.gz")[cid]["response"]
     live = deepcopy(frozen)
     report = live["body"]["report"]
     del report["signal_funnel"], report["stratification"]
