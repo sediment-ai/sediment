@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.1 — 2026-12-21
+
 ### Performance
 
 - Eliminate worker-pool saturation and HTTP 503 rejections on operational
