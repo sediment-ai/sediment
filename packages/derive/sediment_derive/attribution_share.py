@@ -287,16 +287,7 @@ def _derive_attribution_share_result(
         mirrored_repos.append(
             (key, repo, window_start, window_end, repo_pushes, mirror)
         )
-    if not mirrored_repos and not implicit_boundary:
-        if note_session_ids_by_commit is None:
-            _resolve_note_bindings(
-                store,
-                org_id,
-                repository_context,
-                note_session_ids_by_commit,
-                result.skipped,
-            )
-        return result
+    check_only = not mirrored_repos and not implicit_boundary
 
     if not implicit_boundary and note_session_ids_by_commit is not None:
         # Jaccard needs organization activity. Only named Sessions can
@@ -316,11 +307,21 @@ def _derive_attribution_share_result(
             windows(attribution_policy.git_notes.lookback_window_minutes),
             {sid for ids in note_session_ids_by_commit.values() for sid in ids},
             candidate_limit,
+            check_only=check_only,
         )
-        candidates = [(call, tokenize(render_scoring_text(call))) for call in calls]
+        candidates = (
+            []
+            if check_only
+            else [(call, tokenize(render_scoring_text(call))) for call in calls]
+        )
     else:
         candidates = _scope_candidates(
-            store, org_id, pushes, attribution_policy, limit=candidate_limit
+            store,
+            org_id,
+            pushes,
+            attribution_policy,
+            limit=candidate_limit,
+            check_only=check_only,
         )
     if implicit_boundary:
         # Repository capture can precede an eligible call in the grace window.

@@ -479,3 +479,62 @@ def test_lifecycle_route_rejects_invalid_nested_count(client, monkeypatch, tmp_p
     )
     assert response.status_code == 500
     assert response.json() == {"detail": "work failed"}
+
+
+def test_model_outcomes_missing_mirrors_returns_409_on_candidate_limits(
+    client, monkeypatch, tmp_path
+) -> None:
+    from datetime import timedelta
+
+    from sediment_api.config import settings
+    from sediment_api.services import operational_reports
+    from sediment_core import ForgeProvider, Push
+    from sediment_core import store as store_module
+
+    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "empty-mirrors"))
+    store = client.app.state.fact_store
+    push_time = datetime(2026, 9, 1, 12, 10, tzinfo=UTC)
+    store.store_push(
+        Push(
+            org_id="testorg",
+            provider=ForgeProvider.GITHUB,
+            repo="testorg/service",
+            repository_provider=ForgeProvider.GITHUB,
+            repository_host="github.com",
+            repository_id="9001",
+            clone_url="https://github.com/testorg/service.git",
+            ref="refs/heads/main",
+            before_sha="0" * 40,
+            after_sha="a" * 40,
+            captured_at=push_time,
+        )
+    )
+    for index in range(2):
+        call = _inference_call(f"limit-{index}").model_copy(
+            update={"observed_at": push_time - timedelta(minutes=5 - index)}
+        )
+        store.store_inference_call(call)
+
+    headers = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
+
+    # Exact-limit succeeds with HTTP 200.
+    monkeypatch.setattr(operational_reports, "_SUPPORTING_FACT_LIMIT", 2)
+    ok = client.get("/v1/reports/model-outcomes", params=_params(), headers=headers)
+    assert ok.status_code == 200
+
+    # Over row limit returns HTTP 409 even when mirrors are absent.
+    monkeypatch.setattr(operational_reports, "_SUPPORTING_FACT_LIMIT", 1)
+    over_rows = client.get(
+        "/v1/reports/model-outcomes", params=_params(), headers=headers
+    )
+    assert over_rows.status_code == 409
+    assert over_rows.json() == {"detail": "report evidence exceeds the fixed limit"}
+
+    # Over byte budget returns HTTP 409 even when mirrors are absent.
+    monkeypatch.setattr(operational_reports, "_SUPPORTING_FACT_LIMIT", 10)
+    monkeypatch.setattr(store_module, "INFERENCE_PROJECTION_BYTES_LIMIT", 10)
+    over_bytes = client.get(
+        "/v1/reports/model-outcomes", params=_params(), headers=headers
+    )
+    assert over_bytes.status_code == 409
+    assert over_bytes.json() == {"detail": "report evidence exceeds the fixed limit"}

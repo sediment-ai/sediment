@@ -6,7 +6,7 @@ This report summarizes the latency optimizations applied to Sediment's 14 read-o
 
 - **Repository evidence limits and historical visibility:** CI reads and Session dossiers check the organization-wide count of visible source roles (counting both pull request roles) and the separate rename limit before using compact witness context. Sessions without commits still enforce these limits; oversized populations return HTTP 409.
 - **Exact CI selectors require a visible name:** An exact repository ID selector skips full witness resolution only when a visible CI Fact declares a name at the requested boundary. Otherwise the witness resolver checks other Facts and renames. A missing explicit boundary uses the latest visible repository capture.
-- **Bounded evidence and snapshot isolation (ADR 0020):** Total evidence byte budgets are verified before transferring message payloads, SQLAlchemy statement reuse retains only parameterized SQL shapes with zero cross-request data caching, and timestamp columns stay native.
+- **Bounded evidence and snapshot isolation (ADR 0020):** Total evidence byte budgets are verified before transferring message payloads (including when repository mirrors are absent on explicit-boundary attribution share reads), `encode_evidence_json` restricts its C `JSONEncoder` fast path to payloads whose aggregate worst-case ASCII JSON byte bound fits within `min(max_bytes, 512 KiB)` (preserving `1.13 MiB` peak memory on oversized Unicode collections, matching `main`), SQLAlchemy statement reuse retains only parameterized SQL shapes with zero cross-request data caching, and timestamp columns stay native.
 - **No migrations, capacity changes, or contract changes:** No Alembic migration, worker slot/queue change (`QUERY_SLOTS = 2` with zero admission queue preserved per ADR 0020), timeout, retry, or cross-request data cache was added. `packages/core` uses `psycopg[binary]>=3.3.9` so libpq row decoding runs in C rather than pure-Python `ctypes`.
 
 ## Benchmark results on `main` (`26103b0`)
@@ -67,9 +67,9 @@ Tracing admission, queue time, SQL, derivation, and serialization against merged
    - On `ubuntu-24.04` (`base-b` in run `50798103300`), the mixed 503 hit **`query_commit` (1/18)** right behind three back-to-back `query_session_dossier` requests (`79–123 ms`).
    - In a 3×-equivalent local stress test (`6 RPS` reports / `60 RPS` mixed, reproducing hosted run `50698042666`'s `18.8%` isolated report 503s and `5.7%` mixed 503s), `a5de2a9`'s `51/901` mixed 503s attributed to **`query_context_selected` (31/51, 61%)** blocked by two concurrent `query_context_discover` requests, **`query_session_dossier` (13/51, 25%)**, **`query_commit` (6/51, 12%)**, and **`query_evidence_inventory` (1/51, 2%)**, with **`0/51` on `reports_model_outcomes`**.
 
-### Matched `ubuntu-24.04` Linux comparison (`a5de2a9` vs `#584`, run `50798103300`)
+### Matched `ubuntu-24.04` Linux comparison (`a5de2a9` vs `#585` initial `0be319f`, run `50798103300`)
 
-Two interleaved trials per revision (`base-a`, `candidate-a`, `candidate-b`, `base-b`) at unchanged arrival rates on the same `ubuntu-24.04` runner and maintained PostgreSQL 17 image (`101/101` contract lock matched byte-for-byte). Both candidate trials recorded **0 HTTP 503s, 0 other errors, and 0 dropped arrivals** across all 14 isolated routes and combined `ALL_TOGETHER`.
+Two interleaved trials per revision (`base-a`, `candidate-a`, `candidate-b`, `base-b`) at unchanged arrival rates on the same `ubuntu-24.04` runner and maintained PostgreSQL 17 image (`101/101` contract lock matched byte-for-byte). Both candidate trials recorded **0 HTTP 503s, 0 other errors, and 0 dropped arrivals** across all 14 isolated routes and combined `ALL_TOGETHER`. (Measured on `0be319f` before the three review fixes; see the post-fix matched comparison below for the ~2–7 ms SQL budget-preflight trade-off on mirror-absent `reports_model_outcomes`.)
 
 | Endpoint | RPS | `a5de2a9` Trial 1 / 2 p50 / p95 / p99 (ms) | `#584` Trial 1 / 2 p50 / p95 / p99 (ms) | Worse p99 change | 503s (`a5de2a9` → `#584`) |
 |---|---:|---|---|---|---|
@@ -96,25 +96,39 @@ Per-route mixed (`ALL_TOGETHER`, 20 RPS) worker-pool latencies on `ubuntu-24.04`
 - `query_context_discover`: `51.23 / 58.65 ms` → **`36.37 / 38.75 ms`** (`0` 503s)
 - `query_context_selected`: `12.56 / 13.02 ms` → **`9.34 / 9.33 ms`** (`0` 503s)
 
-### Matched local comparison (macOS arm64, `a5de2a9` vs `#584`, worse of two trials)
+### Matched local comparison after review fixes (macOS arm64, `a5de2a9` vs updated `#585`)
 
-| Endpoint | `a5de2a9` p50 / p95 / p99 (ms) | `#584` p50 / p95 / p99 (ms) | p99 change | 503s / dropped |
-|---|---:|---:|---:|---|
-| `reports_model_outcomes` (2 RPS) | 228.15 / 324.04 / 325.25 | 103.75 / 129.59 / 134.14 | **-58.8%** | 0 / 0 |
-| `query_session_dossier` (4 RPS) | 64.49 / 78.46 / 112.80 | 38.16 / 40.50 / 51.90 | **-54.0%** | 0 / 0 |
-| `query_commit` (4 RPS) | 51.85 / 54.33 / 67.28 | 23.11 / 25.10 / 29.52 | **-56.1%** | 0 / 0 |
-| `query_ci_outcome` (4 RPS) | 37.90 / 54.50 / 58.77 | 18.60 / 26.98 / 34.18 | **-41.8%** | 0 / 0 |
-| `query_ci_failures` (4 RPS) | 41.44 / 51.16 / 52.16 | 24.27 / 26.48 / 27.19 | **-47.9%** | 0 / 0 |
-| `query_context_selected` (8 RPS) | 19.93 / 23.39 / 25.64 | 15.05 / 17.32 / 20.36 | **-20.6%** | 0 / 0 |
-| **Combined (`ALL_TOGETHER`, 20 RPS)** | **7.75 / 43.94 / 283.99** | **7.17 / 26.57 / 94.66** | **-66.7%** | **0 / 0** |
+Four interleaved trials (`main` T1, `#585` T1, `main` T2, `#585` T2) on identical seeded PostgreSQL 17 (`sediment_perf`) and production Uvicorn (`QUERY_SLOTS = 2`, zero admission queue). Both historical contract locks passed without re-recording (`perf/contract_snapshot.json`: `101/101` live comparisons identical; `perf/contracts/hot_endpoints.lock.json`: `21/21` cases). All trials recorded **0 HTTP 503s, 0 other errors, and 0 dropped arrivals**.
+
+| Endpoint | RPS | `a5de2a9` Trial 1 / 2 p50 / p95 / p99 (ms) | Updated `#585` Trial 1 / 2 p50 / p95 / p99 (ms) | Worse p99 change | 503 / OErr / Dropped |
+|---|---:|---|---|---|---|
+| `v1_me` | 60 | 2.60/3.38/4.33 · 1.93/2.70/3.12 | 2.71/3.93/5.10 · 2.03/2.78/3.55 | +17.8% (+0.77 ms, within 1.21 ms noise) | 0 / 0 / 0 |
+| `v1_facts` | 20 | 10.58/13.41/19.36 · 10.35/12.77/18.99 | 9.91/13.46/14.87 · 9.83/13.07/19.04 | -1.7% | 0 / 0 / 0 |
+| `v1_session_facts` | 40 | 5.02/6.98/7.88 · 4.75/6.55/7.33 | 4.64/7.08/8.26 · 4.52/6.04/7.00 | +4.8% (within 0.55 ms noise) | 0 / 0 / 0 |
+| `v1_session_inference_calls` | 40 | 5.40/7.19/7.83 · 4.78/6.70/7.17 | 4.74/6.94/7.84 · 4.25/6.30/7.38 | +0.1% (within 0.66 ms noise) | 0 / 0 / 0 |
+| `query_ci_outcome` | 4 | 35.45/51.07/55.97 · 33.58/51.44/53.65 | 16.08/26.69/26.85 · 19.08/26.82/35.69 | **-36.2%** | 0 / 0 / 0 |
+| `query_ci_failures` | 4 | 39.72/45.45/48.50 · 39.99/47.83/48.88 | 22.76/27.21/29.69 · 24.39/27.99/28.77 | **-39.3%** | 0 / 0 / 0 |
+| `query_session_dossier` | 4 | 61.98/75.59/99.28 · 61.56/74.49/102.74 | 37.43/39.82/41.07 · 37.30/40.80/51.18 | **-50.2%** | 0 / 0 / 0 |
+| `query_commit` | 4 | 49.36/51.27/51.74 · 50.44/52.98/53.59 | 22.24/24.35/24.82 · 22.49/25.19/29.56 | **-44.8%** | 0 / 0 / 0 |
+| `query_evidence_inventory` | 15 | 8.40/10.12/10.94 · 7.74/9.47/9.89 | 6.64/8.86/9.46 · 7.26/8.61/9.24 | **-13.5%** | 0 / 0 / 0 |
+| `query_evidence_manifest` | 15 | 8.40/9.84/10.69 · 7.77/9.71/11.30 | 6.98/9.01/10.22 · 7.19/8.44/9.86 | **-9.6%** | 0 / 0 / 0 |
+| `query_evidence_read` | 15 | 8.61/10.61/12.54 · 7.91/9.49/9.78 | 7.09/8.99/10.00 · 7.45/8.80/9.90 | **-20.3%** | 0 / 0 / 0 |
+| `query_context_discover` | 4 | 50.93/55.31/58.84 · 52.42/55.85/56.70 | 46.13/49.15/50.20 · 44.00/51.22/62.36 | p50 **-12.0%**, p95 **-8.3%** (mixed p99 **-33.6%**) | 0 / 0 / 0 |
+| `query_context_selected` | 8 | 17.95/20.22/20.99 · 17.64/20.52/22.91 | 15.22/18.35/32.99 · 14.72/17.86/19.35 | p50 **-15.2%**, p95 **-10.6%** (T1 single-req spike; mixed p99 **-34.9%**) | 0 / 0 / 0 |
+| **`reports_model_outcomes`** | **2** | **225.79/309.87/310.16 · 226.86/307.27/307.84** | **101.40/130.27/130.58 · 103.68/138.35/141.63** | **-54.3%** | **0 / 0 / 0** |
+| **`ALL_TOGETHER`** | **20** | **7.75/44.22/269.64 · 7.16/43.65/280.83** | **6.77/27.02/93.75 · 6.76/27.51/93.48** | **-66.6%** | **0 / 0 / 0** |
+
+**Post-fix trade-offs and memory verification:**
+- Adding the SQL payload-budget preflight (`check_only=True` in `report_share_candidates` and `read_attribution_candidates`) when mirrors are absent preserves exact `OperationalReportLimitExceeded` / HTTP 409 row-limit and byte-budget semantics while still skipping payload transfer, hydration, and tokenization. Cost vs. the earlier unguarded early return (`0be319f`): `~+2–7 ms` on `reports_model_outcomes` (`134.14 ms` → `141.63 ms` worse local p99; still **-54.3%** vs. `main`), with `ALL_TOGETHER` p99 unchanged (`94.66 ms` → `93.75 ms`, **-66.6%** vs. `main`).
+- Bounding the `encode_evidence_json` C fast path by aggregate worst-case ASCII byte budget (`<= min(max_bytes, 512 KiB)`, charging 6 bytes/char for ASCII and 12 bytes/char for non-ASCII) reduced `tracemalloc` peak memory on `{"items": ["😀" * 1024] * 1024}` (`max_bytes = 1 MiB`) from **`24.01 MiB`** (`0be319f`) back to **`1.13 MiB`** (identical to `main`'s `1.13 MiB`) while preserving the fast path for normal bounded responses.
 
 ## Kept optimizations
 
 1. **Single-pass repository boundary and witness context (`apps/api/sediment_api/routers/query.py`, `packages/core/sediment_core/store.py`):** Added `FactStore.repository_context_boundary` / `repository_context_as_of` (`_CI_CONTEXT_SUMMARY`) so exact-ID CI lookups with a visible CI name skip full witness loading, while slug selectors and Session dossiers use `read_repository_witness_context` after checking org-wide limits. Skipped empty `compute_allocations`, empty `observations`, and empty `read_delivery_summaries` round-trips on Session dossiers.
 2. **Unified HashAggregate witness read, snapshot quarantine caching, and batched report cursor (`packages/core/sediment_core/store.py`):** Rewrote `read_repository_context_witnesses` into a cached parameterized `UNION ALL` statement using a shared `_active_quarantined_cte` and `GROUP BY` + `min(pk)` HashAggregates instead of 7 separate `DISTINCT ON` sorts (2 queries instead of 8–10); cached `quarantine_revision(org_id)` strictly within each `REPEATABLE READ READ ONLY` `_FactSnapshot` (5 queries → 1); increased `_read_report_calls` batching from `yield_per=1` to `yield_per=256` after byte-budget preflight (cutting 600 `FETCH 1` round-trips to 3); and consolidated `_stream_context_scan` preflight/metadata queries (10 → 3 for discovery, 5 → 2 for selected) while keeping `yield_per=1` on the content stream.
-3. **Derivation and summary-report hot paths (`packages/derive/sediment_derive/attribution_share.py`, `packages/derive/sediment_derive/survival.py`, `packages/derive/sediment_derive/repository_identity.py`, `packages/export/sediment_export/operational_scope.py`, `packages/export/sediment_export/attributed_completions.py`, `packages/export/sediment_export/outcome_report.py`, `apps/api/sediment_api/services/operational_reports.py`):** Short-circuited mirror-absent `report_share_candidates` reads when an explicit boundary is supplied and no repository has an open mirror; replaced `attach_edit_retention`'s `O(N^2)` `sibling_paths` comprehension with a single `O(N)` pass; added call-local validation caching in `resolve_repository_rows` and fast field comparison in `RepositoryContext.resolve_fact` / `resolve_reference`; and added `hydrate_raw=False` for the summary-only `model_report_payload` path so it avoids re-reading raw `DeveloperDecision` payloads.
+3. **Derivation and summary-report hot paths (`packages/derive/sediment_derive/attribution_share.py`, `packages/derive/sediment_derive/attribution.py`, `packages/derive/sediment_derive/survival.py`, `packages/derive/sediment_derive/repository_identity.py`, `packages/export/sediment_export/operational_scope.py`, `packages/export/sediment_export/attributed_completions.py`, `packages/export/sediment_export/outcome_report.py`, `apps/api/sediment_api/services/operational_reports.py`):** Kept SQL row-limit and byte-budget preflight checks (`check_only=True`) on mirror-absent explicit-boundary attribution share reads while skipping payload transfer, hydration, and tokenization; replaced `attach_edit_retention`'s `O(N^2)` `sibling_paths` comprehension with a single `O(N)` pass; added call-local validation caching in `resolve_repository_rows` and fast field comparison in `RepositoryContext.resolve_fact` / `resolve_reference`; and added `hydrate_raw=False` for the summary-only `model_report_payload` path so it avoids re-reading raw `DeveloperDecision` payloads.
 4. **Native libpq C extension (`packages/core/pyproject.toml`, `uv.lock`):** Switched `psycopg>=3.3.9` to `psycopg[binary]>=3.3.9`, replacing pure-Python `pq_ctypes` row decoding with C (`psycopg.pq.__impl__ == "binary"`), cutting report latency by ~35% and restoring positive 2-thread scaling (`0.84x` → `1.22x`).
-5. **Hot validator, encoder, and CI resolution fast paths (`packages/core/sediment_core/models.py`, `packages/core/sediment_core/evidence.py`, `packages/derive/sediment_derive/ci_resolution.py`):** Pre-compiled `_FORGE_HOST_RE`, `_PROVIDER_REPOSITORY_ID_RE`, and `_COMMIT_SHA_RE`; added a C `JSONEncoder` fast path in `encode_evidence_json` for payloads whose strings are `<= 1,024` chars while preserving `_json_chunks` for oversized strings and `non_finite_number` precedence; and kept the single-outcome fast path in `_run_identity`.
+5. **Hot validator, encoder, and CI resolution fast paths (`packages/core/sediment_core/models.py`, `packages/core/sediment_core/evidence.py`, `packages/derive/sediment_derive/ci_resolution.py`):** Pre-compiled `_FORGE_HOST_RE`, `_PROVIDER_REPOSITORY_ID_RE`, and `_COMMIT_SHA_RE`; added an aggregate-budget-bounded C `JSONEncoder` fast path in `encode_evidence_json` (`<= min(max_bytes, 512 KiB)` worst-case ASCII bytes and `<= 1,024` chars per string) while falling back to streaming `_json_chunks` for larger or Unicode-heavy payloads and preserving `non_finite_number` precedence; and kept the single-outcome fast path in `_run_identity`.
 
 ## Reverted experiments
 

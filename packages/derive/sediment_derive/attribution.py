@@ -741,6 +741,7 @@ def _scope_candidates(
     policy: AttributionPolicy,
     *,
     limit: int | None = None,
+    check_only: bool = False,
 ) -> list[_Candidate]:
     """The org's inference calls inside the scope's widest possible window,
     tokenized once. Shared with ``attribution_share.py``, which needs the same
@@ -760,7 +761,11 @@ def _scope_candidates(
     read_kwargs: dict[str, object] = {"observed_between": (lo, hi)}
     if limit is not None:
         read_kwargs["limit"] = limit
+    if check_only:
+        read_kwargs["check_only"] = True
     calls = store.read_attribution_candidates(org_id, **read_kwargs)
+    if check_only:
+        return []
     return [(call, tokenize(render_scoring_text(call))) for call in calls]
 
 

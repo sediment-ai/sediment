@@ -17,6 +17,7 @@ from sediment_core.store import OperationalReportLimitExceeded
 from sediment_export.derived_bundle import canonical_json_bytes
 from sqlalchemy import Select, create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.sql import visitors
 
 from sim.capacity_storage import training_fixture
 from sim.inference_storage import (
@@ -234,6 +235,7 @@ def test_metadata_probe(postgres_engine, tmp_path, monkeypatch, path, expression
     monkeypatch.setattr("sim.storage_reads.measured_io", lambda *args: next(traces))
     log = tmp_path / "log"
     log.touch()
+    injected = 0
     if expression != "normal":
         c = inference_calls.c
         extra = {
@@ -245,10 +247,20 @@ def test_metadata_probe(postgres_engine, tmp_path, monkeypatch, path, expression
             "json": func.to_json(inference_calls.table_valued()),
         }[expression]
 
+        def add_extra(element):
+            nonlocal injected
+            if (
+                isinstance(element, Select)
+                and inference_calls in element.get_final_froms()
+            ):
+                injected += 1
+                return element.add_columns(extra.label("unused"))
+            return None
+
         @event.listens_for(postgres_engine, "before_execute", retval=True)
         def inject(conn, stmt, multi, params, opts):
-            if isinstance(stmt, Select) and inference_calls in stmt.get_final_froms():
-                stmt = stmt.add_columns(extra.label("unused"))
+            if isinstance(stmt, Select):
+                stmt = visitors.replacement_traverse(stmt, {}, add_extra)
             return stmt, multi, params
 
     args = (
@@ -265,9 +277,10 @@ def test_metadata_probe(postgres_engine, tmp_path, monkeypatch, path, expression
     if expression != "normal":
         with pytest.raises(ValueError, match="unexpected payload projection"):
             probe(*args)
+        assert injected > 0
         return
     for result in probe(*args).values():
-        assert result["counters"] == {"queries": 3 if path == "metadata" else 4}
+        assert result["counters"] == {"queries": 3 if path == "metadata" else 2}
 
 
 @pytest.mark.parametrize("calls", [None, 1, 3, 4])

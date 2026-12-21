@@ -2182,6 +2182,7 @@ class _FactReadMixin:
         limit: int | None = None,
         note_session_ids: set[str] | None = None,
         notes_observed_between: tuple[datetime, datetime] | None = None,
+        check_only: bool = False,
     ) -> list[ReportInferenceCall]:
         with self._snap() as snapshot:
             org_id = _EVIDENCE_ORG.validate_python(org_id)
@@ -2225,7 +2226,11 @@ class _FactReadMixin:
                 population,
             ]
             return _read_report_calls(
-                snapshot._connection, conditions, limit, "Attribution candidate cohort"
+                snapshot._connection,
+                conditions,
+                limit,
+                "Attribution candidate cohort",
+                check_only=check_only,
             )
 
     def read_report_inference_calls(
@@ -3254,6 +3259,8 @@ class _FactSnapshot(_FactReadMixin):
         note_activity: list[tuple[datetime, datetime]],
         sessions: set[str],
         limit: int | None,
+        *,
+        check_only: bool = False,
     ) -> list[ReportInferenceCall]:
         """Apply inclusive scoring windows and Session eligibility before byte and row limits."""
         c = inference_calls.c
@@ -3288,6 +3295,7 @@ class _FactSnapshot(_FactReadMixin):
             (*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False), population),
             limit,
             "Attribution candidate cohort",
+            check_only=check_only,
         )
 
     def report_missing_pushes(
@@ -4031,7 +4039,12 @@ def _time_windows(windows: list[tuple[datetime, datetime]], column):
 
 
 def _read_report_calls(
-    connection: Connection, conditions: Sequence[object], limit: int | None, label: str
+    connection: Connection,
+    conditions: Sequence[object],
+    limit: int | None,
+    label: str,
+    *,
+    check_only: bool = False,
 ) -> list[ReportInferenceCall]:
     statement = (
         select(
@@ -4053,6 +4066,8 @@ def _read_report_calls(
         limit=limit,
         total_bytes_limit=INFERENCE_PROJECTION_BYTES_LIMIT,
     )
+    if check_only:
+        return []
     with connection.execute(statement.execution_options(yield_per=256)) as rows:
         return [
             ReportInferenceCall(
