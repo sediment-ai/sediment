@@ -439,10 +439,6 @@ paths:
         '400':
           description: The body is not JSON, or not a JSON object — 400 so the exporter
             drops it instead of retrying.
-        '409':
-          description: The batch contains a first-party `sediment.tool_decision`,
-            `sediment.edit_observation`, `sediment.rejected_edit`, or `sediment.retry_linkage`
-            record. Nothing is stored.
         '401':
           description: Missing or invalid credentials
           content:
@@ -1940,26 +1936,6 @@ components:
         commit_sha:
           type: string
           title: Commit Sha
-        attribution_sources:
-          items:
-            $ref: '#/components/schemas/AttributionSource'
-          type: array
-          title: Attribution Sources
-        minimum_similarity:
-          anyOf:
-          - type: number
-          - type: 'null'
-          title: Minimum Similarity
-        maximum_similarity:
-          anyOf:
-          - type: number
-          - type: 'null'
-          title: Maximum Similarity
-        attributed_files:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Attributed Files
         session_commit_observation_ids:
           items:
             type: string
@@ -1975,24 +1951,8 @@ components:
       required:
       - repo
       - commit_sha
-      - attribution_sources
-      - minimum_similarity
-      - maximum_similarity
-      - attributed_files
       title: AttributedCommitSummary
-      description: 'Observation-backed Session edge with compatibility Attribution
-        fields.
-
-
-        ``attribution_sources`` is empty. Similarity extrema and ``attributed_files``
-
-        are unavailable (None), so the Session dossier omits them from JSON.'
-    AttributionSource:
-      type: string
-      enum:
-      - git_notes
-      - jaccard
-      title: AttributionSource
+      description: Observation-backed Session-to-commit edge in a Session dossier.
     CIOutcomeFound:
       properties:
         found:
@@ -2243,13 +2203,8 @@ components:
       - occurred_at
       - captured_at
       title: ComputeAllocationSummary
-      description: 'One visible Compute allocation; a list beside the timeline, never
-        in it.
+      description: 'One visible Compute allocation for a Session.
 
-
-        ``sediment doctor`` copies on developer machines reject timeline event
-
-        types outside their fixed set, so the timeline vocabulary stays closed.
 
         The route omits null fields, so an unknown limit is an absent key; the
 
@@ -3464,6 +3419,7 @@ components:
           - edit_observation
           - rejected_edit
           - retry_linkage
+          - compute_allocation
           title: Event Type
         fact_id:
           type: string
@@ -3574,6 +3530,20 @@ components:
           - type: string
           - type: 'null'
           title: Accepted Call Id
+        allocation_source:
+          anyOf:
+          - $ref: '#/components/schemas/ComputeAllocationSource'
+          - type: 'null'
+        cpu_millicores:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cpu Millicores
+        memory_bytes:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Memory Bytes
       type: object
       required:
       - event_type

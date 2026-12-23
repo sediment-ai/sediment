@@ -167,10 +167,13 @@ def session_compatibility_evidence(
     store: FactStore = Depends(get_store),
 ) -> dict[str, object]:
     try:
-        calls = store.read_compatibility_inference_evidence(settings.org_id, session_id)
-        decisions, observations = store.read_compatibility_evidence(
-            settings.org_id, session_id
-        )
+        with store.read_snapshot() as snapshot:
+            calls = snapshot.read_compatibility_inference_evidence(
+                settings.org_id, session_id
+            )
+            decisions, observations = snapshot.read_compatibility_evidence(
+                settings.org_id, session_id
+            )
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return {

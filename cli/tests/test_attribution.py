@@ -47,7 +47,7 @@ def _isolate_real_state(
     monkeypatch.setattr(client, "CONFIG_PATH", isolated / ".sediment/config.json")
     monkeypatch.setenv("SEDIMENT_ATTRIBUTION_LOG", str(isolated / "attribution.log"))
     for name in (
-        "SEDIMENT_OTLP_ENDPOINT",
+        "SEDIMENT_EVENTS_ENDPOINT",
         "SEDIMENT_INGEST_TOKEN",
         "SEDIMENT_API_BEARER_TOKEN",
         "OTEL_EXPORTER_OTLP_HEADERS",
@@ -291,7 +291,7 @@ def test_cursor_native_workspace_write_reaches_commit_observation(
         text=True,
         env={
             **os.environ,
-            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint,
             "SEDIMENT_INGEST_TOKEN": "cursor-token",
         },
     )
@@ -349,7 +349,7 @@ def test_cursor_absolute_write_selects_nested_repository(
         text=True,
         env={
             **os.environ,
-            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint,
             "SEDIMENT_INGEST_TOKEN": "cursor-token",
         },
     )
@@ -396,7 +396,7 @@ def test_cursor_ambiguous_roots_skip_mark_but_keep_decision(
         ["cursor-hook"],
         cwd=first,
         stdin=json.dumps(payload),
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
 
     assert result.returncode == 0, result.stderr
@@ -435,7 +435,7 @@ def test_cursor_invalid_repository_paths_skip_mark_with_diagnostic(
         ["cursor-hook"],
         cwd=repo,
         stdin=json.dumps(payload),
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
 
     assert result.returncode == 0, result.stderr
@@ -456,7 +456,7 @@ def test_cursor_successful_write_marks_and_emits_implicit_accept(
         cwd=repo,
         stdin=json.dumps(payload),
         extra_env={
-            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint,
             "SEDIMENT_INGEST_TOKEN": "cursor-token",
             "OTEL_RESOURCE_ATTRIBUTES": "team=design,user.id=cursor-user",
         },
@@ -520,7 +520,7 @@ def test_cursor_failure_and_tab_mark_without_decision(
         ["cursor-hook"],
         cwd=tmp_path,
         stdin=json.dumps(payload),
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
 
     assert result.returncode == 0, result.stderr
@@ -544,7 +544,7 @@ def test_cursor_missing_call_id_marks_without_inventing_decision(
         ["cursor-hook"],
         cwd=repo,
         stdin=json.dumps(payload),
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
 
     assert result.returncode == 0
@@ -575,7 +575,7 @@ def test_cursor_malformed_or_unsupported_input_exits_zero(
         ["cursor-hook"],
         cwd=repo,
         stdin=payload,
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
 
     assert result.returncode == 0
@@ -594,7 +594,7 @@ def test_cursor_invalid_endpoint_and_delivery_failure_exit_zero(tmp_path: Path) 
             cwd=repo,
             stdin=json.dumps(_cursor_payload(repo)),
             extra_env={
-                "SEDIMENT_OTLP_ENDPOINT": endpoint,
+                "SEDIMENT_EVENTS_ENDPOINT": endpoint,
                 "SEDIMENT_INGEST_TOKEN": "must-not-leak",
             },
         )
@@ -614,7 +614,7 @@ def test_cursor_non_2xx_delivery_exits_zero(
         ["cursor-hook"],
         cwd=repo,
         stdin=json.dumps(_cursor_payload(repo)),
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
 
     assert result.returncode == 0
@@ -717,7 +717,7 @@ def test_stamp_delivers_session_commit_observations_and_clears_markers(
     result = run_cli(
         ["stamp"],
         cwd=repo,
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
     assert result.returncode == 0, result.stderr
     assert not marker_file(repo).exists()
@@ -766,7 +766,7 @@ def test_stamp_offline_enqueues_to_wal_and_replays_cleanly(tmp_path: Path) -> No
     wal_dir = tmp_path / "wal"
     env = {
         "SEDIMENT_DELIVERY_DIR": str(wal_dir),
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{port}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{port}",
         "SEDIMENT_INGEST_TOKEN": "wal-token",
     }
     stamped = run_cli(["stamp"], cwd=repo, extra_env=env)
@@ -804,7 +804,7 @@ def test_stamp_without_markers_is_noop(
     result = run_cli(
         ["stamp"],
         cwd=repo,
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
     assert result.returncode == 0
     assert _CursorDecisionCapture.requests == []
@@ -820,7 +820,7 @@ def test_stamp_network_failure_without_wal_retains_markers_and_exits_zero(
         ["stamp"],
         cwd=repo,
         extra_env={
-            "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:9",
+            "SEDIMENT_EVENTS_ENDPOINT": "http://127.0.0.1:9",
             "SEDIMENT_INGEST_TOKEN": "tok",
         },
     )
@@ -853,7 +853,7 @@ def test_stamp_keeps_markers_when_every_event_is_skipped(
     result = run_cli(
         ["stamp"],
         cwd=repo,
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
     assert result.returncode == 0, result.stderr
     assert marker_file(repo).exists()
@@ -879,7 +879,7 @@ def test_stamp_clears_markers_when_an_event_is_stored_or_duplicated(
     result = run_cli(
         ["stamp"],
         cwd=repo,
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
     assert result.returncode == 0, result.stderr
     assert not marker_file(repo).exists()
@@ -893,16 +893,16 @@ def test_stamp_env_fills_delivery_dir_beside_a_process_endpoint(
     env_file = home / ".sediment" / "env.sh"
     env_file.parent.mkdir(parents=True)
     env_file.write_text(
-        "export SEDIMENT_OTLP_ENDPOINT='http://from-file'\n"
+        "export SEDIMENT_EVENTS_ENDPOINT='http://from-file'\n"
         "export SEDIMENT_INGEST_TOKEN='file-token'\n"
         "export SEDIMENT_DELIVERY_DIR='/from/file'\n"
     )
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://from-process")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "http://from-process")
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     monkeypatch.delenv("SEDIMENT_DELIVERY_DIR", raising=False)
     env, _ = attribution._stamp_settings(make_repo(tmp_path / "repo"))
-    assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-process"
+    assert env["SEDIMENT_EVENTS_ENDPOINT"] == "http://from-process"
     assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
     assert env["SEDIMENT_DELIVERY_DIR"] == "/from/file"
 
@@ -914,16 +914,16 @@ def test_stamp_env_keeps_process_delivery_dir_when_file_supplies_endpoint(
     env_file = home / ".sediment" / "env.sh"
     env_file.parent.mkdir(parents=True)
     env_file.write_text(
-        "export SEDIMENT_OTLP_ENDPOINT='http://from-file'\n"
+        "export SEDIMENT_EVENTS_ENDPOINT='http://from-file'\n"
         "export SEDIMENT_INGEST_TOKEN='file-token'\n"
         "export SEDIMENT_DELIVERY_DIR='/from/file'\n"
     )
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("SEDIMENT_EVENTS_ENDPOINT", raising=False)
     monkeypatch.delenv("SEDIMENT_INGEST_TOKEN", raising=False)
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", "/from/process")
     env, _ = attribution._stamp_settings(make_repo(tmp_path / "repo"))
-    assert env["SEDIMENT_OTLP_ENDPOINT"] == "http://from-file"
+    assert env["SEDIMENT_EVENTS_ENDPOINT"] == "http://from-file"
     assert env["SEDIMENT_INGEST_TOKEN"] == "file-token"
     assert env["SEDIMENT_DELIVERY_DIR"] == "/from/process"
 
@@ -936,7 +936,7 @@ def test_stamp_reads_managed_env_file_when_hook_env_is_bare(
     env_file = home / ".sediment" / "env.sh"
     env_file.parent.mkdir(parents=True)
     env_file.write_text(
-        f"export SEDIMENT_OTLP_ENDPOINT='{cursor_decision_endpoint}'\n"
+        f"export SEDIMENT_EVENTS_ENDPOINT='{cursor_decision_endpoint}'\n"
         "export SEDIMENT_INGEST_TOKEN='cursor-token'\n"
     )
     mark(repo, session="sess-envfile", extra_env={"HOME": str(home)})
@@ -958,7 +958,7 @@ def test_zipapp_runs_hooks_outside_checkout(
     env = {
         "HOME": str(tmp_path / "home"),
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+        "SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint,
         "SEDIMENT_INGEST_TOKEN": "cursor-token",
     }
     marked = subprocess.run(
@@ -993,7 +993,7 @@ def test_installed_hook_stamps_new_head_and_consumes_marker(
     repo = make_repo(tmp_path / "repo")
     installed = run_cli(["install", str(repo), "--no-agents"], cwd=repo)
     assert installed.returncode == 0, installed.stderr
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", cursor_decision_endpoint)
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", cursor_decision_endpoint)
     mark(repo, session="verify-stamp")
     assert marker_file(repo).exists()
 
@@ -1186,7 +1186,7 @@ def test_install_in_linked_worktree_targets_common_hooks_dir(
         text=True,
         env={
             **os.environ,
-            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint,
             "SEDIMENT_INGEST_TOKEN": "cursor-token",
         },
     )
@@ -1271,7 +1271,7 @@ def test_stamp_dedupes_duplicate_markers(
     run_cli(
         ["stamp"],
         cwd=repo,
-        extra_env={"SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint},
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
     )
     assert len(_CursorDecisionCapture.requests) == 1
     events = _CursorDecisionCapture.requests[0][2]["events"]
@@ -1464,7 +1464,7 @@ def test_cursor_managed_hook_leaves_parent_credentials_intact(
 ):
     _, repo, _, environment = cursor_managed_install
     inherited = {
-        "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:1",
+        "SEDIMENT_EVENTS_ENDPOINT": "http://127.0.0.1:1",
         "SEDIMENT_INGEST_TOKEN": "parent-token",
         "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer parent-token",
         "OTEL_RESOURCE_ATTRIBUTES": "user.id=parent",
@@ -1487,7 +1487,7 @@ def test_cursor_installed_hook_loads_managed_environment(
 ):
     mod, repo, config, _ = cursor_managed_install
     if stale_parent:
-        monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:1")
+        monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "http://127.0.0.1:1")
         monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "another-deployments-token")
     mod._agents()[2].edit()
     command = json.loads(config.read_text())["hooks"]["postToolUse"][0]["command"]
@@ -1530,7 +1530,7 @@ def test_cursor_no_env_reinstall_preserves_external_environment(cursor_managed_i
     )
     assert result.returncode == 0
     assert not _CursorDecisionCapture.requests
-    assert "SEDIMENT_OTLP_ENDPOINT" in result.stderr
+    assert "SEDIMENT_EVENTS_ENDPOINT" in result.stderr
     assert marker_file(repo).exists()
     assert mod._agents()[2].check()[0] == mod.DOCTOR_OK
     assert (
@@ -1634,7 +1634,7 @@ def test_cursor_managed_environment_never_borrows_inherited_credentials(
     assert (
         mod._doctor_capture_endpoint(managed=True, required=True)[0] == mod.DOCTOR_FAIL
     )
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "https://example.org")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "https://example.org")
     _respond(monkeypatch, b'{"found":false}')
     assert (
         mod.main(["doctor", str(repo), "--agent", "cursor", "--session-id", "test"])
@@ -1749,7 +1749,7 @@ def test_end_to_end_commit_delivers_observation(
         text=True,
         env={
             **os.environ,
-            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint,
             "SEDIMENT_INGEST_TOKEN": "cursor-token",
         },
     )
@@ -1780,7 +1780,7 @@ def test_stamp_skips_when_repository_identity_is_unconfigured(
         ["stamp"],
         cwd=repo,
         extra_env={
-            "SEDIMENT_OTLP_ENDPOINT": cursor_decision_endpoint,
+            "SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint,
             "SEDIMENT_INGEST_TOKEN": "cursor-token",
         },
     )

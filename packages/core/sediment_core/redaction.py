@@ -16,6 +16,7 @@ from .models import (
     EditObservation,
     InferenceCall,
     InferenceMessage,
+    Push,
     RejectedEdit,
     RetryLinkage,
     ReasoningPart,
@@ -35,6 +36,7 @@ class RedactionReason(StrEnum):
     API_KEY_ASSIGNMENT = "api_key_assignment"
     BEARER_TOKEN = "bearer_token"
     PROVIDER_KEY = "provider_key"
+    URL_CREDENTIALS = "url_credentials"
 
 
 RedactableFact = (
@@ -44,6 +46,7 @@ RedactableFact = (
     | RejectedEdit
     | RetryLinkage
     | CIOutcome
+    | Push
 )
 FactT = TypeVar("FactT", bound=RedactableFact)
 
@@ -77,6 +80,7 @@ _API_KEY_ASSIGNMENT = re.compile(
     r")"
 )
 _PROVIDER_KEY = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])")
+_URL_CREDENTIALS = re.compile(r"(?i)(?P<prefix>\bhttps?://)(?P<userinfo>[^/@\s]+)(?=@)")
 
 
 def _credential_key(key: object) -> bool:
@@ -293,6 +297,16 @@ def _redact_inference_message(
 def redact_fact(fact: FactT) -> tuple[FactT, Counter[RedactionReason]]:
     """Return a redacted model copy and per-reason replacement counts."""
     counts: Counter[RedactionReason] = Counter()
+    if isinstance(fact, Push):
+        clone_url = _replace(
+            _URL_CREDENTIALS,
+            fact.clone_url,
+            RedactionReason.URL_CREDENTIALS,
+            counts,
+            lambda match: match.group("prefix") + REDACTION_MARKER,
+        )
+        clone_url = _redact_text(clone_url, counts)
+        return cast(FactT, fact.model_copy(update={"clone_url": clone_url})), counts
     updates: dict[str, object] = {"raw": _redact_json(fact.raw, counts)}
     if isinstance(fact, InferenceCall):
         pattern = _known_credentials_pattern(

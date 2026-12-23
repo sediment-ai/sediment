@@ -53,6 +53,13 @@ def test_session_header_round_trips_a_pi_uuid() -> None:
     )
 
 
+def test_session_header_accepts_non_uuid_printable_ascii() -> None:
+    assert (
+        _session_from_sediment_headers(_meta({"x-sediment-session": "sess-1"}))
+        == "sess-1"
+    )
+
+
 def test_session_survives_in_the_slo_metadata_copy() -> None:
     # The SLO's metadata is checked first by the caller; either copy carries.
     assert (
@@ -63,7 +70,7 @@ def test_session_survives_in_the_slo_metadata_copy() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["", "not-a-uuid", SESSION.upper() + "junk", f"  {SESSION}junk"],
+    ["", "   ", "has space", "id\r\ninjected: secret", "id\x00", "non-ascii-\u00e9"],
 )
 def test_junk_session_headers_are_refused(value: str) -> None:
     # ADR 0002: a malformed header must not smuggle in a fake session id.
@@ -215,7 +222,7 @@ def test_junk_headers_never_yield_an_identity() -> None:
         "metadata": _meta(
             {
                 "x-codex-turn-metadata": json.dumps({"session_id": "not-a-uuid"}),
-                "x-sediment-session": "also-not-a-uuid",
+                "x-sediment-session": "has invalid space",
             }
         )
     }

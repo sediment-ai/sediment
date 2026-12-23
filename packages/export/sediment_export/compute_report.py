@@ -246,6 +246,7 @@ def generate_compute_report_result(
             calls.extend(
                 snapshot.read_inference_call_summaries(
                     org_id,
+                    observed_through=scope.as_of if scope is not None else None,
                     session_ids=set(
                         session_ids[start : start + COMPOSITE_FILTER_KEY_LIMIT]
                     ),

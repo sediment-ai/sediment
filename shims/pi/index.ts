@@ -3,7 +3,7 @@
 //
 // Closes pi's capture gaps client-side, per docs/agents/capture-clients.md:
 //   decisions    — edit-tool executions emit developer_decision events
-//                  to $SEDIMENT_OTLP_ENDPOINT/v1/events, through the Python
+//                  to $SEDIMENT_EVENTS_ENDPOINT/v1/events, through the Python
 //                  delivery helper when buffering is enrolled (accepted,
 //                  explicit=false: stock pi has no human approval gesture)
 //   attribution  — edit-tool executions invoke `sediment mark --tool pi`

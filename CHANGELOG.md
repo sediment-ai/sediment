@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Changed
+
+- Rename `SEDIMENT_OTLP_ENDPOINT` to `SEDIMENT_EVENTS_ENDPOINT` for first-party
+  native `/v1/events` clients, remove `/v1/logs` URL rewriting, and remove the
+  retired first-party OTLP HTTP `409` guard on `POST /v1/logs` (#594).
+- Include `compute_allocation` events in Session dossier timelines and
+  `omitted_events`, remove retired inferred-Attribution fields from
+  `AttributedCommitSummary`, allow extensible timeline event types in
+  `sediment doctor`, and add `claude-code` to `sediment doctor --agent` (#594).
+- Remove the retired `UNKNOWN_USER_ID` sentinel from `sediment_core` (#594).
+
+### Fixed
+
+- Enforce `UtcRepresentableDatetime` across all 12 Fact models, redact
+  credentials in `Push.clone_url`, validate `EditObservationEvent.edit_part_index`
+  strictly, bound scoped compute-report Inference call reads by `scope.as_of`,
+  read `/v1/facts/session/{session_id}/compatibility-evidence` from one database
+  snapshot, stop falling back to `./mirrors` when `SEDIMENT_MIRROR_PATH` is
+  unset, and align `x-sediment-session` validation between `shims/pi` and the
+  gateway identity resolver (#594).
+
 ## 1.2.1 — 2026-12-21
 
 ### Performance

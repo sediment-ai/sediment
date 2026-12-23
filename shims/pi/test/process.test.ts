@@ -57,7 +57,7 @@ async function runExtension(
     cwd: root,
     env: {
       PATH: join(root, "bin"),
-      SEDIMENT_OTLP_ENDPOINT: "",
+      SEDIMENT_EVENTS_ENDPOINT: "",
       SEDIMENT_PI_TRANSCRIPTS: "1",
       ...env,
     },
@@ -116,7 +116,7 @@ test("failed real Decision POST remains visible while Attribution and shutdown r
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const result = await runExtension(root, {
-    SEDIMENT_OTLP_ENDPOINT: `http://127.0.0.1:${address.port}`,
+    SEDIMENT_EVENTS_ENDPOINT: `http://127.0.0.1:${address.port}`,
     SEDIMENT_INGEST_TOKEN: privateText,
   });
   assert.equal(result.stdout.trim(), "completed");

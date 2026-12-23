@@ -16,7 +16,7 @@ def test_doctor_display_preserves_plain_output_and_exit(monkeypatch, capsys):
         "_doctor_server",
         lambda: ("FAIL", "server[http://localhost\x1b]", "ref\nused"),
     )
-    monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("SEDIMENT_EVENTS_ENDPOINT", raising=False)
     monkeypatch.delenv("SEDIMENT_DELIVERY_DIR", raising=False)
     assert cli.main(["doctor"]) == 1
     plain = capsys.readouterr()
@@ -24,7 +24,7 @@ def test_doctor_display_preserves_plain_output_and_exit(monkeypatch, capsys):
         "info  fleet template: init.templateDir unset\n"
         "info  attribution log: no misses\n"
         "FAIL  server[http://localhost]: refused\n"
-        "info  capture endpoint: SEDIMENT_OTLP_ENDPOINT is unset; hook delivery is disabled\n"
+        "info  capture endpoint: SEDIMENT_EVENTS_ENDPOINT is unset; hook delivery is disabled\n"
         "info  delivery: best_effort; buffering is disabled\n"
     )
     monkeypatch.setattr(ui, "on", lambda *args, **kwargs: True)

@@ -32,7 +32,6 @@ from .github import (
 )
 from .otlp import (
     OTLPCaptureResult,
-    has_first_party_sediment_records,
     parse_otlp_decisions,
     parse_otlp_logs,
 )
@@ -56,7 +55,6 @@ __all__ = [
     "RetryLinkageEvent",
     "SessionCommitObservationEvent",
     "SessionIdentity",
-    "has_first_party_sediment_records",
     "parse_otlp_decisions",
     "parse_otlp_logs",
     "parse_pull_request_merge",

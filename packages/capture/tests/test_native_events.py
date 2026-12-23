@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sediment_capture import validate_native_events
 
 ORG = "acme"
@@ -59,7 +60,6 @@ def test_junk_counts_do_not_drop_the_text_pair() -> None:
             _observation(
                 external_lines_added=True,
                 external_lines_removed=-1,
-                edit_part_index="0",
             )
         ],
         org_id=ORG,
@@ -70,6 +70,16 @@ def test_junk_counts_do_not_drop_the_text_pair() -> None:
     assert observation.external_lines_added is None
     assert observation.external_lines_removed is None
     assert observation.edit_part_index is None
+
+
+@pytest.mark.parametrize("bad_index", ["0", -1, True])
+def test_invalid_edit_part_index_is_skipped(bad_index: object) -> None:
+    result = validate_native_events(
+        [_observation(edit_part_index=bad_index)],
+        org_id=ORG,
+    )
+    assert result.edit_observations == []
+    assert result.skips["invalid_event"] == 1
 
 
 def test_zero_count_is_kept() -> None:

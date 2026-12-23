@@ -1317,10 +1317,12 @@ def test_session_dossier_uses_stored_observation_without_a_mirror(client, monkey
     body = response.json()
     assert body["found"] is True
     assert len(body["attributed_commits"]) == 1
-    assert body["attributed_commits"][0]["attribution_sources"] == []
-    assert {"minimum_similarity", "maximum_similarity", "attributed_files"}.isdisjoint(
-        body["attributed_commits"][0]
-    )
+    assert {
+        "attribution_sources",
+        "minimum_similarity",
+        "maximum_similarity",
+        "attributed_files",
+    }.isdisjoint(body["attributed_commits"][0])
     assert body["attributed_commits"][0]["session_commit_observation_ids"] == [
         "dossier-edge"
     ]

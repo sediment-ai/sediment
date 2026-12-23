@@ -60,7 +60,7 @@ async function runExtension(
     env: {
       PATH: "", HOME: root,
       SEDIMENT_SCRIPT_DIR: join(root, "scripts"), SEDIMENT_PYTHON: python,
-      SEDIMENT_OTLP_ENDPOINT: "", SEDIMENT_INGEST_TOKEN: privateText,
+      SEDIMENT_EVENTS_ENDPOINT: "", SEDIMENT_INGEST_TOKEN: privateText,
       SEDIMENT_PI_TRANSCRIPTS: "0", ...env,
     },
     timeout: 15_000,
@@ -102,7 +102,7 @@ for (const installed of [false, true]) {
     });
     const { endpoint, bodies } = await receiver(t);
     const result = await runExtension(root, {
-      SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory,
+      SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory,
       ...(installed ? { PATH: process.env.SEDIMENT_PI_TEST_INSTALLED_BIN! + delimiter + process.env.PATH } : {}),
     });
     assert.equal(bodies.length, 1, "storage failure must still attempt bounded delivery");
@@ -133,7 +133,7 @@ for (const installed of [false, true]) {
     const { root, directory } = fixture(t);
     const { endpoint, bodies } = await receiver(t);
     const env = {
-      SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory,
+      SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory,
       ...(installed ? { PATH: process.env.SEDIMENT_PI_TEST_INSTALLED_BIN! } : {}),
     };
     const first = await runExtension(root, env);
@@ -183,7 +183,7 @@ test("storage fault with failed direct acknowledgment stays visibly failed", asy
   mkdirSync(directory);
   chmodSync(directory, 0o755);
   const { endpoint, bodies } = await receiver(t, '{"partialSuccess":{}}');
-  const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
+  const result = await runExtension(root, { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
   assert.equal(bodies.length, 1);
   assert.match(result.stderr, /capture_failed channel=decision reason=nonzero_exit/);
   assert.deepEqual(readdirSync(directory), []);
@@ -210,7 +210,7 @@ if mutation == "nonzero": sys.exit(1)
 if mutation == "oversized": print(${JSON.stringify(privateText)} * 10000)
 elif mutation != "empty": print(json.dumps(result))
 `);
-    const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
+    const result = await runExtension(root, { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
     assert.equal(result.stdout.trim(), "completed");
     assert.match(result.stderr, /channel=decision reason=(invalid_acknowledgment|stdout_too_large|nonzero_exit)/);
     assert.doesNotMatch(result.stderr, new RegExp(privateText));
@@ -226,7 +226,7 @@ import json, sys
 request = json.load(sys.stdin)
 print(json.dumps({"format_version": 2, "delivery_id": request["delivery_id"], "status": "queued", "reason": "already_buffered"}))
 `);
-  const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
+  const result = await runExtension(root, { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
   assert.doesNotMatch(result.stderr, /channel=decision/);
   assert.equal(readFileSync(join(root, "marked"), "utf8"), "yes");
 });
@@ -234,7 +234,7 @@ print(json.dumps({"format_version": 2, "delivery_id": request["delivery_id"], "s
 test("startup drain timeout leaves every prepared body intact and pi continues", async (t) => {
   const { root, directory } = fixture(t);
   const { endpoint, bodies } = await receiver(t, "{}", 200, true);
-  const env = { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory };
+  const env = { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory };
   for (let index = 0; index < 3; index++) await runExtension(root, env);
   const dbPath = join(directory, "delivery.sqlite3");
   const snapshot = (): [string, string][] => JSON.parse(execFileSync(python, [
@@ -265,7 +265,7 @@ test("missing delivery helper is visible and does not fall back to network or su
   const { root, scripts, directory } = fixture(t);
   rmSync(join(scripts, "sediment_delivery.py"));
   const { endpoint, bodies } = await receiver(t);
-  const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
+  const result = await runExtension(root, { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory });
   assert.match(result.stderr, /channel=decision reason=helper_missing/);
   assert.equal(bodies.length, 0);
   assert.equal(readFileSync(join(root, "marked"), "utf8"), "yes");
@@ -275,7 +275,7 @@ for (const endpoint of ["", "http://remote.invalid"]) {
   test(`absent or rejected endpoint ${JSON.stringify(endpoint)} never invokes delivery or content capture`, async (t) => {
     const { root, scripts, directory } = fixture(t);
     writeFileSync(join(scripts, "sediment_delivery.py"), `from pathlib import Path\nPath("delivery-read").write_text("bad")\n`);
-    const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory }, { startup: true });
+    const result = await runExtension(root, { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: directory }, { startup: true });
     assert.equal(result.stdout.trim(), "completed");
     assert.equal(existsSync(directory), false);
     assert.equal(existsSync(join(root, "delivery-read")), false);
@@ -287,7 +287,7 @@ for (const [status, body] of [[200, EVENTS_OK], [200, "{}"], [200, "[]"], [200, 
   test(`direct events acknowledgment status=${status} body=${body.slice(0, 20)}`, async (t) => {
     const { root, directory } = fixture(t);
     const { endpoint } = await receiver(t, body, status);
-    const result = await runExtension(root, { SEDIMENT_OTLP_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: "   " }, { startup: true });
+    const result = await runExtension(root, { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: "   " }, { startup: true });
     if (status === 200 && body === EVENTS_OK) assert.doesNotMatch(result.stderr, /channel=decision/);
     else assert.match(result.stderr, /channel=decision reason=post_failed/);
     assert.equal(existsSync(directory), false);

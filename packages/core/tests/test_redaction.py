@@ -14,9 +14,11 @@ from sediment_core import (
     CIProvider,
     CIResult,
     EditObservation,
+    ForgeProvider,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
+    Push,
     REDACTION_MARKER,
     RejectedEdit,
     RedactionReason,
@@ -510,3 +512,23 @@ def test_propagates_many_structured_credentials_in_linear_time() -> None:
     assert counts == Counter(
         {RedactionReason.STRUCTURED_CREDENTIAL: 2 * len(credentials)}
     )
+
+
+def test_redacts_push_clone_url_credentials() -> None:
+    push = Push(
+        org_id="acme",
+        provider=ForgeProvider.GITHUB,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
+        repo="acme/repo",
+        clone_url="https://x-access-token:ghs_secret1234567890@github.com/acme/repo.git",
+        ref="refs/heads/main",
+        before_sha="a" * 40,
+        after_sha="b" * 40,
+    )
+
+    redacted, counts = redact_fact(push)
+
+    assert redacted.clone_url == f"https://{REDACTION_MARKER}@github.com/acme/repo.git"
+    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})

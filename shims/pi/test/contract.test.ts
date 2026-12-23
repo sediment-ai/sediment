@@ -70,95 +70,99 @@ test("resolveEndpoint requires the explicit sediment endpoint and normalizes to 
     null,
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example:9000" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "https://ingest.example:9000" }),
     "https://ingest.example:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://localhost:9000/" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://localhost:9000/" }),
     "http://localhost:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://127.42.0.1:9000" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://127.42.0.1:9000" }),
     "http://127.42.0.1:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://[::1]:9000/v1/logs" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://[::1]:9000/v1/events" }),
     "http://[::1]:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://[::ffff:127.0.0.1]:9000/v1/logs" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://[::ffff:127.0.0.1]:9000/v1/events" }),
     "http://[::ffff:7f00:1]:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://[::ffff:8.8.8.8]:9000" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://[::1]:9000/v1/logs" }),
     null,
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example:9000/v1/events" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://[::ffff:8.8.8.8]:9000" }),
+    null,
+  );
+  assert.equal(
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "https://ingest.example:9000/v1/events" }),
     "https://ingest.example:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://ingest:9000" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://ingest:9000" }),
     null,
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "http://192.168.1.10:9000" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "http://192.168.1.10:9000" }),
     null,
   );
 });
 
 test("resolveEndpoint trims surrounding whitespace before slash-strip", () => {
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " https://localhost:9000 " }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " https://localhost:9000 " }),
     "https://localhost:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "\thttps://localhost:9000\t" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "\thttps://localhost:9000\t" }),
     "https://localhost:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "\nhttps://localhost:9000\n" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "\nhttps://localhost:9000\n" }),
     "https://localhost:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " https://ingest.example:9000" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " https://ingest.example:9000" }),
     "https://ingest.example:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example:9000 " }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "https://ingest.example:9000 " }),
     "https://ingest.example:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://localhost:9000/ " }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " http://localhost:9000/ " }),
     "http://localhost:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://127.42.0.1:9000/\t" }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " http://127.42.0.1:9000/\t" }),
     "http://127.42.0.1:9000/v1/events",
   );
 });
 
 test("resolveEndpoint trims whitespace around an already-suffixed endpoint", () => {
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "https://localhost:9000/v1/logs " }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "https://localhost:9000/v1/events " }),
     "https://localhost:9000/v1/events",
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://[::1]:9000/v1/events " }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " http://[::1]:9000/v1/events " }),
     "http://[::1]:9000/v1/events",
   );
 });
 
 test("resolveEndpoint treats a whitespace-only endpoint as not opted in", () => {
-  assert.equal(resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " " }), null);
-  assert.equal(resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "\t" }), null);
-  assert.equal(resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: "\n  \t" }), null);
+  assert.equal(resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " " }), null);
+  assert.equal(resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "\t" }), null);
+  assert.equal(resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: "\n  \t" }), null);
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " http://ingest:9000 " }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " http://ingest:9000 " }),
     null,
   );
   assert.equal(
-    resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: " nota url " }),
+    resolveEndpoint({ SEDIMENT_EVENTS_ENDPOINT: " nota url " }),
     null,
   );
 });

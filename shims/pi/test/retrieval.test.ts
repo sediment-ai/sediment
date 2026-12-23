@@ -44,7 +44,7 @@ async function server(handler: RequestListener): Promise<{ endpoint: string; ser
 }
 
 test("retrieval opt-in is independent and configuration diagnostics never contain values", () => {
-  assert.equal(tool({ SEDIMENT_OTLP_ENDPOINT: "https://ingest.example.com", SEDIMENT_INGEST_TOKEN: TOKEN, OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${TOKEN}` }), undefined);
+  assert.equal(tool({ SEDIMENT_EVENTS_ENDPOINT: "https://ingest.example.com", SEDIMENT_INGEST_TOKEN: TOKEN, OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${TOKEN}` }), undefined);
   const diagnostics: string[] = [];
   const original = console.error;
   console.error = (...args) => { diagnostics.push(args.join(" ")); };

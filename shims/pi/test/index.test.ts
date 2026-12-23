@@ -100,11 +100,11 @@ test("the extension accepts Node floors that ship OpenSSL 3.5", () => {
 });
 
 test("authenticated decision capture rejects redirects", async () => {
-  const previousEndpoint = process.env.SEDIMENT_OTLP_ENDPOINT;
+  const previousEndpoint = process.env.SEDIMENT_EVENTS_ENDPOINT;
   const previousToken = process.env.SEDIMENT_INGEST_TOKEN;
   const originalFetch = globalThis.fetch;
   const requests: RequestInit[] = [];
-  process.env.SEDIMENT_OTLP_ENDPOINT = "https://ingest.example.com";
+  process.env.SEDIMENT_EVENTS_ENDPOINT = "https://ingest.example.com";
   process.env.SEDIMENT_INGEST_TOKEN = "secret-token";
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     requests.push(init ?? {});
@@ -136,8 +136,8 @@ test("authenticated decision capture rejects redirects", async () => {
     assert.equal(requests[0]?.redirect, "error");
   } finally {
     globalThis.fetch = originalFetch;
-    if (previousEndpoint === undefined) delete process.env.SEDIMENT_OTLP_ENDPOINT;
-    else process.env.SEDIMENT_OTLP_ENDPOINT = previousEndpoint;
+    if (previousEndpoint === undefined) delete process.env.SEDIMENT_EVENTS_ENDPOINT;
+    else process.env.SEDIMENT_EVENTS_ENDPOINT = previousEndpoint;
     if (previousToken === undefined) delete process.env.SEDIMENT_INGEST_TOKEN;
     else process.env.SEDIMENT_INGEST_TOKEN = previousToken;
   }
@@ -161,13 +161,13 @@ test("installed sediment command drives attribution and transcripts", async () =
     PATH: process.env.PATH,
     SEDIMENT_SCRIPT_DIR: process.env.SEDIMENT_SCRIPT_DIR,
     SEDIMENT_TEST_CALLS: process.env.SEDIMENT_TEST_CALLS,
-    SEDIMENT_OTLP_ENDPOINT: process.env.SEDIMENT_OTLP_ENDPOINT,
+    SEDIMENT_EVENTS_ENDPOINT: process.env.SEDIMENT_EVENTS_ENDPOINT,
     SEDIMENT_PI_TRANSCRIPTS: process.env.SEDIMENT_PI_TRANSCRIPTS,
   };
   process.env.PATH = bin;
   process.env.SEDIMENT_SCRIPT_DIR = emptyScripts;
   process.env.SEDIMENT_TEST_CALLS = calls;
-  process.env.SEDIMENT_OTLP_ENDPOINT = "";
+  process.env.SEDIMENT_EVENTS_ENDPOINT = "";
   process.env.SEDIMENT_PI_TRANSCRIPTS = "1";
   try {
     const handlers = new Map<string, (event: any, ctx: any) => unknown>();
@@ -229,14 +229,14 @@ test("zipapp bundle drives only attribution when sediment is not on PATH", async
     SEDIMENT_PYTHON: process.env.SEDIMENT_PYTHON,
     SEDIMENT_SCRIPT_DIR: process.env.SEDIMENT_SCRIPT_DIR,
     SEDIMENT_TEST_CALLS: process.env.SEDIMENT_TEST_CALLS,
-    SEDIMENT_OTLP_ENDPOINT: process.env.SEDIMENT_OTLP_ENDPOINT,
+    SEDIMENT_EVENTS_ENDPOINT: process.env.SEDIMENT_EVENTS_ENDPOINT,
     SEDIMENT_PI_TRANSCRIPTS: process.env.SEDIMENT_PI_TRANSCRIPTS,
   };
   process.env.PATH = join(root, "empty-bin");
   process.env.SEDIMENT_PYTHON = fakePython;
   process.env.SEDIMENT_SCRIPT_DIR = scripts;
   process.env.SEDIMENT_TEST_CALLS = calls;
-  process.env.SEDIMENT_OTLP_ENDPOINT = "";
+  process.env.SEDIMENT_EVENTS_ENDPOINT = "";
   process.env.SEDIMENT_PI_TRANSCRIPTS = "1";
   try {
     const handlers = new Map<string, (event: any, ctx: any) => unknown>();

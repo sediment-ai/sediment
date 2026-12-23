@@ -7,11 +7,13 @@ Usage: sediment doctor [OPTIONS] [REPO]...
   --session-id while the commit is HEAD.
 
 Options:
-  --agent [cursor|codex|pi]  Agent that captured the Session.
-  --session-id TEXT          Session to verify with --agent and one REPO.
-  --transcripts              Require Edit observations and transcript opt-in.
-  --inference-calls          Require a captured Inference call.
-  -h, --help                 Show this message and exit.
+  --agent [claude-code|codex|cursor|pi]
+                                  Agent that captured the Session.
+  --session-id TEXT               Session to verify with --agent and one REPO.
+  --transcripts                   Require Edit observations and transcript
+                                  opt-in.
+  --inference-calls               Require a captured Inference call.
+  -h, --help                      Show this message and exit.
 
 Examples:
   sediment doctor .

@@ -32,7 +32,7 @@ _MISSES = re.compile(
     r"|stamp_(?:target_failed|repo_unresolved|repository_identity_unresolved|"
     r"endpoint_unconfigured|endpoint_invalid|delivery_failed|log_failed|cleanup_failed|cleanup_unconfirmed)"
 )
-_CREDENTIALS = ("SEDIMENT_OTLP_ENDPOINT", "SEDIMENT_INGEST_TOKEN")
+_CREDENTIALS = ("SEDIMENT_EVENTS_ENDPOINT", "SEDIMENT_INGEST_TOKEN")
 _CURSOR = (*_CREDENTIALS, "OTEL_RESOURCE_ATTRIBUTES")
 _STAMP = (*_CREDENTIALS, "OTEL_EXPORTER_OTLP_HEADERS", "SEDIMENT_DELIVERY_DIR")
 _HOST = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -325,7 +325,7 @@ def cmd_cursor_hook(env_file: str | None = None) -> int:
         _require(isinstance(call, str) and call, "missing tool_use_id")
         stage = "invalid capture environment; run sediment login --capture, then sediment install"
         env = _read_env_file(Path(env_file)) if env_file is not None else os.environ
-        stage = "SEDIMENT_OTLP_ENDPOINT is missing or invalid; decision skipped"
+        stage = "SEDIMENT_EVENTS_ENDPOINT is missing or invalid; decision skipped"
         endpoint = delivery.configured_destination("events", env)
         stage = "decision delivery failed; skipping"
         decision: Event = dict(
@@ -366,7 +366,7 @@ def cmd_stamp() -> int:
             return 0
         sessions = sorted({sid for _, sid in snapshot})
         env, identity = _stamp_settings(cwd)
-        _require(env.get("SEDIMENT_OTLP_ENDPOINT"), "stamp_endpoint_unconfigured")
+        _require(env.get("SEDIMENT_EVENTS_ENDPOINT"), "stamp_endpoint_unconfigured")
         stage = "stamp_endpoint_invalid"
         endpoint = delivery.configured_destination("events", env)
         fields = dict(git_dir=str(directory), sha=sha, session_ids=",".join(sessions))

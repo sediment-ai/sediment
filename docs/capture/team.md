@@ -130,7 +130,7 @@ The bundle configures commit markers only. Distribute it through mobile device m
 2. New clones inherit `post-commit` from `init.templateDir`. In existing
    clones, run `git init` in place or install individually if a hook exists.
 3. [Set repository identity](local.md#identify-the-repository) in every checkout.
-   Supply `SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN` to Git hooks.
+   Supply `SEDIMENT_EVENTS_ENDPOINT` and `SEDIMENT_INGEST_TOKEN` to Git hooks.
    Use the full CLI for transcripts and replay.
 
 ## Distribute decision telemetry

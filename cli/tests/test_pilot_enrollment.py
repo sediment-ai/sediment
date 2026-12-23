@@ -107,7 +107,7 @@ def login(home, url="https://capture.example.invalid", token="secret-enrollment"
     [
         ("", "info"),
         ("https://capture.example.invalid", "ok"),
-        ("https://capture.example.invalid/v1/logs", "ok"),
+        ("https://capture.example.invalid/v1/logs", "FAIL"),
         ("https://capture.example.invalid/v1/events", "ok"),
         ("http://127.0.0.1:8000", "ok"),
         ("http://localhost:8000", "ok"),
@@ -124,7 +124,7 @@ def test_endpoint_doctor_matches_transport_without_exposing_values(
     enrollment, endpoint, expected
 ):
     repo, _ = enrollment
-    result = run(repo, "doctor", env={"SEDIMENT_OTLP_ENDPOINT": endpoint})
+    result = run(repo, "doctor", env={"SEDIMENT_EVENTS_ENDPOINT": endpoint})
     assert f"{expected}" in result.stdout
     finding = next(
         line for line in result.stdout.splitlines() if "capture endpoint:" in line
@@ -142,7 +142,7 @@ def test_transcript_install_warns_about_rejected_endpoint(enrollment):
         "install",
         "--transcripts",
         "--no-env",
-        env={"SEDIMENT_OTLP_ENDPOINT": "https://capture.invalid/private-token"},
+        env={"SEDIMENT_EVENTS_ENDPOINT": "https://capture.invalid/private-token"},
     )
     assert result.returncode == 0
     assert "capture endpoint rejected" in result.stderr
@@ -187,7 +187,7 @@ def test_generated_endpoint_and_pi_opt_in_are_independent(enrollment):
     sh = home / ".sediment/env.sh"
     fish = home / ".config/fish/conf.d/sediment.fish"
     assert (
-        "export SEDIMENT_OTLP_ENDPOINT=https://capture.example.invalid"
+        "export SEDIMENT_EVENTS_ENDPOINT=https://capture.example.invalid"
         in sh.read_text()
     )
     assert "SEDIMENT_PI_TRANSCRIPTS" not in sh.read_text()
@@ -204,7 +204,7 @@ def test_no_env_transcript_install_explains_pi_opt_in(enrollment):
     result = run(repo, "install", "--transcripts", "--no-env")
     assert result.returncode == 0
     assert "SEDIMENT_PI_TRANSCRIPTS=1" in result.stdout
-    assert "SEDIMENT_OTLP_ENDPOINT" in result.stdout
+    assert "SEDIMENT_EVENTS_ENDPOINT" in result.stdout
     assert not (home / ".sediment/env.sh").exists()
 
 
@@ -548,7 +548,7 @@ def verify(repo, endpoint, *flags, agent="codex"):
         "--session-id",
         "pilot-session",
         *flags,
-        env={"SEDIMENT_OTLP_ENDPOINT": endpoint, "SEDIMENT_PI_TRANSCRIPTS": "1"},
+        env={"SEDIMENT_EVENTS_ENDPOINT": endpoint, "SEDIMENT_PI_TRANSCRIPTS": "1"},
     )
 
 

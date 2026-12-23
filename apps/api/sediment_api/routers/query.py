@@ -68,7 +68,6 @@ from sediment_core.store import (
 )
 from sediment_derive import Attribution, MirrorManager, derive_commit_attributions
 from sediment_derive.attachment import join_decisions_by_call_id
-from sediment_derive.attribution import AttributionSource
 from sediment_derive.inference_call import (
     inference_gateway_provider,
     inference_model,
@@ -813,6 +812,7 @@ SessionEventType = Literal[
     "edit_observation",
     "rejected_edit",
     "retry_linkage",
+    "compute_allocation",
 ]
 SessionGap = Literal[
     "no_inference_calls_observed",
@@ -833,10 +833,8 @@ class SessionTimelineEvent(SessionTimelineProjection):
 
 @dataclass(frozen=True)
 class ComputeAllocationSummary:
-    """One visible Compute allocation; a list beside the timeline, never in it.
+    """One visible Compute allocation for a Session.
 
-    ``sediment doctor`` copies on developer machines reject timeline event
-    types outside their fixed set, so the timeline vocabulary stays closed.
     The route omits null fields, so an unknown limit is an absent key; the
     defaults keep that absence inside the published contract."""
 
@@ -850,18 +848,10 @@ class ComputeAllocationSummary:
 
 @dataclass(frozen=True)
 class AttributedCommitSummary:
-    """Observation-backed Session edge with compatibility Attribution fields.
-
-    ``attribution_sources`` is empty. Similarity extrema and ``attributed_files``
-    are unavailable (None), so the Session dossier omits them from JSON.
-    """
+    """Observation-backed Session-to-commit edge in a Session dossier."""
 
     repo: str
     commit_sha: str
-    attribution_sources: list[AttributionSource]
-    minimum_similarity: float | None
-    maximum_similarity: float | None
-    attributed_files: int | None
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
 
@@ -1377,10 +1367,6 @@ def _run_session_query(
                     repo=context.repo_for(commit.repository),
                     commit_sha=commit.commit_sha,
                     repository_identity=commit.repository.identity,
-                    attribution_sources=[],
-                    minimum_similarity=None,
-                    maximum_similarity=None,
-                    attributed_files=None,
                     session_commit_observation_ids=tuple(
                         sorted({item.observation_id for item in facts})
                     ),
@@ -1428,12 +1414,8 @@ def _run_session_query(
                 for key, counts in dossier.coverage.items()
             }
         ),
-        # Timeline omissions only: quarantined Compute allocations stay in
-        # their own coverage, so they never mark decision evidence incomplete.
         omitted_events=sum(
-            coverage.quarantined
-            for fact_type, coverage in dossier.coverage.items()
-            if fact_type != "compute_allocations"
+            coverage.quarantined for coverage in dossier.coverage.values()
         ),
         gaps=gaps,
         timeline=[SessionTimelineEvent(**vars(event)) for event in dossier.timeline],

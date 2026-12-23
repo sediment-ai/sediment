@@ -174,11 +174,9 @@ def test_report_compares_arms_only_within_one_allocation_source() -> None:
     assert report.provenance.quarantine_revision == 4
 
 
-def test_report_counts_a_session_with_an_unrepresentable_call_timestamp() -> None:
+def test_report_counts_a_session_with_an_unrepresentable_call_interval() -> None:
     allocations, calls = _session("bad-time", source=RANDOMIZED, cpu=2000, work_s=60)
-    calls[0] = InferenceCall.model_validate(
-        {**calls[0].model_dump(), "observed_at": "9999-12-31T23:59:59-14:00"}
-    )
+    calls[0] = calls[0].model_copy(update={"duration_ms": 2**63 - 1})
 
     result = derive_compute_timing_result(allocations, calls)
     report = compute_report_to_json(build_compute_report(result))
