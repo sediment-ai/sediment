@@ -480,7 +480,7 @@ try:
         transcript=pathlib.Path(directory)/'transcript.jsonl'
         entries=[{'type':'assistant','sessionId':'sess-image','timestamp':'2026-09-12T10:00:00Z','message':{'content':[{'type':'tool_use','id':'toolu-image','name':'Write','input':{'file_path':str(target),'content':'retained = True\n'}}]}},{'type':'user','sessionId':'sess-image','timestamp':'2026-09-12T10:00:01Z','message':{'content':[{'type':'tool_result','tool_use_id':'toolu-image','is_error':False}]}}]
         transcript.write_text('\n'.join(json.dumps(entry) for entry in entries)+'\n')
-        environment={**os.environ,'SEDIMENT_OTLP_ENDPOINT':'http://127.0.0.1:18000','SEDIMENT_INGEST_TOKEN':'capture-image-only'}
+        environment={**os.environ,'SEDIMENT_EVENTS_ENDPOINT':'http://127.0.0.1:18000','SEDIMENT_INGEST_TOKEN':'capture-image-only'}
         command=subprocess.run(['/app/.venv/bin/sediment','transcript','--agent','claude-code'],input=json.dumps({'session_id':'sess-image','transcript_path':str(transcript)}),env=environment,text=True,capture_output=True)
         assert command.returncode==0,command.stderr
         assert len(received)==1,(received,command.stderr)

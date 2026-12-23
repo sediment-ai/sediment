@@ -27,9 +27,9 @@ wire-verified forms):
    ``metadata.requester_custom_headers`` (LiteLLM 1.91.0,
    codex-cli 0.142.5). The id must look like a UUID so a junk header can't
    smuggle in a fake session (ADR 0002).
-4. The sediment-pi shim stamps an ``x-sediment-session`` header (the pi
-   session uuid, same UUID gate) alongside the fleet models.json's static
-   ``x-sediment-agent`` header (``docs`` → user_id ``agent:docs``); the
+4. The sediment-pi shim stamps an ``x-sediment-session`` header (validated as
+   non-empty printable non-whitespace ASCII) alongside the fleet models.json's
+   static ``x-sediment-agent`` header (``docs`` → user_id ``agent:docs``); the
    agent header only fills a user_id every richer source left blank.
 
 No source yields a session id → ``None`` — absent, never guessed (ADR 0002:

@@ -695,9 +695,12 @@ class MirrorManager:
     """Creates and refreshes the bare mirrors under one base directory."""
 
     def __init__(
-        self, base_path: str | None, policy: MirrorPolicy | None = None
+        self, base_path: str | Path | None, policy: MirrorPolicy | None = None
     ) -> None:
-        self.base: Path | None = Path(base_path) if base_path is not None else None
+        if base_path is None or (isinstance(base_path, str) and not base_path.strip()):
+            self.base: Path | None = None
+        else:
+            self.base = Path(base_path)
         self.policy = policy or MirrorPolicy()
         self._read_snapshot_state = threading.local()
 

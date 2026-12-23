@@ -457,3 +457,37 @@ def test_generated_report_scope_reload_is_not_capped_by_cohort_budget(
         "budget-start",
         "budget-final",
     ]
+
+
+def test_generated_report_scope_excludes_calls_after_as_of(postgres_store) -> None:
+    as_of = T0 + timedelta(days=2)
+    allocations, calls = _session("as-of-check", source=RANDOMIZED, cpu=4000, work_s=30)
+    for allocation in allocations:
+        assert postgres_store.store_compute_allocation(
+            allocation.model_copy(update={"captured_at": as_of - timedelta(hours=1)})
+        )
+    for call in calls:
+        assert postgres_store.store_inference_call(call)
+    # A call observed after scope.as_of must not leak into a scoped report.
+    future_call = calls[-1].model_copy(
+        update={
+            "inference_call_id": "as-of-check-future",
+            "observed_at": as_of + timedelta(minutes=5),
+        }
+    )
+    assert postgres_store.store_inference_call(future_call)
+
+    scoped = generate_compute_report_result(
+        postgres_store,
+        "acme",
+        scope=OperationalReportScope.trailing_days(1, as_of=as_of),
+        bootstrap_iterations=50,
+    )
+    unscoped = generate_compute_report_result(
+        postgres_store, "acme", bootstrap_iterations=50
+    )
+
+    [scoped_timing] = scoped.timings
+    [unscoped_timing] = unscoped.timings
+    assert scoped_timing.inference_calls == len(calls)
+    assert unscoped_timing.inference_calls == len(calls) + 1

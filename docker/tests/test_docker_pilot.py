@@ -177,7 +177,7 @@ def test_fresh_docker_pilot_enrollment_and_restart(tmp_path):
         )
         doctor = client("doctor", str(repo), source_env=True)
         assert "ingest token valid" in doctor
-        assert "capture endpoint: SEDIMENT_OTLP_ENDPOINT is accepted" in doctor
+        assert "capture endpoint: SEDIMENT_EVENTS_ENDPOINT is accepted" in doctor
         for name in (".sediment/env.sh", ".codex/sediment-pilot.config.toml"):
             path = user_dir / name
             assert ingest in path.read_text() and operator not in path.read_text()

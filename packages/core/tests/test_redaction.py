@@ -529,6 +529,9 @@ def test_redacts_push_clone_url_credentials() -> None:
     )
 
     redacted, counts = redact_fact(push)
+    again, again_counts = redact_fact(redacted)
 
     assert redacted.clone_url == f"https://{REDACTION_MARKER}@github.com/acme/repo.git"
     assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
+    assert again == redacted
+    assert again_counts == Counter()

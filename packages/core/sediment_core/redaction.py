@@ -298,13 +298,14 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[RedactionReason]]:
     """Return a redacted model copy and per-reason replacement counts."""
     counts: Counter[RedactionReason] = Counter()
     if isinstance(fact, Push):
-        clone_url = _replace(
-            _URL_CREDENTIALS,
-            fact.clone_url,
-            RedactionReason.URL_CREDENTIALS,
-            counts,
-            lambda match: match.group("prefix") + REDACTION_MARKER,
-        )
+
+        def redact_url_credentials(match: re.Match[str]) -> str:
+            if match.group("userinfo") == REDACTION_MARKER:
+                return match.group(0)
+            counts[RedactionReason.URL_CREDENTIALS] += 1
+            return match.group("prefix") + REDACTION_MARKER
+
+        clone_url = _URL_CREDENTIALS.sub(redact_url_credentials, fact.clone_url)
         clone_url = _redact_text(clone_url, counts)
         return cast(FactT, fact.model_copy(update={"clone_url": clone_url})), counts
     updates: dict[str, object] = {"raw": _redact_json(fact.raw, counts)}

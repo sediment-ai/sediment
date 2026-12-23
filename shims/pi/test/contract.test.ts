@@ -10,6 +10,7 @@ import {
   decisionFromToolEnd,
   filePathFromArgs,
   resolveEndpoint,
+  resolveOrigin,
   resolveToken,
   resourceUserId,
 } from "../lib/contract.ts";
@@ -218,4 +219,26 @@ test("filePathFromArgs extracts path, degrades to empty string", () => {
   assert.equal(filePathFromArgs({}), "");
   assert.equal(filePathFromArgs({ path: 42 }), "");
   assert.equal(filePathFromArgs(undefined), "");
+});
+
+test("resolveOrigin accepts HTTPS and loopback HTTP origins and rejects paths or credentials", () => {
+  assert.equal(resolveOrigin(undefined), null);
+  assert.equal(resolveOrigin("   "), null);
+  assert.equal(
+    resolveOrigin(" https://sediment.example:8443/ "),
+    "https://sediment.example:8443",
+  );
+  assert.equal(
+    resolveOrigin("http://127.0.0.1:8000///"),
+    "http://127.0.0.1:8000",
+  );
+  assert.equal(resolveOrigin("http://[::1]:8000"), "http://[::1]:8000");
+  assert.equal(resolveOrigin("http://sediment.example:8000"), null);
+  assert.equal(resolveOrigin("https://sediment.example/v1/events"), null);
+  assert.equal(resolveOrigin("https://sediment.example/?a=1"), null);
+  assert.equal(resolveOrigin("https://sediment.example/#frag"), null);
+  const credentialsInUrl = new URL("https://sediment.example");
+  credentialsInUrl.username = "fixture-user";
+  credentialsInUrl.password = "fixture-password";
+  assert.equal(resolveOrigin(credentialsInUrl.href), null);
 });
