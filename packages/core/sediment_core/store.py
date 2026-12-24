@@ -77,6 +77,7 @@ from .models import (
     CIResult,
     CommitSha,
     ComputeAllocation,
+    ComputeAllocationSource,
     DeveloperDecision,
     EditObservation,
     FactTable,
@@ -129,6 +130,9 @@ _FACT_TABLE_BY_VALUE = {member.value: member for member in FactTable}
 _GATEWAY_PROVIDER_BY_VALUE = {member.value: member for member in GatewayProvider}
 _AGENT_HARNESS_BY_VALUE = {member.value: member for member in AgentHarness}
 _INTERACTION_MODE_BY_VALUE = {member.value: member for member in InteractionMode}
+_COMPUTE_ALLOCATION_SOURCE_BY_VALUE = {
+    member.value: member for member in ComputeAllocationSource
+}
 
 
 def _active_quarantined_select(org_id: str):
@@ -623,6 +627,9 @@ class SessionTimelineProjection:
     tool_name: str | None = None
     rejected_call_id: str | None = None
     accepted_call_id: str | None = None
+    allocation_source: ComputeAllocationSource | None = None
+    cpu_millicores: int | None = None
+    memory_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1960,6 +1967,7 @@ class _FactReadMixin:
         org_id: str,
         *,
         observed_between: tuple[datetime, datetime] | None = None,
+        observed_through: datetime | None = None,
         inference_call_ids: set[str] | None = None,
         session_ids: set[str] | None = None,
         limit: int | None = None,
@@ -1987,6 +1995,11 @@ class _FactReadMixin:
                         "observed_between lower bound must precede upper bound"
                     )
                 params.update(observed_from=lower, observed_until=upper)
+            if observed_through is not None:
+                _require_aware(
+                    observed_through, "observed_through must be timezone-aware"
+                )
+                params["observed_through"] = observed_through
             # Validate all filters before short-circuiting an empty selection.
             if (
                 params.get("requested_calls") == ()
@@ -1997,6 +2010,7 @@ class _FactReadMixin:
                 params["row_limit"] = limit + 1
             statement = _inference_summary_statement(
                 by_time=observed_between is not None,
+                by_through=observed_through is not None,
                 by_call=inference_call_ids is not None,
                 by_session=session_ids is not None,
                 bounded=limit is not None,
@@ -2363,6 +2377,104 @@ class _FactReadMixin:
                 for row in rows.mappings():
                     yield _inference_call_from_row(row)
 
+    def read_compatibility_inference_evidence(
+        self, org_id: str, session_id: str, *, limit: int = 50
+    ) -> list[CompatibilityInferenceEvidence]:
+        """Use output parts when a provider ID could also name a tool."""
+        calls = inference_calls.c
+        aliases = inference_call_aliases.c
+        # ADR 0023 stores a shared provider/tool ID once. Only calls with
+        # no provider ID have an unambiguous tool-only alias population.
+        tool_ids = (
+            select(func.array_agg(aliases.call_id))
+            .where(
+                aliases.org_id == calls.org_id,
+                aliases.inference_call_id == calls.inference_call_id,
+            )
+            .scalar_subquery()
+        )
+        statement = (
+            select(
+                case((calls.model_call_id.is_(None), tool_ids)),
+                case((calls.model_call_id.is_not(None), calls.output_messages)),
+            )
+            .where(
+                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                calls.session_id == session_id,
+            )
+            .order_by(calls.observed_at, calls.inference_call_id)
+            .limit(limit + 1)
+        )
+        result = []
+        with (
+            self._conn() as connection,
+            connection.execute(statement.execution_options(yield_per=8)) as rows,
+        ):
+            for identifiers, output in rows:
+                if len(result) == limit:
+                    raise ValueError("Session exceeds the compatibility limit")
+                if output is not None:
+                    identifiers = {
+                        part.id
+                        for message in _messages(output)
+                        for part in message.parts
+                        if isinstance(part, ToolCallPart)
+                    }
+                result.append(
+                    CompatibilityInferenceEvidence(tuple(sorted(identifiers or ())))
+                )
+        return result
+
+    def read_compatibility_evidence(
+        self, org_id: str, session_id: str, *, limit: int = 1000
+    ) -> tuple[list[CompatibilityDecisionEvidence], list[CompatibilityEditEvidence]]:
+        decision_statement = (
+            select(
+                developer_decisions.c.agent_harness,
+                developer_decisions.c.accepted,
+                developer_decisions.c.explicit,
+                developer_decisions.c.interaction_mode,
+                developer_decisions.c.call_id,
+            )
+            .where(
+                *_fact_conditions(
+                    org_id, FactTable.DEVELOPER_DECISIONS, include_quarantined=False
+                ),
+                developer_decisions.c.session_id == session_id,
+            )
+            .order_by(
+                developer_decisions.c.occurred_at,
+                developer_decisions.c.decision_id,
+            )
+            .limit(limit + 1)
+        )
+        observation_statement = (
+            select(
+                edit_observations.c.agent_harness,
+                edit_observations.c.call_id,
+            )
+            .where(
+                *_fact_conditions(
+                    org_id, FactTable.EDIT_OBSERVATIONS, include_quarantined=False
+                ),
+                edit_observations.c.session_id == session_id,
+            )
+            .order_by(
+                edit_observations.c.occurred_at,
+                edit_observations.c.observation_id,
+            )
+            .limit(limit + 1)
+        )
+        with self._conn() as connection:
+            decisions = connection.execute(decision_statement).mappings().all()
+            observations = connection.execute(observation_statement).mappings().all()
+        if len(decisions) > limit or len(observations) > limit:
+            raise ValueError("Session exceeds the compatibility limit")
+        return (
+            [CompatibilityDecisionEvidence(**row) for row in decisions],
+            [CompatibilityEditEvidence(**row) for row in observations],
+        )
+
 
 def _statement_deadline_exceeded() -> OperationalError:
     """Raise the same cancel shape PostgreSQL uses for statement_timeout."""
@@ -2534,104 +2646,6 @@ class FactStore(_FactReadMixin):
             )
         except OperationalReportLimitExceeded as exc:
             raise ValueError("Session exceeds the reconciliation limit") from exc
-
-    def read_compatibility_inference_evidence(
-        self, org_id: str, session_id: str, *, limit: int = 50
-    ) -> list[CompatibilityInferenceEvidence]:
-        """Use output parts when a provider ID could also name a tool."""
-        calls = inference_calls.c
-        aliases = inference_call_aliases.c
-        # ADR 0023 stores a shared provider/tool ID once. Only calls with
-        # no provider ID have an unambiguous tool-only alias population.
-        tool_ids = (
-            select(func.array_agg(aliases.call_id))
-            .where(
-                aliases.org_id == calls.org_id,
-                aliases.inference_call_id == calls.inference_call_id,
-            )
-            .scalar_subquery()
-        )
-        statement = (
-            select(
-                case((calls.model_call_id.is_(None), tool_ids)),
-                case((calls.model_call_id.is_not(None), calls.output_messages)),
-            )
-            .where(
-                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
-                calls.session_id == session_id,
-            )
-            .order_by(calls.observed_at, calls.inference_call_id)
-            .limit(limit + 1)
-        )
-        result = []
-        with (
-            self._engine.connect() as connection,
-            connection.execute(statement.execution_options(yield_per=8)) as rows,
-        ):
-            for identifiers, output in rows:
-                if len(result) == limit:
-                    raise ValueError("Session exceeds the compatibility limit")
-                if output is not None:
-                    identifiers = {
-                        part.id
-                        for message in _messages(output)
-                        for part in message.parts
-                        if isinstance(part, ToolCallPart)
-                    }
-                result.append(
-                    CompatibilityInferenceEvidence(tuple(sorted(identifiers or ())))
-                )
-        return result
-
-    def read_compatibility_evidence(
-        self, org_id: str, session_id: str, *, limit: int = 1000
-    ) -> tuple[list[CompatibilityDecisionEvidence], list[CompatibilityEditEvidence]]:
-        decision_statement = (
-            select(
-                developer_decisions.c.agent_harness,
-                developer_decisions.c.accepted,
-                developer_decisions.c.explicit,
-                developer_decisions.c.interaction_mode,
-                developer_decisions.c.call_id,
-            )
-            .where(
-                *_fact_conditions(
-                    org_id, FactTable.DEVELOPER_DECISIONS, include_quarantined=False
-                ),
-                developer_decisions.c.session_id == session_id,
-            )
-            .order_by(
-                developer_decisions.c.occurred_at,
-                developer_decisions.c.decision_id,
-            )
-            .limit(limit + 1)
-        )
-        observation_statement = (
-            select(
-                edit_observations.c.agent_harness,
-                edit_observations.c.call_id,
-            )
-            .where(
-                *_fact_conditions(
-                    org_id, FactTable.EDIT_OBSERVATIONS, include_quarantined=False
-                ),
-                edit_observations.c.session_id == session_id,
-            )
-            .order_by(
-                edit_observations.c.occurred_at,
-                edit_observations.c.observation_id,
-            )
-            .limit(limit + 1)
-        )
-        with self._engine.connect() as connection:
-            decisions = connection.execute(decision_statement).mappings().all()
-            observations = connection.execute(observation_statement).mappings().all()
-        if len(decisions) > limit or len(observations) > limit:
-            raise ValueError("Session exceeds the compatibility limit")
-        return (
-            [CompatibilityDecisionEvidence(**row) for row in decisions],
-            [CompatibilityEditEvidence(**row) for row in observations],
-        )
 
     def _store_session_fact_batch(
         self,
@@ -2813,7 +2827,15 @@ class FactStore(_FactReadMixin):
         return self.store_push_receipt(push).stored
 
     def store_push_receipt(self, push: Push) -> RepositoryFactReceipt:
-        return self._store_repository_receipt(push, pushes, "push_id")
+        push, redaction_counts = redact_fact(push)
+        receipt = self._store_repository_receipt(push, pushes, "push_id")
+        _log_redaction(
+            table=FactTable.PUSHES,
+            fact_id=push.push_id,
+            counts=redaction_counts,
+            stored=receipt.stored,
+        )
+        return receipt
 
     def store_session_commit_observation(
         self, observation: SessionCommitObservation
@@ -4518,6 +4540,27 @@ def _session_dossier_timeline(
                 _not_q(FactTable.RETRY_LINKAGES, retry_linkages.c.retry_linkage_id),
             )
         )
+    if coverage[FactTable.COMPUTE_ALLOCATIONS.value].visible > 0:
+        branches.append(
+            select(
+                compute_allocations.c.occurred_at.label("occurred_at"),
+                func.json_build_array(
+                    literal("compute_allocation"),
+                    compute_allocations.c.allocation_id,
+                    compute_allocations.c.allocation_source,
+                    compute_allocations.c.cpu_millicores,
+                    compute_allocations.c.memory_bytes,
+                )
+                .cast(Text)
+                .label("payload"),
+            ).where(
+                compute_allocations.c.org_id == org_id,
+                compute_allocations.c.session_id == session_id,
+                _not_q(
+                    FactTable.COMPUTE_ALLOCATIONS, compute_allocations.c.allocation_id
+                ),
+            )
+        )
     if not branches:
         return []
     statement = branches[0] if len(branches) == 1 else union_all(*branches)
@@ -4582,7 +4625,7 @@ def _session_dossier_timeline(
                     call_id=arr[4],
                 )
             )
-        else:
+        elif kind == "retry_linkage":
             timeline.append(
                 SessionTimelineProjection(
                     event_type="retry_linkage",
@@ -4593,6 +4636,17 @@ def _session_dossier_timeline(
                     tool_name=arr[4],
                     rejected_call_id=arr[5],
                     accepted_call_id=arr[6],
+                )
+            )
+        else:
+            timeline.append(
+                SessionTimelineProjection(
+                    event_type="compute_allocation",
+                    fact_id=arr[1],
+                    occurred_at=occurred_at,
+                    allocation_source=_COMPUTE_ALLOCATION_SOURCE_BY_VALUE[arr[2]],
+                    cpu_millicores=arr[3],
+                    memory_bytes=arr[4],
                 )
             )
     return timeline
@@ -4830,9 +4884,14 @@ def _witness_union_statement(
     return union_all(*branches)
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def _inference_summary_statement(
-    *, by_time: bool, by_call: bool, by_session: bool, bounded: bool
+    *,
+    by_time: bool,
+    by_through: bool,
+    by_call: bool,
+    by_session: bool,
+    bounded: bool,
 ):
     """Reuse only SQL shapes. All values come from the current snapshot read."""
     calls = inference_calls.c
@@ -4844,6 +4903,8 @@ def _inference_summary_statement(
             calls.observed_at >= bindparam("observed_from"),
             calls.observed_at < bindparam("observed_until"),
         )
+    if by_through:
+        statement = statement.where(calls.observed_at <= bindparam("observed_through"))
     # The two accepted filters together can exceed 65,535 scalar binds.
     if by_call:
         key = calls.inference_call_id

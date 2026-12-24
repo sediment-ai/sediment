@@ -4,8 +4,8 @@ Usage: sediment transcript [OPTIONS] [snapshot]
   JSON object with session_id and transcript_path on stdin. Claude Code also
   sends Rejected edits and Retry linkages.
 
-  Set SEDIMENT_OTLP_ENDPOINT to enable delivery. The snapshot hook caches line
-  hashes before an edit. Both hooks report failures on stderr and exit 0.
+  Set SEDIMENT_EVENTS_ENDPOINT to enable delivery. The snapshot hook caches
+  line hashes before an edit. Both hooks report failures on stderr and exit 0.
 
 Options:
   --agent [claude-code|codex|pi]  Agent that recorded the Session.  [required]

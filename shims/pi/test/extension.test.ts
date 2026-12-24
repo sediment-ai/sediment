@@ -51,7 +51,7 @@ function fakeDeps(env: Record<string, string> = {}) {
       calls.push({ kind: "run", args });
     },
     scripts: { attribution: "/s/sediment_attribution.py", transcript: "/s/sediment_transcript.py" },
-    env: { SEDIMENT_OTLP_ENDPOINT: "https://ingest.example.com", ...env },
+    env: { SEDIMENT_EVENTS_ENDPOINT: "https://ingest.example.com", ...env },
     now: () => 1782578510649,
   };
   return { calls, deps };
@@ -251,7 +251,7 @@ test("non-edit tools are ignored entirely", async () => {
 
 test("no endpoint means not opted in: stamper still fires, nothing posts", async () => {
   const pi = fakePi();
-  const { calls, deps } = fakeDeps({ SEDIMENT_OTLP_ENDPOINT: "" });
+  const { calls, deps } = fakeDeps({ SEDIMENT_EVENTS_ENDPOINT: "" });
   register(pi as never, deps);
 
   await runTool(pi, fakeCtx(), { toolName: "write", args: { path: "/repo/a.py" } });
@@ -263,7 +263,7 @@ test("rejected configured endpoint reports one credential-safe diagnostic", asyn
   const endpoint = "http://ingest.example.com";
   const token = "secret-token-must-not-leak";
   const { calls, deps } = fakeDeps({
-    SEDIMENT_OTLP_ENDPOINT: endpoint,
+    SEDIMENT_EVENTS_ENDPOINT: endpoint,
     SEDIMENT_INGEST_TOKEN: token,
   });
   const diagnostics: string[] = [];
@@ -287,7 +287,7 @@ test("rejected configured endpoint reports one credential-safe diagnostic", asyn
     assert.doesNotMatch(firstDiagnostic, new RegExp(endpoint));
     assert.doesNotMatch(firstDiagnostic, new RegExp(token));
 
-    deps.env.SEDIMENT_OTLP_ENDPOINT = "https://ingest.example.com";
+    deps.env.SEDIMENT_EVENTS_ENDPOINT = "https://ingest.example.com";
     await runTool(pi, fakeCtx(), {
       toolName: "write",
       args: { path: "/repo/c.py" },

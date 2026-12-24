@@ -1138,7 +1138,7 @@ def replay(directory: str | None, watch: bool, retry_blocked: bool) -> int:
         "Recover Edit observations from a Session that missed its end hook. "
         "Pass a JSON object with session_id and transcript_path on stdin. "
         "Claude Code also sends Rejected edits and Retry linkages.\n\n"
-        "Set SEDIMENT_OTLP_ENDPOINT to enable delivery. The snapshot hook caches "
+        "Set SEDIMENT_EVENTS_ENDPOINT to enable delivery. The snapshot hook caches "
         "line hashes before an edit. Both hooks report failures on stderr and exit 0."
     ),
 )

@@ -14,7 +14,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sediment_capture import has_first_party_sediment_records, parse_otlp_logs
+from sediment_capture import parse_otlp_logs
 from sediment_core import DeveloperDecision, FactStore
 from starlette.concurrency import run_in_threadpool
 
@@ -45,13 +45,6 @@ router = APIRouter(tags=["otlp"])
                 "instead of retrying."
             )
         },
-        409: {
-            "description": (
-                "The batch contains a first-party `sediment.tool_decision`, "
-                "`sediment.edit_observation`, `sediment.rejected_edit`, or "
-                "`sediment.retry_linkage` record. Nothing is stored."
-            )
-        },
     },
 )
 async def ingest_otlp_logs(
@@ -70,14 +63,6 @@ async def ingest_otlp_logs(
         raise HTTPException(status_code=400, detail="invalid OTLP/JSON body") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="OTLP body must be a JSON object")
-    # Empty ExportLogsServiceResponse means full success. A retired first-party
-    # record must not get that body: delivery would acknowledge it and delete
-    # the queued evidence.
-    if has_first_party_sediment_records(payload):
-        raise HTTPException(
-            status_code=409,
-            detail="first-party OTLP records are not accepted on /v1/logs",
-        )
 
     capture = parse_otlp_logs(payload, org_id=settings.org_id)
     stored = await run_in_threadpool(

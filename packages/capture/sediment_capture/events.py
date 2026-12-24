@@ -155,7 +155,7 @@ class EditObservationEvent(_AgentEventModel):
     tool_name: ScalarIdentity | None = None
     applied_text: BoundedText
     observed_file_text: BoundedText
-    edit_part_index: OptionalCount = None
+    edit_part_index: BoundedInt | None = None
     external_lines_added: OptionalCount = None
     external_lines_removed: OptionalCount = None
 

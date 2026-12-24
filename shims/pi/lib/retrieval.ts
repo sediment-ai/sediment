@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Read-only Session tools. Capture configuration is independent.
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { type Env, resolveEndpoint } from "./contract.ts";
+import { type Env, resolveOrigin } from "./contract.ts";
 
 const DEFAULT_BYTES = 16_384;
 const MAX_BYTES = 65_536;
@@ -419,20 +419,17 @@ export function registerRetrieval(pi: Partial<Pick<ExtensionAPI, "registerTool">
   if ((setting === undefined || setting === "false") && env.SEDIMENT_RETRIEVAL_ENDPOINT === undefined && token === undefined) return;
   const registerTool = pi.registerTool?.bind(pi);
   // Reuse capture's network policy; retrieval accepts only an API base URL.
-  const url = endpoint ? resolveEndpoint({ SEDIMENT_OTLP_ENDPOINT: endpoint }) : undefined;
-  let baseOnly = false;
-  try { baseOnly = new URL(endpoint ?? "").pathname === "/"; } catch { baseOnly = false; }
+  const base = endpoint ? resolveOrigin(endpoint) : null;
   let reason: string | undefined;
   if (setting !== undefined && setting !== "true" && setting !== "false") reason = "invalid_discovery_mode";
   else if (!endpoint || !token) reason = "incomplete_configuration";
-  else if (!url || !baseOnly) reason = "invalid_endpoint";
+  else if (!base) reason = "invalid_endpoint";
   else if (!/^[\x21-\x7e]+$/.test(token)) reason = "invalid_token";
   else if (!registerTool) reason = "unsupported_harness";
-  if (reason || !url || !token || !registerTool) {
+  if (reason || !base || !token || !registerTool) {
     console.error(`sediment-pi: retrieval_disabled reason=${reason ?? "incomplete_configuration"}`);
     return;
   }
-  const base = url.replace(/\/v1\/events$/, "");
   registerFactualTools(registerTool, base, token);
   if (discovery) {
     registerTool({

@@ -50,7 +50,7 @@ Repeat your install command with `--transcripts`, reload `env.sh` and
 restart pi. With `--no-env`, set these in the private launch environment.
 
 ```bash
-export SEDIMENT_OTLP_ENDPOINT=https://sediment-api.example.com
+export SEDIMENT_EVENTS_ENDPOINT=https://sediment-api.example.com
 export SEDIMENT_INGEST_TOKEN='<machine capture token>'
 export SEDIMENT_PI_TRANSCRIPTS=1
 ```
@@ -111,7 +111,7 @@ loopback addresses. Authenticated requests reject redirects.
 | Capture setting | Behavior |
 | --- | --- |
 | `SEDIMENT_PROVIDER_ID` and `SEDIMENT_PROVIDER_API` | Default to `sediment` and `anthropic-messages`. Matching requests replace stale Session headers. A missing or invalid ID removes the header and logs a diagnostic. |
-| `SEDIMENT_OTLP_ENDPOINT` | Required for decisions. An origin, `/v1/events` or legacy `/v1/logs` resolves to `/v1/events`. No fallback to `OTEL_EXPORTER_OTLP_ENDPOINT`. |
+| `SEDIMENT_EVENTS_ENDPOINT` | Required for decisions. An origin or `/v1/events` resolves to `/v1/events`. No fallback to `OTEL_EXPORTER_OTLP_ENDPOINT`. |
 | `SEDIMENT_INGEST_TOKEN` | Falls back to the bearer token in `OTEL_EXPORTER_OTLP_HEADERS` only for the explicit endpoint. |
 | `OTEL_RESOURCE_ATTRIBUTES` | Forwards `user.id` as resource identity. |
 | `SEDIMENT_SCRIPT_DIR` | Helper directory when `sediment` is absent from `PATH`. The fleet archive `sediment-hooks.pyz` supplies only `mark`. Legacy helpers are `sediment_attribution.py`, `sediment_transcript.py` and `sediment_delivery.py`. |

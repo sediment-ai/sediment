@@ -328,6 +328,15 @@ def test_compute_allocation_requires_a_positive_strict_limit() -> None:
             ComputeAllocation(
                 **{**base, "occurred_at": unrepresentable}, cpu_millicores=1
             )
+        with pytest.raises(ValidationError, match="representable in UTC"):
+            InferenceCall(
+                org_id="acme",
+                session_id="s",
+                gateway_provider=GatewayProvider.LITELLM,
+                input_messages=[],
+                output_messages=[],
+                observed_at=unrepresentable,
+            )
 
 
 def test_decision_edit_retention_fields_default_to_none() -> None:

@@ -150,7 +150,7 @@ CLI is unsupported. [Verify decision counts](#verify-capture).
 
 `--transcripts` sends applied text and observed file contents at Session end.
 Reinstall with the flag, reload `env.sh` and restart the agent. With `--no-env`,
-supply `SEDIMENT_OTLP_ENDPOINT` and `SEDIMENT_INGEST_TOKEN`, plus
+supply `SEDIMENT_EVENTS_ENDPOINT` and `SEDIMENT_INGEST_TOKEN`, plus
 `SEDIMENT_PI_TRANSCRIPTS=1` for pi. Full model exchanges require
 [gateway routing](team.md#distribute-gateway-routing).
 

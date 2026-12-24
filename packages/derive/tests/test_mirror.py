@@ -1092,3 +1092,21 @@ def test_shutdown_during_git_spawn_reaps_unregistered_child(monkeypatch):
             _run_git(None, "--version")
     assert len(children) == 1
     assert children[0].returncode is not None
+
+
+@pytest.mark.parametrize("base_path", [None, "", "   "])
+def test_disabled_mirror_manager_treats_none_and_blank_as_no_mirrors(
+    base_path: str | None, fixture_push: Push
+) -> None:
+    manager = MirrorManager(base_path)
+    key = _repo_key()
+
+    assert manager.base is None
+    assert manager.open_repository(key) is None
+    assert manager.list_mirrored_repositories("acme-corp") == []
+    with manager.read_repository_snapshot([key]) as snapshot:
+        assert snapshot.open_repository(key) is None
+    with pytest.raises(MirrorError, match="mirror path is not configured"):
+        manager.ensure(fixture_push)
+    with pytest.raises(MirrorError, match="mirror path is not configured"):
+        manager.remove_repository(key)

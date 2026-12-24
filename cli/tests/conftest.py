@@ -47,7 +47,7 @@ def pytest_addoption(parser):
 def _isolate_capture_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep host capture settings out of CLI tests and their subprocesses."""
     for name in (
-        "SEDIMENT_OTLP_ENDPOINT",
+        "SEDIMENT_EVENTS_ENDPOINT",
         "SEDIMENT_INGEST_TOKEN",
         "OTEL_EXPORTER_OTLP_HEADERS",
         "SEDIMENT_DELIVERY_DIR",

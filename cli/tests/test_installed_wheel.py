@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def isolated_capture_environment(monkeypatch):
     """Installed consumers must not borrow capture consent or credentials."""
     for name in (
-        "SEDIMENT_OTLP_ENDPOINT",
+        "SEDIMENT_EVENTS_ENDPOINT",
         "SEDIMENT_INGEST_TOKEN",
         "SEDIMENT_API_BEARER_TOKEN",
         "OTEL_EXPORTER_OTLP_HEADERS",
@@ -305,7 +305,7 @@ def test_installed_wheel_configures_transcript_hooks(
             ),
             env={
                 **installed_env,
-                "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
+                "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
             },
             check=False,
             capture_output=True,
@@ -321,7 +321,7 @@ def test_installed_wheel_configures_transcript_hooks(
             ),
             env={
                 **installed_env,
-                "SEDIMENT_OTLP_ENDPOINT": (f"http://127.0.0.1:{server.server_port}"),
+                "SEDIMENT_EVENTS_ENDPOINT": (f"http://127.0.0.1:{server.server_port}"),
             },
             check=False,
             capture_output=True,
@@ -348,7 +348,7 @@ def test_installed_wheel_configures_transcript_hooks(
         input="{not json",
         env={
             **installed_env,
-            "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:9",
+            "SEDIMENT_EVENTS_ENDPOINT": "http://127.0.0.1:9",
         },
         check=False,
         capture_output=True,
@@ -366,7 +366,7 @@ def test_installed_wheel_configures_transcript_hooks(
         ),
         env={
             **installed_env,
-            "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:9",
+            "SEDIMENT_EVENTS_ENDPOINT": "http://127.0.0.1:9",
         },
         check=False,
         capture_output=True,
@@ -411,7 +411,7 @@ def test_installed_wheel_dispatches_cursor_hook(
                     }
                 },
                 "HOME": str(tmp_path / "home"),
-                "SEDIMENT_OTLP_ENDPOINT": (f"http://127.0.0.1:{server.server_port}"),
+                "SEDIMENT_EVENTS_ENDPOINT": (f"http://127.0.0.1:{server.server_port}"),
                 "SEDIMENT_INGEST_TOKEN": "wheel-test-token",
             },
             check=False,
@@ -714,7 +714,7 @@ def test_installed_wheel_zipapp_post_commit_delivers_via_wal_outside_checkout(
     hook_env = {
         **base_env,
         "SEDIMENT_DELIVERY_DIR": str(delivery_dir),
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{port}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{port}",
         "SEDIMENT_INGEST_TOKEN": "wheel-zipapp-token",
     }
     mark = subprocess.run(

@@ -81,7 +81,7 @@ async def _run_report(
     bounds = ReportScopeResponse(**asdict(scope))
 
     def work(store: FactStore) -> Response:
-        mirrors = MirrorManager(settings.mirror_path or "./mirrors")
+        mirrors = MirrorManager(settings.mirror_path)
         try:
             result = build(store, mirrors)
         except OperationalReportLimitExceeded:

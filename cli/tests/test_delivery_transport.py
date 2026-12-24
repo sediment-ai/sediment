@@ -95,14 +95,14 @@ def test_restart_replays_exact_bytes_using_active_credentials(delivery, tmp_path
         request = delivery.prepare_request("events", url, body)
         assert delivery.enqueue(request, queue).status == "queued"
         first = delivery.replay(
-            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "old"}
+            queue, env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "old"}
         )
         assert first["attempted"] == 1
         assert delivery.status(queue)["pending"] == 1
         env = {
             **os.environ,
             "SEDIMENT_DELIVERY_DIR": str(queue),
-            "SEDIMENT_OTLP_ENDPOINT": url,
+            "SEDIMENT_EVENTS_ENDPOINT": url,
             "SEDIMENT_INGEST_TOKEN": "rotated",
         }
         # Backoff is persisted, not reset by restarting a worker.
@@ -183,7 +183,7 @@ def test_acknowledgments_do_not_overclaim_facts(
         env = (
             {"SEDIMENT_INGEST_URL": url, "SEDIMENT_API_BEARER_TOKEN": "token"}
             if channel == "gateway"
-            else {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+            else {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         )
         result = delivery.send_once(
             delivery.prepare_request(channel, url, b"{}"), env=env
@@ -201,7 +201,7 @@ def test_blocked_auth_needs_deliberate_replay(delivery, tmp_path, capsys, monkey
 
     queue = tmp_path / "queue"
     with server([(401, b"secret response"), (200, EVENTS_ACK)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         delivery.enqueue(delivery.prepare_request("events", url, b"{}"), queue)
         assert delivery.replay(queue, env=env)["attempted"] == 1
         state = delivery.status(queue)
@@ -229,7 +229,7 @@ def test_missing_or_changed_configuration_never_sends(delivery, tmp_path):
         request = delivery.prepare_request("events", url, b"{}")
         assert delivery.send_once(request, env={}).reason == "configuration_missing"
         delivery.enqueue(request, queue)
-        result = delivery.replay(queue, env={"SEDIMENT_OTLP_ENDPOINT": url + "evil"})
+        result = delivery.replay(queue, env={"SEDIMENT_EVENTS_ENDPOINT": url + "evil"})
         assert result["attempted"] == 0
         assert delivery.status(queue)["blocked"] == 1
         assert received == []
@@ -250,7 +250,7 @@ def test_replay_normalizes_supported_endpoint_formats(
         delivery.enqueue(request, queue)
         configured = " \t" + url + path + "/ \n"
         env = (
-            {"SEDIMENT_OTLP_ENDPOINT": configured, "SEDIMENT_INGEST_TOKEN": "active"}
+            {"SEDIMENT_EVENTS_ENDPOINT": configured, "SEDIMENT_INGEST_TOKEN": "active"}
             if channel == "events"
             else {
                 "SEDIMENT_INGEST_URL": configured,
@@ -363,7 +363,7 @@ def test_direct_mode_does_not_create_storage(delivery, tmp_path, caplog):
         request = delivery.prepare_request("events", url, b"{}")
         result = delivery.deliver(
             request,
-            env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"},
+            env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"},
         )
         assert result.reason == "events_delivered"
     assert "best_effort" in caplog.text
@@ -405,7 +405,7 @@ def test_storage_fault_falls_back_once_with_original_request(
             request = delivery.prepare_request(channel, url, body)
             env = {
                 "SEDIMENT_DELIVERY_DIR": str(queue),
-                "SEDIMENT_OTLP_ENDPOINT": url,
+                "SEDIMENT_EVENTS_ENDPOINT": url,
                 "SEDIMENT_INGEST_URL": url,
                 "SEDIMENT_INGEST_TOKEN": "synthetic-token",
                 "SEDIMENT_API_BEARER_TOKEN": "synthetic-token",
@@ -459,7 +459,7 @@ def test_terminal_enqueue_decline_never_falls_back(
             request,
             env={
                 "SEDIMENT_DELIVERY_DIR": str(queue),
-                "SEDIMENT_OTLP_ENDPOINT": url,
+                "SEDIMENT_EVENTS_ENDPOINT": url,
                 "SEDIMENT_INGEST_TOKEN": "token",
             },
         )
@@ -477,7 +477,7 @@ def test_failed_fallback_is_not_queued_or_acknowledged(delivery, tmp_path, reply
             delivery.prepare_request("events", url, b"{}"),
             env={
                 "SEDIMENT_DELIVERY_DIR": str(queue),
-                "SEDIMENT_OTLP_ENDPOINT": url,
+                "SEDIMENT_EVENTS_ENDPOINT": url,
                 "SEDIMENT_INGEST_TOKEN": "token",
             },
         )
@@ -502,7 +502,7 @@ def test_full_buffer_receipt_failure_preserves_terminal_decline(
             request,
             env={
                 "SEDIMENT_DELIVERY_DIR": str(tmp_path / "queue"),
-                "SEDIMENT_OTLP_ENDPOINT": url,
+                "SEDIMENT_EVENTS_ENDPOINT": url,
                 "SEDIMENT_INGEST_TOKEN": "token",
             },
         )
@@ -522,7 +522,7 @@ def test_whitespace_buffer_setting_is_direct_without_files(
             delivery.prepare_request("events", url, b"{}"),
             env={
                 "SEDIMENT_DELIVERY_DIR": " \t\n ",
-                "SEDIMENT_OTLP_ENDPOINT": url,
+                "SEDIMENT_EVENTS_ENDPOINT": url,
                 "SEDIMENT_INGEST_TOKEN": "token",
             },
         )
@@ -544,7 +544,7 @@ def test_cli_strict_enqueue_and_explicit_fallback(delivery, tmp_path, allow_fall
             text=True,
             capture_output=True,
             timeout=10,
-            env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"},
+            env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"},
         )
         assert result.returncode == (0 if allow_fallback else 1)
         disposition = json.loads(result.stdout)
@@ -620,7 +620,7 @@ def test_corrupt_state_is_declined_without_starving_other_entries(
                 ),
             )
         result = delivery.replay(
-            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+            queue, env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         )
         assert result["attempted"] == 1
         assert received[0][1] == b"second"
@@ -695,7 +695,7 @@ def test_response_header_drip_cannot_extend_total_timeout(delivery, monkeypatch)
     try:
         result = delivery.send_once(
             delivery.prepare_request("events", url, b"{}"),
-            env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
+            env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
         )
         assert result.reason == "transport_failure"
         assert time.monotonic() - started < 0.5
@@ -709,7 +709,7 @@ def test_untrusted_nested_json_and_huge_numbers_are_declined(delivery, tmp_path)
     with server([(200, b"[" * 2000 + b"]" * 2000)]) as (url, _):
         result = delivery.send_once(
             delivery.prepare_request("events", url, b"{}"),
-            env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
+            env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
         )
         assert result.reason == "invalid_acknowledgment"
     for field in ({"channel": []}, {"destination": []}, {"body_base64": []}):
@@ -751,7 +751,7 @@ d.enqueue(d.request_from_dict(json.load(sys.stdin)), os.environ['SEDIMENT_DELIVE
 """
         env = {
             "SEDIMENT_DELIVERY_DIR": str(queue),
-            "SEDIMENT_OTLP_ENDPOINT": url,
+            "SEDIMENT_EVENTS_ENDPOINT": url,
             "SEDIMENT_INGEST_TOKEN": "t",
         }
         interrupted = _process(code, env, stdin=json.dumps(request.as_dict()))
@@ -831,7 +831,7 @@ def test_real_watch_process_owns_lock_and_sigterm_is_graceful(delivery, tmp_path
     env = {
         **os.environ,
         "SEDIMENT_DELIVERY_DIR": str(queue),
-        "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:9",
+        "SEDIMENT_EVENTS_ENDPOINT": "http://127.0.0.1:9",
         "SEDIMENT_INGEST_TOKEN": "t",
     }
     worker = subprocess.Popen(
@@ -868,7 +868,7 @@ def test_batch_limit_and_retryable_failure_do_not_starve_siblings(
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
     monkeypatch.setattr(delivery.secrets, "randbelow", lambda _bound: 0)
     with server([(503, b"fail")] + [(200, EVENTS_ACK)] * 33) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         requests = [
             delivery.prepare_request("events", url, str(i).encode()) for i in range(34)
         ]
@@ -992,7 +992,7 @@ def test_slow_failing_full_batch_cannot_starve_fresh_entry(
     monkeypatch.setattr(delivery, "_send_prepared", slow_failure)
     # Model elapsed time for the actual HTTP failures; don't spend160s sleeping.
     with server([(503, b"{}")] * 32 + [(200, EVENTS_ACK)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         for index in range(33):
             delivery.enqueue(
                 delivery.prepare_request("events", url, str(index).encode()), queue
@@ -1019,7 +1019,7 @@ def test_already_expired_row_is_not_sent(delivery, tmp_path, monkeypatch):
 
     monkeypatch.setattr(delivery, "_expire_overdue", hide_completed_expire)
     with server([(200, EVENTS_ACK)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         request = delivery.prepare_request("events", url, b"do-not-send")
         assert delivery.enqueue(request, queue).status == "queued"
         clock[0] += delivery.REPLAY_WINDOW_SECONDS + 1
@@ -1072,7 +1072,7 @@ def test_expiration_is_rechecked_before_each_http_attempt(
 
     monkeypatch.setattr(delivery, "_send_prepared", cross_expiration)
     with server([(200, EVENTS_ACK)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         for body in (b"first", b"second"):
             delivery.enqueue(delivery.prepare_request("events", url, body), queue)
             clock[0] += 0.01
@@ -1103,7 +1103,7 @@ def test_dns_timeout_has_no_late_payload_and_bounded_resolver(delivery, monkeypa
         monkeypatch.setattr(delivery.socket, "getaddrinfo", blocked)
         monkeypatch.setattr(delivery, "HTTP_TIMEOUT_SECONDS", 0.1)
         request = delivery.prepare_request("events", url, b"{}")
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         try:
             started = time.monotonic()
             assert delivery.send_once(request, env=env).reason == "transport_failure"
@@ -1206,7 +1206,7 @@ def test_http_failure_statuses_are_classified(delivery, code, expected):
     with server([(code, b"private body")]) as (url, received):
         result = delivery.send_once(
             delivery.prepare_request("events", url, b"{}"),
-            env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
+            env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"},
         )
         assert result.status == expected
         assert len(received) == 1
@@ -1351,7 +1351,7 @@ def test_gateway_exception_does_not_widen_destination(delivery, origin):
 def test_exact_gateway_origin_exception_does_not_apply_to_events(delivery):
     env = {
         "SEDIMENT_INGEST_URL": "http://api:8000",
-        "SEDIMENT_OTLP_ENDPOINT": "http://api:8000",
+        "SEDIMENT_EVENTS_ENDPOINT": "http://api:8000",
         "SEDIMENT_GATEWAY_LOCAL_HTTP_ORIGIN": "http://api:8000",
     }
     assert (
@@ -1429,7 +1429,7 @@ def test_concurrent_multiprocess_enqueue_and_drain_loses_zero_envelopes(
         env = {
             **os.environ,
             "SEDIMENT_DELIVERY_DIR": str(queue),
-            "SEDIMENT_OTLP_ENDPOINT": url,
+            "SEDIMENT_EVENTS_ENDPOINT": url,
             "SEDIMENT_INGEST_TOKEN": "token",
         }
         worker = subprocess.Popen(
@@ -1499,7 +1499,7 @@ def test_legacy_private_entry_file_is_ignored_without_blocking_sqlite(
         assert delivery.enqueue(request, queue).status == "queued"
         assert delivery.status(queue)["pending"] == 1
         result = delivery.replay(
-            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+            queue, env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         )
         assert result["acknowledged"] == 1
         assert received == [("/v1/events", b'{"sqlite":true}', "Bearer t")]
@@ -1518,7 +1518,7 @@ def test_inprocess_status_does_not_drop_worker_lock(delivery, tmp_path, monkeypa
 
     monkeypatch.setattr(delivery, "_send_prepared", during_send)
     with server([(200, EVENTS_ACK)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         request = delivery.prepare_request("events", url, b"held")
         assert delivery.enqueue(request, queue).status == "queued"
         assert delivery.replay(queue, env=env)["acknowledged"] == 1
@@ -1537,7 +1537,7 @@ def test_corrupt_destination_is_scrubbed_as_invalid_record(delivery, tmp_path):
                 ("not a url", request.delivery_id),
             )
         result = delivery.replay(
-            queue, env={"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+            queue, env={"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         )
         assert result["attempted"] == 0
         assert received == []
@@ -1564,7 +1564,7 @@ def test_worker_lock_blocks_second_worker_across_long_batch(
 
     monkeypatch.setattr(delivery, "_send_prepared", slow_send)
     with server([(200, EVENTS_ACK)] * 5) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         for i in range(5):
             req = delivery.prepare_request("events", url, f"msg-{i}".encode())
             assert delivery.enqueue(req, queue).status == "queued"
@@ -1701,17 +1701,16 @@ def test_checkpoint_timeout_preserves_terminal_disposition(
             "https://ingest.example.com/v1/events",
             "https://ingest.example.com/v1/events",
         ),
-        ("https://ingest.example.com/v1/logs", "https://ingest.example.com/v1/events"),
-        ("http://127.0.0.1:8000/v1/logs/", "http://127.0.0.1:8000/v1/events"),
+        ("http://127.0.0.1:8000/v1/events/", "http://127.0.0.1:8000/v1/events"),
         ("http://[::1]:8000", "http://[::1]:8000/v1/events"),
     ],
 )
-def test_events_channel_normalizes_origin_and_legacy_logs_path(
+def test_events_channel_normalizes_origin_and_events_path(
     delivery, configured: str, expected: str
 ) -> None:
     assert (
         delivery.configured_destination(
-            "events", {"SEDIMENT_OTLP_ENDPOINT": configured}
+            "events", {"SEDIMENT_EVENTS_ENDPOINT": configured}
         )
         == expected
     )
@@ -1767,7 +1766,7 @@ def test_events_channel_acknowledgment_validation(
     delivery, body: bytes, expected_status: str, expected_reason: str
 ) -> None:
     with server([(200, body)]) as (url, _received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         req = delivery.prepare_request(
             "events", url, b'{"schema_version":1,"events":[]}'
         )
@@ -1784,10 +1783,10 @@ def test_events_channel_sqlite_enqueue_and_replay(delivery, tmp_path) -> None:
         received,
     ):
         env = {
-            "SEDIMENT_OTLP_ENDPOINT": f"{url}/v1/logs",
+            "SEDIMENT_EVENTS_ENDPOINT": f"{url}/v1/events",
             "SEDIMENT_INGEST_TOKEN": "token",
         }
-        req = delivery.prepare_request("events", f"{url}/v1/logs", payload)
+        req = delivery.prepare_request("events", f"{url}/v1/events", payload)
         assert req.destination == f"{url}/v1/events"
         assert delivery.enqueue(req, queue).status == "queued"
         summary = delivery.replay(queue, env=env)
@@ -1810,7 +1809,7 @@ def test_old_channel_bytes_are_never_retargeted_or_consumed(delivery, tmp_path):
             # Simulate a row allowed by a previous version-2 CHECK constraint.
             conn.execute("PRAGMA ignore_check_constraints=ON")
             conn.execute("UPDATE deliveries SET channel='otlp'")
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         result = delivery.replay(queue, env=env)
         assert result["blocked"] == 1 and result["attempted"] == 0
         assert not received
@@ -1844,7 +1843,7 @@ def test_watch_retries_each_initially_blocked_entry_once(
                 == "queued"
             )
         assert delivery.replay(queue, env={})["blocked"] == 2
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "new"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "new"}
         delivery.watch(queue, env=env, retry_blocked=True, stop_event=stopped)
         assert sorted(row[1] for row in received) == [b"a", b"b"]
         assert delivery.status(queue)["blocked"] == 1
@@ -1876,7 +1875,7 @@ def test_busy_after_http_retries_only_the_state_write(
     monkeypatch.setattr(delivery, "BUSY_TIMEOUT_MS", 40)
     send = delivery._send_prepared
     with server([(code, EVENTS_ACK)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         request = delivery.prepare_request("events", url, b"exact bytes")
         assert delivery.enqueue(request, queue).status == "queued"
         with sqlite3.connect(
@@ -1915,7 +1914,7 @@ def test_late_ack_does_not_replace_expiration(delivery, tmp_path, monkeypatch):
     monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
     send = delivery._send_prepared
     with server([(200, EVENTS_ACK)]) as (url, received):
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         request = delivery.prepare_request("events", url, b"original")
         assert delivery.enqueue(request, queue).status == "queued"
 
@@ -1938,7 +1937,7 @@ def test_checkpoint_fault_after_commit_never_triggers_direct_send(
     queue = tmp_path / "queue"
     with server([(200, EVENTS_ACK)]) as (url, received):
         env = {
-            "SEDIMENT_OTLP_ENDPOINT": url,
+            "SEDIMENT_EVENTS_ENDPOINT": url,
             "SEDIMENT_INGEST_TOKEN": "t",
             "SEDIMENT_DELIVERY_DIR": str(queue),
         }
@@ -1979,7 +1978,7 @@ def test_incomplete_tls_handshake_never_sends_credentials(delivery, monkeypatch)
     with server([(200, EVENTS_ACK)]) as (url, received):
         endpoint = url.replace("http:", "https:")
         request = delivery.prepare_request("events", endpoint, b"private")
-        env = {"SEDIMENT_OTLP_ENDPOINT": endpoint, "SEDIMENT_INGEST_TOKEN": "token"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": endpoint, "SEDIMENT_INGEST_TOKEN": "token"}
         assert delivery.send_once(request, env=env).reason == "transport_failure"
         assert handshakes == ["127.0.0.1"]
         assert not received
@@ -1998,7 +1997,7 @@ def test_independent_connections_can_progress_together(delivery, monkeypatch):
 
     with server([(200, EVENTS_ACK)]) as (url, received):
         monkeypatch.setattr(socket.socket, "connect", simultaneous)
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         with ThreadPoolExecutor(max_workers=2) as pool:
             pending = [
                 pool.submit(
@@ -2181,7 +2180,7 @@ def test_replay_reports_failed_checkpoint_without_resending(
     with server([(200, EVENTS_ACK)]) as (url, received):
         req = delivery.prepare_request("events", url, b"private")
         assert delivery.enqueue(req, queue).status == "queued"
-        monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", url)
+        monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", url)
         monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "token")
         monkeypatch.setattr(delivery, "_checkpoint", io_failure)
         assert delivery.run(str(queue), ("replay", False, False)) == 1
@@ -2201,7 +2200,7 @@ def test_dns_recovers_after_resolver_start_failure(delivery, monkeypatch, failur
     monkeypatch.setattr(delivery, "_DNS_LOCK", threading.Lock())
     with server([(200, EVENTS_ACK)]) as (url, received):
         request = delivery.prepare_request("events", url, b"{}")
-        env = {"SEDIMENT_OTLP_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "t"}
         with monkeypatch.context() as patch:
             patch.setattr(threading.Thread, "start", unavailable)
             assert delivery.send_once(request, env=env).reason == "transport_failure"
@@ -2212,7 +2211,10 @@ def test_dns_recovers_after_resolver_start_failure(delivery, monkeypatch, failur
 
 def test_busy_dns_does_not_start_another_resolver(delivery, monkeypatch):
     request = delivery.prepare_request("events", "http://localhost:9", b"{}")
-    env = {"SEDIMENT_OTLP_ENDPOINT": request.destination, "SEDIMENT_INGEST_TOKEN": "t"}
+    env = {
+        "SEDIMENT_EVENTS_ENDPOINT": request.destination,
+        "SEDIMENT_INGEST_TOKEN": "t",
+    }
     monkeypatch.setattr(delivery, "HTTP_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(
         threading.Thread, "start", lambda _: pytest.fail("resolver already active")

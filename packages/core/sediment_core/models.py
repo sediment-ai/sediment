@@ -406,7 +406,7 @@ class InferenceCall(BaseModel):
     output_tokens: int | None = Field(default=None, ge=0, le=2**63 - 1)
     duration_ms: int | None = Field(default=None, ge=0, le=2**63 - 1)
     model_call_id: NonEmptyId | None = None
-    observed_at: AwareDatetime = Field(default_factory=_now)
+    observed_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("schema_version", mode="before")
@@ -415,15 +415,6 @@ class InferenceCall(BaseModel):
         if type(value) is not int or value != 1:
             raise ValueError("schema_version must be the integer 1")
         return value
-
-
-UNKNOWN_USER_ID = "unknown"
-"""Legacy missing-user literal retained for compatibility with immutable Facts.
-
-Capture translators leave ``user_id`` unset (``None``) when a client supplies
-no user resource attribute. Stored ``DeveloperDecision`` rows can still carry
-this literal, so Derivations treat it identically to ``None`` (ADR 0001).
-Naming it here avoids hardcoding the string in consumers."""
 
 
 class DeveloperDecision(BaseModel):
@@ -465,8 +456,8 @@ class DeveloperDecision(BaseModel):
     # reinterpret a naive value in the host's local zone — a naive and an
     # aware spelling of one instant must not fail to collapse (store.py
     # already rejects naive read bounds for the same reason).
-    occurred_at: AwareDatetime
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    occurred_at: UtcRepresentableDatetime
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -528,8 +519,8 @@ class EditObservation(BaseModel):
     external_lines_removed: int | None = Field(
         default=None, ge=0, le=2**63 - 1, strict=True
     )
-    occurred_at: AwareDatetime  # transcript timestamp; dedup key uses coalesce(edit_part_index, -1) — see uq_edit_observations_call
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    occurred_at: UtcRepresentableDatetime  # transcript timestamp; dedup key uses coalesce(edit_part_index, -1) — see uq_edit_observations_call
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -562,9 +553,11 @@ class RejectedEdit(BaseModel):
     )
     call_id: NonEmptyId
     proposed: str  # the denied new_string / Write content, as the model wrote it
-    occurred_at: AwareDatetime  # the call's transcript timestamp (dedup key is
+    occurred_at: (
+        UtcRepresentableDatetime  # the call's transcript timestamp (dedup key is
+    )
     # (org, agent_harness, session, call_id) — see uq_rejected_edits_call)
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -586,8 +579,8 @@ class RetryLinkage(BaseModel):
     tool_name: Literal["Edit", "Write"]
     rejected_call_id: NonEmptyId
     accepted_call_id: NonEmptyId
-    occurred_at: AwareDatetime
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    occurred_at: UtcRepresentableDatetime
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("file_path")
@@ -633,7 +626,7 @@ class ComputeAllocation(BaseModel):
     # Dedup-index component: aware like DeveloperDecision.occurred_at, and
     # UTC-representable so a stored allocation can always be read back.
     occurred_at: UtcRepresentableDatetime
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
     @model_validator(mode="after")
     def _require_limit(self) -> ComputeAllocation:
@@ -718,7 +711,7 @@ class CIOutcome(_RepositoryFact):
     # Mirrors _extract_pr_number's guard (1..int64) so a future third
     # door cannot overflow PostgreSQL BIGINT at INSERT.
     pr_number: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -739,7 +732,7 @@ class Push(_RepositoryFact):
     before_sha: CommitSha
     after_sha: CommitSha
     forced: bool = False
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
 
 class SessionCommitObservation(_RepositoryFact):
@@ -751,7 +744,7 @@ class SessionCommitObservation(_RepositoryFact):
     commit_sha: CommitSha
     session_id: NonEmptyId
     source_push_id: NonEmptyId
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
     @field_validator("repo")
     @classmethod
@@ -778,9 +771,9 @@ class PullRequestMerge(_RepositoryFact):
     base_ref: BranchName
     base_sha: CommitSha
     merge_commit_sha: CommitSha
-    merged_at: AwareDatetime
+    merged_at: UtcRepresentableDatetime
     source_event_id: NonEmptyId | None = None
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
     @field_validator("repo", "head_repo", "head_ref", "base_ref")
     @classmethod
@@ -808,7 +801,7 @@ class PullRequestRevision(_RepositoryFact):
     base_sha: CommitSha
     previous_head_sha: CommitSha | None = None
     source_event_id: NonEmptyId | None = None
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
     @field_validator("repo", "head_repo", "head_ref", "base_ref")
     @classmethod
@@ -830,8 +823,8 @@ class RepositoryRename(BaseModel):
     old_repo: RequiredRepoSlug
     new_repo: RequiredRepoSlug
     source_event_id: NonEmptyId | None = None
-    occurred_at: AwareDatetime | None = None
-    captured_at: AwareDatetime = Field(default_factory=_now)
+    occurred_at: UtcRepresentableDatetime | None = None
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -864,7 +857,7 @@ class QuarantineRecord(BaseModel):
     fact_id: NonEmptyId
     action: QuarantineAction
     reason: str  # free text, required — audit trail
-    recorded_at: AwareDatetime = Field(default_factory=_now)
+    recorded_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
     @field_validator("reason")
     @classmethod

@@ -34,13 +34,13 @@ TRANSCRIPT_FIXTURES = Path(__file__).parent / "fixtures" / "transcripts"
 def test_rejected_configured_endpoint_reports_credential_safe_diagnostic(
     monkeypatch, capsys
 ) -> None:
-    monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("SEDIMENT_EVENTS_ENDPOINT", raising=False)
     assert mod._endpoint() is None
     assert capsys.readouterr().err == ""
 
     configured = "http://ingest.example.com"
     token = "secret-token-must-not-leak"
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", configured)
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", configured)
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", token)
 
     assert mod._endpoint() is None
@@ -58,7 +58,7 @@ def test_authenticated_transport_requires_https_except_literal_loopback(
         "http://localhost:8000": "http://localhost:8000/v1/events",
         "http://127.42.0.1:8000": "http://127.42.0.1:8000/v1/events",
         "http://[::1]:8000": "http://[::1]:8000/v1/events",
-        " \thttp://localhost:8000/v1/logs/ \n": "http://localhost:8000/v1/events",
+        " \thttp://localhost:8000/v1/logs/ \n": None,
         " \thttp://localhost:8000/v1/events/ \n": "http://localhost:8000/v1/events",
         "http://ingest.example.com": None,
         "http://192.168.1.10:8000": None,
@@ -68,7 +68,7 @@ def test_authenticated_transport_requires_https_except_literal_loopback(
         "http://local\nhost:8000/v1/events": None,
     }
     for configured, expected in cases.items():
-        monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", configured)
+        monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", configured)
         assert mod._endpoint() == expected
 
 
@@ -95,7 +95,7 @@ def test_authenticated_transport_rejects_redirect_without_second_request(
     thread.start()
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "secret-token")
     endpoint = f"http://127.0.0.1:{server.server_port}/v1/events"
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", endpoint)
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", endpoint)
     try:
         from sediment_cli import delivery
 
@@ -766,7 +766,7 @@ def test_cli_runs_session_end_and_snapshot(tmp_path: Path, capture_server) -> No
     cache = tmp_path / "cache"
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
         "SEDIMENT_INGEST_TOKEN": "synthetic-token",
         "SEDIMENT_DELTA_CACHE": str(cache),
     }
@@ -820,7 +820,7 @@ def test_end_to_end_session_end_hook(tmp_path: Path, capture_server) -> None:
     )
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
         "SEDIMENT_INGEST_TOKEN": "tok-123",
         "OTEL_RESOURCE_ATTRIBUTES": "team=x,user.id=developer-1",
     }
@@ -850,7 +850,7 @@ def test_bearer_token_from_otlp_headers_env(tmp_path: Path, capture_server) -> N
     )
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
         "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20tok-otel",
     }
     result = _run_hook(
@@ -869,7 +869,7 @@ def test_generic_otel_endpoint_never_activates_the_hook(
 ) -> None:
     # Normative (privacy): /v1/logs is the standard OTLP path, so any
     # collector in a machine's generic telemetry config would accept this
-    # payload. Edit text pairs ship only to an explicit SEDIMENT_OTLP_ENDPOINT
+    # payload. Edit text pairs ship only to an explicit SEDIMENT_EVENTS_ENDPOINT
     # — OTEL_EXPORTER_OTLP_ENDPOINT alone means NOT opted in.
     target = tmp_path / "app.py"
     target.write_text("v", encoding="utf-8")
@@ -895,7 +895,7 @@ def test_unconfigured_or_broken_paths_always_exit_zero(tmp_path: Path) -> None:
     assert result.stdout == ""
     # Endpoint set but unreachable, transcript missing, stdin garbage — the
     # hook still must never fail the session end.
-    env = {"PATH": "/usr/bin:/bin", "SEDIMENT_OTLP_ENDPOINT": "http://127.0.0.1:9"}
+    env = {"PATH": "/usr/bin:/bin", "SEDIMENT_EVENTS_ENDPOINT": "http://127.0.0.1:9"}
     assert (
         _run_hook(
             {"session_id": "s", "transcript_path": "/nope"},
@@ -1082,7 +1082,7 @@ def test_pi_payload_cross_pins_with_server_translator(tmp_path: Path) -> None:
 def test_unknown_agent_exits_zero_without_posting(capture_server) -> None:
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
     }
     proc = _run_hook(
         {"session_id": "s", "transcript_path": "/nope"}, env, "--agent", "bogus"
@@ -1105,7 +1105,7 @@ def test_missing_agent_exits_zero_without_posting(
     )
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
     }
     proc = _run_hook({"session_id": "s", "transcript_path": str(transcript)}, env)
     assert proc.returncode == 0
@@ -1127,7 +1127,7 @@ def test_end_to_end_pi_session(tmp_path: Path, capture_server) -> None:
     )
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
         "SEDIMENT_INGEST_TOKEN": "synthetic-token",
     }
     proc = _run_hook(
@@ -1159,7 +1159,7 @@ def delta_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     cache = tmp_path / "cache"
     monkeypatch.setenv("SEDIMENT_DELTA_CACHE", str(cache))
     for name in (
-        "SEDIMENT_OTLP_ENDPOINT",
+        "SEDIMENT_EVENTS_ENDPOINT",
         "SEDIMENT_INGEST_TOKEN",
         "SEDIMENT_API_BEARER_TOKEN",
         "OTEL_EXPORTER_OTLP_HEADERS",
@@ -1418,7 +1418,7 @@ def test_failed_post_keeps_the_snapshots(
     tmp_path: Path, monkeypatch, delta_cache, capsys
 ) -> None:
     # A dropped POST must not cost the counts: the next fire needs them.
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:9")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "http://127.0.0.1:9")
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "synthetic-token")
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
@@ -1614,7 +1614,7 @@ def test_emit_posts_without_resolvable_home(
     monkeypatch.delenv("SEDIMENT_DELTA_CACHE", raising=False)
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     monkeypatch.setattr(mod.Path, "home", staticmethod(_raise_home))
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", f"http://127.0.0.1:{capture_server}")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", f"http://127.0.0.1:{capture_server}")
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "synthetic-token")
     target = tmp_path / "app.py"
     target.write_text("final", encoding="utf-8")
@@ -1957,7 +1957,7 @@ def test_end_to_end_hook_ships_refusals_too(tmp_path: Path, capture_server) -> N
     )
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
         "SEDIMENT_INGEST_TOKEN": "synthetic-token",
         "SEDIMENT_DELTA_CACHE": str(tmp_path / "cache"),
     }
@@ -1990,7 +1990,7 @@ def test_refusal_only_session_still_posts(tmp_path: Path, capture_server) -> Non
     )
     env = {
         "PATH": "/usr/bin:/bin",
-        "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+        "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
         "SEDIMENT_INGEST_TOKEN": "synthetic-token",
         "SEDIMENT_DELTA_CACHE": str(tmp_path / "cache"),
     }
@@ -2425,7 +2425,7 @@ def test_32_observation_hook_posts_complete_bounded_requests(tmp_path, capture_s
     result = _run_hook(
         {"session_id": "sess-1", "transcript_path": str(transcript)},
         {
-            "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{capture_server}",
+            "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{capture_server}",
             "SEDIMENT_INGEST_TOKEN": "synthetic-token",
             "OTEL_RESOURCE_ATTRIBUTES": "user.id=original-user",
             "SEDIMENT_DELTA_CACHE": str(tmp_path / "cache"),
@@ -2553,7 +2553,7 @@ def _small_emission(tmp_path, monkeypatch, count=4):
             )
         ],
     )
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:9")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "http://127.0.0.1:9")
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(tmp_path / "delivery"))
     monkeypatch.setattr(
         "sys.stdin",
@@ -2713,7 +2713,7 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
         env = {
             **os.environ,
             "OTEL_RESOURCE_ATTRIBUTES": "",
-            "SEDIMENT_OTLP_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
+            "SEDIMENT_EVENTS_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
             "SEDIMENT_INGEST_TOKEN": "synthetic-token",
             "SEDIMENT_DELIVERY_DIR": str(directory),
             "SEDIMENT_DELTA_CACHE": str(delta_cache),
@@ -2796,7 +2796,7 @@ def test_buffered_transcript_replays_original_observation(
     endpoint = f"http://127.0.0.1:{capture_server}"
     directory = tmp_path / "delivery"
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(directory))
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", endpoint)
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", endpoint)
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "token")
     target = tmp_path / "source.py"
     target.write_text("before\n")
@@ -2842,7 +2842,7 @@ def test_storage_fault_clears_snapshots_only_after_direct_acknowledgment(
     directory = tmp_path / "unsafe"
     directory.mkdir(mode=0o755)
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(directory))
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", f"http://127.0.0.1:{capture_server}")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", f"http://127.0.0.1:{capture_server}")
     if authenticated:
         monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "synthetic-token")
     target = tmp_path / "source.py"
@@ -2874,7 +2874,7 @@ def test_storage_fault_clears_snapshots_only_after_direct_acknowledgment(
 def test_buffer_directory_does_not_enable_transcript_capture(tmp_path, monkeypatch):
     directory = tmp_path / "delivery"
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(directory))
-    monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("SEDIMENT_EVENTS_ENDPOINT", raising=False)
 
     class Unreadable:
         def read(self):
@@ -2892,7 +2892,7 @@ def test_unreadable_transcript_retains_snapshots_without_exposing_source(
 ):
     directory = tmp_path / "delivery"
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(directory))
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:9")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "http://127.0.0.1:9")
     target = tmp_path / "source.py"
     target.write_text("before\n")
     _snapshot("sess-1", "toolu-1", target, old_string="before", new_string="after")
@@ -2926,7 +2926,7 @@ def test_readable_transcript_without_edits_clears_snapshots(
 ):
     directory = tmp_path / "delivery"
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(directory))
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:9")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "http://127.0.0.1:9")
     target = tmp_path / "source.py"
     target.write_text("before\n")
     _snapshot("sess-1", "toolu-1", target, old_string="before", new_string="after")

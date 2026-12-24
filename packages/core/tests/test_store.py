@@ -1088,8 +1088,16 @@ def test_postgres_compute_allocation_reads_filter_and_quarantine(
     assert dossier is not None
     coverage = dossier.coverage["compute_allocations"]
     assert (coverage.total, coverage.visible, coverage.quarantined) == (2, 1, 1)
-    # The dossier timeline vocabulary stays closed; the route lists allocations.
-    assert all(row.event_type != "compute_allocation" for row in dossier.timeline)
+    # Visible compute allocations appear in the dossier timeline; quarantined ones do not.
+    allocation_rows = [
+        row for row in dossier.timeline if row.event_type == "compute_allocation"
+    ]
+    assert [
+        (row.fact_id, row.allocation_source, row.cpu_millicores)
+        for row in allocation_rows
+    ] == [
+        (kept.allocation_id, kept.allocation_source, kept.cpu_millicores),
+    ]
     # Quarantine never releases the dedup key.
     assert (
         store.store_compute_allocation(

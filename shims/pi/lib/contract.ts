@@ -86,16 +86,13 @@ function isLoopbackHost(host: string): boolean {
   return Number.parseInt(high, 16) >> 8 === 127;
 }
 
-/**
- * The native events ingest endpoint, or null when not opted in. Deliberately
- * NO OTEL_EXPORTER_OTLP_ENDPOINT fallback: explicit opt-in only (same posture
- * as the Python clients). Accepts an origin, /v1/events, or legacy /v1/logs
- * URL and normalizes all three to <origin>/v1/events.
- */
-export function resolveEndpoint(env: Env): string | null {
+function parseAllowedUrl(
+  raw: string | undefined,
+  allowedPaths: readonly string[],
+): URL | null {
   // WHATWG URL parsing tolerates surrounding whitespace, so trim before the
   // slash-strip — mirrors the Python sibling (cli/sediment_cli/transcript.py).
-  const base = (env.SEDIMENT_OTLP_ENDPOINT ?? "").trim().replace(/\/+$/, "");
+  const base = (raw ?? "").trim().replace(/\/+$/, "");
   if (!base) return null;
   let endpoint: URL;
   try {
@@ -110,12 +107,29 @@ export function resolveEndpoint(env: Env): string | null {
     endpoint.password ||
     endpoint.search ||
     endpoint.hash ||
-    !["/", "/v1/events", "/v1/logs"].includes(endpoint.pathname) ||
+    !allowedPaths.includes(endpoint.pathname) ||
     (endpoint.protocol === "http:" && !loopback)
   ) {
     return null;
   }
-  return `${endpoint.origin}/v1/events`;
+  return endpoint;
+}
+
+/** Validate a bare API origin (HTTPS or literal loopback HTTP, no path/query/creds). */
+export function resolveOrigin(raw: string | undefined): string | null {
+  const endpoint = parseAllowedUrl(raw, ["/"]);
+  return endpoint ? endpoint.origin : null;
+}
+
+/**
+ * The native events ingest endpoint, or null when not opted in. Deliberately
+ * NO OTEL_EXPORTER_OTLP_ENDPOINT fallback: explicit opt-in only (same posture
+ * as the Python clients). Accepts an origin or /v1/events URL and normalizes
+ * both to <origin>/v1/events.
+ */
+export function resolveEndpoint(env: Env): string | null {
+  const endpoint = parseAllowedUrl(env.SEDIMENT_EVENTS_ENDPOINT, ["/", "/v1/events"]);
+  return endpoint ? `${endpoint.origin}/v1/events` : null;
 }
 
 /** Pairs of an OTLP-spec list: `Key=url-encoded-value,Key2=...`. */

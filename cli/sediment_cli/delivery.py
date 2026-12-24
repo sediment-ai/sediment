@@ -187,7 +187,7 @@ def _destination(channel: str, value: str) -> str:
     _require(re.fullmatch("[!-~]+", value))
     p = _server(value, channel == "gateway")
     path = _PATHS[channel]
-    _require(p.path in ("", path) or (channel == "events" and p.path == "/v1/logs"))
+    _require(p.path in ("", path))
     host = _require(p.hostname)
     authority = f"[{host}]" if ":" in host else host
     port = f":{p.port}" if p.port else ""
@@ -259,7 +259,7 @@ def resource_user_id(env: Env = os.environ) -> str | None:
     return match[1].strip() if match else None
 
 
-_ENDPOINT = {"events": "SEDIMENT_OTLP_ENDPOINT", "gateway": "SEDIMENT_INGEST_URL"}
+_ENDPOINT = {"events": "SEDIMENT_EVENTS_ENDPOINT", "gateway": "SEDIMENT_INGEST_URL"}
 _TOKEN = {"events": "SEDIMENT_INGEST_TOKEN", "gateway": "SEDIMENT_API_BEARER_TOKEN"}
 
 

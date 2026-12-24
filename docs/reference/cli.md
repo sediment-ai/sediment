@@ -367,7 +367,7 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--agent` | — | Agent that captured the Session. (choices: `cursor`, `codex`, `pi`) |
+| `--agent` | — | Agent that captured the Session. (choices: `claude-code`, `codex`, `cursor`, `pi`) |
 | `--session-id` | — | Session to verify with --agent and one REPO. |
 | `--transcripts` | `false` | Require Edit observations and transcript opt-in. |
 | `--inference-calls` | `false` | Require a captured Inference call. |
@@ -1128,7 +1128,7 @@ sediment stamp
 
 Recover Edit observations from a Session that missed its end hook. Pass a JSON object with session_id and transcript_path on stdin. Claude Code also sends Rejected edits and Retry linkages.
 
-Set SEDIMENT_OTLP_ENDPOINT to enable delivery. The snapshot hook caches line hashes before an edit. Both hooks report failures on stderr and exit 0.
+Set SEDIMENT_EVENTS_ENDPOINT to enable delivery. The snapshot hook caches line hashes before an edit. Both hooks report failures on stderr and exit 0.
 
 ```text
 sediment transcript [OPTIONS] [snapshot]

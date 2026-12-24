@@ -77,7 +77,7 @@ def _write(path: Path, entries: list[dict], *, newline="\n") -> None:
 @pytest.fixture
 def extract(tmp_path, monkeypatch):
     for name in (
-        "SEDIMENT_OTLP_ENDPOINT",
+        "SEDIMENT_EVENTS_ENDPOINT",
         "SEDIMENT_INGEST_TOKEN",
         "SEDIMENT_API_BEARER_TOKEN",
         "OTEL_EXPORTER_OTLP_HEADERS",
@@ -121,7 +121,7 @@ def extract(tmp_path, monkeypatch):
     )
     worker.start()
     monkeypatch.setenv(
-        "SEDIMENT_OTLP_ENDPOINT", f"http://127.0.0.1:{server.server_port}"
+        "SEDIMENT_EVENTS_ENDPOINT", f"http://127.0.0.1:{server.server_port}"
     )
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "source-integrity-test")
 
@@ -322,7 +322,7 @@ def test_pi_unproved_parent_declines_without_content_leak(
 def test_pi_parent_is_not_read_without_capture_consent(tmp_path, monkeypatch, extract):
     source = tmp_path / "child.jsonl"
     _write(source, [_header(tmp_path, parentSession=str(tmp_path / "parent.jsonl"))])
-    monkeypatch.delenv("SEDIMENT_OTLP_ENDPOINT")
+    monkeypatch.delenv("SEDIMENT_EVENTS_ENDPOINT")
     monkeypatch.setattr(
         Path, "read_text", lambda *a, **kw: pytest.fail("source read without consent")
     )

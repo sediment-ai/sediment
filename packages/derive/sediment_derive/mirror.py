@@ -694,13 +694,23 @@ class RepoMirror:
 class MirrorManager:
     """Creates and refreshes the bare mirrors under one base directory."""
 
-    def __init__(self, base_path: str, policy: MirrorPolicy | None = None) -> None:
-        self.base = Path(base_path)
+    def __init__(
+        self, base_path: str | Path | None, policy: MirrorPolicy | None = None
+    ) -> None:
+        if base_path is None or (isinstance(base_path, str) and not base_path.strip()):
+            self.base: Path | None = None
+        else:
+            self.base = Path(base_path)
         self.policy = policy or MirrorPolicy()
         self._read_snapshot_state = threading.local()
 
+    def _require_base(self) -> Path:
+        if self.base is None:
+            raise MirrorError("mirror path is not configured")
+        return self.base
+
     def _lock_file(self, mirror_dir_name: str) -> Path:
-        locks = self.base / ".locks"
+        locks = self._require_base() / ".locks"
         path = locks / mirror_dir_name
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
@@ -711,7 +721,7 @@ class MirrorManager:
         identity = key.identity
         # Validated components each fit one filesystem leaf. Combining them
         # would exceed NAME_MAX for a valid 253-character forge hostname.
-        return (self.base / _IDENTIFIED_MIRROR_NAMESPACE).joinpath(
+        return (self._require_base() / _IDENTIFIED_MIRROR_NAMESPACE).joinpath(
             *(
                 quote(part, safe="")
                 for part in (
@@ -771,6 +781,9 @@ class MirrorManager:
         self, keys: Iterable[RepositoryKey]
     ) -> Iterator[MirrorManager]:
         """Hold stable repository locks without reading or changing origin."""
+        if self.base is None:
+            yield self
+            return
         names = sorted(
             {str(self._repository_path(key).relative_to(self.base)) for key in keys}
         )
@@ -805,6 +818,8 @@ class MirrorManager:
 
     def open_repository(self, key: RepositoryKey) -> RepoMirror | None:
         """Open one exact repository lifetime without fetching or inferring it."""
+        if self.base is None:
+            return None
         path = self._repository_path(key)
         if self._snapshot_lacks_base() or not (path / "HEAD").exists():
             return None
@@ -844,8 +859,9 @@ class MirrorManager:
         key, repo, clone_url = self._refresh_target(
             push, repository_context, fetch_repo, fetch_clone_url
         )
+        base = self._require_base()
         path = self._repository_path(key)
-        name = str(path.relative_to(self.base))
+        name = str(path.relative_to(base))
         with _locked(self._lock_file(name)):
             if not (path / "HEAD").exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -892,6 +908,8 @@ class MirrorManager:
     def list_mirrored_repositories(self, org_id: str) -> list[RepositoryKey]:
         """Enumerate mirrored repository keys under the canonical namespace."""
         org_id = normalize_org_id(org_id)
+        if self.base is None:
+            return []
         keys: set[RepositoryKey] = set()
         org_root = self.base / _IDENTIFIED_MIRROR_NAMESPACE / quote(org_id, safe="")
         if org_root.exists():
@@ -918,8 +936,9 @@ class MirrorManager:
 
     def remove_repository(self, key: RepositoryKey) -> bool:
         """Remove one exact mirror under its stable lock."""
+        base = self._require_base()
         path = self._repository_path(key)
-        name = str(path.relative_to(self.base))
+        name = str(path.relative_to(base))
         with _locked(self._lock_file(name)):
             if not path.exists():
                 return False

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Best-effort SessionEnd and PreToolUse hooks for Claude Code, Codex and pi.
 
-Only an explicit SEDIMENT_OTLP_ENDPOINT enables extraction. Never fall back to
+Only an explicit SEDIMENT_EVENTS_ENDPOINT enables extraction. Never fall back to
 a generic telemetry collector. Send only authored edits, observations of those
 files, refused proposals and retry metadata. Prompts, tool results, correction
 text and the transcript itself stay local. Scoring belongs to Derivations.
@@ -1619,7 +1619,7 @@ def _validated_endpoint(configured: str | None) -> str | None:
     if not configured:
         return None
     return delivery.configured_destination(
-        "events", {"SEDIMENT_OTLP_ENDPOINT": configured}
+        "events", {"SEDIMENT_EVENTS_ENDPOINT": configured}
     )
 
 
@@ -1627,7 +1627,7 @@ def _endpoint() -> str | None:
     # Deliberately NOT OTEL_EXPORTER_OTLP_ENDPOINT: a generic collector must
     # never receive edit text because another tool enabled shared telemetry.
     try:
-        return _validated_endpoint(os.environ.get("SEDIMENT_OTLP_ENDPOINT"))
+        return _validated_endpoint(os.environ.get("SEDIMENT_EVENTS_ENDPOINT"))
     except ValueError:
         _trail(
             "configured ingest endpoint rejected; remote endpoints require HTTPS "
@@ -1743,11 +1743,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Read one hook event on stdin: a JSON object with "
         "session_id and transcript_path. Extract the Session's Edit "
         "observations from that agent transcript, and send them to "
-        "SEDIMENT_OTLP_ENDPOINT. For Claude Code, also send Rejected edits and "
+        "SEDIMENT_EVENTS_ENDPOINT. For Claude Code, also send Rejected edits and "
         "Retry linkages. Agent session-end hooks run this command. Run it "
         "yourself to recover a Session that ended without its extractor. The "
         "command always exits 0 and reports problems on stderr. If "
-        "SEDIMENT_OTLP_ENDPOINT is unset, it does nothing.",
+        "SEDIMENT_EVENTS_ENDPOINT is unset, it does nothing.",
     )
     parser.add_argument(
         "snapshot",

@@ -48,7 +48,7 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.setenv("SEDIMENT_ATTRIBUTION_LOG", str(tmp_path / "test.log"))
     monkeypatch.setenv(
-        "SEDIMENT_OTLP_ENDPOINT", f"http://127.0.0.1:{server.server_port}"
+        "SEDIMENT_EVENTS_ENDPOINT", f"http://127.0.0.1:{server.server_port}"
     )
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "concurrency-token")
     monkeypatch.delenv("SEDIMENT_DELIVERY_DIR", raising=False)
@@ -269,7 +269,7 @@ def test_delivery_failure_retains_markers(tmp_path, monkeypatch, capsys):
     mark(repo)
     mod = h.attribution
     monkeypatch.chdir(repo)
-    monkeypatch.setenv("SEDIMENT_OTLP_ENDPOINT", "http://127.0.0.1:9")
+    monkeypatch.setenv("SEDIMENT_EVENTS_ENDPOINT", "http://127.0.0.1:9")
     assert mod.cmd_stamp() == 0
     assert "stamp_delivery_failed" in capsys.readouterr().err
     assert [m["session_id"] for m in markers(repo)] == ["first"]

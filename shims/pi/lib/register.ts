@@ -131,7 +131,7 @@ export function register(pi: PiLike, deps: Deps): void {
       const sessionId: unknown = ctx.sessionManager.getSessionId();
       if (
         typeof sessionId !== "string" || !sessionId ||
-        sessionId.trim() !== sessionId || !/^[\x20-\x7e]+$/.test(sessionId)
+        !/^[\x21-\x7e]+$/.test(sessionId)
       ) {
         reportFailure("completion", undefined, "session_unavailable");
         return;
@@ -163,7 +163,7 @@ export function register(pi: PiLike, deps: Deps): void {
       const outcome = decisionFromToolEnd(event.toolName, event.isError === true);
       const url = resolveEndpoint(deps.env);
       if (
-        deps.env.SEDIMENT_OTLP_ENDPOINT?.trim() &&
+        deps.env.SEDIMENT_EVENTS_ENDPOINT?.trim() &&
         !url &&
         !rejectedEndpointReported
       ) {

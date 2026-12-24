@@ -27,9 +27,9 @@ wire-verified forms):
    ``metadata.requester_custom_headers`` (LiteLLM 1.91.0,
    codex-cli 0.142.5). The id must look like a UUID so a junk header can't
    smuggle in a fake session (ADR 0002).
-4. The sediment-pi shim stamps an ``x-sediment-session`` header (the pi
-   session uuid, same UUID gate) alongside the fleet models.json's static
-   ``x-sediment-agent`` header (``docs`` → user_id ``agent:docs``); the
+4. The sediment-pi shim stamps an ``x-sediment-session`` header (validated as
+   non-empty printable non-whitespace ASCII) alongside the fleet models.json's
+   static ``x-sediment-agent`` header (``docs`` → user_id ``agent:docs``); the
    agent header only fills a user_id every richer source left blank.
 
 No source yields a session id → ``None`` — absent, never guessed (ADR 0002:
@@ -79,6 +79,9 @@ _SESSION_SUFFIX = re.compile(
     r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
 )
 
+# A printable non-whitespace ASCII session id — shared by the sediment-pi
+# shim's ``x-sediment-session`` header contract and server-side validation.
+_HEADER_SESSION_ID = re.compile(r"^[\x21-\x7e]+$")
 # A bare UUID — the shape of a Codex session id.
 _UUID = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
@@ -169,11 +172,13 @@ def _sediment_header(metas: tuple[object, ...], name: str) -> str:
 
 
 def _session_from_sediment_headers(*metas: object) -> str:
-    """The pi session uuid from the shim-stamped ``x-sediment-session``
-    header (see module doc). Same UUID gate as the Codex path — a junk header
-    must not smuggle in a fake session (ADR 0002)."""
+    """The session id from the shim-stamped ``x-sediment-session`` header.
+
+    Uses the same non-whitespace printable ASCII contract as ``shims/pi`` so
+    every valid shim session id survives gateway identity resolution (ADR 0002).
+    """
     session = _sediment_header(metas, "x-sediment-session")
-    return session if _UUID.match(session) else ""
+    return session if _HEADER_SESSION_ID.fullmatch(session) else ""
 
 
 def _agent_from_sediment_headers(*metas: object) -> str:

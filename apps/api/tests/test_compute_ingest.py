@@ -100,8 +100,13 @@ def test_session_dossier_shows_compute_allocations(client: TestClient) -> None:
         "visible": 2,
         "quarantined": 0,
     }
-    # Installed `sediment doctor` copies reject unknown timeline event types.
-    assert body["timeline"] == []
+    assert [
+        (item["event_type"], item["allocation_source"], item["cpu_millicores"])
+        for item in body["timeline"]
+    ] == [
+        ("compute_allocation", "default", 2000),
+        ("compute_allocation", "agent_request", 8000),
+    ]
     assert [
         (item["allocation_source"], item["cpu_millicores"])
         for item in body["compute_allocations"]
@@ -117,8 +122,10 @@ def test_session_dossier_shows_compute_allocations(client: TestClient) -> None:
     )
     quarantined = client.get("/query/session/sandbox-session", headers=OPERATOR)
     body = quarantined.json()
-    # A quarantined allocation never marks decision evidence incomplete.
-    assert body["omitted_events"] == 0
+    assert body["omitted_events"] == 1
     assert body["coverage"]["compute_allocations"]["quarantined"] == 1
+    assert [item["fact_id"] for item in body["timeline"]] == [
+        body["compute_allocations"][0]["allocation_id"]
+    ]
     assert [item["allocation_id"] for item in body["compute_allocations"]] != [first]
     assert len(body["compute_allocations"]) == 1

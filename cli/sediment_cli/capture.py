@@ -70,7 +70,7 @@ _EVENTS = {
 _LOGIN = "run sediment login <url> --capture --with-token"
 _DELIVERY = "SEDIMENT_DELIVERY_DIR"
 _PI = "SEDIMENT_PI_TRANSCRIPTS"
-_ENDPOINT = "SEDIMENT_OTLP_ENDPOINT"
+_ENDPOINT = "SEDIMENT_EVENTS_ENDPOINT"
 _INGEST = "SEDIMENT_INGEST_TOKEN"
 ENV_BLOCK_BEGIN = "# >>> sediment env >>>"
 _ENV_BLOCK = f"""{ENV_BLOCK_BEGIN}
@@ -574,10 +574,7 @@ def _doctor_markers(label: str, git_dir: Path) -> Finding:
 class _Event(BaseModel):
     fact_id: str = Field(min_length=1)
     occurred_at: AwareDatetime
-    event_type: (
-        Literal["inference_call", "developer_decision", "edit_observation"]
-        | Literal["rejected_edit", "retry_linkage"]
-    )
+    event_type: str = Field(min_length=1)
     agent_harness: str | None = None
 
 
@@ -728,7 +725,7 @@ def _doctor_capture_endpoint(managed: bool = False, required: bool = False) -> F
         if not env.get(_ENDPOINT):
             status = "FAIL" if required or managed else "info"
             return status, name, f"{_ENDPOINT} is unset; hook delivery is disabled"
-        problem = "rejected; use HTTPS or loopback HTTP (/v1/events or /v1/logs)"
+        problem = "rejected; use HTTPS or loopback HTTP (origin or /v1/events)"
         delivery.configured_destination("events", env)
         problem = f"Cursor environment lacks {_INGEST}; run sediment install"
         _require(not managed or env.get(_INGEST), problem)
@@ -795,7 +792,7 @@ def _finding(
 @click.argument("repos", nargs=-1, metavar="[REPO]...")
 @click.option(
     "--agent",
-    type=click.Choice(("cursor", "codex", "pi")),
+    type=click.Choice(("claude-code", "codex", "cursor", "pi")),
     help="Agent that captured the Session.",
 )
 @click.option("--session-id", help="Session to verify with --agent and one REPO.")
@@ -803,7 +800,7 @@ def _finding(
 @flag("--inference-calls", help="Require a captured Inference call.")
 def doctor(
     repos: tuple[str, ...],
-    agent: Literal["cursor", "codex", "pi"] | None,
+    agent: Literal["claude-code", "codex", "cursor", "pi"] | None,
     session_id: str | None,
     transcripts: bool,
     inference_calls: bool,
