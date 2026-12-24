@@ -146,6 +146,8 @@ def test_known_reused_name_cannot_change_prior_origin_or_refs(tmp_path, remote):
     manager = MirrorManager(str(tmp_path / "mirrors"))
     before = manager.ensure(original, repository_context=_context(original))
     refs = before.refs()
+    # A rejected refresh must leave even a prior installation's origin untouched.
+    run_git(before.path, "config", "remote.origin.url", original.clone_url)
     origin = run_git(before.path, "config", "remote.origin.url")
     conflict = _context(original, renamed, replacement)
     with pytest.raises(

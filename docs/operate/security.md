@@ -7,11 +7,17 @@ before enrollment. If a secret reaches storage, [rotate it](maintain.md#rotate-c
 immediately and [quarantine the Fact](maintain.md#quarantine-captured-data).
 
 Before storing a Push, Sediment replaces the username and password in its
-clone URL with a percent-encoded redaction marker. This covers HTTP, HTTPS,
-SSH and Git URLs, including passwords containing `@`. The host, port, path,
-query and fragment remain unchanged by this userinfo redaction. Use the
-[private Mirror configuration](deploy.md#configure-private-mirrors) to supply
-fetch credentials.
+clone URL with a percent-encoded marker. This covers HTTP, HTTPS, SSH and
+Git URLs, including passwords containing `@` and credentials in embedded
+URLs. Keep secrets out of paths and query parameters. Basic redaction can
+miss them.
+
+Use the [private Mirror configuration](deploy.md#configure-private-mirrors)
+to supply fetch credentials. On each approved refresh, Sediment clears
+previous local `remote.origin.url` entries and passes the original URL to
+the Git fetch process through its environment. The fetch skips writing
+`FETCH_HEAD`. Older Mirrors and backups can still contain credentials.
+Rotate any exposed credentials, including those in inactive Mirrors.
 
 Facts and Mirrors never expire automatically. Protect the Compose `.env` and
 all volumes, including staging, delivery and certificates. On bare hosts,

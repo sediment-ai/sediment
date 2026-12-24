@@ -81,8 +81,12 @@ _API_KEY_ASSIGNMENT = re.compile(
     r")"
 )
 _PROVIDER_KEY = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])")
-_URL_AUTHORITY = re.compile(
-    r"\A(?P<prefix>\s*[A-Za-z][A-Za-z0-9+.-]*://)(?P<authority>[^/?#]*)"
+# Find each authority delimiter, even in embedded URLs. urlsplit ignores
+# tabs and line breaks. Match through them without rewriting unrelated text.
+# Greediness picks the last @ before the end of the authority.
+_URL_CREDENTIALS = re.compile(
+    r"(?<=[A-Za-z0-9+.-])(?P<prefix>[\t\r\n]*:[\t\r\n]*/[\t\r\n]*/)"
+    r"(?P<userinfo>[^/?#]+)@"
 )
 _URL_REDACTION_MARKER = quote(REDACTION_MARKER, safe="")
 
@@ -304,13 +308,12 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[RedactionReason]]:
     if isinstance(fact, Push):
 
         def redact_url_credentials(match: re.Match[str]) -> str:
-            userinfo, separator, host = match.group("authority").rpartition("@")
-            if not separator or not userinfo or userinfo == _URL_REDACTION_MARKER:
+            if match.group("userinfo") == _URL_REDACTION_MARKER:
                 return match.group(0)
             counts[RedactionReason.URL_CREDENTIALS] += 1
-            return match.group("prefix") + _URL_REDACTION_MARKER + "@" + host
+            return match.group("prefix") + _URL_REDACTION_MARKER + "@"
 
-        clone_url = _URL_AUTHORITY.sub(redact_url_credentials, fact.clone_url)
+        clone_url = _URL_CREDENTIALS.sub(redact_url_credentials, fact.clone_url)
         clone_url = _redact_text(clone_url, counts)
         return cast(FactT, fact.model_copy(update={"clone_url": clone_url})), counts
     updates: dict[str, object] = {"raw": _redact_json(fact.raw, counts)}

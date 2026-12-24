@@ -573,6 +573,43 @@ def test_clone_url_redaction_preserves_ipv6_port_path_query_and_fragment() -> No
     assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
 
 
+@pytest.mark.parametrize("prefix", ["\x1bhttps://", "\x01 \tssh://", "ht\ntps\t:/\r/"])
+def test_redacts_clone_url_as_recognized_by_urlsplit(prefix: str) -> None:
+    suffix = "forge.example:2222/acme/repo.git#keep\tthis"
+    push = _push(f"{prefix}dev:synthetic-password@{suffix}")
+    parsed = urlsplit(push.clone_url)
+    assert parsed.password == "synthetic-password"
+
+    redacted, counts = redact_fact(push)
+
+    assert redacted.clone_url == f"{prefix}{quote(REDACTION_MARKER, safe='')}@{suffix}"
+    assert urlsplit(redacted.clone_url) == parsed._replace(
+        netloc=f"{quote(REDACTION_MARKER, safe='')}@forge.example:2222"
+    )
+    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
+    assert redact_fact(redacted) == (redacted, Counter())
+
+
+def test_redacts_nested_clone_urls_without_redacting_unrelated_at_signs() -> None:
+    outer = "user:outer"
+    nested = "dev:p@synthetic-password"
+    push = _push(
+        f"https://{outer}@forge.example/repo@revision.git?contact=a@b"
+        f"&next=https://{nested}@other.example:443/repo"
+        "#fallback=ssh://git@[2001:db8::1]/repo"
+    )
+    redacted, counts = redact_fact(push)
+
+    marker = quote(REDACTION_MARKER, safe="")
+    assert redacted.clone_url == (
+        f"https://{marker}@forge.example/repo@revision.git?contact=a@b"
+        f"&next=https://{marker}@other.example:443/repo"
+        f"#fallback=ssh://{marker}@[2001:db8::1]/repo"
+    )
+    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 3})
+    assert redact_fact(redacted) == (redacted, Counter())
+
+
 @pytest.mark.parametrize(
     "clone_url",
     [
@@ -581,7 +618,7 @@ def test_clone_url_redaction_preserves_ipv6_port_path_query_and_fragment() -> No
         "https://github.com/acme/repo@revision.git",
         "https://github.com?contact=user@host",
         "https://github.com#contact=user@host",
-        "https://github.com/acme/repo.git?next=ssh://git@host/repo",
+        "https://github.com/acme/repo.git?next=ssh://host/repo@tag",
         "git@github.com:acme/repo.git",
         "/tmp/acme/repo@revision.git",
         "file:///tmp/acme/repo.git",

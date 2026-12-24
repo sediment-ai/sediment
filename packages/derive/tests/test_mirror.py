@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from gitfixtures import CART, FIB, commit_all, make_remote, make_work_repo, run_git
-from sediment_core import ForgeProvider, Push
+from sediment_core import ForgeProvider, Push, redact_fact
 from sediment_derive.diff import parse_unified_diff
 from sediment_derive.mirror import (
     FETCH_REFSPECS,
@@ -455,6 +455,56 @@ def test_mirror_config_has_unconditional_refspecs(
         mirror.path, "config", "--get-all", "remote.origin.fetch"
     ).splitlines()
     assert configured == list(FETCH_REFSPECS)
+
+
+@pytest.mark.parametrize("fetch_succeeds", [True, False])
+def test_clone_credentials_are_scoped_to_one_fetch(
+    tmp_path: Path,
+    fixture_remote: dict,
+    fixture_push: Push,
+    monkeypatch,
+    fetch_succeeds: bool,
+) -> None:
+    manager = MirrorManager(
+        str(tmp_path / "mirrors"),
+        policy=MirrorPolicy(enforce=True, allowed_hosts=frozenset({"forge.example"})),
+    )
+    userinfo = "dev:synthetic-password"
+    url = f"https://{userinfo}@forge.example/acme/repo.git"
+    push, _ = redact_fact(fixture_push.model_copy(update={"clone_url": url}))
+    path = manager._repository_path(_repo_key())
+    path.mkdir(parents=True)
+    run_git(path, "init", "--bare", "--quiet", ".")
+    previous = "old-secret"
+    run_git(
+        path, "config", "remote.origin.url", f"https://{previous}@forge.example/repo"
+    )
+
+    # Only the exact original URL resolves to the fixture. Keep all other
+    # HTTPS requests local, including a fetch with missing credentials.
+    remote = fixture_remote["remote"] if fetch_succeeds else tmp_path / "missing.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{remote.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
+    monkeypatch.setenv(
+        "GIT_CONFIG_KEY_1", f"url.{tmp_path.as_uri()}/missing/.insteadOf"
+    )
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "https://")
+
+    if fetch_succeeds:
+        mirror = manager.ensure(push, fetch_clone_url=url)
+        assert mirror.refs()["refs/heads/main"] == fixture_remote["head"]
+    else:
+        with pytest.raises(MirrorError) as error:
+            manager.ensure(push, fetch_clone_url=url)
+        assert "synthetic-password" not in str(error.value)
+
+    config = (path / "config").read_text()
+    assert previous not in config
+    assert "synthetic-password" not in config
+    keys = run_git(path, "config", "--local", "--name-only", "--list").splitlines()
+    assert "remote.origin.url" not in keys
+    assert not (path / "FETCH_HEAD").exists()
 
 
 def test_fetch_succeeds_when_remote_has_no_notes_or_pr_refs(tmp_path: Path) -> None:
