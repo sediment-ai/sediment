@@ -6,6 +6,13 @@ Agree on [what to capture](../architecture.md#privacy-boundaries-and-ceilings)
 before enrollment. If a secret reaches storage, [rotate it](maintain.md#rotate-credentials)
 immediately and [quarantine the Fact](maintain.md#quarantine-captured-data).
 
+Before storing a Push, Sediment replaces the username and password in its
+clone URL with a percent-encoded redaction marker. This covers HTTP, HTTPS,
+SSH and Git URLs, including passwords containing `@`. The host, port, path,
+query and fragment remain unchanged by this userinfo redaction. Use the
+[private Mirror configuration](deploy.md#configure-private-mirrors) to supply
+fetch credentials.
+
 Facts and Mirrors never expire automatically. Protect the Compose `.env` and
 all volumes, including staging, delivery and certificates. On bare hosts,
 protect `~/.sediment/server` and the service environment.

@@ -6,6 +6,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -1253,6 +1254,32 @@ def test_postgres_push_round_trip_and_natural_key_dedup(postgres_engine) -> None
         is False
     )
     assert store.read_pushes("acme") == [push]
+
+
+@pytest.mark.parametrize("scheme", ["https", "ssh", "git"])
+@pytest.mark.parametrize("password", ["synthetic-password", "p@synthetic-password"])
+def test_postgres_push_redacts_clone_credentials_before_storage(
+    postgres_engine, scheme: str, password: str
+) -> None:
+    store = FactStore(postgres_engine)
+    push = _push(clone_url=f"{scheme}://user:{password}@github.com/acme/backend.git")
+
+    receipt = store.store_push_receipt(push)
+    assert receipt.stored is True
+    assert receipt.fact.clone_url == (
+        f"{scheme}://{quote(REDACTION_MARKER, safe='')}@github.com/acme/backend.git"
+    )
+    assert store.read_pushes("acme") == [receipt.fact]
+    assert push.clone_url == f"{scheme}://user:{password}@github.com/acme/backend.git"
+    assert (
+        store.store_push(push.model_copy(update={"push_id": "push-redelivery"}))
+        is False
+    )
+    with postgres_engine.connect() as connection:
+        stored_url = connection.execute(
+            text("SELECT clone_url FROM pushes")
+        ).scalar_one()
+    assert "synthetic-password" not in stored_url
 
 
 def test_postgres_pull_request_merge_round_trip_and_natural_key_dedup(
