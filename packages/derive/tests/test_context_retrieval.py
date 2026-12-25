@@ -188,8 +188,8 @@ def test_duplicates_compare_sorted_keys_and_historical_metadata():
         *source(a, b, replace(b, role="assistant"), replace(b, finish_reason="end")),
         "parser",
     )
-    assert result.skipped.repeated_content == 1
-    assert len(result.items) == 3
+    assert result.skipped.repeated_content == 2
+    assert len(result.items) == 2
     assert_accounting(result)
 
 

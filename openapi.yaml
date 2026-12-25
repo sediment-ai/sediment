@@ -714,12 +714,12 @@ paths:
         and complete canonical part. Policy 2 lowercases ASCII identifiers and digit
         runs, drops English stopwords, and scores distinct query-token overlap. scanned_parts
         includes all visible occurrences. Only the best occurrence of each matching
-        role, finish_reason and canonical part is returned. Whole-response ASCII JSON
-        respects max_bytes and carries Cache-Control: no-store. Reads stream one call
-        at a time in one snapshot: at most 1000 visible calls, 64 MiB selected stored
-        columns, 8 MiB per row, 8 MiB scan metadata, and 16384 parts. Selection reserves
-        at most 32 MiB of candidate state; this is not a process-memory bound. Reasoning
-        and non-finite parts are counted exclusions.'
+        role and canonical part is returned. Whole-response ASCII JSON respects max_bytes
+        and carries Cache-Control: no-store. Reads stream one call at a time in one
+        snapshot: at most 1000 visible calls, 64 MiB selected stored columns, 8 MiB
+        per row, 8 MiB scan metadata, and 16384 parts. Selection reserves at most
+        32 MiB of candidate state; this is not a process-memory bound. Reasoning and
+        non-finite parts are counted exclusions.'
       operationId: query_context_query_context_post
       requestBody:
         required: true

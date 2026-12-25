@@ -177,7 +177,7 @@ def test_stream_keeps_strict_scalar_bytes_and_full_key_equivalence(discovery):
     value = discovery_source(session("s", parts, None)) if discovery else source(*parts)
     _, occurrences = value
     for order in (occurrences, list(reversed(occurrences))):
-        result = assert_parity(value, budget=65536, order=order, repeats=4)
+        result = assert_parity(value, budget=65536, order=order, repeats=5)
         assert result.skipped.non_finite_number == 2
         assert result.skipped.reasoning_part == 1
         assert b'"z":' in wire(result)
@@ -252,7 +252,6 @@ def group_bytes(part):
     key = json.dumps(
         {
             "role": part.role,
-            "finish_reason": part.finish_reason,
             "part": part.part.model_dump(mode="python"),
         },
         ensure_ascii=True,
@@ -450,14 +449,14 @@ def test_stream_reduces_all_10100_growing_history_occurrences(discovery):
     _, occurrences = value
     occurrences = occurrences.copy()
     random.Random(101).shuffle(occurrences)
-    result = assert_parity(value, budget=65536, order=occurrences, repeats=9801)
+    result = assert_parity(value, budget=65536, order=occurrences, repeats=9900)
     assert result.coverage.scanned_parts == 10_100
     if discovery:
-        assert result.coverage.matched_parts == 299
-        assert result.items[0].matched_parts == 299
+        assert result.coverage.matched_parts == 200
+        assert result.items[0].matched_parts == 200
     else:
-        assert result.skipped.repeated_content == 9801
-        assert result.skipped.item_limit == 291
+        assert result.skipped.repeated_content == 9900
+        assert result.skipped.item_limit == 192
 
 
 @pytest.mark.parametrize("discovery", [False, True])
@@ -551,3 +550,56 @@ def test_chunked_stream_matches_eager_text_selection_at_exact_limits(
                 "reason": "retrieval_state_limit",
                 "limit_bytes": state - 1,
             }
+
+
+@pytest.mark.parametrize("discovery", [False, True])
+def test_captured_output_and_its_input_echo_count_once(discovery):
+    from sediment_capture.gateway import LiteLLMAdapter
+
+    question = {"role": "user", "content": "why did the parser fail"}
+    answer = {"role": "assistant", "content": "the parser failed on tabs"}
+    turns = (
+        ([question], answer),
+        (
+            [question, answer, {"role": "user", "content": "thanks"}],
+            {"role": "assistant", "content": "welcome"},
+        ),
+    )
+    parts = []
+    for n, (messages, output) in enumerate(turns):
+        call = LiteLLMAdapter().normalize(
+            {
+                "messages": messages,
+                "response": {"choices": [{"finish_reason": "stop", "message": output}]},
+            },
+            session_id="session",
+            user_id=None,
+            org_id="testorg",
+        )
+        for side in ("input", "output"):
+            for index, message in enumerate(getattr(call, f"{side}_messages")):
+                parts.append(
+                    item(
+                        message.parts[0],
+                        reference=core.EvidenceReference(f"call-{n}", side, index, 0),
+                        observed_at=T0 + timedelta(seconds=n),
+                        role=message.role,
+                        finish_reason=message.finish_reason,
+                    )
+                )
+    assert [p.finish_reason for p in parts if p.role == "assistant"] == [
+        "stop",
+        None,
+        "stop",
+    ]
+    value = (
+        discovery_source(session("session", tuple(parts), None))
+        if discovery
+        else source(*parts)
+    )
+    for order in itertools.permutations(value[1]):
+        result = assert_parity(value, order=order, repeats=2)
+        if discovery:
+            assert result.items[0].matched_parts == 2
+        else:
+            assert result.skipped.repeated_content == len(result.items) == 2

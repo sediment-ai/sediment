@@ -283,12 +283,9 @@ def _rank_key(item: ContextRetrievalItem) -> tuple:
 
 
 def _content_key(item: EvidenceReadItem) -> str:
+    # finish_reason stays out: an output carries one, its echo as input doesn't.
     return _strict_json(
-        {
-            "role": item.role,
-            "finish_reason": item.finish_reason,
-            "part": item.part.model_dump(mode="python"),
-        }
+        {"role": item.role, "part": item.part.model_dump(mode="python")}
     )
 
 

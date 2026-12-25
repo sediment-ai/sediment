@@ -92,8 +92,9 @@ stopwords in `context_retrieval.py::_CONTEXT_STOPWORDS`. Reject a query with
 no remaining tokens. Score each part by the number of distinct query tokens
 it contains. Exclude reasoning and non-finite tool values with closed counts.
 
-Within each Session, group matches by role, finish reason and the complete
-canonical part, including tool IDs. Compare sorted-key strict JSON. Keep
+Within each Session, group matches by role and the complete canonical part,
+including tool IDs. Exclude the finish reason because an output's echo in later
+input doesn't carry it. Compare sorted-key strict JSON. Keep
 the highest score, then the newest observed instant, lowest Inference call
 ID, input before output, lowest message index and lowest part index.
 Preserve the winner's object-key order. Pack whole parts in that same order.

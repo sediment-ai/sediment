@@ -503,7 +503,7 @@ class ContextRetrievalRequest(BaseModel):
         "canonical part. Policy 2 lowercases ASCII identifiers and digit runs, "
         "drops English stopwords, and scores distinct query-token overlap. "
         "scanned_parts includes all visible occurrences. Only the best occurrence "
-        "of each matching role, finish_reason and canonical part is returned. "
+        "of each matching role and canonical part is returned. "
         "Whole-response ASCII "
         "JSON respects max_bytes and carries Cache-Control: no-store. Reads stream "
         "one call at a time in one snapshot: at most 1000 visible calls, 64 MiB "
