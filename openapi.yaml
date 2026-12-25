@@ -1200,9 +1200,9 @@ paths:
                 - $ref: '#/components/schemas/CIOutcomeNotFound'
                 title: Response Query Ci Outcome Query Ci Outcome Get
         '409':
-          description: The closed `detail.reason` is `repository_selector_ambiguous`,
-            `repository_evidence_limit`, or `non_finite_number`. No partial result
-            is emitted; stored Facts remain intact.
+          description: The closed `detail.reason` is `repository_selector_ambiguous`
+            or `non_finite_number`. No partial result is emitted; stored Facts remain
+            intact.
         '503':
           description: Database unavailable, or work capacity or execution budget
             exceeded.
@@ -1347,9 +1347,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/CIOutcomePage'
         '409':
-          description: The closed `detail.reason` is `repository_selector_ambiguous`,
-            `repository_evidence_limit`, or `non_finite_number`. No partial result
-            is emitted; stored Facts remain intact.
+          description: The closed `detail.reason` is `repository_selector_ambiguous`
+            or `non_finite_number`. No partial result is emitted; stored Facts remain
+            intact.
         '422':
           description: The repository selector or required bounds are absent or invalid,
             the start doesn't precede the end, identity is incomplete, a supplied
@@ -2018,7 +2018,9 @@ components:
           - type: 'null'
           title: Run Attempt
         repo:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Repo
         commit_sha:
           type: string
@@ -2078,7 +2080,6 @@ components:
       - provider
       - run_id
       - run_attempt
-      - repo
       - commit_sha
       - branch
       - result
@@ -3072,7 +3073,9 @@ components:
         provider:
           $ref: '#/components/schemas/ForgeProvider'
         repo:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Repo
         ref:
           type: string
@@ -3103,7 +3106,6 @@ components:
       required:
       - push_id
       - provider
-      - repo
       - ref
       - before_sha
       - after_sha
@@ -3204,7 +3206,9 @@ components:
           - type: 'null'
           title: Run Attempt
         repo:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Repo
         commit_sha:
           type: string
@@ -3259,7 +3263,6 @@ components:
       - provider
       - run_id
       - run_attempt
-      - repo
       - commit_sha
       - branch
       - result
@@ -3769,7 +3772,8 @@ components:
 
         ``CommitSha`` (40- and 64-char object names — a SHA-256 repo can use
 
-        this door), ``RepoSlug`` (required — a vendor fact without a repo has
+        this door), ``RequiredRepoSlug`` (required — a vendor fact without a repo
+        has
 
         no CI-attach join), ``BranchName`` (``refs/heads/x`` normalizes to
 

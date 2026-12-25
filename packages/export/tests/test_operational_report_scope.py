@@ -99,12 +99,12 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
             dict(run_id="other", run_attempt=2, result="cancelled"),
             dict(run_id="split", workflow_name="one"),
             dict(run_id="split", workflow_name="two", run_attempt=2),
-            dict(run_id="missing", repo=""),
+            dict(run_id="missing", repo=None),
             dict(run_id="missing", run_attempt=2, branch="release"),
             dict(run_id="same", workflow_name=""),
             dict(run_id="same", run_attempt=3, workflow_name="build"),
-            dict(run_id="future", captured_at=START + timedelta(days=1), repo=""),
-            dict(org_id="other", repo=""),
+            dict(run_id="future", captured_at=START + timedelta(days=1), repo=None),
+            dict(org_id="other", repo=None),
         ]
     ):
         postgres_store.store_ci_outcome(
@@ -256,7 +256,7 @@ def test_historical_name_claims_and_missing_pushes(postgres_store, tmp_path):
         [
             ("520", "synthetic/old"),
             ("900", "synthetic/old"),
-            ("901", ""),
+            ("901", None),
         ]
     ):
         postgres_store.store_push(

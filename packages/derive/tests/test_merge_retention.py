@@ -20,7 +20,7 @@ from sediment_core import (
     PullRequestMerge,
     PullRequestRevision,
     Push,
-    RepoSlug,
+    RequiredRepoSlug,
     SessionCommitObservation,
 )
 from sediment_derive import (
@@ -93,11 +93,11 @@ def _context_for(facts, *, as_of: datetime = T0):
 
 
 class _BoundaryStore:
-    def read_repository_identities(self, org_id, **kwargs):
-        return []
+    def repository_facts_as_of(self, org_id):
+        return None
 
-    def read_repository_renames(self, org_id, **kwargs):
-        return []
+    def read_repository_evidence(self, org_id, **kwargs):
+        return [], []
 
     def read_snapshot(self):
         return nullcontext(self)
@@ -119,7 +119,7 @@ def test_merge_retention_identity_fields_use_validated_domain_types() -> None:
     hints = get_type_hints(MergeRetention, include_extras=True)
 
     assert hints["org_id"] == OrgId
-    assert hints["repo"] == RepoSlug
+    assert hints["repo"] == RequiredRepoSlug
     assert hints["merge_id"] == NonEmptyId
     assert hints["inference_call_id"] == NonEmptyId
     assert hints["session_id"] == NonEmptyId
@@ -129,7 +129,7 @@ def test_merge_retention_identity_fields_use_validated_domain_types() -> None:
 
     membership_hints = get_type_hints(MergeMembershipOutcome, include_extras=True)
     assert membership_hints["org_id"] == OrgId
-    assert membership_hints["repo"] == RepoSlug
+    assert membership_hints["repo"] == RequiredRepoSlug
     assert membership_hints["inference_call_id"] == NonEmptyId
     assert membership_hints["session_id"] == NonEmptyId
     assert membership_hints["source_commit_sha"] == CommitSha
@@ -1687,3 +1687,134 @@ def test_merge_candidate_file_and_unobserved_edge_counts_are_distinct(tmp_path):
     assert result.attributed_candidates == 2
     assert result.skipped["session_commit_unobserved"] == 1
     assert result.membership["attribution_without_merge"] == 2
+
+
+def test_unresolvable_facts_do_not_poison_unrelated_prs_in_base_repo(
+    tmp_path: Path, postgres_store
+) -> None:
+    work = make_work_repo(tmp_path)
+    (work / "README.md").write_text("base\n")
+    base = commit_all(work, "base")
+    (work / "math_utils.py").write_text(FIB)
+    source = commit_all(work, "add fibonacci")
+    remote = make_remote(tmp_path, work)
+    push = Push(
+        push_id="push-1",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        **_REPO_FIELDS,
+        clone_url=str(remote),
+        ref="refs/heads/main",
+        before_sha=base,
+        after_sha=source,
+        captured_at=T0,
+    )
+    normal_merge = PullRequestMerge(
+        merge_id="merge-normal",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        **_PR_FIELDS,
+        pr_number=10,
+        head_repo=REPO,
+        head_ref="feature",
+        head_sha=source,
+        base_ref="main",
+        base_sha=base,
+        merge_commit_sha=source,
+        merged_at=T0,
+        captured_at=T0,
+    )
+    deleted_fork_merge = PullRequestMerge(
+        merge_id="merge-deleted-fork",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        **_REPO_FIELDS,
+        pr_number=99,
+        head_repo=None,
+        head_repository_provider=None,
+        head_repository_host=None,
+        head_repository_id=None,
+        head_ref="contributor-branch",
+        head_sha="9" * 40,
+        base_ref="main",
+        base_sha=base,
+        merge_commit_sha=base,
+        merged_at=T0,
+        captured_at=T0,
+    )
+    postgres_store.store_push(push)
+    postgres_store.store_pull_request_merge(normal_merge)
+    postgres_store.store_pull_request_merge(deleted_fork_merge)
+    # Neither does a nameless CI outcome for another commit.
+    postgres_store.store_ci_outcome(
+        CIOutcome(
+            org_id=ORG,
+            provider="github_actions",
+            run_id="nameless",
+            repo=None,
+            commit_sha="7" * 40,
+            branch="other",
+            result="passed",
+            pr_number=555,
+            captured_at=T0,
+            **_REPO_FIELDS,
+        )
+    )
+    mirrors = MirrorManager(str(tmp_path / "mirrors"))
+    mirrors.ensure(push, repository_context=_context_for([push]))
+    attrs = [_attribution(source, file_path="math_utils.py")]
+    obs = _store_observations(postgres_store, attrs)
+
+    result = derive_merge_retention_result(
+        postgres_store,
+        mirrors,
+        ORG,
+        attributions=attrs,
+        session_commit_observations=obs,
+    )
+    assert result.membership == {}
+    assert result.joined_candidates == 1
+    assert len(result.rows) == 1
+    assert result.rows[0].pr_number == 10
+
+
+@pytest.mark.parametrize("same_commit", [True, False])
+def test_declined_repo_less_ci_outcome_marks_only_its_commit_uncertain(
+    tmp_path: Path, postgres_store, same_commit
+) -> None:
+    source = "a" * 40
+    postgres_store.store_push(_anchor_push(after_sha=source))
+    postgres_store.store_ci_outcome(
+        CIOutcome(
+            outcome_id="ci-no-repo",
+            org_id=ORG,
+            provider="github_actions",
+            run_id="run-no-repo",
+            repo=None,
+            commit_sha=source if same_commit else "7" * 40,
+            branch="main",
+            result="passed",
+            pr_number=7,
+            captured_at=T0,
+            **_REPO_FIELDS,
+        )
+    )
+    attrs = [_attribution(source, suffix="no-repo-ci")]
+    obs = _store_observations(postgres_store, attrs)
+    result = derive_merge_retention_result(
+        postgres_store,
+        MirrorManager(str(tmp_path / "missing-mirrors")),
+        ORG,
+        attributions=attrs,
+        session_commit_observations=obs,
+    )
+    reason, status = (
+        ("ancestry_check_failed", "ancestry_unresolved")
+        if same_commit
+        else ("attribution_without_merge", "without_merge")
+    )
+    assert result.membership == {reason: 1}
+    assert [outcome.status for outcome in result.membership_outcomes] == [status]

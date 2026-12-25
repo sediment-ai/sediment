@@ -11,10 +11,16 @@ from pydantic import BaseModel, ValidationError
 import sediment_core.models as models
 from sediment_core import FactTable
 from sediment_core.postgres_schema import metadata
+from test_postgres_metadata import interned_columns
 from sqlalchemy import event, text
 
 # Frozen review inventory. A field addition must declare its treatment here.
 INVENTORY = {
+    "repositories": {
+        "Physical integer": ["repository_pk"],
+        "Identity": ["org_id", "host", "provider_repository_id"],
+        "Closed vocabulary": ["provider"],
+    },
     "sessions": {
         "Identity": ["org_id", "session_id", "user_id?"],
         "Boolean": ["user_id_conflict"],
@@ -114,21 +120,20 @@ INVENTORY = {
         "Aware timestamp": ["occurred_at", "captured_at"],
     },
     "ci_outcomes": {
+        "Interned repository": ["repository_pk"],
         "Integer": ["schema_version", "run_attempt?", "pr_number?"],
         "Identity": [
-            "repository_host",
-            "repository_id",
             "outcome_id",
             "org_id",
             "run_id",
-            "repo",
+            "repo?",
             "commit_sha",
             "branch",
             "workflow_id?",
             "workflow_path?",
             "source_event_id?",
         ],
-        "Closed vocabulary": ["repository_provider", "provider", "result"],
+        "Closed vocabulary": ["provider", "result"],
         "Descriptive content": [
             "workflow_name",
             "run_url?",
@@ -142,27 +147,24 @@ INVENTORY = {
         "Opaque content": ["raw"],
     },
     "pushes": {
+        "Interned repository": ["repository_pk"],
         "Integer": ["schema_version"],
         "Identity": [
-            "repository_host",
-            "repository_id",
             "push_id",
             "org_id",
-            "repo",
+            "repo?",
             "ref",
             "before_sha",
             "after_sha",
         ],
-        "Closed vocabulary": ["repository_provider", "provider"],
         "Descriptive content": ["clone_url"],
         "Boolean": ["forced"],
         "Aware timestamp": ["captured_at"],
     },
     "session_commit_observations": {
+        "Interned repository": ["repository_pk"],
         "Integer": ["schema_version"],
         "Identity": [
-            "repository_host",
-            "repository_id",
             "observation_id",
             "org_id",
             "repo",
@@ -170,19 +172,15 @@ INVENTORY = {
             "session_id",
             "source_push_id",
         ],
-        "Closed vocabulary": ["repository_provider"],
         "Aware timestamp": ["captured_at"],
     },
     "pull_request_merges": {
+        "Interned repository": ["repository_pk", "head_repository_pk?"],
         "Identity": [
-            "head_repository_host",
-            "head_repository_id",
-            "repository_host",
-            "repository_id",
             "merge_id",
             "org_id",
             "repo",
-            "head_repo",
+            "head_repo?",
             "head_ref",
             "head_sha",
             "base_ref",
@@ -190,24 +188,16 @@ INVENTORY = {
             "merge_commit_sha",
             "source_event_id?",
         ],
-        "Closed vocabulary": [
-            "head_repository_provider",
-            "repository_provider",
-            "provider",
-        ],
         "Integer": ["schema_version", "pr_number"],
         "Aware timestamp": ["merged_at", "captured_at"],
     },
     "pull_request_revisions": {
+        "Interned repository": ["repository_pk", "head_repository_pk?"],
         "Identity": [
-            "head_repository_host",
-            "head_repository_id",
-            "repository_host",
-            "repository_id",
             "revision_id",
             "org_id",
             "repo",
-            "head_repo",
+            "head_repo?",
             "head_ref",
             "head_sha",
             "base_ref",
@@ -215,26 +205,19 @@ INVENTORY = {
             "previous_head_sha?",
             "source_event_id?",
         ],
-        "Closed vocabulary": [
-            "head_repository_provider",
-            "repository_provider",
-            "provider",
-        ],
         "Integer": ["schema_version", "pr_number"],
         "Aware timestamp": ["captured_at"],
     },
     "repository_renames": {
+        "Interned repository": ["repository_pk"],
         "Integer": ["schema_version"],
         "Identity": [
             "rename_id",
             "org_id",
-            "repository_host",
-            "repository_id",
             "old_repo",
             "new_repo",
             "source_event_id?",
         ],
-        "Closed vocabulary": ["repository_provider"],
         "Aware timestamp": ["occurred_at?", "captured_at"],
     },
     "fact_quarantine": {
@@ -384,9 +367,10 @@ def test_representation_inventory_covers_every_column_and_fact_field():
         table = metadata.tables[table_name]
         assert declared == {column.name: column.nullable for column in table.columns}
         if table_name in FACT_MODELS:
-            assert set(declared) - {"quarantine_revision", "call_alias_count"} == set(
-                FACT_MODELS[table_name].model_fields
-            )
+            assert set(declared) - {
+                "quarantine_revision",
+                "call_alias_count",
+            } == interned_columns(table_name, FACT_MODELS[table_name])
 
 
 IDENTITIES = [
@@ -394,6 +378,17 @@ IDENTITIES = [
     for table, groups in INVENTORY.items()
     if table in FACT_MODELS
     for name in groups.get("Identity", [])
+    if name.rstrip("?") in FACT_MODELS[table].model_fields
+] + [
+    (table, name)
+    for table, model in FACT_MODELS.items()
+    for name in (
+        "repository_host",
+        "repository_id",
+        "head_repository_host",
+        "head_repository_id",
+    )
+    if name in model.model_fields
 ]
 
 
@@ -542,7 +537,6 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
         _alembic_config,
         inspect_revision,
         RevisionState,
-        upgrade_database,
     )
 
     url = postgres_database_factory(migrated=False)
@@ -604,7 +598,8 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
                     values["raw"] = json.dumps(values["raw"], ensure_ascii=True)
                 with engine.begin() as connection:
                     connection.execute(table.insert().values(**values))
-                originals.append((table_name, record))
+                if table_name == "fact_quarantine":
+                    originals.append(record)
         before = {}
         with engine.connect() as connection:
             for table in old_tables.tables.values():
@@ -638,17 +633,13 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
                         "repository_id = '123'"
                     )
                 )
-        upgrade_database(url)
-        upgrade_database(url)
-        assert inspect_revision(url).state is RevisionState.AT_HEAD
-        store = FactStore(engine)
-        readers = {
-            "ci_outcomes": store.read_ci_outcomes,
-            "pushes": store.read_pushes,
-            "fact_quarantine": store.read_quarantine_log,
-        }
-        for table_name, record in originals:
-            assert record in readers[table_name]("acme")
+        # 0018 refuses a populated database, so this lineage ends at 0017.
+        with engine.connect() as connection:
+            config = _alembic_config()
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0017_session_commit_lookup")
+        log = FactStore(engine).read_quarantine_log("acme")
+        assert all(record in log for record in originals)
         with engine.connect() as connection:
             config = _alembic_config()
             config.attributes["connection"] = connection
@@ -658,8 +649,6 @@ def test_descriptive_encoding_migration_preserves_logical_facts(
         # The reversible lookup index is dropped before the forward-only barrier.
         assert inspection.database_revision == "0016_require_repository_identity"
         assert inspection.state is RevisionState.BEHIND
-        upgrade_database(url)
-        assert inspect_revision(url).state is RevisionState.AT_HEAD
     finally:
         engine.dispose()
 

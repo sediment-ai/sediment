@@ -299,7 +299,7 @@ def _reset_postgres(engine: Engine) -> None:
             "developer_decisions, edit_observations, rejected_edits, "
             "retry_linkages, ci_outcomes, pushes, pull_request_merges, "
             "pull_request_revisions, session_commit_observations, repository_renames, "
-            "compute_allocations, sessions "
+            "compute_allocations, sessions, repositories "
             "RESTART IDENTITY CASCADE"
         )
 

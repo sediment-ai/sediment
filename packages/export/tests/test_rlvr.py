@@ -40,7 +40,7 @@ from sediment_core import (
     NonEmptyId,
     OrgId,
     Push,
-    RepoSlug,
+    RequiredRepoSlug,
     SessionCommitObservation,
     TextPart,
     ToolCallPart,
@@ -1345,13 +1345,13 @@ def test_rlvr_derived_contracts_use_validated_identity_types() -> None:
     for_repo = get_type_hints(VerifierCommands.for_repo, include_extras=True)
 
     assert task["instance_id"] == NonEmptyId
-    assert task["repo"] == RepoSlug
+    assert task["repo"] == RequiredRepoSlug
     assert task["base_commit"] == CommitSha
     assert rollout["instance_id"] == NonEmptyId
     assert rollout["org_id"] == OrgId
     assert rollout["session_id"] == NonEmptyId
     assert swe_bench["instance_id"] == NonEmptyId
-    assert swe_bench["repo"] == RepoSlug
+    assert swe_bench["repo"] == RequiredRepoSlug
     assert swe_bench["base_commit"] == CommitSha
     assert nemo["instance_id"] == NonEmptyId
     assert nemo["org_id"] == OrgId
@@ -1371,8 +1371,8 @@ def test_rlvr_derived_contracts_use_validated_identity_types() -> None:
     assert nemo_rollout["response"] == rlvr_module.NemoGymResponse
     assert turn["inference_call_id"] == NonEmptyId
     assert turn["new_messages"] == list[rlvr_module.RLVRInferenceMessageRow]
-    assert commands["_by_repo"] == dict[RepoSlug, str]
-    assert for_repo["repo"] == RepoSlug
+    assert commands["_by_repo"] == dict[RequiredRepoSlug, str]
+    assert for_repo["repo"] == RequiredRepoSlug
 
 
 def test_sediment_rollout_identifies_the_selected_resolution_reliability(
@@ -1997,3 +1997,25 @@ def test_rlvr_preserves_siblings_with_stage_like_names(tmp_path):
     for name in ("other", ".sediment-training-abcdefgh"):
         assert (tmp_path / name / "keep").read_text() == "unrelated"
         assert (tmp_path / f"{name}.sediment-stage-lock").is_file()
+
+
+def test_nemo_verification_ignores_repo_less_terminal_outcomes(
+    tmp_path: Path, postgres_store_factory
+) -> None:
+    from sediment_export import rlvr as rlvr_module
+    from sediment_export.verifier_commands import VerifierCommands
+
+    rollouts, *_ = _scenario(postgres_store_factory, tmp_path)
+    [rollout] = rollouts
+    commands = VerifierCommands(_by_repo={REPO: "pytest -q"})
+    repo_less = rollout.terminal_outcomes[0].model_copy(update={"repo": None})
+    only_none = replace(rollout, terminal_outcomes=(repo_less,))
+    assert rlvr_module._nemo_verification(only_none, commands, None) is not None
+    mixed = replace(
+        rollout,
+        terminal_outcomes=(
+            rollout.terminal_outcomes[0],
+            repo_less.model_copy(update={"outcome_id": "outcome-repo-less"}),
+        ),
+    )
+    assert rlvr_module._nemo_verification(mixed, commands, None) is not None

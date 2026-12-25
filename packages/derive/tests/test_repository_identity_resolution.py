@@ -95,8 +95,7 @@ def rename(rename_id, old_repo=SLUG_A, new_repo=SLUG_B, **changes):
         repository_id="101",
         old_repo=old_repo,
         new_repo=new_repo,
-        captured_at=T0,
-        **changes,
+        **{"captured_at": T0, **changes},
     )
 
 
@@ -556,10 +555,10 @@ def test_repository_keys_validate_join_components(identity_api, factory):
         factory(identity_api)
 
 
-def test_empty_repo_is_counted_absence_and_unknown_label_is_not_registered(
+def test_absent_repo_is_counted_absence_and_unknown_label_is_not_registered(
     identity_api,
 ):
-    row = evidence("empty", repo="")
+    row = evidence("empty", repo=None)
     context = identity_api.build_repository_context((row,), (), ORG, as_of=T1)
     assert (
         context.resolve_source(FactTable.PUSHES, "empty").reason
@@ -581,21 +580,6 @@ def test_mirror_refresh_refuses_absent_source(identity_api):
         ).reason
         == "repository_mirror_identity_unresolved"
     )
-
-
-@pytest.mark.parametrize("population", ["evidence", "renames"])
-def test_population_cap_refuses_incomplete_context(identity_api, population):
-    from sediment_core import OperationalReportLimitExceeded, REPOSITORY_IDENTITY_LIMIT
-
-    row = evidence("push") if population == "evidence" else rename("rename")
-    oversized = (row for _ in range(REPOSITORY_IDENTITY_LIMIT + 1))
-    with pytest.raises(OperationalReportLimitExceeded):
-        identity_api.build_repository_context(
-            oversized if population == "evidence" else (),
-            oversized if population == "renames" else (),
-            ORG,
-            as_of=T1,
-        )
 
 
 def test_rename_proves_refresh_location_but_competing_identity_refuses_it(identity_api):
@@ -680,7 +664,7 @@ def test_package_exports_frozen_resolver_contract(identity_api):
     for name in names:
         assert getattr(sediment_derive, name) is getattr(identity_api, name)
         assert name in sediment_derive.__all__
-    assert identity_api.REPOSITORY_IDENTITY_POLICY_VERSION == "1"
+    assert identity_api.REPOSITORY_IDENTITY_POLICY_VERSION == "2"
     assert (
         frozenset(
             (
@@ -740,7 +724,8 @@ def test_invalid_reference_and_mirror_target_decline_without_content(
         (evidence("push"),), (), ORG, as_of=T1
     )
     result = declared.resolve_reference(ORG, repo)
-    assert result.key is None and result.reason == "repository_identity_unresolved"
+    absent = "absent" if repo is None else "unresolved"
+    assert result.key is None and result.reason == f"repository_identity_{absent}"
     assert declared.commit_key(ORG, repo, SHA) is None
     mirror = declared.mirror_refresh_resolution(FactTable.PUSHES, "push", repo=repo)
     assert (
@@ -750,7 +735,7 @@ def test_invalid_reference_and_mirror_target_decline_without_content(
 
 def test_absent_reference_stays_counted_after_normalization(identity_api):
     declared = identity_api.build_repository_context((), (), ORG, as_of=T1)
-    assert declared.resolve_reference(ORG, "   ").reason == "repository_identity_absent"
+    assert declared.resolve_reference(ORG, None).reason == "repository_identity_absent"
     assert (
         declared.resolve_reference(None, SLUG_A).reason
         == "repository_identity_unresolved"
@@ -779,8 +764,10 @@ def test_store_context_reuses_validated_repository_rows(identity_api, monkeypatc
     from sediment_derive import read_repository_context
 
     snapshot = Mock()
-    snapshot.read_repository_identities.return_value = (evidence("push"),)
-    snapshot.read_repository_renames.return_value = (rename("rename"),)
+    snapshot.read_repository_evidence.return_value = (
+        [evidence("push")],
+        [rename("rename")],
+    )
 
     def unexpected_validation(*args, **kwargs):
         pytest.fail("FactStore rows must not be parsed a second time")
@@ -804,3 +791,192 @@ def test_malformed_source_is_a_conflict_even_without_matching_evidence(
     assert (
         context.resolve_fact(evidence("missing")).reason == "repository_source_absent"
     )
+
+
+SLUG_C = "acme-corp/gamma"
+SLUG_D = "acme-corp/aaa-first-alphabetically"
+
+
+def _at(hours):
+    return T0 + timedelta(hours=hours)
+
+
+@pytest.mark.parametrize(
+    ("renames", "label"),
+    [
+        # A chain gives direction without any clock; GitHub sends no event time.
+        ([(SLUG_A, SLUG_B, None), (SLUG_B, SLUG_C, None)], SLUG_C),
+        ([(SLUG_C, SLUG_A, None)], SLUG_A),
+        # Repeated deliveries of one edge don't make it ambiguous.
+        ([(SLUG_A, SLUG_B, None), (SLUG_A, SLUG_B, None)], SLUG_B),
+        # A rename back to an earlier name is a cycle: only source times order it.
+        ([(SLUG_A, SLUG_B, 1), (SLUG_B, SLUG_A, 2)], SLUG_A),
+        ([(SLUG_A, SLUG_B, 2), (SLUG_B, SLUG_A, 1)], SLUG_B),
+        ([(SLUG_A, SLUG_B, None), (SLUG_B, SLUG_A, None)], None),
+        ([(SLUG_A, SLUG_B, 1), (SLUG_B, SLUG_A, 1)], None),
+        # Two unconnected ends, with and without source times.
+        ([(SLUG_A, SLUG_B, None), (SLUG_A, SLUG_C, None)], None),
+        ([(SLUG_A, SLUG_B, 2), (SLUG_A, SLUG_C, 1)], SLUG_B),
+        # The chain and the source times disagree.
+        ([(SLUG_A, SLUG_B, 2), (SLUG_B, SLUG_C, 1)], None),
+        # Converging and diamond DAGs are not a single chain.
+        ([(SLUG_A, SLUG_C, None), (SLUG_B, SLUG_C, None)], None),
+        (
+            [
+                (SLUG_A, SLUG_B, None),
+                (SLUG_A, SLUG_C, None),
+                (SLUG_B, SLUG_D, None),
+                (SLUG_C, SLUG_D, None),
+            ],
+            None,
+        ),
+        # Repeated or missing timestamps must not hide a time contradiction.
+        ([(SLUG_A, SLUG_B, 2), (SLUG_B, SLUG_C, 1), (SLUG_C, SLUG_D, 1)], None),
+        ([(SLUG_A, SLUG_B, 2), (SLUG_A, SLUG_B, None), (SLUG_B, SLUG_C, 1)], None),
+    ],
+)
+def test_label_follows_rename_evidence_and_never_receipt_order(
+    identity_api, renames, label
+):
+    names = {name for old, new, _ in renames for name in (old, new)}
+    outputs = set()
+    for order in permutations(range(len(renames))):
+        for push_time in (0, 0.5):
+            events = [
+                rename(
+                    f"rename-{index}",
+                    old,
+                    new,
+                    occurred_at=None if at is None else _at(at),
+                    captured_at=T0 + timedelta(minutes=order[index]),
+                )
+                for index, (old, new, at) in enumerate(renames)
+            ]
+            context = identity_api.build_repository_context(
+                # The delayed old-name Push arrives before or after the renames.
+                (evidence("delayed", repo=renames[0][0], captured_at=_at(push_time)),),
+                events,
+                ORG,
+                as_of=T1,
+            )
+            [key] = context.repository_keys()
+            assert set(context.observed_repo_slugs(key)) == names
+            outputs.add((context.repo_for(key), context.ambiguous_labels))
+            resolved = context.resolve_source(FactTable.PUSHES, "delayed")
+            assert resolved.key == key and resolved.repo == context.repo_for(key)
+    ambiguous = frozenset() if label else frozenset({key})
+    assert outputs == {(label or min(names), ambiguous)}
+
+
+def test_label_ignores_names_outside_a_clear_rename_chain(identity_api):
+    context = identity_api.build_repository_context(
+        (evidence("push", repo=SLUG_D),), (rename("rename"),), ORG, as_of=T1
+    )
+    [key] = context.repository_keys()
+    assert context.repo_for(key) == SLUG_B
+    assert not context.ambiguous_labels
+
+
+def test_names_without_a_rename_are_counted_as_ambiguous(identity_api):
+    rows = (evidence("one"), evidence("two", repo=SLUG_B), evidence("three"))
+    context = identity_api.build_repository_context(rows, (), ORG, as_of=T1)
+    [key] = context.repository_keys()
+    assert context.ambiguous_labels == {key}
+    # The label is display only: every captured name still selects this identity.
+    for name in (SLUG_A, SLUG_B):
+        assert context.select_repository(ORG, repo=name) == key
+
+
+def test_deleted_fork_head_is_a_counted_absence(identity_api):
+    fact = PullRequestRevision(
+        org_id=ORG,
+        provider="github",
+        repo=SLUG_A,
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="101",
+        pr_number=1,
+        head_repo=None,
+        head_repository_provider=None,
+        head_repository_host=None,
+        head_repository_id=None,
+        head_ref="topic",
+        head_sha=SHA,
+        base_ref="main",
+        base_sha="b" * 40,
+        captured_at=T0,
+    )
+    context = identity_api.build_repository_context(
+        (identity_api.repository_identity_evidence_of(fact),), (), ORG, as_of=T1
+    )
+    assert context.resolve_fact(fact).key is not None
+    assert (
+        context.resolve_fact(fact, role="head_repo").reason
+        == "repository_identity_absent"
+    )
+    # Tampered copy claiming deleted fork when stored evidence has a head repo.
+    with_head = fact.model_copy(
+        update={
+            "revision_id": "rev-with-head",
+            "head_repo": SLUG_B,
+            "head_repository_provider": "github",
+            "head_repository_host": "github.com",
+            "head_repository_id": "202",
+        }
+    )
+    tampered_context = identity_api.build_repository_context(
+        (
+            identity_api.repository_identity_evidence_of(with_head),
+            identity_api.repository_identity_evidence_of(with_head, role="head_repo"),
+        ),
+        (),
+        ORG,
+        as_of=T1,
+    )
+    assert (
+        tampered_context.resolve_fact(
+            with_head.model_copy(
+                update={
+                    "head_repo": None,
+                    "head_repository_provider": None,
+                    "head_repository_host": None,
+                    "head_repository_id": None,
+                }
+            ),
+            role="head_repo",
+        ).reason
+        == "repository_identity_conflict"
+    )
+    # Malformed partial head constructed bypassing Pydantic validation.
+    malformed = PullRequestRevision.model_construct(
+        **{**fact.model_dump(), "head_repo": SLUG_B}
+    )
+    assert (
+        context.resolve_fact(malformed, role="head_repo").reason
+        == "repository_identity_conflict"
+    )
+    # Absent or foreign-org deleted-fork PR returns source_absent, not identity_absent,
+    # while a foreign-org copy colliding with an existing source_id returns conflict.
+    assert (
+        context.resolve_fact(
+            fact.model_copy(update={"revision_id": "unseen"}), role="head_repo"
+        ).reason
+        == "repository_source_absent"
+    )
+    assert (
+        context.resolve_fact(
+            fact.model_copy(
+                update={"revision_id": "foreign-rev", "org_id": "other-org"}
+            ),
+            role="head_repo",
+        ).reason
+        == "repository_source_absent"
+    )
+    assert (
+        context.resolve_fact(
+            fact.model_copy(update={"org_id": "other-org"}), role="head_repo"
+        ).reason
+        == "repository_identity_conflict"
+    )
+    with pytest.raises(ValueError, match="no captured head"):
+        identity_api.repository_identity_evidence_of(fact, role="head_repo")

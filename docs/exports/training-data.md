@@ -81,7 +81,7 @@ and exclusions before comparing rows.
 3. Inspect representative Attributed completions and Rollouts privately.
    Treat separate Segments as breaks in continuity.
 
-Use bundle v5. Rebuild older bundles and any v5 missing `unique_alias_owners`.
+Use bundle v6. Rebuild older bundles from Facts.
 The [offline contract](../adr/0030-scoped-training-evidence.md) checks
 identifier ownership, scope and CI consistency. It can't authenticate the
 producer or detect evidence omitted everywhere.
@@ -211,7 +211,7 @@ projected rows and JSONL output together. Uncompressed limits are 512 MiB per
 record, 256 MiB per Session input/output and 128 MiB per training group.
 Oversized groups fail as a whole.
 
-Before publishing a v5 bundle, Sediment checks that a fresh offline snapshot
+Before publishing a v6 bundle, Sediment checks that a fresh offline snapshot
 fits, then renames the completed sibling directory. If storage fails, fix
 the error and rerun with fresh staging. Remove abandoned directories only
 after the writer stops.

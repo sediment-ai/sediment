@@ -20,6 +20,7 @@ from .postgres_engine import (
 )
 from .postgres_migrations import (
     HEAD_REVISION,
+    MigrationError,
     RevisionState,
     inspect_connection_revision,
     upgrade_database,
@@ -126,6 +127,7 @@ def _tables() -> dict[str, tuple[str, ...]]:
         "sessions",
         "fact_quarantine",
         "inference_call_aliases",
+        "repositories",
         *FactTable,
     }:
         raise DatabasePrivilegeError("database permission coverage differs from schema")
@@ -135,17 +137,32 @@ def _tables() -> dict[str, tuple[str, ...]]:
     }
 
 
-def _sequence(connection: Connection) -> tuple[int, str]:
-    row = connection.exec_driver_sql("""
-        SELECT c.oid, n.nspname, c.relname
-        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE c.oid=pg_get_serial_sequence(
-            'public.fact_quarantine', 'quarantine_revision'
-        )::regclass
-    """).one_or_none()
-    if row is None:
-        raise DatabasePrivilegeError("quarantine identity sequence is missing")
-    return row.oid, _relation(row.nspname, row.relname)
+def _sequences(
+    connection: Connection, *, coverage: bool = True
+) -> dict[str, RowMapping]:
+    """The sequence behind each table that numbers its own rows.
+
+    ``pg_get_serial_sequence`` raises for an absent table, so read the
+    dependency: an identity column has type ``i`` and a serial has type ``a``.
+    """
+    rows = connection.execute(
+        text("""
+        SELECT t.relname AS table_name, s.oid, n.nspname, s.relname
+        FROM pg_depend d
+        JOIN pg_class s ON s.oid=d.objid AND s.relkind='S'
+        JOIN pg_class t ON t.oid=d.refobjid
+        JOIN pg_namespace n ON n.oid=t.relnamespace
+        WHERE d.classid='pg_class'::regclass AND d.refclassid='pg_class'::regclass
+          AND d.deptype IN ('a', 'i') AND n.nspname='public' AND t.relname=ANY(:tables)
+    """),
+        {"tables": list(_SEQUENCE_TABLES)},
+    ).mappings()
+    found = {row["table_name"]: row for row in rows}
+    if coverage and (missing := set(_SEQUENCE_TABLES) - set(found)):
+        raise DatabasePrivilegeError(
+            f"identity sequence is missing for {', '.join(sorted(missing))}"
+        )
+    return found
 
 
 def _reconcile_roles(
@@ -274,12 +291,19 @@ _COLUMN_PRIVILEGES = (
     "REFERENCES",
     "SELECT WITH GRANT OPTION",
 )
+# Only the role that inserts into the table may advance its sequence.
+_SEQUENCE_TABLES = ("fact_quarantine", "repositories")
 _SEQUENCE_PRIVILEGES = ("USAGE", "SELECT", "UPDATE", "USAGE WITH GRANT OPTION")
 
 
 def _insert_tables(roles: RoleNames) -> dict[str, set[str]]:
     return {
-        roles.runtime: {*FactTable, "sessions", "inference_call_aliases"},
+        roles.runtime: {
+            *FactTable,
+            "sessions",
+            "inference_call_aliases",
+            "repositories",
+        },
         roles.operator: {"fact_quarantine"},
     }
 
@@ -296,9 +320,12 @@ def _apply_grants(connection: Connection, roles: RoleNames) -> None:
         execute(f"GRANT INSERT ON TABLE {writable} TO {_quote(role)}")
     columns = ", ".join(map(_quote, sorted(SESSION_UPDATE_COLUMNS)))
     execute(f"GRANT UPDATE ({columns}) ON public.sessions TO {_quote(roles.runtime)}")
-    _, sequence = _sequence(connection)
-    execute(f"REVOKE ALL ON SEQUENCE {sequence} FROM PUBLIC, {readers} CASCADE")
-    execute(f"GRANT USAGE ON SEQUENCE {sequence} TO {_quote(roles.operator)}")
+    for table, row in _sequences(connection).items():
+        sequence = _relation(row["nspname"], row["relname"])
+        execute(f"REVOKE ALL ON SEQUENCE {sequence} FROM PUBLIC, {readers} CASCADE")
+        for role, names in _insert_tables(roles).items():
+            if table in names:
+                execute(f"GRANT USAGE ON SEQUENCE {sequence} TO {_quote(role)}")
 
 
 def _access_statements(database: str, roles: RoleNames) -> list[str]:
@@ -411,6 +438,9 @@ def provision_database(
                 connection.commit()
     except DatabasePrivilegeError:
         raise
+    except MigrationError as exc:
+        # Its message names no credential, and it says how to proceed.
+        raise DatabasePrivilegeError(str(exc)) from None
     except Exception:
         raise DatabasePrivilegeError("could not provision database roles") from None
     finally:
@@ -583,7 +613,7 @@ _RELATION_PRIVILEGES = text("""
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
       AND c.relkind IN ('r','p','v','m','f','S')
-      AND (:coverage OR (c.oid IS DISTINCT FROM CAST(:sequence AS oid)
+      AND (:coverage OR (c.oid <> ALL(CAST(:sequences AS oid[]))
            AND NOT (n.nspname='public' AND c.relname=ANY(:tables))))
     ORDER BY n.nspname, c.relname
 """)
@@ -597,20 +627,6 @@ def _drift(
             yield f"{'holds' if privilege in held else 'lacks'} {privilege}"
 
 
-def _quarantine_sequence_oid(connection: Connection, *, coverage: bool) -> int | None:
-    if coverage:
-        return _sequence(connection)[0]
-    return connection.exec_driver_sql(
-        "SELECT d.objid FROM pg_depend d "
-        "JOIN pg_class s ON s.oid=d.objid AND s.relkind='S' "
-        "JOIN pg_class t ON t.oid=d.refobjid "
-        "JOIN pg_namespace n ON n.oid=t.relnamespace "
-        "WHERE d.classid='pg_class'::regclass "
-        "AND d.refclassid='pg_class'::regclass AND d.deptype='i' "
-        "AND n.nspname='public' AND t.relname='fact_quarantine'"
-    ).scalar()
-
-
 def _relation_failures(
     connection: Connection, role: str, roles: RoleNames, coverage: bool
 ) -> Iterator[PrivilegeFailure]:
@@ -620,13 +636,16 @@ def _relation_failures(
     table_perms = _TABLE_PRIVILEGES + (
         ("MAINTAIN",) if connection.dialect.server_version_info >= (17,) else ()
     )
-    sequence = _quarantine_sequence_oid(connection, coverage=coverage)
+    sequences = {
+        row["oid"]: table
+        for table, row in _sequences(connection, coverage=coverage).items()
+    }
     rows = connection.execute(
         _RELATION_PRIVILEGES,
         {
             "role": role,
             "coverage": coverage,
-            "sequence": sequence,
+            "sequences": list(sequences),
             "tables": list(expected),
             "table_perms": list(table_perms),
             "sequence_perms": list(_SEQUENCE_PRIVILEGES),
@@ -645,13 +664,13 @@ def _relation_failures(
             )
             continue
         if kind == "S":
-            allowed = {"USAGE"} if role == roles.operator and oid == sequence else set()
+            allowed = {"USAGE"} if sequences.get(oid) in writable else set()
             if drift := list(_drift(_SEQUENCE_PRIVILEGES, held, allowed)):
                 yield PrivilegeFailure(
                     subject,
                     f"{', '.join(drift)} on sequence {target}",
                     _REGRANT
-                    if oid == sequence
+                    if oid in sequences
                     else f"REVOKE ALL ON SEQUENCE {target} FROM PUBLIC, {quoted}",
                 )
             continue

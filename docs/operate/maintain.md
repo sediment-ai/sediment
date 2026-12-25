@@ -24,17 +24,22 @@ with the administrator connection. Save the three role passwords privately.
 Replace `SEDIMENT_BOOTSTRAP_DATABASE_URL` in the service environment with
 the migrator and runtime URLs.
 
-### Prepare for migration 0016
+### Start fresh for migration 0018
 
-Check Pushes, CI outcomes, pull request merges and revisions, and Session-to-commit
-observations for schema version 2 and complete Repository identities, including
-pull request heads. If any are missing, stop. Archive the database and prepare
-a separate copy with verified forge IDs. Never infer IDs from names or URLs.
+Migration 0018 changes how Sediment stores Repository identities. It moves no
+data. `sediment db upgrade` refuses a database that holds Facts, Sessions or
+Quarantine records, and changes nothing.
 
-### Prepare for migration 0017
+1. [Back up](#back-up-and-restore) the database. Keep the earlier release to
+   read it.
+2. Create an empty PostgreSQL 17 database. On bare hosts, create one and
+   [provision its roles](deploy.md#bare-hosts-and-ec2). With Compose, stop the
+   stack and set a new `COMPOSE_PROJECT_NAME`. Compose then creates new volumes
+   and keeps the earlier ones.
+3. [Start the new release](deploy.md#start-the-api-and-database). Expect zero
+   counts from `sediment facts`.
 
-The new index on organization, Session and capture time blocks writes to
-Session-to-commit observations until the migration commits.
+Rebuild bundles after new capture. This release refuses bundles before v6.
 
 ## Rotate credentials
 

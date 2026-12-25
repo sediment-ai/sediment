@@ -54,7 +54,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sediment_core import OrgId, Push, RepoSlug
+from sediment_core import OrgId, Push, RequiredRepoSlug
 from sediment_core.store import FactReader
 
 from .attribution import (
@@ -123,7 +123,7 @@ class RepoAttributionShare:
     never persisted (ADR 0001)."""
 
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     window_start: datetime
     window_end: datetime
     agent_plausible_commits: int  # denominator
@@ -157,7 +157,7 @@ class AttributionShareAlert:
     ``zero_share_nonzero_activity`` alert never needs one)."""
 
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     kind: AttributionShareAlertKind
     current: RepoAttributionShare
     baseline: RepoAttributionShare | None

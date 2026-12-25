@@ -369,10 +369,8 @@ def test_preupgrade_facts_preserve_real_counts_and_show_missing_tables(
     postgres_database_factory, monkeypatch, capsys
 ) -> None:
     from sediment_core import (
-        FactStore,
         GatewayProvider,
         InferenceCall,
-        RepositoryRename,
     )
 
     database_url = _behind_database_url(postgres_database_factory)
@@ -380,7 +378,6 @@ def test_preupgrade_facts_preserve_real_counts_and_show_missing_tables(
     monkeypatch.setenv("SEDIMENT_ORG_ID", "testorg")
     engine = create_engine(database_url)
     try:
-        store = FactStore(engine)
         # Seed the historical physical shape, without the current alias writer.
         with engine.begin() as connection:
             legacy = MetaData()
@@ -449,20 +446,10 @@ def test_preupgrade_facts_preserve_real_counts_and_show_missing_tables(
                 ).scalar_one()
                 == "legacy review"
             )
-        assert main(["db", "upgrade", "--database-url", database_url]) == 0
-        capsys.readouterr()
-        assert counts()["repository_renames"] == ["0", "0"]
-        store.store_repository_rename(
-            RepositoryRename(
-                org_id="testorg",
-                repository_provider="github",
-                repository_host="github.com",
-                repository_id="101",
-                old_repo="testorg/old",
-                new_repo="testorg/new",
-            )
-        )
-        assert counts()["repository_renames"] == ["1", "1"]
+        # 0018 migrates no Facts, so the upgrade explains itself and changes nothing.
+        assert main(["db", "upgrade", "--database-url", database_url]) == 1
+        assert "Create a fresh PostgreSQL 17 database" in capsys.readouterr().err
+        assert counts()["repository_renames"] == ["unavailable", "unavailable"]
     finally:
         engine.dispose()
 

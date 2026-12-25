@@ -1,20 +1,33 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Complete repository evidence reads within a caller-owned Fact snapshot."""
+"""Repository evidence reads within a caller-owned Fact snapshot."""
 
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Iterable, Set
 from datetime import UTC, datetime
 
 from sediment_core import (
-    REPOSITORY_IDENTITY_LIMIT,
+    CIOutcome,
     FactStore,
+    FactTable,
     OrgId,
+    PullRequestMerge,
+    PullRequestRevision,
+    Push,
+    RepositoryIdentityEvidence,
+    RepositoryReadKey,
+    RepositoryRename,
     RepositorySourceReadKey,
+    RequiredRepoSlug,
+    SessionCommitObservation,
 )
 
 from .repository_identity import (
     RepositoryContext,
+    project_validated_fact_evidence,
     resolve_repository_rows,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def validate_context_boundary(
@@ -54,27 +67,183 @@ def resolve_derivation_context(
     return context
 
 
-def read_repository_witness_context(
+def _resolve(evidence, renames, org_id: OrgId, as_of: datetime) -> RepositoryContext:
+    context = resolve_repository_rows(evidence, renames, org_id, as_of=as_of)
+    if context.ambiguous_labels:
+        logger.info(
+            "repository_label_ambiguous org_id=%s count=%s",
+            org_id,
+            len(context.ambiguous_labels),
+        )
+    return context
+
+
+class ScopedRepositoryReader:
+    """Resolve selected Facts beside every claim on their Repositories' names.
+
+    The caller owns the snapshot. The context proves only the included Facts,
+    so any other source resolves as ``repository_source_absent``.
+    """
+
+    def __init__(self, snapshot, org_id: OrgId, as_of: datetime):
+        if as_of.utcoffset() is None:
+            raise ValueError("as_of must be an aware datetime")
+        self.snapshot = snapshot
+        self.org_id = org_id
+        self.as_of = as_of
+        self._boundary = as_of.astimezone(UTC)
+        self._loaded: set[RepositoryReadKey] = set()
+        self._rows: dict[
+            tuple[RepositorySourceReadKey, tuple[object, ...]],
+            RepositoryIdentityEvidence,
+        ] = {}
+        self._source_keys: set[RepositorySourceReadKey] = set()
+        self._renames: dict[str, RepositoryRename] = {}
+        self.context = resolve_repository_rows([], [], org_id, as_of=as_of)
+
+    @staticmethod
+    def _row_key(
+        row: RepositoryIdentityEvidence,
+    ) -> tuple[RepositorySourceReadKey, tuple[object, ...]]:
+        source_key: RepositorySourceReadKey = (
+            row.source_table,
+            row.source_fact_id,
+            row.role,
+        )
+        signature = (
+            row.org_id,
+            row.repo,
+            row.repository_provider,
+            row.repository_host,
+            row.repository_id,
+            row.captured_at.astimezone(UTC),
+            row.source_push_id,
+        )
+        return source_key, signature
+
+    @property
+    def evidence(self) -> list[RepositoryIdentityEvidence]:
+        return sorted(
+            self._rows.values(),
+            key=lambda row: (
+                row.captured_at.astimezone(UTC),
+                row.source_table,
+                row.source_fact_id,
+                row.role,
+            ),
+        )
+
+    @property
+    def renames(self) -> list[RepositoryRename]:
+        """Rename Facts in capture order."""
+        return sorted(
+            self._renames.values(),
+            key=lambda row: (row.captured_at.astimezone(UTC), row.rename_id),
+        )
+
+    def read(
+        self,
+        *,
+        repositories: Set[RepositoryReadKey] = frozenset(),
+        names: Set[RequiredRepoSlug] = frozenset(),
+        source_keys: Set[RepositorySourceReadKey] = frozenset(),
+        expand: bool = True,
+    ) -> RepositoryContext:
+        """Add stored evidence for the selection and resolve all of it."""
+        evidence, renames = self.snapshot.read_repository_evidence(
+            self.org_id,
+            captured_through=self.as_of,
+            repositories=repositories,
+            names=names,
+            source_keys=source_keys,
+            expand=expand,
+        )
+        for row in evidence:
+            key = self._row_key(row)
+            self._rows[key] = row
+            self._source_keys.add(key[0])
+        self._renames.update((row.rename_id, row) for row in renames)
+        if expand:
+            self._loaded.update(
+                (row.repository_provider, row.repository_host, row.repository_id)
+                for row in evidence
+            )
+            self._loaded.update(repositories)
+        self.context = _resolve(
+            self._rows.values(), self._renames.values(), self.org_id, self.as_of
+        )
+        return self.context
+
+    def include(
+        self,
+        *populations: Iterable[
+            Push
+            | SessionCommitObservation
+            | CIOutcome
+            | PullRequestMerge
+            | PullRequestRevision
+        ],
+    ) -> RepositoryContext:
+        """Resolve Facts that the caller loaded from the same snapshot."""
+        before = len(self._rows)
+        keys: set[RepositoryReadKey] = set()
+        anchors: set[RepositorySourceReadKey] = set()
+        for facts in populations:
+            for fact in facts:
+                if (
+                    fact.org_id != self.org_id
+                    or fact.captured_at.utcoffset() is None
+                    or fact.captured_at.astimezone(UTC) > self._boundary
+                ):
+                    continue
+                if isinstance(
+                    fact, SessionCommitObservation
+                ) and not fact.source_push_id.startswith("local-post-commit:"):
+                    anchors.add((FactTable.PUSHES, fact.source_push_id, "repo"))
+                for role in ("repo", "head_repo"):
+                    if role == "head_repo" and (
+                        getattr(fact, "head_repository_id", None) is None
+                    ):
+                        continue
+                    row = project_validated_fact_evidence(fact, role=role)
+                    row_key = self._row_key(row)
+                    self._rows[row_key] = row
+                    self._source_keys.add(row_key[0])
+                    keys.add(
+                        (
+                            row.repository_provider,
+                            row.repository_host,
+                            row.repository_id,
+                        )
+                    )
+        keys -= self._loaded
+        anchors -= self._source_keys
+        if keys or anchors:
+            return self.read(repositories=keys, source_keys=anchors)
+        if len(self._rows) != before:
+            self.context = _resolve(
+                self._rows.values(), self._renames.values(), self.org_id, self.as_of
+            )
+        return self.context
+
+
+def read_scoped_repository_context(
     snapshot,
     org_id: OrgId,
     *,
     as_of: datetime,
-    source_keys: set[RepositorySourceReadKey],
+    repositories: Set[RepositoryReadKey] = frozenset(),
+    names: Set[RequiredRepoSlug] = frozenset(),
+    source_keys: Set[RepositorySourceReadKey] = frozenset(),
+    expand: bool = True,
 ) -> RepositoryContext:
-    """Resolve complete names/claims with exact requested source support.
-
-    Compact metadata witnesses cannot replace complete bundle populations or
-    their diagnostic counts. Only requested source keys and retained witnesses
-    support exact Fact resolution; callers must not assume other source IDs
-    are present. The caller owns the snapshot and its historical boundary.
-    """
-    evidence, renames = snapshot.read_repository_context_witnesses(
-        org_id,
-        captured_through=as_of,
+    """Resolve selected sources, Repositories or names, not the organization."""
+    return ScopedRepositoryReader(snapshot, org_id, as_of).read(
+        repositories=repositories,
+        names=names,
         source_keys=source_keys,
-        limit=REPOSITORY_IDENTITY_LIMIT,
+        expand=expand,
     )
-    return resolve_repository_rows(evidence, renames, org_id, as_of=as_of)
 
 
 def read_repository_context(
@@ -83,26 +252,20 @@ def read_repository_context(
     *,
     as_of: datetime | None = None,
 ) -> RepositoryContext:
-    """Read one bounded population without starting a transaction or reading time.
+    """Resolve every source for a Derivation over the whole organization.
 
-    An explicit boundary remains authoritative. Without one, the last captured
-    repository Fact supplies the boundary; this does not select other Fact families.
+    An explicit boundary remains authoritative. Without one, the newest visible
+    repository Fact supplies the boundary. Work over selected Facts uses
+    ``ScopedRepositoryReader`` instead.
     """
     if as_of is not None and as_of.utcoffset() is None:
         raise ValueError("as_of must be an aware datetime")
-    through = as_of or datetime.max.replace(tzinfo=UTC)
-    evidence = snapshot.read_repository_identities(
-        org_id, captured_through=through, limit=REPOSITORY_IDENTITY_LIMIT
+    boundary = (
+        as_of
+        or snapshot.repository_facts_as_of(org_id)
+        or datetime.min.replace(tzinfo=UTC)
     )
-    renames = snapshot.read_repository_renames(
-        org_id, captured_through=through, limit=REPOSITORY_IDENTITY_LIMIT
+    evidence, renames = snapshot.read_repository_evidence(
+        org_id, captured_through=boundary, repositories=None
     )
-    boundary = as_of or max(
-        (
-            row.captured_at.astimezone(UTC)
-            for row in (*evidence, *renames)
-            if row.org_id == org_id
-        ),
-        default=datetime.min.replace(tzinfo=UTC),
-    )
-    return resolve_repository_rows(evidence, renames, org_id, as_of=boundary)
+    return _resolve(evidence, renames, org_id, boundary)

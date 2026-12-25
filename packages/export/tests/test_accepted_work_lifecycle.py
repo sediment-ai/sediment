@@ -25,7 +25,6 @@ from sediment_core import (
     GatewayProvider,
     InferenceCall,
     InteractionMode,
-    PullRequestMerge,
     SessionCommitObservation,
 )
 from sediment_derive import MirrorManager, Provenance
@@ -144,8 +143,8 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
         def quarantine_revision(self, org_id):
             return 0
 
-        def read_repository_context_witnesses(
-            self, org_id, *, captured_through, source_keys
+        def read_repository_evidence(
+            self, org_id, *, captured_through, source_keys=(), **kwargs
         ):
             assert captured_through == scope.as_of and not source_keys
             return [], []
@@ -237,76 +236,6 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
     assert captured["retention"]["merges"] == []
     assert captured["retention"]["revisions"] == []
     assert captured["retention"]["ci_outcomes"] == []
-
-
-def test_scoped_lifecycle_rejects_oversized_derived_pr_keys_before_read(
-    tmp_path, postgres_store, monkeypatch
-):
-    from sediment_core import store as store_module
-    from sediment_derive import RepositoryIdentity
-
-    scope = OperationalReportScope.trailing_days(
-        30, as_of=datetime(2026, 9, 6, 12, tzinfo=UTC)
-    )
-    for index, repo in enumerate(("acme/one", "acme/two"), 1):
-        from sediment_core import Push
-
-        postgres_store.store_push(
-            Push(
-                org_id="acme",
-                provider="github",
-                repo=repo,
-                repository_provider="github",
-                repository_host="github.com",
-                repository_id=str(index),
-                clone_url="",
-                ref="refs/heads/main",
-                before_sha="0" * 40,
-                after_sha="a" * 40,
-                captured_at=scope.as_of,
-            )
-        )
-        postgres_store.store_pull_request_merge(
-            PullRequestMerge(
-                org_id="acme",
-                provider="github",
-                repo=repo,
-                pr_number=index,
-                head_repo=repo,
-                head_repository_provider="github",
-                head_repository_host="github.com",
-                head_repository_id=str(index),
-                head_ref="topic",
-                head_sha="a" * 40,
-                base_ref="main",
-                base_sha="b" * 40,
-                merge_commit_sha="c" * 40,
-                merged_at=scope.as_of,
-                captured_at=scope.as_of,
-                repository_provider="github",
-                repository_host="github.com",
-                repository_id=str(index),
-            )
-        )
-    attributions = [
-        SimpleNamespace(
-            org_id="acme",
-            repo=repo,
-            commit_sha="a" * 40,
-            repository_identity=RepositoryIdentity("github", "github.com", str(index)),
-        )
-        for index, repo in enumerate(("acme/one", "acme/two"), 1)
-    ]
-    monkeypatch.setattr(store_module, "REPOSITORY_FILTER_KEY_LIMIT", 1)
-    monkeypatch.setattr(
-        lifecycle,
-        "derive_attribution_result",
-        lambda *a, **k: SimpleNamespace(attributions=attributions, skipped=Counter()),
-    )
-    with pytest.raises(ValueError, match="Repository filter exceeds"):
-        generate_accepted_work_lifecycle_report(
-            postgres_store, MirrorManager(tmp_path / "mirrors"), "acme", scope=scope
-        )
 
 
 def test_scoped_lifecycle_excludes_other_cohorts_and_late_evidence(
@@ -737,7 +666,10 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
     ]
 
     class Snapshot:
-        def read_repository_identities(self, org_id, **kwargs):
+        def repository_facts_as_of(self, org_id):
+            return None
+
+        def read_repository_evidence(self, org_id, **kwargs):
             from sediment_derive.repository_identity import (
                 repository_identity_evidence_of,
             )
@@ -748,10 +680,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
                     *self.read_session_commit_observations(org_id),
                     *ci_outcomes,
                 )
-            ]
-
-        def read_repository_renames(self, org_id, **kwargs):
-            return []
+            ], []
 
         def read_session_commit_observations(self, org_id, **kwargs):
             return [

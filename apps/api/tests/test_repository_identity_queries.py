@@ -299,30 +299,6 @@ def test_commit_historical_boundary_excludes_future_ci_and_name_claims(client):
     ] == ["earlier-ci"]
 
 
-@pytest.mark.parametrize(
-    "path, params",
-    [
-        (
-            "/query/ci/outcome",
-            {"provider": "github_actions", "run_id": "run", "run_attempt": 1},
-        ),
-        ("/query/ci/failures", _window(repo="testorg/old")),
-        (f"/query/commit/{SHA}", {}),
-        ("/query/session/session", {}),
-    ],
-)
-def test_query_requires_complete_identity_population_before_selection(
-    client, monkeypatch, path, params
-):
-    from sediment_derive import repository_context
-
-    _observation()
-    monkeypatch.setattr(repository_context, "REPOSITORY_IDENTITY_LIMIT", 1)
-    response = _get(client, path, **params)
-    assert response.status_code == 409
-    assert response.json() == {"detail": {"reason": "repository_evidence_limit"}}
-
-
 def test_ci_cursor_rejects_cross_tenant_copy_and_quarantine_revision_change(
     client, monkeypatch
 ):

@@ -312,26 +312,6 @@ def test_invalid_qualified_selector_rejects_before_sql(postgres_store, selector)
         event.remove(postgres_store._engine, "before_cursor_execute", observed)
 
 
-def test_qualified_filter_bound_rejects_before_sql(postgres_store):
-    statements = []
-
-    def observed(*args):
-        statements.append(args[2])
-
-    event.listen(postgres_store._engine, "before_cursor_execute", observed)
-    try:
-        with pytest.raises(core.OperationalReportLimitExceeded):
-            postgres_store.read_ci_outcomes(
-                ORG,
-                repository_commits={
-                    (("github", "github.com", str(i)), SHA) for i in range(1, 15002)
-                },
-            )
-        assert statements == []
-    finally:
-        event.remove(postgres_store._engine, "before_cursor_execute", observed)
-
-
 def test_qualified_namespaces_normalize_host_and_isolate_orgs(postgres_store):
     _seed(postgres_store)
     keys = {
@@ -343,26 +323,6 @@ def test_qualified_namespaces_normalize_host_and_isolate_orgs(postgres_store):
         for row in postgres_store.read_ci_outcomes(ORG, repository_commits=keys)
     } == {"old", "renamed", "other-host"}
     assert postgres_store.read_ci_outcomes("other-org", repository_commits=keys) == []
-
-
-def test_qualified_filter_reserves_parameters_for_session_ids(postgres_store):
-    keys = {(("github", "github.com", str(i)), SHA) for i in range(1, 15001)}
-    statements = []
-
-    def observed(*args):
-        statements.append(args[2])
-
-    event.listen(postgres_store._engine, "before_cursor_execute", observed)
-    try:
-        with pytest.raises(
-            core.OperationalReportLimitExceeded, match="parameter bound"
-        ):
-            postgres_store.read_session_commit_observations(
-                ORG, repository_commits=keys, session_ids={"session"}
-            )
-        assert statements == []
-    finally:
-        event.remove(postgres_store._engine, "before_cursor_execute", observed)
 
 
 def test_qualified_pr_numbers_reject_bool_and_zero(postgres_store):
@@ -426,3 +386,23 @@ def test_accepted_filter_bound_executes_without_expression_stack_overflow(
             )
             == []
         )
+
+
+def test_qualified_filters_accept_any_number_of_keys(postgres_store):
+    """Each filter binds arrays, so a large scope can't reach a parameter limit."""
+    _seed(postgres_store)
+    absent = {("github", "github.com", str(number)) for number in range(1000, 41000)}
+    commits = {(key, SHA) for key in absent}
+    found = {
+        row.outcome_id
+        for row in postgres_store.read_ci_outcomes(
+            ORG, repository_commits=commits | {(IDENTITY, SHA)}
+        )
+    }
+    assert found == {"old", "renamed"}
+    assert (
+        postgres_store.read_session_commit_observations(
+            ORG, repository_commits=commits, session_ids={"session"}
+        )
+        == []
+    )

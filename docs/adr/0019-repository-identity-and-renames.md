@@ -1,6 +1,6 @@
 # ADR 0019 — Repository identity survives name changes
 
-Status: accepted
+Status: superseded by [ADR 0031](0031-interned-repository-identities.md)
 
 The [Contract checks](#contract-checks) define the acceptance boundaries for
 repository identity across capture, storage, Derivations, and exports.
@@ -201,7 +201,7 @@ repository ID, so multi-forge namespaces are isolated without a slug-only
 fallback path. Deployments with pre-identity rows (`schema_version = 1` or null
 identity columns) must archive or backfill verified provider IDs before
 applying migration `0016_require_repository_identity`; see
-[Prepare for migration 0016](../operate/maintain.md#prepare-for-migration-0016).
+[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migration-0018).
 The implementation demonstrates both valid rename continuity and counted
 refusal across forks, reused names, historical boundaries, and offline exports.
 

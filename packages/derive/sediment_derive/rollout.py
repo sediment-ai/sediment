@@ -37,9 +37,9 @@ from sediment_core import (
     ReasoningPart,
     ToolCallPart,
     CommitSha,
-    RepoSlug,
+    RequiredRepoSlug,
     OperationalReportLimitExceeded,
-    REPOSITORY_IDENTITY_LIMIT,
+    TRAINING_FACT_ROW_LIMIT,
     INFERENCE_REPORT_ROW_LIMIT,
 )
 
@@ -102,7 +102,7 @@ class Turn:
 class CommitRef:
     """A repository-qualified commit identity."""
 
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     commit_sha: CommitSha
     repository_identity: RepositoryIdentity
 
@@ -327,9 +327,9 @@ def _derive_rollout_result(
             org_id,
             include_raw=False,
             captured_through=as_of,
-            limit=REPOSITORY_IDENTITY_LIMIT,
+            limit=TRAINING_FACT_ROW_LIMIT,
         )
-    elif len(ci_population) > REPOSITORY_IDENTITY_LIMIT:
+    elif len(ci_population) > TRAINING_FACT_ROW_LIMIT:
         raise OperationalReportLimitExceeded("CI population exceeds limit")
     elif any(item.org_id != org_id for item in ci_population):
         raise ValueError(

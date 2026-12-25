@@ -24,6 +24,11 @@ representation of identifiers already present in Inference call Facts. It
 stores no attachment verdict or policy output; canonical Facts remain the
 source of truth.
 
+[ADR 0031](0031-interned-repository-identities.md) permits immutable interning
+tables. An interned row stores a value that Facts already carry, under a
+physical key that never leaves the store. It records no observation: a value is
+visible only while a visible Fact references it.
+
 ## Consequences
 
 - No idempotency machinery beyond `UNIQUE` indexes on fact tables; no

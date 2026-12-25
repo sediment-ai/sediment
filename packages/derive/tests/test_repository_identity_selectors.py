@@ -9,7 +9,6 @@ from sediment_core import (
     CIOutcome,
     CIProvider,
     CIResult,
-    OperationalReportLimitExceeded,
     RepositoryReadAmbiguous,
     RepositoryRename,
 )
@@ -20,7 +19,6 @@ from sediment_derive.repository_identity import (
     repository_identity_evidence_of,
     repository_read_key,
 )
-from sediment_derive import repository_context
 
 ORG = "acme-corp"
 T0 = datetime(2026, 9, 5, tzinfo=UTC)
@@ -109,28 +107,3 @@ def test_rename_boundary_controls_name_selector_visibility():
     assert after.select_repository(ORG, repo="acme-corp/new") == RepositoryKey(
         ORG, IDENTITY
     )
-
-
-def test_context_loader_bounds_rename_read_before_pure_resolution(
-    postgres_store, monkeypatch
-):
-    store = postgres_store
-    monkeypatch.setattr(
-        repository_context, "REPOSITORY_IDENTITY_LIMIT", 2, raising=False
-    )
-    for index in range(3):
-        store.store_repository_rename(
-            RepositoryRename(
-                rename_id=f"rename-{index}",
-                org_id=ORG,
-                repository_provider="github",
-                repository_host="github.com",
-                repository_id="101",
-                old_repo=f"acme-corp/old{index}",
-                new_repo=f"acme-corp/new{index}",
-                captured_at=T0,
-            )
-        )
-    with store.read_snapshot() as snapshot:
-        with pytest.raises(OperationalReportLimitExceeded):
-            repository_context.read_repository_context(snapshot, ORG, as_of=T0)

@@ -377,7 +377,7 @@ def test_owner_diagnostics_stop_before_later_absent_repository_name(
     missing_name = owner.model_copy(
         update={
             "push_id": "missing-name",
-            "repo": "",
+            "repo": None,
             "ref": "refs/heads/missing-name",
             "captured_at": T0
             + timedelta(minutes=-1 if missing_name_before_owner else 1),
@@ -645,7 +645,9 @@ def test_stored_identified_owners_work_with_compact_source_representatives(
         == "commit-target/identified"
     )
     with postgres_store.read_snapshot() as snapshot:
-        evidence = snapshot.read_repository_identities(ORG, captured_through=boundary)
+        evidence, _ = snapshot.read_repository_evidence(
+            ORG, captured_through=boundary, repositories=None
+        )
         compact = build_repository_context(
             [row for row in evidence if row.source_fact_id != identified.push_id],
             (),

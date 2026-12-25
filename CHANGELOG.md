@@ -2,14 +2,36 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- Migration `0018_repository_interning` needs a fresh PostgreSQL 17 database. It
+  refuses a database that holds Facts and changes nothing. See
+  [Start fresh for migration 0018](docs/operate/maintain.md#start-fresh-for-migration-0018)
+  (#595).
+- `Push.repo` and `CIOutcome.repo` are `null` when the source sent no name,
+  instead of `""`. `POST /ingest/ci` and the Python models reject an empty name
+  (#595).
+- Pull request Facts can have a null head repository. Bundles use v6. Push, CI
+  outcome, pull request, Attributed completion, Rollout, RLVR and repository
+  evidence schemas have new major versions; earlier versions stay published
+  (#595).
+
 ### Changed
 
+- Store each Repository identity once per organization in `repositories`, and
+  reference it from repository-scoped Facts
+  ([ADR 0031](docs/adr/0031-interned-repository-identities.md)) (#595).
+- Name a repository by where its renames end, not by the first name in the
+  alphabet. When the evidence can't settle the name, Sediment logs the ambiguity.
+  Joins and scores don't change (#595).
+- Remove the 50,000-row repository evidence cap. Queries, Mirror refreshes,
+  scoped reports and bundles read only the repositories they need. CI queries no
+  longer return `repository_evidence_limit` (#595).
 - **Breaking** (#612). Give each `SEDIMENT_INGEST_TOKENS` entry a `scope`
   and `token`. Re-enroll clients with `login --capture`. The legacy bearer
   key is client-only. Set `SEDIMENT_GATEWAY_INGEST_TOKEN` for LiteLLM.
   Operator credentials only read. The API verifies each write's source
   and checks signed GitHub URLs against the configured forge host.
-
 - Rename `SEDIMENT_OTLP_ENDPOINT` to `SEDIMENT_EVENTS_ENDPOINT` for first-party
   native `/v1/events` clients, remove `/v1/logs` URL rewriting, and remove the
   retired first-party OTLP HTTP `409` guard on `POST /v1/logs` (#594).
@@ -21,6 +43,8 @@
 
 ### Fixed
 
+- Keep pull request merges and revisions from deleted forks, which GitHub sends
+  with `head.repo: null` (#595).
 - Redact credentials in Push clone URLs, including SSH and Git URLs,
   passwords containing `@`, embedded URLs and URLs with control characters.
   Pass the URL to Git only for the fetch and clear previously saved Mirror
@@ -257,7 +281,7 @@ See the [v5 bundle contract](docs/exports/training-data.md) for details.
     `schema_version <> 2` or NULL-identity row exists before enforcing
     `NOT NULL` and `schema_version = 2` and collapsing paired partial UNIQUE
     indexes into single canonical UNIQUE indexes. See
-    [Prepare for migration 0016](docs/operate/maintain.md#prepare-for-migration-0016).
+    [Start fresh for migration 0018](docs/operate/maintain.md#start-fresh-for-migration-0018).
   - Bump 23 canonical JSON Schema contract versions (`schemas/`) so published
     Fact, derived-artifact, bundle-evidence, and training-row schemas enforce
     required repository identity on the wire while keeping all earlier

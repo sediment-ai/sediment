@@ -150,14 +150,10 @@ OrgId = Annotated[ScalarIdentity, AfterValidator(normalize_org_id)]
 
 
 def normalize_repo_slug(v: str) -> str:
-    """``owner/repo``, stripped and lowercased, or ``""``; raises
-    ValueError otherwise. Public so the fail-soft webhook parsers can
-    degrade to the absent sentinel instead of raising."""
+    """``owner/repo``, stripped and lowercased; raises ValueError otherwise.
+    Public so the fail-soft webhook parsers can degrade to None instead of
+    raising."""
     v = v.strip().lower()
-    if not v:
-        # "" is the documented absent sentinel (push_missing_repo /
-        # workflow_run_missing_repo store-anyway trails) — facts first.
-        return ""
     _scalar_identity(v)
     owner, sep, name = v.partition("/")
     if not sep or not owner or not name or "/" in name:
@@ -169,9 +165,8 @@ def normalize_repo_slug(v: str) -> str:
 # uq_pushes_natural component, and a mirror directory name. Lowercased
 # because GitHub treats owner/repo case-insensitively — two case spellings
 # of one repo must not fragment the join.
-RepoSlug = Annotated[ScalarIdentity, AfterValidator(normalize_repo_slug)]
-
-RequiredRepoSlug = Annotated[RepoSlug, AfterValidator(_non_empty_id)]
+# An absent name is None, never an empty string.
+RequiredRepoSlug = Annotated[ScalarIdentity, AfterValidator(normalize_repo_slug)]
 
 
 def _branch_name(v: str) -> str:
@@ -679,10 +674,11 @@ class CIOutcome(_RepositoryFact):
     # URL is only a location and retries can reuse it. The value must be unique
     # within the deployment organization and normalized provider namespace.
     run_id: NonEmptyId
-    # None means the provider didn't report an attempt. The database uses 0
-    # only inside the expression index so absence remains visible on the fact.
+    # None means the provider didn't report an attempt. The UNIQUE index treats
+    # absent attempts of one run as equal.
     run_attempt: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
-    repo: RepoSlug  # forge-relative "owner/repo"; "" = absent sentinel
+    # Forge-relative "owner/repo". None means the forge didn't report a name.
+    repo: RequiredRepoSlug | None
     commit_sha: CommitSha
     branch: BranchName
     result: CIResult
@@ -722,7 +718,7 @@ class Push(_RepositoryFact):
     push_id: NonEmptyId = Field(default_factory=_uuid)
     org_id: OrgId
     provider: ForgeProvider
-    repo: RepoSlug  # "" = absent sentinel (push_missing_repo trail)
+    repo: RequiredRepoSlug | None  # None = absent (push_missing_repo trail)
     clone_url: str
     # NonEmptyId: uq_pushes_natural component — the door gates the
     # refs/heads/ shape; the schema pins non-empty like every dedup key.
@@ -740,32 +736,49 @@ class SessionCommitObservation(_RepositoryFact):
 
     observation_id: NonEmptyId = Field(default_factory=_uuid)
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     commit_sha: CommitSha
     session_id: NonEmptyId
     source_push_id: NonEmptyId
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
-    @field_validator("repo")
+
+class _PullRequestFact(_RepositoryFact):
+    """One pull request's base and, unless its fork was deleted, its head."""
+
+    @field_validator("head_ref", "base_ref", check_fields=False)
     @classmethod
-    def _require_repo(cls, value: str) -> str:
+    def _require_branches(cls, value: str) -> str:
         if not value:
-            raise ValueError("Session-to-commit observation repo must be non-empty")
+            raise ValueError("pull request branches must be non-empty")
         return value
 
+    @model_validator(mode="after")
+    def _require_complete_head_repository(self):
+        head = (
+            self.head_repo,
+            self.head_repository_provider,
+            self.head_repository_host,
+            self.head_repository_id,
+        )
+        if None in head and any(value is not None for value in head):
+            raise ValueError("pull request head repository must be complete or absent")
+        return self
 
-class PullRequestMerge(_RepositoryFact):
+
+class PullRequestMerge(_PullRequestFact):
     """Immutable pull request merge boundary captured from a forge."""
 
     merge_id: NonEmptyId = Field(default_factory=_uuid)
     org_id: OrgId
     provider: ForgeProvider
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     pr_number: int = Field(ge=1, le=2**63 - 1, strict=True)
-    head_repo: RepoSlug
-    head_repository_provider: ForgeProvider
-    head_repository_host: ForgeHost
-    head_repository_id: ProviderRepositoryId
+    # All four are None when the forge reports a deleted contributor fork.
+    head_repo: RequiredRepoSlug | None
+    head_repository_provider: ForgeProvider | None
+    head_repository_host: ForgeHost | None
+    head_repository_id: ProviderRepositoryId | None
     head_ref: BranchName
     head_sha: CommitSha
     base_ref: BranchName
@@ -775,26 +788,20 @@ class PullRequestMerge(_RepositoryFact):
     source_event_id: NonEmptyId | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
-    @field_validator("repo", "head_repo", "head_ref", "base_ref")
-    @classmethod
-    def _require_merge_identity(cls, value: str) -> str:
-        if not value:
-            raise ValueError("pull request merge identity must be non-empty")
-        return value
 
-
-class PullRequestRevision(_RepositoryFact):
+class PullRequestRevision(_PullRequestFact):
     """Immutable pull request head revision observed at a forge boundary."""
 
     revision_id: NonEmptyId = Field(default_factory=_uuid)
     org_id: OrgId
     provider: ForgeProvider
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     pr_number: int = Field(ge=1, le=2**63 - 1, strict=True)
-    head_repo: RepoSlug
-    head_repository_provider: ForgeProvider
-    head_repository_host: ForgeHost
-    head_repository_id: ProviderRepositoryId
+    # All four are None when the forge reports a deleted contributor fork.
+    head_repo: RequiredRepoSlug | None
+    head_repository_provider: ForgeProvider | None
+    head_repository_host: ForgeHost | None
+    head_repository_id: ProviderRepositoryId | None
     head_ref: BranchName
     head_sha: CommitSha
     base_ref: BranchName
@@ -802,13 +809,6 @@ class PullRequestRevision(_RepositoryFact):
     previous_head_sha: CommitSha | None = None
     source_event_id: NonEmptyId | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
-
-    @field_validator("repo", "head_repo", "head_ref", "base_ref")
-    @classmethod
-    def _require_revision_identity(cls, value: str) -> str:
-        if not value:
-            raise ValueError("pull request revision identity must be non-empty")
-        return value
 
 
 class RepositoryRename(BaseModel):
@@ -835,8 +835,8 @@ class RepositoryRename(BaseModel):
 
     @model_validator(mode="after")
     def _require_distinct_names(self):
-        if not self.old_repo or not self.new_repo or self.old_repo == self.new_repo:
-            raise ValueError("repository rename requires distinct nonempty names")
+        if self.old_repo == self.new_repo:
+            raise ValueError("repository rename requires distinct names")
         return self
 
 

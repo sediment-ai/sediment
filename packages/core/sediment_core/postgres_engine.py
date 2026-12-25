@@ -154,6 +154,7 @@ def create_postgres_engine(
         configure_libpq()
         return create_engine(
             url,
+            isolation_level="READ COMMITTED",
             pool_size=pool_size,
             max_overflow=max_overflow,
             pool_timeout=30,

@@ -1,24 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pure repository resolution from a declared captured population (ADR 0019)."""
+"""Pure repository resolution from a declared captured population (ADR 0031)."""
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from itertools import islice
+from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
 from typing import Literal, get_args
 
 from pydantic import TypeAdapter
 from sediment_core import (
-    REPOSITORY_IDENTITY_LIMIT,
     CIOutcome,
     CommitSha,
     FactTable,
     ForgeHost,
     ForgeProvider,
     NonEmptyId,
-    OperationalReportLimitExceeded,
     OrgId,
     ProviderRepositoryId,
     PullRequestMerge,
@@ -28,7 +26,6 @@ from sediment_core import (
     RepositoryReadAmbiguous,
     RepositoryReadKey,
     RepositoryRename,
-    RepoSlug,
     RequiredRepoSlug,
     SessionCommitObservation,
 )
@@ -42,7 +39,7 @@ RepositoryIdentitySkipReason = Literal[
     "repository_mirror_identity_unresolved",
 ]
 REPOSITORY_IDENTITY_SKIP_REASONS = frozenset(get_args(RepositoryIdentitySkipReason))
-REPOSITORY_IDENTITY_POLICY_VERSION = "1"
+REPOSITORY_IDENTITY_POLICY_VERSION = "2"
 RepositoryRole = Literal["repo", "head_repo"]
 SourceKey = tuple[FactTable, NonEmptyId, RepositoryRole]
 _PROVIDER = TypeAdapter(ForgeProvider)
@@ -50,7 +47,7 @@ _HOST = TypeAdapter(ForgeHost)
 _REPOSITORY_ID = TypeAdapter(ProviderRepositoryId)
 _ORG = TypeAdapter(OrgId)
 _REPO = TypeAdapter(RequiredRepoSlug)
-_OPTIONAL_REPO = TypeAdapter(RepoSlug)
+_OPTIONAL_REPO = TypeAdapter(RequiredRepoSlug | None)
 _COMMIT = TypeAdapter(CommitSha)
 _EVIDENCE = TypeAdapter(RepositoryIdentityEvidence)
 
@@ -99,7 +96,7 @@ class CommitKey:
 @dataclass(frozen=True)
 class RepositoryResolution:
     key: RepositoryKey | None = None
-    repo: RepoSlug | None = None
+    repo: RequiredRepoSlug | None = None
     reason: RepositoryIdentitySkipReason | None = None
     evidence: tuple[RepositoryIdentityEvidence, ...] = ()
 
@@ -217,6 +214,9 @@ def _project_fact(fact, role: RepositoryRole) -> RepositoryIdentityEvidence:
     ):
         raise ValueError("repository Fact has no head role")
     prefix = "head_repository" if role == "head_repo" else "repository"
+    if getattr(fact, f"{prefix}_id") is None:
+        detail = "head repository" if role == "head_repo" else "repository"
+        raise ValueError(f"repository Fact has no captured {detail}")
     return RepositoryIdentityEvidence(
         source_table=table,
         source_fact_id=fact_id,
@@ -321,9 +321,15 @@ class RepositoryContext:
     rename_skipped: Mapping[RepositoryIdentitySkipReason, int]
     _sources: Mapping[SourceKey, RepositoryIdentityEvidence] = field(repr=False)
     _resolutions: Mapping[SourceKey, RepositoryResolution] = field(repr=False)
-    _names: Mapping[RepositoryKey, tuple[RepoSlug, ...]] = field(repr=False)
-    _claims: Mapping[RepoSlug, frozenset[RepositoryIdentity]] = field(repr=False)
-    _unsafe_slugs: frozenset[RepoSlug] = field(repr=False)
+    _names: Mapping[RepositoryKey, tuple[RequiredRepoSlug, ...]] = field(repr=False)
+    _labels: Mapping[RepositoryKey, RequiredRepoSlug] = field(repr=False)
+    _claims: Mapping[RequiredRepoSlug, frozenset[RepositoryIdentity]] = field(
+        repr=False
+    )
+    _unsafe_slugs: frozenset[RequiredRepoSlug] = field(repr=False)
+    # Repositories whose current name the visible evidence can't establish. Their
+    # label is only representative; count them, never attach evidence by it.
+    ambiguous_labels: frozenset[RepositoryKey] = frozenset()
     _keys_by_identity: Mapping[RepositoryIdentity, RepositoryKey] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
@@ -340,6 +346,35 @@ class RepositoryContext:
         self, fact, *, role: RepositoryRole = "repo"
     ) -> RepositoryResolution:
         """Require the supplied Fact's complete projection to match its source."""
+        if role == "head_repo" and getattr(fact, "head_repository_id", fact) is None:
+            if not isinstance(fact, (PullRequestMerge, PullRequestRevision)):
+                return RepositoryResolution(reason="repository_identity_conflict")
+            if (
+                fact.head_repo is not None
+                or fact.head_repository_provider is not None
+                or fact.head_repository_host is not None
+            ):
+                return RepositoryResolution(reason="repository_identity_conflict")
+            base = self.resolve_fact(fact, role="repo")
+            if base.reason in (
+                "repository_identity_conflict",
+                "repository_source_absent",
+            ):
+                return base
+            table = (
+                FactTable.PULL_REQUEST_MERGES
+                if isinstance(fact, PullRequestMerge)
+                else FactTable.PULL_REQUEST_REVISIONS
+            )
+            fact_id = (
+                fact.merge_id
+                if isinstance(fact, PullRequestMerge)
+                else fact.revision_id
+            )
+            head_key = (table, fact_id, "head_repo")
+            if head_key in self._sources or head_key in self._resolutions:
+                return RepositoryResolution(reason="repository_identity_conflict")
+            return RepositoryResolution(reason="repository_identity_absent")
         try:
             (
                 key,
@@ -376,7 +411,7 @@ class RepositoryContext:
     def resolve_reference(
         self,
         org_id: OrgId,
-        repo: RepoSlug,
+        repo: RequiredRepoSlug | None,
         *,
         repository_identity: RepositoryIdentity | None = None,
     ) -> RepositoryResolution:
@@ -407,10 +442,10 @@ class RepositoryContext:
             names = self._names.get(key, ())
             if repo not in names:
                 return RepositoryResolution(reason="repository_identity_unresolved")
-            return RepositoryResolution(key, names[0])
+            return RepositoryResolution(key, self._labels[key])
         names = self._names.get(key, ())
         if isinstance(repo, str) and repo in names:
-            return RepositoryResolution(key, names[0])
+            return RepositoryResolution(key, self._labels[key])
         try:
             repo = _OPTIONAL_REPO.validate_python(repo)
         except (ValueError, TypeError):
@@ -419,7 +454,7 @@ class RepositoryContext:
             return RepositoryResolution(reason="repository_identity_absent")
         if repo not in names:
             return RepositoryResolution(reason="repository_identity_unresolved")
-        return RepositoryResolution(key, names[0])
+        return RepositoryResolution(key, self._labels[key])
 
     def select_repository(
         self,
@@ -466,7 +501,7 @@ class RepositoryContext:
     def commit_key(
         self,
         org_id: OrgId,
-        repo: RepoSlug,
+        repo: RequiredRepoSlug,
         commit_sha: CommitSha,
         *,
         repository_identity: RepositoryIdentity | None = None,
@@ -481,10 +516,10 @@ class RepositoryContext:
         except (ValueError, TypeError):
             return None
 
-    def repo_for(self, repository_key: RepositoryKey) -> RepoSlug:
-        names = self.observed_repo_slugs(repository_key)
-        if names:
-            return names[0]
+    def repo_for(self, repository_key: RepositoryKey) -> RequiredRepoSlug:
+        """Return the display label; it never proves a location or an attachment."""
+        if repository_key in self._labels:
+            return self._labels[repository_key]
         raise KeyError("repository key has no eligible label")
 
     def repository_keys(self) -> tuple[RepositoryKey, ...]:
@@ -493,11 +528,15 @@ class RepositoryContext:
 
     def observed_repo_slugs(
         self, repository_key: RepositoryKey
-    ) -> tuple[RepoSlug, ...]:
+    ) -> tuple[RequiredRepoSlug, ...]:
         return self._names.get(repository_key, ())
 
     def mirror_refresh_resolution(
-        self, source_table: FactTable, source_fact_id: NonEmptyId, *, repo: RepoSlug
+        self,
+        source_table: FactTable,
+        source_fact_id: NonEmptyId,
+        *,
+        repo: RequiredRepoSlug,
     ) -> RepositoryResolution:
         """Decline known ambiguous locations; Git itself cannot attest a remote ID."""
         try:
@@ -569,8 +608,84 @@ def _rename_claims(renames, org_id, boundary):
                 if row_id in conflicts:
                     unsafe.add(slug)
             if row_id not in conflicts:
-                valid.append((identity, row.old_repo, row.new_repo))
+                valid.append((identity, row.old_repo, row.new_repo, row.occurred_at))
     return valid, claims, unsafe, conflicts
+
+
+def _current_name(
+    names: set[RequiredRepoSlug],
+    renames: set[tuple[RequiredRepoSlug, RequiredRepoSlug, datetime | None]],
+) -> tuple[RequiredRepoSlug, bool]:
+    """Return a Repository's label and whether the evidence establishes it.
+
+    Rename edges give the direction. The forge's own event times order them
+    when every edge has a distinct one. Capture time orders nothing: a delayed
+    old-name Push can arrive after the rename.
+    """
+    if len(names) == 1:
+        return next(iter(names)), True
+    proposals = set()
+    if renames:
+        out_edges: dict[str, set[str]] = {}
+        in_edges: dict[str, set[str]] = {}
+        nodes: set[str] = set()
+        for old, new, _ in renames:
+            out_edges.setdefault(old, set()).add(new)
+            in_edges.setdefault(new, set()).add(old)
+            nodes.update((old, new))
+        roots = [node for node in nodes if not in_edges.get(node)]
+        terminals = [node for node in nodes if not out_edges.get(node)]
+        is_single_chain = (
+            len(roots) == 1
+            and len(terminals) == 1
+            and all(len(targets) <= 1 for targets in out_edges.values())
+            and all(len(sources) <= 1 for sources in in_edges.values())
+        )
+        if is_single_chain:
+            try:
+                TopologicalSorter(in_edges).prepare()
+            except CycleError:
+                is_single_chain = False
+        chain_consistent = True
+        if is_single_chain:
+            # Walk the single chain from root to terminal so any observed event
+            # times can be checked for order contradictions even when some
+            # timestamps repeat or are absent.
+            pos: dict[str, int] = {}
+            cursor = roots[0]
+            index = 0
+            while True:
+                pos[cursor] = index
+                next_nodes = out_edges.get(cursor)
+                if not next_nodes:
+                    break
+                cursor = next(iter(next_nodes))
+                index += 1
+            if len(pos) != len(nodes):
+                is_single_chain = False
+            else:
+                timed_steps = sorted(
+                    (pos[old], occurred_at)
+                    for old, _, occurred_at in renames
+                    if occurred_at is not None
+                )
+                for left_idx, (left_pos, left_time) in enumerate(timed_steps):
+                    for right_pos, right_time in timed_steps[left_idx + 1 :]:
+                        if left_pos < right_pos and left_time > right_time:
+                            chain_consistent = False
+                            break
+                    if not chain_consistent:
+                        break
+        if is_single_chain and chain_consistent:
+            proposals.add(terminals[0])
+        times = {occurred_at for _, _, occurred_at in renames}
+        if None not in times and len(times) == len(renames):
+            proposals.add(max(renames, key=lambda edge: edge[2])[1])
+        if is_single_chain and not chain_consistent:
+            return min(names), False
+    if len(proposals) == 1:
+        return proposals.pop(), True
+    return min(names), False
 
 
 def build_repository_context(
@@ -605,15 +720,6 @@ def resolve_repository_rows(
     if as_of.utcoffset() is None:
         raise ValueError("as_of must be an aware datetime")
     org_id = _ORG.validate_python(org_id)
-    evidence = tuple(islice(evidence, REPOSITORY_IDENTITY_LIMIT + 1))
-    renames = tuple(islice(renames, REPOSITORY_IDENTITY_LIMIT + 1))
-    if (
-        len(evidence) > REPOSITORY_IDENTITY_LIMIT
-        or len(renames) > REPOSITORY_IDENTITY_LIMIT
-    ):
-        raise OperationalReportLimitExceeded(
-            "repository identity population exceeds limit"
-        )
     boundary = as_of.astimezone(UTC)
     sources, conflicts, source_copies = {}, set(), {}
     for row in evidence:
@@ -652,16 +758,20 @@ def resolve_repository_rows(
             repo_keys[identity] = cached
         return cached
 
-    names = {}
-    for identity, old_repo, new_repo in valid_renames:
-        names.setdefault(_key_for(identity), set()).update((old_repo, new_repo))
+    names, edges = {}, {}
+    for identity, old_repo, new_repo, occurred_at in valid_renames:
+        key = _key_for(identity)
+        names.setdefault(key, set()).update((old_repo, new_repo))
+        edges.setdefault(key, set()).add(
+            (old_repo, new_repo, occurred_at and occurred_at.astimezone(UTC))
+        )
     for key, copies in source_copies.items():
         for row in copies:
             identity = _identity_for(row)
             if row.repo:
                 claims.setdefault(row.repo, set()).add(identity)
-            if key in conflicts:
-                unsafe.add(row.repo)
+                if key in conflicts:
+                    unsafe.add(row.repo)
     sources = {key: row for key, row in sources.items() if key not in conflicts}
     resolved = {}
     for source_key, row in sources.items():
@@ -693,6 +803,9 @@ def resolve_repository_rows(
         names.setdefault(key, set()).add(row.repo)
         claims.setdefault(row.repo, set()).add(identity)
     names_map = {key: tuple(sorted(value)) for key, value in names.items()}
+    current = {
+        key: _current_name(value, edges.get(key, set())) for key, value in names.items()
+    }
     keys_by_identity = {key.identity: key for key in names_map}
     context = RepositoryContext(
         org_id,
@@ -706,8 +819,10 @@ def resolve_repository_rows(
         MappingProxyType(sources),
         MappingProxyType({}),
         MappingProxyType(names_map),
+        MappingProxyType({key: label for key, (label, _) in current.items()}),
         MappingProxyType({key: frozenset(value) for key, value in claims.items()}),
         frozenset(unsafe),
+        frozenset(key for key, (_, established) in current.items() if not established),
         MappingProxyType(keys_by_identity),
     )
     results = {

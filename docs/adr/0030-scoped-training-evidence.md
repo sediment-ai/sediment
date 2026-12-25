@@ -58,7 +58,9 @@ The reader checks user and time scope, rejects Decisions captured after
 the cutoff and requires identical CI attempt membership for every view
 of a qualified commit. It checks full calls against identities, each Rollout's
 exact Session coverage and both attachment rules by replaying the evidence. It
-resolves repository claims against `repository-witnesses-v1`. As in ADR 0016,
+resolves repository claims against `repository-witnesses-v1`. Bundle v6 scopes
+that population to the bundle's own repositories
+([ADR 0031](0031-interned-repository-identities.md)). As in ADR 0016,
 the producer attests completeness. Offline checks detect inconsistent claims
 but cannot detect a producer hiding both a Fact and its witness. The six
 members retain their encodings. Rebuild older bundles from Facts for this
@@ -71,7 +73,7 @@ organization. A scoped writer cannot make either claim. A v4 reader could
 mistake an omitted competitor for evidence of uniqueness, so v5 changes
 the version and both population declarations. A separate v4 reader could
 still validate archived bundles under the old rules. This reader accepts
-only v5. Changing a version number or filling in an empty array cannot
+only v6. Changing a version number or filling in an empty array cannot
 migrate a bundle.
 
 A list of checked aliases alone cannot distinguish a unique lookup from

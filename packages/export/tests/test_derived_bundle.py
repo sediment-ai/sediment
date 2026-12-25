@@ -456,7 +456,7 @@ def test_inference_call_round_trips_through_bundle(
     assert read_derived_bundle(destination) == bundle
 
 
-def test_rich_ci_fact_round_trips_through_canonical_bundle_v5(
+def test_rich_ci_fact_round_trips_through_canonical_bundle_v6(
     tmp_path: Path, postgres_store
 ) -> None:
     call = _inference_call(
@@ -497,7 +497,7 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v5(
 
     assert bundle.attributed_completions[0].ci_outcomes == [outcome]
     assert bundle.rollouts[0].terminal_outcomes == [outcome]
-    assert manifest["bundle_schema_version"] == 5
+    assert manifest["bundle_schema_version"] == 6
     assert manifest["implementation_versions"]["attribution"] == "3"
     assert read_derived_bundle(destination) == bundle
 
@@ -749,9 +749,9 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
     destination = write_derived_bundle(bundle, tmp_path / "bundle")
     assert read_derived_bundle(destination) == bundle
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["bundle_schema_version"] == 5
-    assert manifest["repository_population"] == "repository-witnesses-v1"
-    assert manifest["implementation_versions"]["repository_identity"] == "1"
+    assert manifest["bundle_schema_version"] == 6
+    assert manifest["repository_population"] == "scoped-repository-witnesses-v1"
+    assert manifest["implementation_versions"]["repository_identity"] == "2"
     assert set(manifest["files"]) == {
         "attributed_completions",
         "rollouts",
@@ -764,8 +764,41 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
         postgres_store, mirrors, ORG, scope=DerivationScope(users=("nobody",))
     )
     assert not scoped.attributed_completions and not scoped.rollouts
-    assert scoped.repository_identities == bundle.repository_identities
-    assert scoped.repository_renames == bundle.repository_renames
+    # A bundle declares evidence for the Repositories its records name.
+    assert scoped.as_of == bundle.as_of
+    assert not scoped.repository_identities and not scoped.repository_renames
+
+
+def test_insertion_order_and_internal_keys_never_reach_the_bundle(
+    tmp_path, fresh_postgres_store
+):
+    store = fresh_postgres_store()
+    bundle, mirrors, push, outcome, observation, rename = _identified_scenario(
+        tmp_path, store
+    )
+    [call] = store.read_inference_calls(ORG)
+    first = write_derived_bundle(bundle, tmp_path / "first")
+    # An observation needs its source Push; every other order is free.
+    store = fresh_postgres_store()
+    with store._engine.begin() as connection:
+        connection.exec_driver_sql(
+            "SELECT setval('repositories_repository_pk_seq', 900000)"
+        )
+    store.store_inference_call(call)
+    store.store_repository_rename(rename)
+    store.store_ci_outcome(outcome)
+    store.store_push(push)
+    store.store_session_commit_observation(observation)
+    second = write_derived_bundle(
+        build_derived_bundle(store, mirrors, ORG), tmp_path / "second"
+    )
+    files = sorted(path.name for path in first.iterdir())
+    assert files == sorted(path.name for path in second.iterdir())
+    for name in files:
+        content = (first / name).read_bytes()
+        assert content == (second / name).read_bytes()
+        assert b"repository_pk" not in content
+    assert bundle.attributed_completions[0].repo == rename.new_repo
 
 
 def test_rename_only_bundle_has_repository_capture_boundary(tmp_path, postgres_store):
@@ -785,7 +818,7 @@ def test_rename_only_bundle_has_repository_capture_boundary(tmp_path, postgres_s
         postgres_store, MirrorManager(str(tmp_path / "mirrors")), ORG
     )
     assert bundle.as_of == T0
-    assert bundle.repository_renames == (rename,)
+    assert bundle.repository_renames == ()
     assert (
         read_derived_bundle(write_derived_bundle(bundle, tmp_path / "rename-only"))
         == bundle
@@ -1051,3 +1084,93 @@ def test_notes_only_competitor_can_still_win_across_sessions(tmp_path, postgres_
     assert scoped.rollouts == tuple(
         row for row in full.rollouts if row.session_id == "chosen"
     )
+
+
+def test_user_scoped_bundle_excludes_unrelated_org_repositories_in_window(
+    tmp_path: Path, postgres_store
+) -> None:
+    from sediment_core import RepositoryRename
+
+    call = _inference_call(
+        "session-alice", "alice", inference_call_id="call-alice", captured_at=T0
+    )
+    store, mirrors = _scenario(tmp_path, postgres_store, [call])
+    # Seed an unrelated repository Push and Rename in the exact same time window.
+    store.store_push(
+        Push(
+            push_id="unrelated-push",
+            org_id=ORG,
+            provider=ForgeProvider.GITHUB,
+            repo="acme/unrelated",
+            repository_provider=ForgeProvider.GITHUB,
+            repository_host="github.com",
+            repository_id="999",
+            clone_url="https://github.com/acme/unrelated.git",
+            ref="refs/heads/main",
+            before_sha="0" * 40,
+            after_sha="9" * 40,
+            captured_at=T0,
+        )
+    )
+    store.store_repository_rename(
+        RepositoryRename(
+            rename_id="unrelated-rename",
+            org_id=ORG,
+            repository_provider=ForgeProvider.GITHUB,
+            repository_host="github.com",
+            repository_id="999",
+            old_repo="acme/unrelated-old",
+            new_repo="acme/unrelated",
+            captured_at=T0,
+        )
+    )
+    scoped = build_derived_bundle(
+        store, mirrors, ORG, scope=DerivationScope(users=("alice",))
+    )
+    assert len(scoped.attributed_completions) == 1
+    assert {row.repository_id for row in scoped.repository_identities} == {"101"}
+    assert not scoped.repository_renames
+    bundle_dir = write_derived_bundle(scoped, tmp_path / "alice-bundle")
+    assert read_derived_bundle(bundle_dir) == scoped
+
+
+def test_reversed_multi_repository_pk_order_produces_identical_bundle_bytes(
+    tmp_path: Path, fresh_postgres_store
+) -> None:
+    store1 = fresh_postgres_store()
+    bundle1, mirrors, push1, outcome1, obs1, rename1 = _identified_scenario(
+        tmp_path, store1
+    )
+    [call1] = store1.read_inference_calls(ORG)
+    # Add a second repository with its own Push and competing rename on a separate name.
+    push2 = push1.model_copy(
+        update={
+            "push_id": "push-repo-202",
+            "repo": "acme-corp/renamed",
+            "repository_id": "202",
+            "ref": "refs/heads/other",
+        }
+    )
+    store1.store_push(push2)
+    full1 = build_derived_bundle(store1, mirrors, ORG)
+    dir1 = write_derived_bundle(full1, tmp_path / "order-1")
+
+    # Insert repo 202 BEFORE repo 101, and shift the sequence range.
+    store2 = fresh_postgres_store()
+    with store2._engine.begin() as connection:
+        connection.exec_driver_sql(
+            "SELECT setval('repositories_repository_pk_seq', 500000)"
+        )
+    store2.store_push(push2)
+    store2.store_inference_call(call1)
+    store2.store_repository_rename(rename1)
+    store2.store_ci_outcome(outcome1)
+    store2.store_push(push1)
+    store2.store_session_commit_observation(obs1)
+    full2 = build_derived_bundle(store2, mirrors, ORG)
+    dir2 = write_derived_bundle(full2, tmp_path / "order-2")
+
+    files = sorted(path.name for path in dir1.iterdir())
+    assert files == sorted(path.name for path in dir2.iterdir())
+    for name in files:
+        assert (dir1 / name).read_bytes() == (dir2 / name).read_bytes()

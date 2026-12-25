@@ -10,7 +10,7 @@ cursor was minted with. Two requests that denote the same window in different
 offsets (e.g. ``+00:00`` and ``-06:00``) are the same query scope -- the
 endpoint already treats the bounds as instants for its ``>=`` check and for
 the SQL predicates -- so the fingerprint must treat them as identical too,
-matching how ``RepoSlug``/``WorkflowName`` are already canonicalized before
+matching how ``RequiredRepoSlug``/``WorkflowName`` are already canonicalized before
 reaching it.
 
 This seeds two CI outcomes, mints a page-1 cursor with the bounds expressed in

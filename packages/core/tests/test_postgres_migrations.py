@@ -6,6 +6,7 @@ import io
 import runpy
 from pathlib import Path
 
+import pytest
 import sediment_core.postgres_migrations as postgres_migrations
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -71,6 +72,7 @@ def test_postgres_upgrade_creates_complete_schema_and_is_idempotent(
             "pull_request_revisions",
             "session_commit_observations",
             "fact_quarantine",
+            "repositories",
             "repository_renames",
             "compute_allocations",
         }
@@ -290,7 +292,7 @@ def test_postgres_baseline_revision_is_frozen_from_live_metadata() -> None:
 
 
 def test_cursor_agent_harness_migration_replaces_all_four_checks() -> None:
-    assert postgres_migrations.HEAD_REVISION == "0017_session_commit_lookup"
+    assert postgres_migrations.HEAD_REVISION == "0018_repository_interning"
     constraints = {
         "developer_decisions": "ck_decisions_agent_harness",
         "edit_observations": "ck_edit_observations_agent_harness",
@@ -322,13 +324,17 @@ def test_postgres_baseline_accepts_empty_branch_sentinel(
         with engine.connect() as connection:
             connection.execute(
                 text(
+                    "WITH interned AS (INSERT INTO repositories "
+                    "(org_id, provider, host, provider_repository_id) "
+                    "VALUES ('acme', 'github', 'github.com', '42') "
+                    "RETURNING repository_pk) "
                     "INSERT INTO ci_outcomes "
-                    "(schema_version, outcome_id, org_id, provider, run_id, repo, "
-                    "repository_provider, repository_host, repository_id, "
+                    "(schema_version, outcome_id, org_id, provider, run_id, "
+                    "repository_pk, "
                     "commit_sha, branch, result, workflow_name, captured_at, raw) "
-                    "VALUES (2, 'outcome-absent-branch', 'acme', 'github_actions', "
-                    "'run-1', '', 'github', 'github.com', '42', :sha, '', "
-                    "'passed', '', now(), '{}')"
+                    "SELECT 2, 'outcome-absent-branch', 'acme', 'github_actions', "
+                    "'run-1', repository_pk, :sha, '', "
+                    "'passed', '', now(), '{}' FROM interned"
                 ),
                 {"sha": "a" * 40},
             )
@@ -385,8 +391,7 @@ def test_migration_0016_upgrades_identified_0015_rows(
                 ),
                 {"head": "a" * 40, "base": "b" * 40, "merge": "c" * 40},
             )
-        upgrade_database(database_url)
-        assert inspect_revision(database_url).state is RevisionState.AT_HEAD
+        _upgrade_to_revision(database_url, "0017_session_commit_lookup")
         with engine.connect() as connection:
             assert (
                 connection.execute(text("SELECT count(*) FROM pushes")).scalar_one()
@@ -434,7 +439,7 @@ def test_migration_0016_fails_loudly_on_unmigrated_legacy_rows(
                 {"head": "a" * 40, "base": "b" * 40, "merge": "c" * 40},
             )
         try:
-            upgrade_database(database_url)
+            _upgrade_to_revision(database_url, "0016_require_repository_identity")
         except MigrationError as exc:
             message = str(exc)
             assert "pushes=1" in message
@@ -445,5 +450,83 @@ def test_migration_0016_fails_loudly_on_unmigrated_legacy_rows(
         inspection = inspect_revision(database_url)
         assert inspection.state is RevisionState.BEHIND
         assert inspection.database_revision == "0015_api_lookup_indexes"
+    finally:
+        engine.dispose()
+
+
+def _schema(database_url: str) -> list[tuple]:
+    """Every column and index definition, to prove a refusal changed nothing."""
+    engine = create_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            return [
+                tuple(row)
+                for query in (
+                    "SELECT table_name, column_name, data_type, is_nullable "
+                    "FROM information_schema.columns "
+                    "WHERE table_schema = 'public' ORDER BY 1, 2",
+                    "SELECT tablename, indexdef FROM pg_indexes "
+                    "WHERE schemaname = 'public' ORDER BY 1, 2",
+                    "SELECT version_num FROM alembic_version",
+                )
+                for row in connection.execute(text(query))
+            ]
+    finally:
+        engine.dispose()
+
+
+def test_interning_upgrades_an_empty_database_at_0017(
+    postgres_database_factory, postgres_database_url
+) -> None:
+    database_url = postgres_database_factory(migrated=False)
+    _upgrade_to_revision(database_url, "0017_session_commit_lookup")
+    upgrade_database(database_url)
+    assert inspect_revision(database_url).state is RevisionState.AT_HEAD
+    assert _schema(database_url) == _schema(postgres_database_url)
+
+
+@pytest.mark.parametrize(
+    "revision", ["0011_inference_call_aliases", "0017_session_commit_lookup"]
+)
+@pytest.mark.parametrize(
+    ("table", "row"),
+    [
+        (
+            "pushes",
+            "(schema_version, push_id, org_id, provider, repo, repository_provider, "
+            "repository_host, repository_id, clone_url, ref, before_sha, after_sha, "
+            "forced, captured_at) VALUES (2, 'push', 'acme', 'github', 'acme/app', "
+            "'github', 'github.com', '101', '\"\"', 'refs/heads/main', "
+            "repeat('0', 40), repeat('a', 40), false, now())",
+        ),
+        (
+            "sessions",
+            "(org_id, session_id, first_observed_at, last_observed_at) "
+            "VALUES ('acme', 'session', now(), now())",
+        ),
+    ],
+)
+def test_interning_refuses_facts_before_any_change(
+    postgres_database_factory, revision, table, row
+) -> None:
+    # Alembic commits each revision, so an older database must also stay put.
+    database_url = postgres_database_factory(migrated=False)
+    _upgrade_to_revision(database_url, revision)
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(f"INSERT INTO {table} {row}"))
+        before = _schema(database_url)
+        with pytest.raises(MigrationError, match="Create a fresh") as refused:
+            upgrade_database(database_url)
+        assert f"({table})" in str(refused.value)
+        assert _schema(database_url) == before
+        with engine.connect() as connection:
+            assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 1
+        # The migration has its own guard, for a direct Alembic run.
+        if revision.startswith("0017"):
+            with pytest.raises(MigrationError, match="no table changed"):
+                _upgrade_to_revision(database_url, HEAD_REVISION)
+            assert _schema(database_url) == before
     finally:
         engine.dispose()

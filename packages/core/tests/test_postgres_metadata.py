@@ -45,15 +45,32 @@ def _postgres_sql(ddl: object) -> str:
     return str(ddl.compile(dialect=postgresql.dialect())).lower()
 
 
+def interned_columns(table_name: str, model: type) -> set[str]:
+    """Stored columns of a model whose identities and forge are interned."""
+    columns = set(model.model_fields)
+    for prefix in ("repository", "head_repository"):
+        identity = {f"{prefix}_{part}" for part in ("provider", "host", "id")}
+        if identity <= columns:
+            columns = columns - identity | {f"{prefix}_pk"}
+    if table_name in {"pushes", "pull_request_merges", "pull_request_revisions"}:
+        columns.remove("provider")
+    return columns
+
+
 def test_postgres_metadata_defines_complete_fact_and_session_schema() -> None:
-    assert set(metadata.tables) == {"sessions", "inference_call_aliases", *_FACT_MODELS}
+    assert set(metadata.tables) == {
+        "sessions",
+        "inference_call_aliases",
+        "repositories",
+        *_FACT_MODELS,
+    }
     for table_name, model in _FACT_MODELS.items():
         columns = set(metadata.tables[table_name].columns.keys())
         if table_name == "fact_quarantine":
             columns.remove("quarantine_revision")
         if table_name == "inference_calls":
             columns.remove("call_alias_count")
-        assert columns == set(model.model_fields)
+        assert columns == interned_columns(table_name, model)
 
     assert set(metadata.tables["inference_call_aliases"].c.keys()) == {
         "inference_call_id",
@@ -147,7 +164,8 @@ def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
     assert "coalesce(observation_delay_ms, -1)" in natural_sql
 
     ci_sql = _postgres_sql(CreateIndex(indexes["uq_ci_run"]))
-    assert "coalesce(run_attempt, 0)" in ci_sql
+    assert "coalesce" not in ci_sql
+    assert "nulls not distinct" in ci_sql
 
     allocation_sql = _postgres_sql(
         CreateIndex(indexes["uq_compute_allocations_natural"])

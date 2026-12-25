@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import re
 import os
 import tempfile
 import time
@@ -44,19 +45,20 @@ from .capacity_metrics import phase
 from .capacity_storage import ci_history, history, training_fixture
 from .capacity_workload import START, payloads
 
+# ``<id>`` stands for the key interned for that Repository ID.
 GROWTH = {
     "ci": """INSERT INTO ci_outcomes
-(repository_provider,repository_host,repository_id,schema_version,outcome_id,org_id,
+(repository_pk,schema_version,outcome_id,org_id,
  provider,run_id,repo,commit_sha,branch,result,workflow_name,captured_at,raw)
-SELECT 'github','github.com','123',2,k,org_id,'github_actions',k,'synthetic/unrelated',sha,'main','passed','""',t,'{}' FROM h""",
+SELECT <'123'>,2,k,org_id,'github_actions',k,'synthetic/unrelated',sha,'main','passed','""',t,'{}' FROM h""",
     "push": """INSERT INTO pushes
-(schema_version,repository_provider,repository_host,repository_id,push_id,org_id,
- provider,repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
-SELECT 2,'github','github.com','123',k,org_id,'github','synthetic/unrelated','""','refs/heads/main',repeat('0',40),sha,false,t FROM h""",
+(schema_version,repository_pk,push_id,org_id,
+ repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
+SELECT 2,<'123'>,k,org_id,'synthetic/unrelated','""','refs/heads/main',repeat('0',40),sha,false,t FROM h""",
     "notes": """INSERT INTO session_commit_observations
-(repository_provider,repository_host,repository_id,schema_version,observation_id,
+(repository_pk,schema_version,observation_id,
  org_id,repo,commit_sha,session_id,source_push_id,captured_at)
-SELECT 'github','github.com','520',2,k,org_id,'synthetic/tasks',sha,'prior-0','push-520',t FROM h""",
+SELECT <'520'>,2,k,org_id,'synthetic/tasks',sha,'prior-0','push-520',t FROM h""",
     "decisions": """INSERT INTO developer_decisions
 (decision_id,org_id,session_id,agent_harness,file_path,
  accepted,explicit,interaction_mode,call_id,occurred_at,captured_at,raw)
@@ -82,22 +84,22 @@ GROWTH["same_commit"] = GROWTH["notes"].replace(
 'other-'||i,'push-520',t+interval '60 days'""",
 )
 GROWTH["forks"] = """INSERT INTO pull_request_revisions
-(schema_version,repository_provider,repository_host,repository_id,head_repository_provider,
- head_repository_host,head_repository_id,revision_id,org_id,provider,repo,pr_number,
+(schema_version,repository_pk,head_repository_pk,
+ revision_id,org_id,repo,pr_number,
  head_repo,head_ref,head_sha,base_ref,base_sha,captured_at)
-SELECT 2,'github','github.com','900','github','github.com',(1000+i)::text,k,org_id,
- 'github','synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t FROM h"""
+SELECT 2,<'900'>,<(1000+i)::text>,k,org_id,
+ 'synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t FROM h"""
 
 
 GROWTH["inactive_baseline"] = GROWTH["push"].replace(
     "false,t FROM", "false,t+interval '50 days' FROM"
 )
 GROWTH["candidate_forks"] = """INSERT INTO pull_request_merges
-(schema_version,repository_provider,repository_host,repository_id,head_repository_provider,
- head_repository_host,head_repository_id,merge_id,org_id,provider,repo,pr_number,
+(schema_version,repository_pk,head_repository_pk,
+ merge_id,org_id,repo,pr_number,
  head_repo,head_ref,head_sha,base_ref,base_sha,captured_at,merged_at,merge_commit_sha)
-SELECT 2,'github','github.com','123','github','github.com',(1000+i)::text,k,org_id,
- 'github','synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t,t,sha FROM h"""
+SELECT 2,<'123'>,<(1000+i)::text>,k,org_id,
+ 'synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t,t,sha FROM h"""
 
 
 GROWTH["unscored_baseline"] = GROWTH["inactive_baseline"]
@@ -171,32 +173,49 @@ def populate(store, root, *, collision=False):
         )
 
 
+ROWS = """WITH h AS (SELECT i,'old-'||i k,%s::text org_id,lpad(to_hex(i),40,'0') sha,
+%s::timestamptz t FROM generate_series(1,%s) i) """
+
+
 def grow(engine, name, n):
     with engine.begin() as conn:
+        for repository_id in {"'123'", *re.findall(r"<(.+?)>", GROWTH.get(name, ""))}:
+            conn.exec_driver_sql(
+                ROWS
+                + f"""INSERT INTO repositories (org_id,provider,host,provider_repository_id)
+SELECT DISTINCT org_id,'github','github.com',{repository_id} FROM h
+ON CONFLICT DO NOTHING""".replace("%", "%%"),
+                (ORG, START, n),
+            )
         if name == "future_calls":
             conn.exec_driver_sql(
                 """INSERT INTO pushes
-(schema_version,repository_provider,repository_host,repository_id,push_id,org_id,
- provider,repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
-SELECT schema_version,repository_provider,repository_host,repository_id,'at-cutoff',org_id,
- provider,repo,clone_url,'refs/heads/again',before_sha,after_sha,forced,%s
+(schema_version,repository_pk,push_id,org_id,
+ repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
+SELECT schema_version,repository_pk,'at-cutoff',org_id,
+ repo,clone_url,'refs/heads/again',before_sha,after_sha,forced,%s
 FROM pushes WHERE org_id=%s AND push_id='push-520'""",
                 (START + timedelta(days=1), ORG),
             )
         if name in ("candidate_forks", "unscored_baseline"):
             conn.exec_driver_sql(
                 """INSERT INTO pushes
-(schema_version,repository_provider,repository_host,repository_id,push_id,org_id,
- provider,repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
-VALUES (2,'github','github.com','123','candidate',%s,'github','synthetic/unrelated',
+(schema_version,repository_pk,push_id,org_id,
+ repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
+VALUES (2,(SELECT repository_pk FROM repositories WHERE org_id=%s AND provider='github' AND host='github.com' AND provider_repository_id='123'),'candidate',%s,'synthetic/unrelated',
 '""','refs/heads/main',repeat('0',40),repeat('a',40),false,%s)""",
-                (ORG, START),
+                (ORG, ORG, START),
             )
         if name in GROWTH:
             conn.exec_driver_sql(
-                """WITH h AS (SELECT i,'old-'||i k,%s::text org_id,lpad(to_hex(i),40,'0') sha,
-            %s::timestamptz t FROM generate_series(1,%s) i) """
-                + GROWTH[name].replace("%", "%%"),
+                ROWS
+                + re.sub(
+                    r"<(.+?)>",
+                    r"""(SELECT repository_pk FROM repositories r
+ WHERE r.org_id=h.org_id AND r.provider='github' AND r.host='github.com'
+ AND r.provider_repository_id=\1)""",
+                    GROWTH[name],
+                ).replace("%", "%%"),
                 (ORG, START - timedelta(days=60), n),
             )
         conn.exec_driver_sql("ANALYZE")

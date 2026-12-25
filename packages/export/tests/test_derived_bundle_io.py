@@ -263,7 +263,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
         == 2
     )
     manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["bundle_schema_version"] == 5
+    assert manifest["bundle_schema_version"] == 6
     assert manifest["policy_digest"] == bundle.policy.digest
     assert manifest["counts"] == {
         "inference_calls": 1,
@@ -657,12 +657,12 @@ def _replace_artifact(destination: Path, name: str, data: bytes) -> None:
     path.write_text(json.dumps(manifest))
 
 
-def test_v5_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
+def test_v6_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
     bundle = replace(_bundle(), fragmented={"prior_output_not_replayed": 2})
     destination = tmp_path / "v2"
     write_derived_bundle(bundle, destination)
     manifest = json.loads((destination / "manifest.json").read_bytes())
-    assert manifest["bundle_schema_version"] == 5
+    assert manifest["bundle_schema_version"] == 6
     assert manifest["identity_population"] == "session-and-alias-witnesses-v1"
     assert manifest["record_encoding"] == "sediment-record-json-v1"
     assert manifest["fragmented"] == bundle.fragmented
@@ -1656,7 +1656,7 @@ def test_bundle_bounds_each_repository_population_independently(
     import sediment_export.derived_bundle as implementation
     from sediment_core import RepositoryRename
 
-    monkeypatch.setattr(implementation, "REPOSITORY_IDENTITY_LIMIT", 1)
+    monkeypatch.setattr(implementation, "_REPOSITORY_ROW_LIMIT", 1)
     if population == "repository_identities":
         bundle = _identified_bundle()
     else:
@@ -1771,7 +1771,7 @@ def test_protocol_validation_rejects_cycles_and_unencodable_integers(tmp_path):
         assert not (tmp_path / "invalid").exists()
 
 
-def test_protocol_nesting_limit_matches_v5_reader(tmp_path):
+def test_protocol_nesting_limit_matches_v6_reader(tmp_path):
     from sediment_export import validate_derived_bundle
 
     base = _bundle()
@@ -1791,6 +1791,36 @@ def test_protocol_nesting_limit_matches_v5_reader(tmp_path):
     _rewrite_record(path, "inference_calls", lambda row: row.update(raw=deeper))
     with pytest.raises(BundleValidationError):
         read_derived_bundle(path)
+
+
+def test_bundle_validation_rejects_stale_pre_rename_repo_label() -> None:
+    from sediment_core import RepositoryRename
+    from sediment_export import validate_derived_bundle
+
+    base = _bundle()
+    identity = base.attributed_completions[0].repository_identity
+    assert identity is not None
+    rename = RepositoryRename(
+        rename_id="rename-stale-label",
+        org_id=base.org_id,
+        repository_provider=identity.provider,
+        repository_host=identity.host,
+        repository_id=identity.repository_id,
+        old_repo=base.attributed_completions[0].repo,
+        new_repo="acme/renamed-target",
+        captured_at=base.as_of,
+    )
+    stale_attributed = replace(base, repository_renames=(rename,))
+    with pytest.raises(BundleValidationError, match="repository label"):
+        validate_derived_bundle(stale_attributed)
+    updated_attr = replace(base.attributed_completions[0], repo="acme/renamed-target")
+    stale_rollout = replace(
+        base,
+        attributed_completions=(updated_attr,),
+        repository_renames=(rename,),
+    )
+    with pytest.raises(BundleValidationError, match="repository label"):
+        validate_derived_bundle(stale_rollout)
 
 
 @pytest.mark.parametrize("owners", [None, []])

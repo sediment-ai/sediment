@@ -274,7 +274,6 @@ def test_stored_push_stream_preserves_identity_and_live_visibility(postgres_stor
     finally:
         event.remove(postgres_store._engine, "before_cursor_execute", record)
     assert statements
-    assert all(
-        "clone_url" not in statement and "pushes.ref" not in statement
-        for statement in statements
-    )
+    # A joined read names every column in its subquery; only the outer list is read.
+    selected = [statement.partition("FROM")[0] for statement in statements]
+    assert all("clone_url" not in s and "pushes.ref" not in s for s in selected)

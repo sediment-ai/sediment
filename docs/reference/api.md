@@ -587,7 +587,7 @@ Status codes:
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
 | `403` | Operator authority required. |
-| `409` | The closed `detail.reason` is `repository_selector_ambiguous`, `repository_evidence_limit`, or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
+| `409` | The closed `detail.reason` is `repository_selector_ambiguous` or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
 | `503` | Database unavailable, or work capacity or execution budget exceeded. |
 
@@ -621,7 +621,7 @@ Status codes:
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
 | `403` | Operator authority required. |
-| `409` | The closed `detail.reason` is `repository_selector_ambiguous`, `repository_evidence_limit`, or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
+| `409` | The closed `detail.reason` is `repository_selector_ambiguous` or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
 | `422` | The repository selector or required bounds are absent or invalid, the start doesn't precede the end, identity is incomplete, a supplied name contradicts the selected identity, or the cursor no longer matches its scope. |
 | `503` | Database unavailable, or work capacity or execution budget exceeded. |
 

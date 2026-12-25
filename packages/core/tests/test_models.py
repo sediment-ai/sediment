@@ -681,15 +681,16 @@ def test_run_url_rejects_empty_accepts_none() -> None:
     assert _ci_outcome(run_url=None).run_url is None
 
 
-def test_repo_slug_normalizes_and_keeps_absent_sentinel() -> None:
+def test_repo_slug_normalizes_and_an_absent_name_is_none() -> None:
     # GitHub treats owner/repo case-insensitively; the join must too.
     assert _ci_outcome(repo="Acme/App").repo == "acme/app"
     assert _push(repo="Acme/App").repo == "acme/app"
-    # "" is the documented absent sentinel (push_missing_repo trail).
-    assert _ci_outcome(repo="").repo == ""
+    # An absent name is None (push_missing_repo trail), never a sentinel.
+    for factory in (_ci_outcome, _push):
+        assert factory(repo=None).repo is None
 
 
-@pytest.mark.parametrize("value", ["noslash", "a/b/c", "/repo", "owner/", " / "])
+@pytest.mark.parametrize("value", ["", "noslash", "a/b/c", "/repo", "owner/", " / "])
 def test_repo_slug_rejects_malformed(value: str) -> None:
     for factory in (_ci_outcome, _push):
         with pytest.raises(ValidationError):
@@ -955,7 +956,7 @@ def _check_model(model_cls: type[BaseModel]) -> None:
             f"validated type, never a bare str or naive datetime.\n"
             f"Escape hatches:\n"
             f"  1. Use a validated type (NonEmptyId, OrgId, ModelName, "
-            f"CommitSha, RepoSlug, BranchName, WorkflowName, AwareDatetime, "
+            f"CommitSha, RequiredRepoSlug, BranchName, WorkflowName, AwareDatetime, "
             f"a StrEnum subclass, bool, a Field-bounded numeric, "
             f"list[BaseModel], dict, or X|None of these).\n"
             f'  2. Add a WAIVED entry: WAIVED[{waiver_key}] = "<rationale>" '

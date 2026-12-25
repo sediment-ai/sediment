@@ -50,6 +50,25 @@ Each cell shows **p50 / p95 / p99 in ms** (worse of two trials) on identical see
 | `reports_model_outcomes` (1 RPS) | 921.7 | 787.5 | 0.0% → 0.0% | -14.6% |
 | **Combined (10 RPS)** | **12,262.5** | **710.9** | **37.1% → 2.0%** | **-94.2%** |
 
+## Scoped repository evidence (`#595`)
+
+`FactStore.read_repository_evidence` replaces the witness union and the org-wide
+limit check that later sections describe. One local run on PostgreSQL 17.12
+(Apple silicon) used 50,001 repositories with one Push each, plus 200,000 CI
+attempts in one of them. The earlier reader refused this organization.
+
+| Selection | Rows returned | Time (ms) |
+|---|---:|---:|
+| One quiet repository, by ID | 1 | 21 |
+| One quiet repository, by name | 1 | 11 |
+| One source Fact | 1 | 6 |
+| The repository with 200,000 CI attempts | 2 | 42 |
+| Whole organization (organization-wide Derivations) | 250,001 | 1,273 |
+
+The plans for a quiet repository, by ID or name, scan neither Pushes nor CI
+outcomes sequentially. The busy repository owns every CI outcome in this
+database, so PostgreSQL scans that table for it.
+
 ## Worker saturation investigation (`#584`, `a5de2a9`)
 
 ### Limiting resource and route-level 503 attribution

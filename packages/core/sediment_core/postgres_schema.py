@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     MetaData,
@@ -81,13 +82,11 @@ def _org_sql() -> str:
 
 
 def _repo_sql(column: str = "repo") -> str:
-    return (
-        f"{column} = '' OR ({column} = lower({column}) AND {column} ~ '^[^/]+/[^/]+$')"
-    )
+    return f"{column} = lower({column}) AND {column} ~ '^[^/]+/[^/]+$'"
 
 
-def _required_repo_sql(column: str = "repo") -> str:
-    return f"{column} <> '' AND {_repo_sql(column)}"
+def _nullable_repo_sql(column: str = "repo") -> str:
+    return f"{column} IS NULL OR ({_repo_sql(column)})"
 
 
 def _sha_sql(column: str) -> str:
@@ -102,23 +101,17 @@ def _branch_sql(column: str, *, required: bool = False) -> str:
     )
 
 
-def _repository_columns(
-    table: str, prefix: str = "repository"
-) -> list[Column | CheckConstraint]:
-    provider, host, identifier = (f"{prefix}_{p}" for p in ("provider", "host", "id"))
+def _repository_reference(
+    table: str, prefix: str = "repository", *, nullable: bool = False
+) -> list[Column | ForeignKeyConstraint]:
+    """An interned Repository identity in the same organization as its Fact."""
+    column = f"{prefix}_pk"
     return [
-        Column(provider, Text, nullable=False),
-        Column(host, Text, nullable=False),
-        Column(identifier, Text, nullable=False),
-        CheckConstraint(
-            _enum_sql(provider, ForgeProvider), name=f"ck_{table}_{prefix}_provider"
-        ),
-        CheckConstraint(
-            f"length({host}) <= 253 AND {host} ~ '{_HOST_PATTERN}'",
-            name=f"ck_{table}_{prefix}_host",
-        ),
-        CheckConstraint(
-            f"{identifier} ~ '^[1-9][0-9]{{0,19}}$'", name=f"ck_{table}_{prefix}_id"
+        Column(column, BigInteger, nullable=nullable),
+        ForeignKeyConstraint(
+            ["org_id", column],
+            ["repositories.org_id", "repositories.repository_pk"],
+            name=f"fk_{table}_{prefix}",
         ),
     ]
 
@@ -164,14 +157,14 @@ def _pr_table(
         table_name,
         metadata,
         Column("schema_version", BigInteger, nullable=False),
-        *_repository_columns(table_name),
-        *_repository_columns(table_name, "head_repository"),
         Column(pk, Text, primary_key=True),
         Column("org_id", Text, nullable=False),
-        Column("provider", Text, nullable=False),
+        *_repository_reference(table_name),
+        # A deleted contributor fork has no head repository.
+        *_repository_reference(table_name, "head_repository", nullable=True),
         Column("repo", Text, nullable=False),
         Column("pr_number", BigInteger, nullable=False),
-        Column("head_repo", Text, nullable=False),
+        Column("head_repo", Text),
         Column("head_ref", Text, nullable=False),
         Column("head_sha", Text, nullable=False),
         Column("base_ref", Text, nullable=False),
@@ -181,15 +174,16 @@ def _pr_table(
         Column("captured_at", DateTime(timezone=True), nullable=False),
         CheckConstraint(_non_empty_sql(pk), name=f"ck_{ck_prefix}_{pk}"),
         CheckConstraint(_org_sql(), name=f"ck_{ck_prefix}_org_id"),
-        CheckConstraint(
-            _enum_sql("provider", ForgeProvider), name=f"ck_{ck_prefix}_provider"
-        ),
-        CheckConstraint(_required_repo_sql(), name=f"ck_{ck_prefix}_repo"),
+        CheckConstraint(_repo_sql(), name=f"ck_{ck_prefix}_repo"),
         CheckConstraint(
             f"pr_number BETWEEN 1 AND {_INT64_MAX}", name=f"ck_{ck_prefix}_pr_number"
         ),
         CheckConstraint(
-            _required_repo_sql("head_repo"), name=f"ck_{ck_prefix}_head_repo"
+            _nullable_repo_sql("head_repo"), name=f"ck_{ck_prefix}_head_repo"
+        ),
+        CheckConstraint(
+            "(head_repo IS NULL) = (head_repository_pk IS NULL)",
+            name=f"ck_{ck_prefix}_head_repository_complete",
         ),
         CheckConstraint(
             _branch_sql("head_ref", required=True), name=f"ck_{ck_prefix}_head_ref"
@@ -205,16 +199,40 @@ def _pr_table(
             name=f"ck_{ck_prefix}_source_event_id",
         ),
         CheckConstraint("schema_version = 2", name=f"ck_{table_name}_schema_version"),
-        CheckConstraint(
-            "head_repository_provider = provider",
-            name=f"ck_{table_name}_head_provider",
-        ),
-        CheckConstraint(
-            "repository_provider = provider",
-            name=f"ck_{table_name}_forge_agreement",
-        ),
     )
 
+
+# Interned identities, not independently captured Facts (ADR 0001). A row alone
+# never establishes that a Repository is visible.
+repositories = Table(
+    "repositories",
+    metadata,
+    Column("repository_pk", BigInteger, Identity(always=True), primary_key=True),
+    Column("org_id", Text, nullable=False),
+    Column("provider", Text, nullable=False),
+    Column("host", Text, nullable=False),
+    Column("provider_repository_id", Text, nullable=False),
+    UniqueConstraint(
+        "org_id",
+        "provider",
+        "host",
+        "provider_repository_id",
+        name="uq_repositories_identity",
+    ),
+    UniqueConstraint("org_id", "repository_pk", name="uq_repositories_org_pk"),
+    CheckConstraint(_org_sql(), name="ck_repositories_org_id"),
+    CheckConstraint(
+        _enum_sql("provider", ForgeProvider), name="ck_repositories_provider"
+    ),
+    CheckConstraint(
+        f"length(host) <= 253 AND host ~ '{_HOST_PATTERN}'",
+        name="ck_repositories_host",
+    ),
+    CheckConstraint(
+        "provider_repository_id ~ '^[1-9][0-9]{0,19}$'",
+        name="ck_repositories_provider_repository_id",
+    ),
+)
 
 sessions = Table(
     "sessions",
@@ -562,14 +580,14 @@ _session_time_index(
 ci_outcomes = Table(
     "ci_outcomes",
     metadata,
-    *_repository_columns("ci_outcomes"),
     Column("schema_version", BigInteger, nullable=False),
     Column("outcome_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
+    *_repository_reference("ci_outcomes"),
     Column("provider", Text, nullable=False),
     Column("run_id", Text, nullable=False),
     Column("run_attempt", BigInteger),
-    Column("repo", Text, nullable=False),
+    Column("repo", Text),
     Column("commit_sha", Text, nullable=False),
     Column("branch", Text, nullable=False),
     Column("result", Text, nullable=False),
@@ -595,7 +613,7 @@ ci_outcomes = Table(
         f"run_attempt IS NULL OR run_attempt BETWEEN 1 AND {_INT64_MAX}",
         name="ck_ci_outcomes_run_attempt",
     ),
-    CheckConstraint(_repo_sql(), name="ck_ci_outcomes_repo"),
+    CheckConstraint(_nullable_repo_sql(), name="ck_ci_outcomes_repo"),
     CheckConstraint(_sha_sql("commit_sha"), name="ck_ci_outcomes_commit_sha"),
     CheckConstraint(_branch_sql("branch"), name="ck_ci_outcomes_branch"),
     CheckConstraint(_enum_sql("result", CIResult), name="ck_ci_outcomes_result"),
@@ -614,18 +632,20 @@ ci_outcomes = Table(
 Index(
     "uq_ci_run",
     ci_outcomes.c.org_id,
-    ci_outcomes.c.repository_provider,
-    ci_outcomes.c.repository_host,
+    ci_outcomes.c.repository_pk,
     ci_outcomes.c.provider,
     ci_outcomes.c.run_id,
-    func.coalesce(ci_outcomes.c.run_attempt, 0),
+    ci_outcomes.c.run_attempt,
     unique=True,
+    postgresql_nulls_not_distinct=True,
 )
+# One run belongs to one Repository in a forge, so claims are read across them.
+Index("ix_ci_org_run", ci_outcomes.c.org_id, ci_outcomes.c.run_id)
 Index("ix_ci_org_commit", ci_outcomes.c.org_id, ci_outcomes.c.commit_sha)
 Index(
     "ix_ci_failure_lookup",
     ci_outcomes.c.org_id,
-    ci_outcomes.c.repo,
+    ci_outcomes.c.repository_pk,
     ci_outcomes.c.result,
     ci_outcomes.c.captured_at,
     ci_outcomes.c.outcome_id,
@@ -633,7 +653,7 @@ Index(
 Index(
     "ix_ci_repo_commit",
     ci_outcomes.c.org_id,
-    ci_outcomes.c.repo,
+    ci_outcomes.c.repository_pk,
     ci_outcomes.c.commit_sha,
     ci_outcomes.c.captured_at,
     ci_outcomes.c.outcome_id,
@@ -649,11 +669,10 @@ pushes = Table(
     "pushes",
     metadata,
     Column("schema_version", BigInteger, nullable=False),
-    *_repository_columns("pushes"),
     Column("push_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
-    Column("provider", Text, nullable=False),
-    Column("repo", Text, nullable=False),
+    *_repository_reference("pushes"),
+    Column("repo", Text),
     Column("clone_url", _SerializedText, nullable=False),
     Column("ref", Text, nullable=False),
     Column("before_sha", Text, nullable=False),
@@ -662,20 +681,16 @@ pushes = Table(
     Column("captured_at", DateTime(timezone=True), nullable=False),
     CheckConstraint(_non_empty_sql("push_id"), name="ck_pushes_push_id"),
     CheckConstraint(_org_sql(), name="ck_pushes_org_id"),
-    CheckConstraint(_enum_sql("provider", ForgeProvider), name="ck_pushes_provider"),
-    CheckConstraint(_repo_sql(), name="ck_pushes_repo"),
+    CheckConstraint(_nullable_repo_sql(), name="ck_pushes_repo"),
     CheckConstraint(_non_empty_sql("ref"), name="ck_pushes_ref"),
     CheckConstraint(_sha_sql("before_sha"), name="ck_pushes_before_sha"),
     CheckConstraint(_sha_sql("after_sha"), name="ck_pushes_after_sha"),
     CheckConstraint("schema_version = 2", name="ck_pushes_schema_version"),
-    CheckConstraint("repository_provider = provider", name="ck_pushes_forge_agreement"),
 )
 Index(
     "uq_pushes_natural",
     pushes.c.org_id,
-    pushes.c.repository_provider,
-    pushes.c.repository_host,
-    pushes.c.repository_id,
+    pushes.c.repository_pk,
     pushes.c.ref,
     pushes.c.before_sha,
     pushes.c.after_sha,
@@ -684,7 +699,7 @@ Index(
 Index(
     "ix_pushes_repo_after",
     pushes.c.org_id,
-    pushes.c.repo,
+    pushes.c.repository_pk,
     pushes.c.after_sha,
     pushes.c.captured_at,
     pushes.c.push_id,
@@ -694,10 +709,10 @@ Index("ix_pushes_org_time", pushes.c.org_id, pushes.c.captured_at, pushes.c.push
 session_commit_observations = Table(
     "session_commit_observations",
     metadata,
-    *_repository_columns("session_commit_observations"),
     Column("schema_version", BigInteger, nullable=False),
     Column("observation_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
+    *_repository_reference("session_commit_observations"),
     Column("repo", Text, nullable=False),
     Column("commit_sha", Text, nullable=False),
     Column("session_id", Text, nullable=False),
@@ -711,7 +726,7 @@ session_commit_observations = Table(
         name="ck_session_commit_observations_observation_id",
     ),
     CheckConstraint(_org_sql(), name="ck_session_commit_observations_org_id"),
-    CheckConstraint(_required_repo_sql(), name="ck_session_commit_observations_repo"),
+    CheckConstraint(_repo_sql(), name="ck_session_commit_observations_repo"),
     CheckConstraint(
         _sha_sql("commit_sha"), name="ck_session_commit_observations_commit_sha"
     ),
@@ -726,9 +741,7 @@ session_commit_observations = Table(
 Index(
     "uq_session_commit_observations_edge",
     session_commit_observations.c.org_id,
-    session_commit_observations.c.repository_provider,
-    session_commit_observations.c.repository_host,
-    session_commit_observations.c.repository_id,
+    session_commit_observations.c.repository_pk,
     session_commit_observations.c.commit_sha,
     session_commit_observations.c.session_id,
     unique=True,
@@ -768,16 +781,14 @@ pull_request_merges = _pr_table(
 Index(
     "uq_pull_request_merges_natural",
     pull_request_merges.c.org_id,
-    pull_request_merges.c.repository_provider,
-    pull_request_merges.c.repository_host,
-    pull_request_merges.c.repository_id,
+    pull_request_merges.c.repository_pk,
     pull_request_merges.c.pr_number,
     unique=True,
 )
 Index(
     "ix_pull_request_merges_org_repo",
     pull_request_merges.c.org_id,
-    pull_request_merges.c.repo,
+    pull_request_merges.c.repository_pk,
     pull_request_merges.c.merged_at,
 )
 
@@ -796,9 +807,7 @@ pull_request_revisions = _pr_table(
 Index(
     "uq_pull_request_revisions_natural",
     pull_request_revisions.c.org_id,
-    pull_request_revisions.c.repository_provider,
-    pull_request_revisions.c.repository_host,
-    pull_request_revisions.c.repository_id,
+    pull_request_revisions.c.repository_pk,
     pull_request_revisions.c.pr_number,
     pull_request_revisions.c.head_sha,
     pull_request_revisions.c.base_sha,
@@ -807,7 +816,7 @@ Index(
 Index(
     "ix_pull_request_revisions_org_repo_pr",
     pull_request_revisions.c.org_id,
-    pull_request_revisions.c.repo,
+    pull_request_revisions.c.repository_pk,
     pull_request_revisions.c.pr_number,
 )
 
@@ -817,7 +826,7 @@ repository_renames = Table(
     Column("schema_version", BigInteger, nullable=False),
     Column("rename_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
-    *_repository_columns("repository_renames"),
+    *_repository_reference("repository_renames"),
     Column("old_repo", Text, nullable=False),
     Column("new_repo", Text, nullable=False),
     Column("source_event_id", Text),
@@ -828,12 +837,8 @@ repository_renames = Table(
         _non_empty_sql("rename_id"), name="ck_repository_renames_rename_id"
     ),
     CheckConstraint(_org_sql(), name="ck_repository_renames_org_id"),
-    CheckConstraint(
-        _required_repo_sql("old_repo"), name="ck_repository_renames_old_repo"
-    ),
-    CheckConstraint(
-        _required_repo_sql("new_repo"), name="ck_repository_renames_new_repo"
-    ),
+    CheckConstraint(_repo_sql("old_repo"), name="ck_repository_renames_old_repo"),
+    CheckConstraint(_repo_sql("new_repo"), name="ck_repository_renames_new_repo"),
     CheckConstraint(
         "old_repo <> new_repo", name="ck_repository_renames_distinct_names"
     ),
@@ -845,8 +850,7 @@ repository_renames = Table(
 Index(
     "uq_repository_renames_delivery",
     repository_renames.c.org_id,
-    repository_renames.c.repository_provider,
-    repository_renames.c.repository_host,
+    repository_renames.c.repository_pk,
     repository_renames.c.source_event_id,
     unique=True,
     postgresql_where=repository_renames.c.source_event_id.is_not(None),
@@ -857,6 +861,35 @@ Index(
     repository_renames.c.captured_at,
     repository_renames.c.rename_id,
 )
+
+# Selected identities and reused names read their evidence through these.
+Index(
+    "ix_repository_renames_org_delivery",
+    repository_renames.c.org_id,
+    repository_renames.c.source_event_id,
+    postgresql_where=repository_renames.c.source_event_id.is_not(None),
+)
+Index(
+    "ix_repository_renames_repository",
+    repository_renames.c.org_id,
+    repository_renames.c.repository_pk,
+)
+for _table in (pull_request_merges, pull_request_revisions):
+    Index(
+        f"ix_{_table.name}_head_repository",
+        _table.c.org_id,
+        _table.c.head_repository_pk,
+    )
+for _table, _names in (
+    (ci_outcomes, ("repo",)),
+    (pushes, ("repo",)),
+    (session_commit_observations, ("repo",)),
+    (pull_request_merges, ("repo", "head_repo")),
+    (pull_request_revisions, ("repo", "head_repo")),
+    (repository_renames, ("old_repo", "new_repo")),
+):
+    for _name in _names:
+        Index(f"ix_{_table.name}_{_name}", _table.c.org_id, _table.c[_name])
 
 fact_quarantine = Table(
     "fact_quarantine",

@@ -4,8 +4,8 @@
 Alembic and ``sediment_core.postgres_schema.metadata`` own the physical
 keys. When a Fact natural-key UNIQUE index changes, update the frozen set here.
 
-``uq_quarantine_id`` is a UniqueConstraint on quarantine rows, not Fact
-natural-key dedup — asserted separately. Keep in step with
+Unique constraints aren't Fact natural-key dedup, so they have their own set.
+Keep in step with
 ``test_postgres_metadata_preserves_natural_key_unique_indexes``.
 """
 
@@ -34,7 +34,15 @@ EXPECTED_FACT_NATURAL_KEY_INDEXES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-QUARANTINE_UNIQUE_NAME = "uq_quarantine_id"
+# Constraints, not Fact natural keys: the audit log's ID, the interned identity,
+# and the target of every tenant-scoped repository foreign key.
+EXPECTED_UNIQUE_CONSTRAINTS = frozenset(
+    {
+        ("uq_quarantine_id", "fact_quarantine"),
+        ("uq_repositories_identity", "repositories"),
+        ("uq_repositories_org_pk", "repositories"),
+    }
+)
 
 
 def _metadata_unique_indexes() -> set[tuple[str, str]]:
@@ -46,9 +54,9 @@ def _metadata_unique_indexes() -> set[tuple[str, str]]:
     }
 
 
-def _metadata_unique_constraint_names() -> set[str]:
+def _metadata_unique_constraints() -> set[tuple[str, str]]:
     return {
-        constraint.name
+        (constraint.name, table.name)
         for table in metadata.tables.values()
         for constraint in table.constraints
         if getattr(constraint, "__visit_name__", None) == "unique_constraint"
@@ -58,7 +66,7 @@ def _metadata_unique_constraint_names() -> set[str]:
 
 def test_metadata_fact_natural_key_indexes_match_frozen_inventory() -> None:
     assert _metadata_unique_indexes() == EXPECTED_FACT_NATURAL_KEY_INDEXES
-    assert _metadata_unique_constraint_names() == {QUARANTINE_UNIQUE_NAME}
+    assert _metadata_unique_constraints() == EXPECTED_UNIQUE_CONSTRAINTS
 
 
 def test_live_schema_unique_indexes_match_frozen_inventory(
@@ -90,11 +98,6 @@ def test_live_schema_unique_indexes_match_frozen_inventory(
                 )
             }
         live = {(name, table) for name, table in live if name not in pk_names}
-        quarantine = {
-            (name, table) for name, table in live if name == QUARANTINE_UNIQUE_NAME
-        }
-        fact_keys = live - quarantine
-        assert fact_keys == EXPECTED_FACT_NATURAL_KEY_INDEXES
-        assert quarantine == {(QUARANTINE_UNIQUE_NAME, "fact_quarantine")}
+        assert live == EXPECTED_FACT_NATURAL_KEY_INDEXES | EXPECTED_UNIQUE_CONSTRAINTS
     finally:
         engine.dispose()

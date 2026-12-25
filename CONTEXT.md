@@ -14,7 +14,7 @@ The authority the API verified for a claim. A scoped token supplies `client_self
 The aggregate root for developer Facts. Conflicting known identities clear `user_id` permanently. Observation times bound the Session. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 
 ### Training bundle
-A frozen Derivation run for offline export. [Bundle v5](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities, historical alias witnesses and repository evidence.
+A frozen Derivation run for offline export. [Bundle v6](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities, historical alias witnesses and evidence for the repositories it names.
 
 ### Inference call (`InferenceCall`)
 One model exchange with ordered, typed input and output messages. _Avoid:_ "completion" for the Fact, "log", "trace", "request", "gateway event".
@@ -89,7 +89,10 @@ A tenant-scoped `RepositoryIdentity(provider, host, repository_id)` identifies o
 A forge receipt for a name change within one Repository identity. _Avoid:_ a persisted alias map or an inferred current-name record.
 
 ### Representative repository label
-The smallest normalized name among eligible observations for an identity. _Avoid:_ "current repository name" for this deterministic label.
+The display name of an identity: its only name, or the name that its visible renames end on. When the evidence can't settle it, the label is the smallest name and counts as ambiguous. _Avoid:_ "current repository name"; attaching evidence or choosing a Mirror by label; ordering names by capture time.
+
+### Interned repository
+The immutable `repositories` row that stores one Repository identity for the Facts that reference it. _Avoid:_ treating the row as evidence, or exposing its `repository_pk`.
 
 ### Push (`Push`)
 A forge receipt with repository, ref, and before and after commit identifiers. _Avoid:_ storing diffs on the push.
