@@ -170,7 +170,7 @@ def test_swallowed_response_error_does_not_count_as_refusal(monkeypatch):
     monkeypatch.setattr(
         http.client.HTTPConnection, "getresponse", lambda conn: response
     )
-    monkeypatch.setenv("SEDIMENT_API_BEARER_TOKEN", "test-only")
+    monkeypatch.setenv("SEDIMENT_GATEWAY_INGEST_TOKEN", "test-only")
     with pytest.raises(InvariantError, match="unsafe"), unavailable({}, "probe"):
         try:
             http.client.HTTPConnection("127.0.0.1").getresponse()

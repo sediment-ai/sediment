@@ -70,14 +70,14 @@ def connect(a, r):
     os.environ.update(
         SEDIMENT_ORG_ID=ORG,
         SEDIMENT_INGEST_URL=BASE,
-        SEDIMENT_API_BEARER_TOKEN=(CONFIG / "token").read_text().strip(),
+        SEDIMENT_GATEWAY_INGEST_TOKEN=(CONFIG / "token").read_text().strip(),
         NO_PROXY="127.0.0.1",
     )
     for route, headers, data, codes in [
         ("/ingest/gateway", {}, b"{}", (401, 403)),
         (
             "/v1/facts",
-            {"Authorization": "Bearer " + os.environ["SEDIMENT_API_BEARER_TOKEN"]},
+            {"Authorization": "Bearer " + os.environ["SEDIMENT_GATEWAY_INGEST_TOKEN"]},
             None,
             (403,),
         ),

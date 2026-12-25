@@ -235,5 +235,5 @@ def test_sim_uses_its_capture_credential_and_restores_preimported_settings(
     with scenarios.SimWorld(tmp_path / "separate-credential", database_url) as world:
         response = world.client.get("/v1/me", headers=world._auth())
         assert response.status_code == 200
-        assert response.json()["authority"] == "ingest"
+        assert response.json()["authority"] == "ingest:client"
     assert settings.api_bearer_token == ""

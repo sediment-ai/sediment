@@ -57,10 +57,9 @@ paths:
                   detail:
                     type: string
         '403':
-          description: Ingest or operator authority required.
+          description: ingest:gateway authority required.
       security:
-      - bearerAuth: []
-      - operatorBearerAuth: []
+      - gatewayBearerAuth: []
   /ingest/github/push:
     post:
       tags:
@@ -116,6 +115,8 @@ paths:
                 properties:
                   detail:
                     type: string
+        '403':
+          description: Signed payload conflicts with the configured forge host.
       security:
       - githubWebhookSignature: []
   /ingest/github/repository:
@@ -182,6 +183,8 @@ paths:
                 properties:
                   detail:
                     type: string
+        '403':
+          description: Signed payload conflicts with the configured forge host.
       security:
       - githubWebhookSignature: []
   /ingest/github/ci:
@@ -246,6 +249,8 @@ paths:
                 properties:
                   detail:
                     type: string
+        '403':
+          description: Signed payload conflicts with the configured forge host.
       security:
       - githubWebhookSignature: []
   /ingest/github/pull-request:
@@ -310,13 +315,15 @@ paths:
                 properties:
                   detail:
                     type: string
+        '403':
+          description: Signed payload conflicts with the configured forge host.
       security:
       - githubWebhookSignature: []
   /ingest/ci:
     post:
       tags:
       - ci-vendor
-      summary: CI outcome facts from any non-GitHub pipeline.
+      summary: CI outcome Facts reported by a CI integration.
       description: '`{"fact_id": "<uuid>", "stored": <bool>}`. The envelope forbids
         unknown fields: a caller naming an org or inventing a field is rejected at
         the door, not ignored.'
@@ -360,10 +367,9 @@ paths:
                   detail:
                     type: string
         '403':
-          description: Ingest or operator authority required.
+          description: ingest:ci authority required.
       security:
-      - bearerAuth: []
-      - operatorBearerAuth: []
+      - ciBearerAuth: []
   /ingest/compute:
     post:
       tags:
@@ -410,10 +416,9 @@ paths:
                   detail:
                     type: string
         '403':
-          description: Ingest or operator authority required.
+          description: ingest:compute authority required.
       security:
-      - bearerAuth: []
-      - operatorBearerAuth: []
+      - computeBearerAuth: []
   /v1/logs:
     post:
       tags:
@@ -449,10 +454,9 @@ paths:
                   detail:
                     type: string
         '403':
-          description: Ingest or operator authority required.
+          description: ingest:client authority required.
       security:
-      - bearerAuth: []
-      - operatorBearerAuth: []
+      - clientBearerAuth: []
   /v1/events:
     post:
       tags:
@@ -498,7 +502,7 @@ paths:
                   detail:
                     type: string
         '403':
-          description: Ingest or operator authority required.
+          description: ingest:client authority required.
       requestBody:
         required: true
         content:
@@ -506,8 +510,7 @@ paths:
             schema:
               $ref: '#/components/schemas/NativeEventBatch'
       security:
-      - bearerAuth: []
-      - operatorBearerAuth: []
+      - clientBearerAuth: []
   /query/evidence:
     get:
       tags:
@@ -1548,11 +1551,11 @@ paths:
         the API version, reported verbatim so the client can detect skew.
 
 
-        `{"org_id": "<tenant>", "version": "<api version>", "authority": "<ingest,
-        operator, or retrieval>", "client_id": "<configured client>"}`. Retrieval
-        authority also receives source_session_id under singleton configuration or
-        sorted source_session_ids under plural configuration. These identifiers never
-        select tenancy.'
+        `{"org_id": "<tenant>", "version": "<api version>", "authority": "<ingest:client,
+        ingest:gateway, ingest:ci, ingest:compute, operator, or retrieval>", "client_id":
+        "<configured client>"}`. Retrieval authority also receives source_session_id
+        under singleton configuration or sorted source_session_ids under plural configuration.
+        These identifiers never select tenancy.'
       operationId: me_v1_me_get
       responses:
         '200':
@@ -1573,7 +1576,10 @@ paths:
                   detail:
                     type: string
       security:
-      - bearerAuth: []
+      - ciBearerAuth: []
+      - clientBearerAuth: []
+      - computeBearerAuth: []
+      - gatewayBearerAuth: []
       - operatorBearerAuth: []
       - retrievalBearerAuth: []
   /v1/facts:
@@ -4106,17 +4112,27 @@ components:
       title: NativeEventBatch
       type: object
   securitySchemes:
-    bearerAuth:
+    ciBearerAuth:
       type: http
       scheme: bearer
-      description: Named SEDIMENT_INGEST_TOKENS credential or legacy SEDIMENT_API_BEARER_TOKEN.
-        Capture authority only; missing/invalid returns401.
+      description: SEDIMENT_INGEST_TOKENS credential with ingest:ci authority.
+    clientBearerAuth:
+      type: http
+      scheme: bearer
+      description: SEDIMENT_INGEST_TOKENS credential with ingest:client authority.
+        Includes the legacy SEDIMENT_API_BEARER_TOKEN.
+    computeBearerAuth:
+      type: http
+      scheme: bearer
+      description: SEDIMENT_INGEST_TOKENS credential with ingest:compute authority.
+    gatewayBearerAuth:
+      type: http
+      scheme: bearer
+      description: SEDIMENT_INGEST_TOKENS credential with ingest:gateway authority.
     operatorBearerAuth:
       type: http
       scheme: bearer
-      description: SEDIMENT_OPERATOR_TOKEN. Operator access and explicit operator
-        ingest; missing/invalid returns401, ingest authority on an operator route
-        returns403.
+      description: SEDIMENT_OPERATOR_TOKEN. Operator reads only.
     retrievalBearerAuth:
       type: http
       scheme: bearer
@@ -4129,5 +4145,5 @@ components:
       type: apiKey
       in: header
       name: X-Hub-Signature-256
-      description: GitHub webhook HMAC-SHA256 of the raw body, keyed with SEDIMENT_GITHUB_WEBHOOK_SECRET.
-        Missing/invalid -> 401.
+      description: GitHub webhook HMAC-SHA256 of the raw body, keyed with SEDIMENT_GITHUB_WEBHOOK_SECRET
+        for SEDIMENT_GITHUB_HOST.

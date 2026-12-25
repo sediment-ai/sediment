@@ -4,7 +4,7 @@
 FastAPI generates the spec, but auth lives in plain dependencies
 (``deps.verify_token``, HMAC inside ``read_verified_webhook``) where the
 schema generator cannot see it — the raw dump advertises the auth headers as
-optional parameters and documents no 401. This script injects the two
+optional parameters and documents no 401. This script injects the
 security schemes, stamps a 401 response on every authed route, and drops the
 duplicate header parameters. Every route must appear in exactly one of the
 path sets below — an unmapped route fails the run, so adding a door forces
@@ -60,7 +60,13 @@ BEARER = {
     "/v1/reports/model-outcomes",
     "/v1/reports/accepted-work-lifecycle",
 }
-INGEST = {"/ingest/gateway", "/ingest/ci", "/ingest/compute", "/v1/logs", "/v1/events"}
+INGEST = {
+    "/ingest/gateway": "gateway",
+    "/ingest/ci": "ci",
+    "/ingest/compute": "compute",
+    "/v1/logs": "client",
+    "/v1/events": "client",
+}
 RETRIEVAL = {
     "/query/context",
     "/query/context/discover",
@@ -69,7 +75,7 @@ RETRIEVAL = {
     "/query/context/evidence/manifest",
     "/query/context/evidence/read",
 }
-OPERATOR = BEARER - INGEST - RETRIEVAL - {"/v1/me"}
+OPERATOR = BEARER - set(INGEST) - RETRIEVAL - {"/v1/me"}
 HMAC = {
     "/ingest/github/push",
     "/ingest/github/repository",
@@ -82,15 +88,23 @@ OPEN = {"/health"}
 AUTH_HEADERS = {"authorization", "x-hub-signature-256"}
 
 SECURITY_SCHEMES = {
-    "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "Named SEDIMENT_INGEST_TOKENS credential or legacy SEDIMENT_API_BEARER_TOKEN. Capture authority only; missing/invalid returns401.",
+    **{
+        f"{scope}BearerAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": f"SEDIMENT_INGEST_TOKENS credential with ingest:{scope} authority."
+            + (
+                " Includes the legacy SEDIMENT_API_BEARER_TOKEN."
+                if scope == "client"
+                else ""
+            ),
+        }
+        for scope in sorted(set(INGEST.values()))
     },
     "operatorBearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "SEDIMENT_OPERATOR_TOKEN. Operator access and explicit operator ingest; missing/invalid returns401, ingest authority on an operator route returns403.",
+        "description": "SEDIMENT_OPERATOR_TOKEN. Operator reads only.",
     },
     "retrievalBearerAuth": {
         "type": "http",
@@ -103,7 +117,7 @@ SECURITY_SCHEMES = {
         "name": "X-Hub-Signature-256",
         "description": (
             "GitHub webhook HMAC-SHA256 of the raw body, keyed with "
-            "SEDIMENT_GITHUB_WEBHOOK_SECRET. Missing/invalid -> 401."
+            "SEDIMENT_GITHUB_WEBHOOK_SECRET for SEDIMENT_GITHUB_HOST."
         ),
     },
 }
@@ -151,12 +165,12 @@ def build_spec() -> str:
             sec = [{"retrievalBearerAuth": []}, {"operatorBearerAuth": []}]
         elif path == "/v1/me":
             sec = [
-                {"bearerAuth": []},
+                *[{f"{scope}BearerAuth": []} for scope in sorted(set(INGEST.values()))],
                 {"operatorBearerAuth": []},
                 {"retrievalBearerAuth": []},
             ]
-        elif path in BEARER:
-            sec = [{"bearerAuth": []}, {"operatorBearerAuth": []}]
+        elif path in INGEST:
+            sec = [{f"{INGEST[path]}BearerAuth": []}]
         elif path in HMAC:
             sec = [{"githubWebhookSignature": []}]
         else:
@@ -168,7 +182,11 @@ def build_spec() -> str:
                 op["responses"]["403"] = {"description": "Operator authority required."}
             elif path in INGEST:
                 op["responses"]["403"] = {
-                    "description": "Ingest or operator authority required."
+                    "description": f"ingest:{INGEST[path]} authority required."
+                }
+            elif path in HMAC:
+                op["responses"]["403"] = {
+                    "description": "Signed payload conflicts with the configured forge host."
                 }
             params = [
                 p

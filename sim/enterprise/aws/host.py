@@ -78,7 +78,9 @@ def main():
         os.environ.update(
             SEDIMENT_DATABASE_URL=url("sediment_runtime", data["runtime"]),
             SEDIMENT_ORG_ID=ORG,
-            SEDIMENT_API_BEARER_TOKEN=data["token"],
+            SEDIMENT_INGEST_TOKENS=json.dumps(
+                {"gateway": {"scope": "ingest:gateway", "token": data["token"]}}
+            ),
             SEDIMENT_OPERATOR_TOKEN=secrets.token_hex(32),
             SEDIMENT_GITHUB_WEBHOOK_SECRET=secrets.token_hex(32),
             SEDIMENT_API_POOL_SIZE=str(size),

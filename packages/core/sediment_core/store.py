@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from functools import lru_cache
 from itertools import groupby
 from typing import Annotated, Literal, TypeVar
@@ -2495,6 +2496,22 @@ _INSERT_CALL_ALIASES = text(
 )
 
 
+class VerifiedSource(StrEnum):
+    """Authority verified by the receiving API, independent of payload metadata."""
+
+    CLIENT = "client_self_asserted"
+    GATEWAY = "gateway"
+    CI = "ci_integration"
+    PLATFORM = "platform"
+    FORGE = "forge_hmac"
+
+
+def _check_source(source: VerifiedSource | None, *allowed: VerifiedSource) -> None:
+    """Direct offline writers have no request context. Check every HTTP source."""
+    if source is not None and not any(source is candidate for candidate in allowed):
+        raise ValueError("verified source cannot write this Fact")
+
+
 class FactStore(_FactReadMixin):
     """The PostgreSQL fact store over a process-owned SQLAlchemy engine."""
 
@@ -2542,7 +2559,9 @@ class FactStore(_FactReadMixin):
     def store_inference_call(self, call: InferenceCall) -> bool:
         return self.store_inference_call_receipt(call).stored
 
-    def store_inference_call_receipt(self, call: InferenceCall) -> InferenceCallReceipt:
+    def store_inference_call_receipt(
+        self, call: InferenceCall, *, source: VerifiedSource | None = None
+    ) -> InferenceCallReceipt:
         """Insert a call or return the row retained by database uniqueness.
 
         The conflict lookup runs after INSERT, so PostgreSQL has waited for
@@ -2550,6 +2569,7 @@ class FactStore(_FactReadMixin):
         Exact primary/natural-key matches include quarantine; replay cannot
         release an existing Fact. Conflicting identities expose no retained ID.
         """
+        _check_source(source, VerifiedSource.GATEWAY)
         call, redaction_counts = redact_fact(call)
         aliases = {
             part.id
@@ -2716,7 +2736,13 @@ class FactStore(_FactReadMixin):
     def store_decision(self, decision: DeveloperDecision) -> bool:
         return self.store_decisions([decision])[0]
 
-    def store_decisions(self, decisions: list[DeveloperDecision]) -> list[bool]:
+    def store_decisions(
+        self,
+        decisions: list[DeveloperDecision],
+        *,
+        source: VerifiedSource | None = None,
+    ) -> list[bool]:
+        _check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             decisions,
             table=developer_decisions,
@@ -2730,8 +2756,12 @@ class FactStore(_FactReadMixin):
         return self.store_edit_observations([observation])[0]
 
     def store_edit_observations(
-        self, observations: list[EditObservation]
+        self,
+        observations: list[EditObservation],
+        *,
+        source: VerifiedSource | None = None,
     ) -> list[bool]:
+        _check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             observations,
             table=edit_observations,
@@ -2743,7 +2773,10 @@ class FactStore(_FactReadMixin):
     def store_rejected_edit(self, rejected: RejectedEdit) -> bool:
         return self.store_rejected_edits([rejected])[0]
 
-    def store_rejected_edits(self, rejected: list[RejectedEdit]) -> list[bool]:
+    def store_rejected_edits(
+        self, rejected: list[RejectedEdit], *, source: VerifiedSource | None = None
+    ) -> list[bool]:
+        _check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             rejected,
             table=rejected_edits,
@@ -2755,7 +2788,10 @@ class FactStore(_FactReadMixin):
     def store_retry_linkage(self, linkage: RetryLinkage) -> bool:
         return self.store_retry_linkages([linkage])[0]
 
-    def store_retry_linkages(self, linkages: list[RetryLinkage]) -> list[bool]:
+    def store_retry_linkages(
+        self, linkages: list[RetryLinkage], *, source: VerifiedSource | None = None
+    ) -> list[bool]:
+        _check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             linkages,
             table=retry_linkages,
@@ -2767,8 +2803,9 @@ class FactStore(_FactReadMixin):
         return self.store_compute_allocation_receipt(allocation).stored
 
     def store_compute_allocation_receipt(
-        self, allocation: ComputeAllocation
+        self, allocation: ComputeAllocation, *, source: VerifiedSource | None = None
     ) -> ComputeAllocationReceipt:
+        _check_source(source, VerifiedSource.PLATFORM)
         # No content field and no raw payload: Basic redaction has nothing to
         # inspect, like Push and SessionCommitObservation.
         values = allocation.model_dump(mode="python")
@@ -2807,7 +2844,10 @@ class FactStore(_FactReadMixin):
     def store_ci_outcome(self, outcome: CIOutcome) -> bool:
         return self.store_ci_outcome_receipt(outcome).stored
 
-    def store_ci_outcome_receipt(self, outcome: CIOutcome) -> RepositoryFactReceipt:
+    def store_ci_outcome_receipt(
+        self, outcome: CIOutcome, *, source: VerifiedSource | None = None
+    ) -> RepositoryFactReceipt:
+        _check_source(source, VerifiedSource.CI, VerifiedSource.FORGE)
         outcome, redaction_counts = redact_fact(outcome)
         values = outcome.model_dump(exclude={"raw"}, mode="python")
         values["raw"] = _serialize(outcome.raw)
@@ -2826,7 +2866,10 @@ class FactStore(_FactReadMixin):
     def store_push(self, push: Push) -> bool:
         return self.store_push_receipt(push).stored
 
-    def store_push_receipt(self, push: Push) -> RepositoryFactReceipt:
+    def store_push_receipt(
+        self, push: Push, *, source: VerifiedSource | None = None
+    ) -> RepositoryFactReceipt:
+        _check_source(source, VerifiedSource.FORGE)
         push, redaction_counts = redact_fact(push)
         receipt = self._store_repository_receipt(push, pushes, "push_id")
         _log_redaction(
@@ -2838,8 +2881,12 @@ class FactStore(_FactReadMixin):
         return receipt
 
     def store_session_commit_observation(
-        self, observation: SessionCommitObservation
+        self,
+        observation: SessionCommitObservation,
+        *,
+        source: VerifiedSource | None = None,
     ) -> bool:
+        _check_source(source, VerifiedSource.CLIENT)
         with self._engine.begin() as connection:
             if not observation.source_push_id.startswith("local-post-commit:"):
                 source = (
@@ -2878,16 +2925,18 @@ class FactStore(_FactReadMixin):
         return self.store_pull_request_merge_receipt(merge).stored
 
     def store_pull_request_merge_receipt(
-        self, merge: PullRequestMerge
+        self, merge: PullRequestMerge, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
+        _check_source(source, VerifiedSource.FORGE)
         return self._store_repository_receipt(merge, pull_request_merges, "merge_id")
 
     def store_pull_request_revision(self, revision: PullRequestRevision) -> bool:
         return self.store_pull_request_revision_receipt(revision).stored
 
     def store_pull_request_revision_receipt(
-        self, revision: PullRequestRevision
+        self, revision: PullRequestRevision, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
+        _check_source(source, VerifiedSource.FORGE)
         return self._store_repository_receipt(
             revision, pull_request_revisions, "revision_id"
         )
@@ -2896,8 +2945,9 @@ class FactStore(_FactReadMixin):
         return self.store_repository_rename_receipt(rename).stored
 
     def store_repository_rename_receipt(
-        self, rename: RepositoryRename
+        self, rename: RepositoryRename, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
+        _check_source(source, VerifiedSource.FORGE)
         return self._store_repository_receipt(rename, repository_renames, "rename_id")
 
     def read_sessions(self, org_id: str) -> list[SessionRecord]:

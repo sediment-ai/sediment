@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pkgutil
 import sys
@@ -22,6 +23,8 @@ from .client import (
     ClientError,
     Identity,
     current_url,
+    current_server,
+    resolve_credentials,
     get_json,
     is_loopback_host,
     maybe_warn_version_skew,
@@ -525,10 +528,48 @@ def _is_loopback(url: str) -> bool:
     return host is not None and is_loopback_host(host)
 
 
+def _demo_credentials(url: str) -> tuple[str, str]:
+    _, operator = resolve_credentials()
+    identity = probe_me(url, operator)
+    if identity["authority"] != "operator":
+        raise ValueError("demo requires operator authority for readback")
+    gateway = os.getenv("SEDIMENT_GATEWAY_INGEST_TOKEN")
+    if gateway is None and _is_loopback(url):
+        local = _load_server_env(Path.home() / ".sediment/server/server.env")
+        if local.get("SEDIMENT_OPERATOR_TOKEN") == operator:
+            try:
+                entry = json.loads(local.get("SEDIMENT_INGEST_TOKENS", "{}"))["gateway"]
+                if entry["scope"] == "ingest:gateway":
+                    gateway = entry["token"]
+            except (ValueError, KeyError, TypeError, RecursionError):
+                raise ValueError(
+                    "check local gateway credentials in server.env"
+                ) from None
+    client_token = os.getenv("SEDIMENT_INGEST_TOKEN")
+    server = current_server()
+    if (
+        client_token is None
+        and server
+        and isinstance(server[1], dict)
+        and server[1].get("capture_authority") == "ingest:client"
+    ):
+        client_token = server[1].get("capture_token")
+    for scope, token in (("ingest:gateway", gateway), ("ingest:client", client_token)):
+        if not isinstance(token, str) or not token:
+            raise ValueError(
+                f"demo requires {scope}. Set SEDIMENT_GATEWAY_INGEST_TOKEN and enroll with login --capture."
+            )
+        proof = probe_me(url, token)
+        if proof["authority"] != scope or proof["org_id"] != identity["org_id"]:
+            raise ValueError(f"demo requires {scope} for the same organization")
+    assert gateway and client_token
+    return gateway, client_token
+
+
 @cli.command(
     "demo",
     short_help="Send and verify a synthetic Session",
-    help="Use an operator login to store and verify two synthetic Facts. Repeats reuse the same IDs. Agent settings stay unchanged.",
+    help="Use client and gateway tokens to send two synthetic Facts and an operator login to verify them. Repeats reuse the same IDs. Agent settings stay unchanged.",
     epilog="sediment demo\nsediment facts",
 )
 @flag("--force", help="Allow synthetic Facts on a remote server.")
@@ -541,15 +582,17 @@ def cmd_demo(force: bool) -> None:
 
     maybe_warn_version_skew()
     print(f"posting demo session (synthetic) to {url}")
+    gateway, client_token = _demo_credentials(url)
     receipt = validate_response(
-        _Receipt, post_json("/ingest/gateway", _demo_completion())
+        _Receipt, post_json("/ingest/gateway", _demo_completion(), login=(url, gateway))
     )
     if receipt.skipped or receipt.stored is None:
         raise ClientError(
             "the server skipped or did not confirm the demo Inference call. Check gateway ingest logs."
         )
     decision = validate_response(
-        _DecisionReceipt, post_json("/v1/events", _demo_decision())
+        _DecisionReceipt,
+        post_json("/v1/events", _demo_decision(), login=(url, client_token)),
     )
     ui.note("Checking both Facts in the demo Session...")
     session = validate_response(
@@ -673,6 +716,14 @@ def _server_credentials(path: Path, *, external: bool) -> tuple[dict[str, str], 
         if not external:
             required.extend(_PASSWORDS)
         additions = {key: secrets.token_hex(32) for key in required if not values[key]}
+        if not content and not values["SEDIMENT_INGEST_TOKENS"]:
+            additions["SEDIMENT_INGEST_TOKENS"] = json.dumps(
+                {
+                    name: {"scope": f"ingest:{name}", "token": secrets.token_hex(32)}
+                    for name in ("gateway", "ci", "compute")
+                },
+                separators=(",", ":"),
+            )
         if additions:
             if content and not content.endswith("\n"):
                 stream.write("\n")
@@ -875,7 +926,7 @@ def _authenticate(
 )
 @click.argument("url", required=False)
 @click.option("--server", help="Server URL, in place of the URL argument.")
-@flag("--capture", help="Save an ingest token and keep your operator login.")
+@flag("--capture", help="Save an ingest:client token and keep your operator login.")
 @flag("--with-token", help="Read one token from stdin for unattended login.")
 def cmd_login(
     url: str | None, server: str | None, capture: bool, with_token: bool
@@ -888,7 +939,7 @@ def cmd_login(
     url = named_value(url, server, "--server")
     if capture:
         override, key = "SEDIMENT_INGEST_TOKEN", "SEDIMENT_API_BEARER_TOKEN"
-        expected, prefix = "ingest", "capture_"
+        expected, prefix = "ingest:client", "capture_"
         action = "capture credential enrolled for"
     else:
         override, key = "SEDIMENT_SESSION_TOKEN", "SEDIMENT_OPERATOR_TOKEN"
@@ -909,11 +960,11 @@ def cmd_login(
     if me["authority"] != expected:
         hint = {
             "operator": "omit --capture to save an operator token",
-            "ingest": "use --capture to save an ingest token",
+            "ingest:client": "use --capture to save an ingest token",
             "retrieval": "retrieval tokens cannot be used for login",
         }
         raise ValueError(
-            f"{expected} authority required for this login; {hint[me['authority']]}"
+            f"{expected} authority required for this login; {hint.get(me['authority'], 'integration tokens cannot be used for login')}"
         )
     cfg = read_config(for_update=True)
     servers = saved_servers(cfg)
@@ -929,13 +980,16 @@ def cmd_login(
                 identity = probe_me(url, ingest)
             except ClientError as exc:
                 raise ValueError(f"capture enrollment failed: {exc}") from exc
-            if identity["authority"] != "ingest" or identity["org_id"] != me["org_id"]:
+            if (
+                identity["authority"] != "ingest:client"
+                or identity["org_id"] != me["org_id"]
+            ):
                 raise ValueError(
-                    "ingest authority for the same org is required for capture enrollment"
+                    "ingest:client authority for the same org is required for capture enrollment"
                 )
             entry.update(
                 capture_token=ingest,
-                capture_authority="ingest",
+                capture_authority="ingest:client",
                 capture_client_id=identity["client_id"],
             )
     cfg.update(current=url, servers=servers)

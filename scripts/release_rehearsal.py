@@ -148,12 +148,20 @@ def exercise_installed_smoke(
     workspace.mkdir(parents=True, exist_ok=True)
     configure_libpq()
     org = "release-rehearsal"
-    token = "synthetic-rehearsal-ingest-3f471ad1"
+    tokens = {
+        name: f"synthetic-rehearsal-{name}-3f471ad1"
+        for name in ("client", "gateway", "ci", "compute")
+    }
     server_root = workspace / "server"
     env = {
         **os.environ,
         "SEDIMENT_ORG_ID": org,
-        "SEDIMENT_API_BEARER_TOKEN": token,
+        "SEDIMENT_INGEST_TOKENS": json.dumps(
+            {
+                name: {"scope": f"ingest:{name}", "token": token}
+                for name, token in tokens.items()
+            }
+        ),
         "SEDIMENT_OPERATOR_TOKEN": "synthetic-rehearsal-operator-480b1229",
         "SEDIMENT_GITHUB_WEBHOOK_SECRET": "synthetic-rehearsal-webhook-19e5debf",
         "SEDIMENT_MIRROR_PATH": str(server_root / "mirror"),
@@ -256,9 +264,26 @@ def exercise_installed_smoke(
                         },
                     },
                 }
+
+                def authorization(name):
+                    return {"Authorization": "Bearer " + tokens[name]}
+
+                for name in tokens:
+                    me = httpx.get(f"{url}/v1/me", headers=authorization(name))
+                    require(
+                        me.status_code == 200
+                        and me.json()["authority"] == f"ingest:{name}",
+                        "scope probe failed",
+                    )
+                denied = httpx.post(
+                    f"{url}/ingest/gateway",
+                    headers=authorization("client"),
+                    json=payload,
+                )
+                require(denied.status_code == 403, "client wrote a gateway claim")
                 response = httpx.post(
                     f"{url}/ingest/gateway",
-                    headers={"Authorization": f"Bearer {token}"},
+                    headers=authorization("gateway"),
                     json=payload,
                     timeout=10,
                 )

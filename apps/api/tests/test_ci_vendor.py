@@ -32,7 +32,7 @@ def _valid_payload(**over) -> dict:
     return base
 
 
-AUTH = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
+AUTH = {"Authorization": "Bearer test-ci-credential-3a7e-9d21"}
 
 
 def test_ci_vendor_store_and_facts_count(client: TestClient) -> None:
@@ -368,7 +368,7 @@ def test_ci_vendor_descriptive_content_survives_authenticated_outcome_read(clien
     response = client.get(
         "/query/ci/outcome",
         params={"provider": payload["provider"], "run_id": payload["run_id"]},
-        headers=AUTH,
+        headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
     )
     assert response.status_code == 200
     for field in ["workflow_name", "run_url", "reason"]:
@@ -397,7 +397,7 @@ def test_ci_failure_page_preserves_descriptive_content(client):
             "captured_after": (instant - timedelta(days=1)).isoformat(),
             "captured_before": (instant + timedelta(days=1)).isoformat(),
         },
-        headers=AUTH,
+        headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
     )
     assert response.status_code == 200
     assert response.json()["outcomes"][0]["reason"] == value

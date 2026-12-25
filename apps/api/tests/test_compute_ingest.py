@@ -8,7 +8,7 @@ from sediment_api.config import settings
 from sediment_api.main import app
 from sediment_core import ComputeAllocationSource, FactTable
 
-INGEST = {"Authorization": "Bearer test-ingest-token-3a7e-9d21"}
+INGEST = {"Authorization": "Bearer test-compute-credential-3a7e-9d21"}
 OPERATOR = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
 
 

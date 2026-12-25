@@ -1600,7 +1600,7 @@ def test_server_keeps_generated_tokens_out_of_output_and_logs(
     import secrets
 
     # An external database takes no generated role passwords.
-    tokens = [f"generated-private-secret-{index}" for index in range(3)]
+    tokens = [f"generated-private-secret-{index}" for index in range(6)]
     generated = iter(tokens)
     monkeypatch.setattr(secrets, "token_hex", lambda _size: next(generated))
     root = tmp_path / "server-root"

@@ -159,7 +159,11 @@ def test_post_url_is_validated_before_the_http_client_opens(monkeypatch) -> None
     )
 
     with pytest.raises(api_client.ClientError, match="HTTPS"):
-        api_client.post_json("/v1/logs", {})
+        api_client.post_json(
+            "/v1/logs",
+            {},
+            login=("http://sediment.example.com", "never-send-this-token"),
+        )
 
 
 def test_persisted_url_is_validated_before_the_http_client_opens(

@@ -14,7 +14,7 @@ from sqlalchemy.pool import NullPool
 from sediment_api.config import settings
 from sediment_api.main import app
 
-AUTH = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
+AUTH = {"Authorization": "Bearer test-gateway-credential-3a7e-9d21"}
 
 
 def test_runtime_database_outage_preserves_http_contracts_and_credentials(
@@ -110,7 +110,14 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
             valid = client.post(
                 "/ingest/gateway", headers=headers, content=gateway_bytes
             )
-            otlp = client.post("/v1/logs", headers=headers, content=otlp_bytes)
+            otlp = client.post(
+                "/v1/logs",
+                headers={
+                    "Authorization": "Bearer test-ingest-token-3a7e-9d21",
+                    "Content-Type": "application/json",
+                },
+                content=otlp_bytes,
+            )
 
         finally:
             try:
@@ -129,7 +136,14 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
         restored_gateway = client.post(
             "/ingest/gateway", headers=headers, content=gateway_bytes
         )
-        restored_otlp = client.post("/v1/logs", headers=headers, content=otlp_bytes)
+        restored_otlp = client.post(
+            "/v1/logs",
+            headers={
+                "Authorization": "Bearer test-ingest-token-3a7e-9d21",
+                "Content-Type": "application/json",
+            },
+            content=otlp_bytes,
+        )
         assert restored_gateway.status_code == restored_otlp.status_code == 200
         assert restored_gateway.json()["stored"] is True
         assert restored_otlp.json() == {}
@@ -157,7 +171,14 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
         replay_gateway = client.post(
             "/ingest/gateway", headers=headers, content=gateway_bytes
         )
-        replay_otlp = client.post("/v1/logs", headers=headers, content=otlp_bytes)
+        replay_otlp = client.post(
+            "/v1/logs",
+            headers={
+                "Authorization": "Bearer test-ingest-token-3a7e-9d21",
+                "Content-Type": "application/json",
+            },
+            content=otlp_bytes,
+        )
         assert replay_gateway.status_code == replay_otlp.status_code == 200
         assert replay_gateway.json()["stored"] is False
         assert replay_otlp.json() == {}

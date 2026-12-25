@@ -375,18 +375,14 @@ def test_push_mirror_failure_is_never_an_error_response(
 def test_push_production_policy_rejects_local_clone_url_quietly(
     client: TestClient, tmp_path: Path, monkeypatch
 ) -> None:
-    # Production posture: a local-path clone_url is refused by MirrorPolicy
-    # before any git runs — nothing on disk, and still a clean 200 with the
-    # fact stored. Pin dev_mode off rather than assume the ambient env (a
-    # developer running with SEDIMENT_DEV_MODE=true must not flip this test).
     monkeypatch.setattr(settings, "dev_mode", False)
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
 
     resp = _post_push(client, _push_payload("/local/repo.git", "a" * 40))
-    assert resp.status_code == 200
-    assert resp.json()["stored"] is True
-    assert not mirrors.exists()  # rejected before init — no trace
+    assert resp.status_code == 403
+    assert app.state.fact_store.read_pushes(settings.org_id) == []
+    assert not mirrors.exists()
 
 
 def test_push_without_mirror_path_stores_fact_only(
@@ -583,7 +579,10 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         response = client.post(
             "/ingest/gateway",
             content=json.dumps(body),
-            headers={**auth, "Content-Type": "application/json"},
+            headers={
+                "Authorization": "Bearer test-gateway-credential-3a7e-9d21",
+                "Content-Type": "application/json",
+            },
         )
         assert response.status_code == 200
         assert response.json()["stored"] is True
@@ -679,7 +678,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
             "workflow_id": "corpus-workflow",
             "workflow_name": "Corpus tests",
         },
-        headers=auth,
+        headers={"Authorization": "Bearer test-ci-credential-3a7e-9d21"},
     )
     assert ci.status_code == 200
     store = app.state.fact_store

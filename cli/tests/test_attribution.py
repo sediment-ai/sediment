@@ -2859,7 +2859,7 @@ def _login_config(home: Path, url: str = "http://127.0.0.1:8000") -> None:
                         "token": "operator-405",
                         "org_id": "acme",
                         "capture_token": "tok-405",
-                        "capture_authority": "ingest",
+                        "capture_authority": "ingest:client",
                         "capture_client_id": "developer",
                     }
                 },
@@ -3223,7 +3223,7 @@ def test_doctor_server_unreachable_fails(tmp_path, monkeypatch) -> None:
     assert "unreachable" in detail
 
 
-@pytest.mark.parametrize("authority", ["ingest", "operator"])
+@pytest.mark.parametrize("authority", ["ingest:client", "operator"])
 def test_doctor_checks_capture_only_enrollment(tmp_path, monkeypatch, authority):
     mod = capture
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -3239,7 +3239,7 @@ def test_doctor_checks_capture_only_enrollment(tmp_path, monkeypatch, authority)
                 "servers": {
                     url: {
                         "capture_token": "private-capture-token",
-                        "capture_authority": "ingest",
+                        "capture_authority": "ingest:client",
                         "capture_client_id": "alice",
                     }
                 },
@@ -3256,9 +3256,9 @@ def test_doctor_checks_capture_only_enrollment(tmp_path, monkeypatch, authority)
     assert check == f"server[{url}]"
     assert "private-capture-token" not in detail
     assert requests[0].headers["Authorization"] == "Bearer private-capture-token"
-    if authority == "ingest":
+    if authority == "ingest:client":
         assert status == mod.DOCTOR_OK
-        assert "ingest token valid" in detail
+        assert "ingest:client token valid" in detail
     else:
         assert status == mod.DOCTOR_FAIL
         assert "--capture" in detail
@@ -3277,7 +3277,7 @@ def test_doctor_verifies_sourced_capture_credentials_behind_a_user_agent_filter(
             self.send_response(403 if agent.startswith("Python-urllib") else 200)
             self.end_headers()
             self.wfile.write(
-                b'{"org_id":"acme","authority":"ingest","client_id":"developer"}'
+                b'{"org_id":"acme","authority":"ingest:client","client_id":"developer"}'
             )
 
         def log_message(self, *args):
@@ -3314,7 +3314,7 @@ def test_doctor_verifies_sourced_capture_credentials_behind_a_user_agent_filter(
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert findings(result)[f"server[{url}]"] == (
-            "ok reachable, ingest token valid (org acme)"
+            "ok reachable, ingest:client token valid (org acme)"
         )
         assert received == [("/v1/me", "Bearer tok-405", "sediment-doctor/1")]
     finally:

@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Callable
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import Depends, Header, HTTPException, Request
 from sediment_capture import verify_signature
-from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, FactStore, NonEmptyId
+from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, FactStore, NonEmptyId, ForgeHost
+from sediment_core.store import VerifiedSource
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .config import settings
+from .config import IngestScope, settings
 
 # ponytail: 25 MB matches GitHub's webhook cap; setting only if a non-GitHub forge needs it
 MAX_BODY_BYTES = 25 * 1024 * 1024
@@ -114,7 +117,7 @@ class BodySizeLimitMiddleware:
 class CredentialIdentity:
     """Configured authority only; never a tenant or captured developer identity."""
 
-    authority: Literal["ingest", "operator", "retrieval"]
+    authority: IngestScope | Literal["operator", "retrieval"]
     client_id: str
 
 
@@ -137,10 +140,10 @@ def verify_token(authorization: str | None = Header(None)) -> CredentialIdentity
             else "",
             CredentialIdentity("retrieval", "retrieval"),
         ),
-        (settings.api_bearer_token, CredentialIdentity("ingest", "legacy")),
+        (settings.api_bearer_token, CredentialIdentity("ingest:client", "legacy")),
         *(
-            (token.get_secret_value(), CredentialIdentity("ingest", client_id))
-            for client_id, token in settings.ingest_tokens.items()
+            (entry.token.get_secret_value(), CredentialIdentity(entry.scope, client_id))
+            for client_id, entry in settings.ingest_tokens.items()
         ),
     ]
     for token, candidate in candidates:
@@ -151,13 +154,21 @@ def verify_token(authorization: str | None = Header(None)) -> CredentialIdentity
     return identity
 
 
-def verify_ingest_token(
-    identity: CredentialIdentity = Depends(verify_token),
-) -> CredentialIdentity:
-    """Capture accepts ingest clients and explicit operator demonstrations."""
-    if identity.authority not in {"ingest", "operator"}:
-        raise HTTPException(status_code=403, detail="Ingest authority required")
-    return identity
+_SOURCES: dict[IngestScope, VerifiedSource] = {
+    "ingest:client": VerifiedSource.CLIENT,
+    "ingest:gateway": VerifiedSource.GATEWAY,
+    "ingest:ci": VerifiedSource.CI,
+    "ingest:compute": VerifiedSource.PLATFORM,
+}
+
+
+def require_ingest(scope: IngestScope) -> Callable[..., VerifiedSource]:
+    def verify(identity: CredentialIdentity = Depends(verify_token)) -> VerifiedSource:
+        if identity.authority != scope:
+            raise HTTPException(status_code=403, detail=f"{scope} authority required")
+        return _SOURCES[scope]
+
+    return verify
 
 
 def verify_operator_token(
@@ -233,9 +244,95 @@ async def _read_body_capped(request: Request, limit: int) -> bytearray:
     return buf
 
 
+@dataclass(frozen=True)
+class VerifiedWebhook:
+    payload: dict[str, object]
+    host: ForgeHost
+    source: VerifiedSource = VerifiedSource.FORGE
+
+
+def _matches_forge_url(key: str, url: str, host: str) -> bool:
+    if not url.isascii() or not url.isprintable() or "\\" in url or " " in url:
+        return False
+    if key == "ssh_url" and url.startswith("git@"):
+        server, sep, path = url[4:].partition(":")
+        return bool(sep and path and server.lower() == host)
+    try:
+        parsed = urlsplit(url)
+        if (
+            key == "clone_url"
+            and settings.dev_mode
+            and not parsed.netloc
+            and parsed.scheme in {"", "file"}
+            and parsed.path.startswith("/")
+            and not url.startswith("//")
+        ):
+            return True
+        if (
+            parsed.scheme not in {"http", "https", "git", "ssh"}
+            or parsed.port is not None
+        ):
+            return False
+        if "@" in parsed.netloc and not (
+            parsed.scheme == "ssh"
+            and parsed.netloc.startswith("git@")
+            and parsed.netloc.count("@") == 1
+        ):
+            return False
+        if parsed.hostname == host:
+            return True
+        return (
+            host == "github.com"
+            and parsed.hostname == "api.github.com"
+            and key
+            not in {"html_url", "clone_url", "git_url", "ssh_url", "svn_url", "compare"}
+        )
+    except ValueError:
+        return False
+
+
+def _check_forge_host(payload: dict[str, object], host: str) -> None:
+    """Check forge identity links, excluding external user content such as homepages."""
+    pending: list[object] = [payload]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            for key, value in item.items():
+                if key in {
+                    "repository",
+                    "repo",
+                    "head_repository",
+                    "head",
+                    "base",
+                    "parent",
+                    "source",
+                    "workflow_run",
+                    "workflow",
+                    "pull_request",
+                    "pull_requests",
+                    "commits",
+                    "head_commit",
+                }:
+                    pending.append(value)
+                elif value is None:
+                    continue
+                elif key in {"host", "repository_host", "forge_host", "github_host"}:
+                    if not isinstance(value, str) or value.lower() != host:
+                        raise HTTPException(
+                            status_code=403, detail="Conflicting forge host"
+                        )
+                elif (key in {"url", "compare"} or key.endswith("_url")) and (
+                    not isinstance(value, str)
+                    or not _matches_forge_url(key, value, host)
+                ):
+                    raise HTTPException(status_code=403, detail="Conflicting forge URL")
+
+
 async def read_verified_webhook(
     request: Request, signature: str | None
-) -> dict[str, object]:
+) -> VerifiedWebhook:
     """Read the raw body, verify its GitHub HMAC signature, return parsed JSON.
 
     Raises 401 if the signature is missing or invalid (an unsigned request
@@ -245,6 +342,7 @@ async def read_verified_webhook(
     pre-auth read is bounded.
     """
     body_bytes = await _read_body_capped(request, MAX_BODY_BYTES)
+    host = settings.github_host
     if not verify_signature(
         body_bytes, signature or "", settings.github_webhook_secret
     ):
@@ -261,4 +359,5 @@ async def read_verified_webhook(
         # Signature-valid but not a JSON object: an authenticated caller sent
         # a malformed body. 400, not 500 — and not 401, the HMAC passed.
         raise HTTPException(status_code=400, detail="invalid JSON body")
-    return payload
+    _check_forge_host(payload, host)
+    return VerifiedWebhook(payload, host)

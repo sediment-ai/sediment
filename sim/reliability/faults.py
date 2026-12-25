@@ -86,7 +86,7 @@ def unavailable(r, key):
         status == 503
         and len(data) <= 4096
         and CANARY.encode() not in data
-        and os.environ["SEDIMENT_API_BEARER_TOKEN"].encode() not in data,
+        and os.environ["SEDIMENT_GATEWAY_INGEST_TOKEN"].encode() not in data,
         "unsafe or unexpected database refusal",
     )
     require(
@@ -453,7 +453,7 @@ def buffer_exhaustion(book, engine, cluster, r, args):
     finally:
         queue.chmod(0o700)
     r["blocked"] = delivery.replay(
-        queue, env=dict(env, SEDIMENT_API_BEARER_TOKEN="invalid")
+        queue, env=dict(env, SEDIMENT_GATEWAY_INGEST_TOKEN="invalid")
     )
     require(
         r["blocked"]["blocked"] == 1 and delivery.replay(queue)["attempted"] == 0,

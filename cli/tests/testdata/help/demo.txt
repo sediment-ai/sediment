@@ -1,7 +1,8 @@
 Usage: sediment demo [OPTIONS]
 
-  Use an operator login to store and verify two synthetic Facts. Repeats reuse
-  the same IDs. Agent settings stay unchanged.
+  Use client and gateway tokens to send two synthetic Facts and an operator
+  login to verify them. Repeats reuse the same IDs. Agent settings stay
+  unchanged.
 
 Options:
   --force     Allow synthetic Facts on a remote server.

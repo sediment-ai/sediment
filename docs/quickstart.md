@@ -52,7 +52,9 @@ sediment login http://127.0.0.1:8000
 Login reads the operator and capture tokens from
 `~/.sediment/server/server.env` and reports
 `logged in to http://127.0.0.1:8000 (org default)`.
-This local demo grants both. Team enrollment gives capture only.
+Loopback login saves the operator and `ingest:client` credentials separately.
+The demo reads a separate gateway key from the new server’s private
+`server.env`. Team enrollment grants only `ingest:client`.
 
 With a custom `sediment server --root`, pipe that server's operator token
 to the `sediment login --with-token --server` command printed at startup.

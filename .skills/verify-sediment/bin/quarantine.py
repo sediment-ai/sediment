@@ -304,7 +304,10 @@ def verify(home, bootstrap, evidence, manifest, comparison, log, fixture):
                 client,
                 "/ingest/gateway",
                 json.dumps(call).encode(),
-                {"Authorization": "Bearer " + keys["SEDIMENT_API_BEARER_TOKEN"]},
+                {
+                    "Authorization": "Bearer "
+                    + json.loads(keys["SEDIMENT_INGEST_TOKENS"])["gateway"]["token"]
+                },
                 log,
             )
             for name, call in calls.items()

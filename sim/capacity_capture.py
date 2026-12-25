@@ -2,6 +2,7 @@
 """Loopback gateway with a synthetic provider and deterministic callback clock."""
 
 import contextvars
+import json
 import os
 import secrets
 import socket
@@ -98,7 +99,10 @@ def gateway(store, url):
             SEDIMENT_ORG_ID=ORG,
             SEDIMENT_DATABASE_URL=url,
             SEDIMENT_DEV_MODE="true",
-            SEDIMENT_API_BEARER_TOKEN=token,
+            SEDIMENT_GATEWAY_INGEST_TOKEN=token,
+            SEDIMENT_INGEST_TOKENS=json.dumps(
+                {"gateway": {"scope": "ingest:gateway", "token": token}}
+            ),
             SEDIMENT_INGEST_URL=f"http://127.0.0.1:{sock.getsockname()[1]}",
         )
         with patch.dict(os.environ, env, clear=True):

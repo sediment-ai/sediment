@@ -27,8 +27,10 @@ from sediment_core import (
     UtcRepresentableDatetime,
 )
 
+from sediment_core.store import VerifiedSource
+
 from ..config import settings
-from ..deps import get_store, verify_ingest_token
+from ..deps import get_store, require_ingest
 from ..ingest_envelopes import IngestReceipt
 from . import BODY_TOO_LARGE, INGEST_UNAVAILABLE
 
@@ -97,7 +99,7 @@ class ComputeAllocationRequest(BaseModel):
 )
 def ingest_compute_allocation(
     body: ComputeAllocationRequest,
-    _: None = Depends(verify_ingest_token),
+    source: VerifiedSource = Depends(require_ingest("ingest:compute")),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt:
     allocation = ComputeAllocation(
@@ -108,5 +110,5 @@ def ingest_compute_allocation(
         memory_bytes=body.memory_bytes,
         occurred_at=body.occurred_at,
     )
-    receipt = store.store_compute_allocation_receipt(allocation)
+    receipt = store.store_compute_allocation_receipt(allocation, source=source)
     return IngestReceipt(fact_id=receipt.fact_id, stored=receipt.stored)

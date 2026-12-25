@@ -48,9 +48,11 @@ def test_secrets_are_private_distinct_and_capture_authority_is_named(
     secrets = [values[name] for name in names]
     assert len(set(secrets)) == len(secrets)
     assert all(len(secret) >= 64 for secret in secrets)
-    assert json.loads(values["SEDIMENT_INGEST_TOKENS"]) == {
-        "gateway": values["SEDIMENT_GATEWAY_INGEST_TOKEN"]
+    grants = json.loads(values["SEDIMENT_INGEST_TOKENS"])
+    assert {k: v["scope"] for k, v in grants.items()} == {
+        k: f"ingest:{k}" for k in ("gateway", "ci", "compute")
     }
+    assert grants["gateway"]["token"] == values["SEDIMENT_GATEWAY_INGEST_TOKEN"]
     assert values["SEDIMENT_OPERATOR_TOKEN"] not in values["SEDIMENT_INGEST_TOKENS"]
     assert values["SEDIMENT_API_BEARER_TOKEN"] == ""
 
@@ -97,9 +99,10 @@ def test_named_clients_can_enroll_from_a_generated_environment(tmp_path):
     assert result.returncode == 0, result.stderr
     values = dotenv_values(path)
     clients = json.loads(values["SEDIMENT_INGEST_TOKENS"])
-    assert set(clients) == {"gateway", "alice-laptop", "bob.desktop"}
-    tokens = list(clients.values())
-    assert len(set(tokens)) == 3
+    assert set(clients) == {"gateway", "ci", "compute", "alice-laptop", "bob.desktop"}
+    assert clients["alice-laptop"]["scope"] == "ingest:client"
+    tokens = [grant["token"] for grant in clients.values()]
+    assert len(set(tokens)) == 5
     assert all(len(token) == 64 for token in tokens)
     assert values["SEDIMENT_OPERATOR_TOKEN"] not in tokens
     assert all(token not in result.stdout + result.stderr for token in tokens)
@@ -111,7 +114,7 @@ def test_named_clients_can_enroll_from_a_generated_environment(tmp_path):
             sys.executable,
             "-c",
             "from sediment_api.config import settings; "
-            "settings.validate_production_security()",
+            "assert not settings.validate_production_security()",
         ],
         cwd=tmp_path,
         env={
@@ -131,6 +134,8 @@ def test_named_clients_can_enroll_from_a_generated_environment(tmp_path):
         ("legacy",),
         ("retrieval",),
         ("gateway",),
+        ("ci",),
+        ("compute",),
         ("alice", "alice"),
         ("",),
         ("a" * 65,),
@@ -157,6 +162,8 @@ def test_pilot_environment_selects_complete_stack_and_records_source(tmp_path):
     values = dotenv_values(path)
     assert set(json.loads(values["SEDIMENT_INGEST_TOKENS"])) == {
         "gateway",
+        "ci",
+        "compute",
         "alice-laptop",
     }
     assert values["COMPOSE_PROFILES"] == "https"
@@ -297,7 +304,7 @@ def _core_environment() -> dict[str, str]:
         "SEDIMENT_RUNTIME_PASSWORD": "runtime-password",
         "SEDIMENT_OPERATOR_PASSWORD": "operator-password",
         "SEDIMENT_OPERATOR_TOKEN": "operator-token",
-        "SEDIMENT_INGEST_TOKENS": '{"gateway":"gateway-ingest-token"}',
+        "SEDIMENT_INGEST_TOKENS": '{"gateway":{"scope":"ingest:gateway","token":"gateway-ingest-token"}}',
         "SEDIMENT_GATEWAY_INGEST_TOKEN": "gateway-ingest-token",
         "SEDIMENT_ORG_ID": "sediment",
         "SEDIMENT_API_BEARER_TOKEN": "api-token",
@@ -375,6 +382,7 @@ def test_compose_service_boundaries(tmp_path):
         "SEDIMENT_DEV_MODE",
         "SEDIMENT_ENABLE_DOCS",
         "SEDIMENT_GITHUB_WEBHOOK_SECRET",
+        "SEDIMENT_GITHUB_HOST",
         "SEDIMENT_MIRROR_PATH",
         "SEDIMENT_ORG_ID",
     }
@@ -384,7 +392,7 @@ def test_compose_service_boundaries(tmp_path):
         "LITELLM_MASTER_KEY",
         "HOME",
         "PYTHONPATH",
-        "SEDIMENT_API_BEARER_TOKEN",
+        "SEDIMENT_GATEWAY_INGEST_TOKEN",
         "SEDIMENT_INGEST_URL",
         "SEDIMENT_DELIVERY_DIR",
     }
@@ -410,7 +418,7 @@ def test_compose_service_boundaries(tmp_path):
     # A read-only operator invocation must not start credential provisioning.
     assert set(services["operator"]["depends_on"]) == {"postgres"}
     assert (
-        services["gateway"]["environment"]["SEDIMENT_API_BEARER_TOKEN"]
+        services["gateway"]["environment"]["SEDIMENT_GATEWAY_INGEST_TOKEN"]
         == "gateway-ingest-token"
     )
     assert (

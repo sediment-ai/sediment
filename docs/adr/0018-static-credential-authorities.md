@@ -14,26 +14,50 @@ preserve the existing self-hosted operation.
 
 ## Decision
 
-Decision: deployment configuration defines two fixed authorities. No account
-service, token database, dynamic policy engine, or tenant selection is added.
+Deployment configuration grants fixed authorities. There is no account
+service, token database, dynamic policy engine or tenant selection.
 
-`SEDIMENT_OPERATOR_TOKEN` authorizes query, report, and Fact-inspection routes.
-It also authorizes ingest for operator demonstrations.
-`SEDIMENT_INGEST_TOKENS` maps client identifiers to independent ingest secrets.
-`SEDIMENT_API_BEARER_TOKEN` remains an optional ingest-only compatibility secret.
-Production rejects missing, placeholder, duplicate, or overlapping credentials.
-It also rejects an operator, ingest, or webhook secret shorter than 24
-characters.
-Bearer secrets contain printable ASCII without whitespace so HTTP clients can
-transmit them consistently.
-Configuration validation and public diagnostics omit secret values.
+`SEDIMENT_OPERATOR_TOKEN` permits operator reads. The optional
+`SEDIMENT_RETRIEVAL_TOKEN` permits only the configured Session grant.
+Neither can write Facts, including during demonstrations.
 
-Explicit route dependencies enforce authority. `/v1/me` accepts either authority
-and returns its authority and configured client identifier with deployment and
-version metadata. The fixed identifiers `operator` and `legacy` are reserved.
-Unknown credentials return 401; known credentials without required authority
-return 403. GitHub signatures and unauthenticated health checks retain their
-existing boundaries.
+Each entry in `SEDIMENT_INGEST_TOKENS` has a unique client identifier, one
+`scope` and one `token`. For example, use
+`{"build":{"scope":"ingest:ci","token":"<secret>"}}`. Scope comes from
+configuration. The identifier carries no authority. Replace unscoped entries
+before upgrading. The optional legacy `SEDIMENT_API_BEARER_TOKEN` grants
+only `ingest:client`. Reserve `operator`, `retrieval` and `legacy`.
+
+| Verified authority | Allowed writes | Verified source |
+| --- | --- | --- |
+| `ingest:client` | `/v1/events`, `/v1/logs` | `client_self_asserted` |
+| `ingest:gateway` | `/ingest/gateway` | `gateway` |
+| `ingest:ci` | `/ingest/ci` | `ci_integration` |
+| `ingest:compute` | `/ingest/compute` | `platform` |
+| GitHub HMAC for the configured host | `/ingest/github/*` | `forge_hmac` |
+
+The API passes a typed Verified source to storage. A Session commit
+observation stays self-asserted even when it references a known Push.
+A provider name such as `github_actions` cannot turn a CI integration's
+claim into a signed delivery. Only the platform can assert a randomized
+Compute allocation. This change does not persist attestation (#598).
+
+One deployment pairs `SEDIMENT_GITHUB_WEBHOOK_SECRET` with
+`SEDIMENT_GITHUB_HOST` (default `github.com`). Verify the raw body before
+examining the event. Reject conflicting forge hosts or URLs before storage,
+including nested repository references. GitHub.com uses `api.github.com`
+for API links. Development fixtures may use local clone paths. Never
+select the trusted host from a request header, URL or payload.
+
+Reject ambiguous maps and overlapping secrets even in development.
+Production also rejects missing or placeholder credentials and secrets
+shorter than 24 characters. Bearer tokens use printable ASCII without
+whitespace. Keep credentials out of errors and logs.
+
+`/v1/me` returns the exact bearer authority, configured client identifier,
+deployment and version. Missing, unknown or revoked credentials and invalid
+signatures return 401. Insufficient scope and signed host conflicts return
+403. Health checks remain public.
 
 Credential identity never selects the organization or a Fact's developer
 identity. The deployment still binds tenancy, and capture evidence still supplies
@@ -42,7 +66,7 @@ developer identity under [ADR 0002](0002-session-aggregate-root.md).
 The CLI stores operator login separately from verified ingest enrollment.
 Capture installers and generated harness configuration consume only the latter.
 An old profile containing one unclassified token cannot supply capture credentials
-through an operator fallback. Explicit capture enrollment verifies ingest-only
+through an operator fallback. Explicit capture enrollment verifies `ingest:client`
 authority before writing private configuration.
 
 ## Consequences
@@ -53,7 +77,7 @@ API does not promise hot reload or issue tokens. Operators must not reuse a
 retired secret under another client identifier or the legacy setting.
 
 Existing users of the legacy bearer token must obtain operator credentials for
-read operations. Capture clients can retain an ingest-only credential. Operator
+read operations. Re-enroll capture clients with a client-scoped token. Operator
 login and capture enrollment are separate steps for a remote deployment; the
 local evaluation server can generate and enroll both deliberately.
 

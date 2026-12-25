@@ -19,7 +19,7 @@ from sediment_api.main import app
 
 
 def _auth() -> dict[str, str]:
-    return {"Authorization": f"Bearer {settings.api_bearer_token}"}
+    return {"Authorization": "Bearer test-gateway-credential-3a7e-9d21"}
 
 
 def _store() -> FactStore:

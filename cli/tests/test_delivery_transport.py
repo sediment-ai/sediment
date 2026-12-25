@@ -181,7 +181,7 @@ def test_acknowledgments_do_not_overclaim_facts(
 ):
     with server([(200, reply)]) as (url, received):
         env = (
-            {"SEDIMENT_INGEST_URL": url, "SEDIMENT_API_BEARER_TOKEN": "token"}
+            {"SEDIMENT_INGEST_URL": url, "SEDIMENT_GATEWAY_INGEST_TOKEN": "token"}
             if channel == "gateway"
             else {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
         )
@@ -254,7 +254,7 @@ def test_replay_normalizes_supported_endpoint_formats(
             if channel == "events"
             else {
                 "SEDIMENT_INGEST_URL": configured,
-                "SEDIMENT_API_BEARER_TOKEN": "active",
+                "SEDIMENT_GATEWAY_INGEST_TOKEN": "active",
             }
         )
         assert delivery.replay(queue, env=env)["acknowledged"] == 1
@@ -408,7 +408,7 @@ def test_storage_fault_falls_back_once_with_original_request(
                 "SEDIMENT_EVENTS_ENDPOINT": url,
                 "SEDIMENT_INGEST_URL": url,
                 "SEDIMENT_INGEST_TOKEN": "synthetic-token",
-                "SEDIMENT_API_BEARER_TOKEN": "synthetic-token",
+                "SEDIMENT_GATEWAY_INGEST_TOKEN": "synthetic-token",
             }
             result = delivery.deliver(request, env=env)
             assert result.status == "acknowledged"
@@ -799,7 +799,7 @@ d._record_receipt = stop
         env = {
             "SEDIMENT_DELIVERY_DIR": str(queue),
             "SEDIMENT_INGEST_URL": url,
-            "SEDIMENT_API_BEARER_TOKEN": "t",
+            "SEDIMENT_GATEWAY_INGEST_TOKEN": "t",
         }
         assert _process(code, env).returncode == 73
         # Dead worker lease recovers immediately without blocking replay.
@@ -1400,7 +1400,7 @@ def test_gateway_local_origin_direct_and_replay_use_live_policy(
         env = {
             "SEDIMENT_INGEST_URL": origin,
             "SEDIMENT_GATEWAY_LOCAL_HTTP_ORIGIN": origin,
-            "SEDIMENT_API_BEARER_TOKEN": "synthetic",
+            "SEDIMENT_GATEWAY_INGEST_TOKEN": "synthetic",
         }
         request = delivery.prepare_request("gateway", origin, b'{"private":"prepared"}')
         assert delivery.send_once(request, env=env).status == "acknowledged"

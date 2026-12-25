@@ -36,8 +36,10 @@ from sediment_core import (
     WorkflowPath,
 )
 
+from sediment_core.store import VerifiedSource
+
 from ..config import settings
-from ..deps import get_store, verify_ingest_token
+from ..deps import get_store, require_ingest
 from ..ingest_envelopes import IngestReceipt
 from . import BODY_TOO_LARGE, INGEST_UNAVAILABLE, REPOSITORY_CONFLICT
 
@@ -104,7 +106,7 @@ class VendorCIRequest(BaseModel):
 
 @router.post(
     "/ci",
-    summary="CI outcome facts from any non-GitHub pipeline.",
+    summary="CI outcome Facts reported by a CI integration.",
     description=(
         '`{"fact_id": "<uuid>", "stored": <bool>}`. The envelope forbids unknown '
         "fields: a caller naming an org or inventing a field is rejected at the "
@@ -114,7 +116,7 @@ class VendorCIRequest(BaseModel):
 )
 def ingest_ci_vendor(
     body: VendorCIRequest,
-    _: None = Depends(verify_ingest_token),
+    source: VerifiedSource = Depends(require_ingest("ingest:ci")),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt:
     outcome = CIOutcome(
@@ -140,5 +142,5 @@ def ingest_ci_vendor(
         source_spec_version=body.source_spec_version,
         source_event_id=body.source_event_id,
     )
-    receipt = store.store_ci_outcome_receipt(outcome)
+    receipt = store.store_ci_outcome_receipt(outcome, source=source)
     return IngestReceipt(fact_id=receipt.fact_id, stored=receipt.stored)
