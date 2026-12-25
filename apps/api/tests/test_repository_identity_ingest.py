@@ -336,3 +336,57 @@ def test_forge_rejects_bad_signatures_and_conflicting_signed_hosts(client, kind)
         payload["workflow_run"]["html_url"] = "https://other.example/run"
         assert _post(client, kind, payload).status_code == 403
     assert _facts(kind) == []
+
+
+FORGE_KINDS = ["push", "workflow_run", "pull_request_merge", "pull_request_revision"]
+
+
+@pytest.mark.parametrize("kind", FORGE_KINDS)
+def test_mirrored_repository_webhooks_are_stored(client, kind):
+    payload = _payload(kind)
+    payload["repository"]["mirror_url"] = "git://git.example.org/acme/x.git"
+    response = _post(client, kind, payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["stored"] is True
+
+
+@pytest.mark.parametrize("kind", FORGE_KINDS)
+def test_ghe_com_webhooks_use_the_tenant_api_and_ssh_forms(client, monkeypatch, kind):
+    from sediment_api.config import settings
+
+    host = "octocorp.ghe.com"
+    monkeypatch.setattr(settings, "github_host", host)
+    payload = json.loads(json.dumps(_payload(kind)).replace("github.com", host))
+    payload["repository"].update(
+        url=f"https://api.{host}/repos/acme/x", ssh_url=f"octocorp@{host}:acme/x.git"
+    )
+    for key, value in (
+        ("url", "https://api.other.ghe.com/repos/acme/x"),
+        ("html_url", f"https://api.{host}/acme/x"),
+        ("ssh_url", f"other@{host}:acme/x.git"),
+        ("ssh_url", "octocorp@other.ghe.com:acme/x.git"),
+    ):
+        body = {**payload, "repository": {**payload["repository"], key: value}}
+        assert _post(client, kind, body).status_code == 403
+    assert _facts(kind) == []
+    response = _post(client, kind, payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["stored"] is True
+
+
+def test_misrouted_event_with_external_links_is_skipped(client):
+    from sediment_api.config import settings
+
+    body = json.dumps(
+        {**_payload("push"), "target_url": "https://ci.example.org/1"}
+    ).encode()
+    response = client.post(
+        "/ingest/github/push",
+        content=body,
+        headers={
+            "X-GitHub-Event": "status",
+            "X-Hub-Signature-256": sign_payload(body, settings.github_webhook_secret),
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["skipped"] is True

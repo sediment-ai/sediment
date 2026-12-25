@@ -254,9 +254,13 @@ class VerifiedWebhook:
 def _matches_forge_url(key: str, url: str, host: str) -> bool:
     if not url.isascii() or not url.isprintable() or "\\" in url or " " in url:
         return False
-    if key == "ssh_url" and url.startswith("git@"):
-        server, sep, path = url[4:].partition(":")
-        return bool(sep and path and server.lower() == host)
+    # GHE.com tenants use their subdomain as the SSH user and a separate API host.
+    tenant = host.removesuffix(".ghe.com") if host.endswith(".ghe.com") else None
+    ssh_users = {"git", tenant}
+    if key == "ssh_url" and "://" not in url:
+        user, _, address = url.partition("@")
+        server, sep, path = address.partition(":")
+        return bool(user in ssh_users and sep and path and server.lower() == host)
     try:
         parsed = urlsplit(url)
         if (
@@ -275,24 +279,23 @@ def _matches_forge_url(key: str, url: str, host: str) -> bool:
             return False
         if "@" in parsed.netloc and not (
             parsed.scheme == "ssh"
-            and parsed.netloc.startswith("git@")
+            and parsed.netloc.partition("@")[0] in ssh_users
             and parsed.netloc.count("@") == 1
         ):
             return False
         if parsed.hostname == host:
             return True
         return (
-            host == "github.com"
-            and parsed.hostname == "api.github.com"
-            and key
-            not in {"html_url", "clone_url", "git_url", "ssh_url", "svn_url", "compare"}
+            key == "url"
+            and (host == "github.com" or tenant is not None)
+            and parsed.hostname == f"api.{host}"
         )
     except ValueError:
         return False
 
 
 def _check_forge_host(payload: dict[str, object], host: str) -> None:
-    """Check forge identity links, excluding external user content such as homepages."""
+    """Check identity links only. Others, such as mirror_url, can name another host."""
     pending: list[object] = [payload]
     while pending:
         item = pending.pop()
@@ -323,7 +326,7 @@ def _check_forge_host(payload: dict[str, object], host: str) -> None:
                         raise HTTPException(
                             status_code=403, detail="Conflicting forge host"
                         )
-                elif (key in {"url", "compare"} or key.endswith("_url")) and (
+                elif key in {"url", "html_url", "clone_url", "ssh_url"} and (
                     not isinstance(value, str)
                     or not _matches_forge_url(key, value, host)
                 ):

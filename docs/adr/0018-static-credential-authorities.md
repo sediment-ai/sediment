@@ -45,9 +45,12 @@ Compute allocation. This change does not persist attestation (#598).
 One deployment pairs `SEDIMENT_GITHUB_WEBHOOK_SECRET` with
 `SEDIMENT_GITHUB_HOST` (default `github.com`). Verify the raw body before
 examining the event. Reject conflicting forge hosts or URLs before storage,
-including nested repository references. GitHub.com uses `api.github.com`
-for API links. Development fixtures may use local clone paths. Never
-select the trusted host from a request header, URL or payload.
+including nested repository references. Check only the links that
+identify a repository, commit, run or pull request (`url`, `html_url`,
+`clone_url` and `ssh_url`). Others, such as `mirror_url`, can name another
+host. GitHub.com and GHE.com tenants use `api.<host>` for API links.
+Development fixtures may use local clone paths. Never select the trusted
+host from a request header, URL or payload.
 
 Reject ambiguous maps and overlapping secrets even in development.
 Production also rejects missing or placeholder credentials and secrets
