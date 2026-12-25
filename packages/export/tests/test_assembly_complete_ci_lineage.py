@@ -290,7 +290,7 @@ def test_declared_ci_population_is_bounded_before_consumption(
     from sediment_export import attributed_completions as owner
 
     bundle, mirrors, context, _, outcome, _ = _alias_scenario(tmp_path, postgres_store)
-    monkeypatch.setattr(owner, "REPOSITORY_IDENTITY_LIMIT", 2)
+    monkeypatch.setattr(owner, "TRAINING_FACT_ROW_LIMIT", 2)
     consumed = 0
 
     def population():

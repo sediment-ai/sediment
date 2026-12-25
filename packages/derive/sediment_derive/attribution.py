@@ -38,7 +38,7 @@ from sediment_core import (
     NonEmptyId,
     OrgId,
     Push,
-    RepoSlug,
+    RequiredRepoSlug,
     normalize_commit_sha,
 )
 from sediment_core.store import PushSummary
@@ -155,7 +155,7 @@ class Attribution:
     attribution always supersedes a similarity guess for the same key."""
 
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     commit_sha: CommitSha
     file_path: str
     inference_call_id: NonEmptyId

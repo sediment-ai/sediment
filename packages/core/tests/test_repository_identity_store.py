@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 import sediment_core as core
 
@@ -114,45 +116,6 @@ def test_rename_receipt_is_immutable_bounded_and_quarantinable(postgres_store):
     ]
 
 
-def test_identity_population_is_complete_bounded_and_snapshot_consistent(
-    postgres_store,
-):
-    first = push(push_id="source")
-    postgres_store.store_push(first)
-    with postgres_store.read_snapshot() as snapshot:
-        rows = snapshot.read_repository_identities("acme", captured_through=T0, limit=1)
-        assert len(rows) == 1
-        assert rows[0].source_fact_id == "source"
-        assert rows[0].repository_id == "12345"
-        assert rows[0].captured_at == T0
-        postgres_store.store_push(push(push_id="later", repository_id="67890"))
-        assert (
-            snapshot.read_repository_identities("acme", captured_through=T0, limit=1)
-            == rows
-        )
-    with pytest.raises(core.OperationalReportLimitExceeded):
-        postgres_store.read_repository_identities("acme", captured_through=T0, limit=1)
-    postgres_store.quarantine_fact(
-        "acme", core.FactTable.PUSHES, "source", reason="test"
-    )
-    rows = postgres_store.read_repository_identities(
-        "acme", captured_through=T0, limit=1
-    )
-    assert [row.source_fact_id for row in rows] == ["later"]
-    assert (
-        postgres_store.read_repository_identities(
-            "elsewhere", captured_through=T0, limit=1
-        )
-        == []
-    )
-    assert (
-        postgres_store.read_repository_identities(
-            "acme", captured_through=T0 - timedelta(microseconds=1), limit=1
-        )
-        == []
-    )
-
-
 def ci(**overrides):
     return core.CIOutcome(
         **{
@@ -211,7 +174,9 @@ def test_pr_identity_keeps_independent_head_and_complete_population(postgres_sto
     with pytest.raises(core.RepositoryIdentityConflict):
         postgres_store.store_pull_request_revision(revision(head_repository_id="777"))
     assert postgres_store.store_pull_request_revision(revision(repository_id="777"))
-    rows = postgres_store.read_repository_identities("acme", captured_through=T0)
+    rows, _ = postgres_store.read_repository_evidence(
+        "acme", captured_through=T0, repositories=None
+    )
     assert {(row.role, row.repository_id) for row in rows} == {
         ("repo", "12345"),
         ("repo", "777"),
@@ -358,78 +323,6 @@ def test_pr_merge_duplicate_uses_lifetime_and_retains_original_head(postgres_sto
         )
 
 
-def test_identity_migration_0016_preserves_identified_repository_facts(
-    postgres_database_factory,
-):
-    import json
-    from alembic import command
-    from sqlalchemy import MetaData, Table, create_engine
-    from sediment_core.postgres_migrations import _alembic_config, upgrade_database
-
-    url = postgres_database_factory(migrated=False)
-    engine = create_engine(url)
-    prior_push = push(push_id="source")
-    prior_ci = ci()
-    prior_revision = revision()
-    prior_merge = core.PullRequestMerge(
-        **{**prior_revision.model_dump(), "merge_commit_sha": "c" * 40, "merged_at": T0}
-    )
-    prior_observation = core.SessionCommitObservation(
-        org_id="acme",
-        repo="acme/old",
-        commit_sha="a" * 40,
-        session_id="session",
-        source_push_id="source",
-        captured_at=T0,
-        **IDENTITY,
-    )
-    originals = dict(
-        pushes=prior_push,
-        ci_outcomes=prior_ci,
-        pull_request_revisions=prior_revision,
-        pull_request_merges=prior_merge,
-        session_commit_observations=prior_observation,
-    )
-    try:
-        with engine.connect() as connection:
-            config = _alembic_config()
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0015_api_lookup_indexes")
-        old = MetaData()
-        for name, fact in originals.items():
-            table = Table(name, old, autoload_with=engine)
-            values = {
-                key: value
-                for key, value in fact.model_dump(mode="python").items()
-                if key in table.c
-            }
-            for key in (
-                "raw",
-                "clone_url",
-                "workflow_name",
-                "run_url",
-                "provider_result",
-                "error_type",
-                "reason",
-                "source_event_type",
-                "source_spec_version",
-            ):
-                if key in values and values[key] is not None:
-                    values[key] = json.dumps(values[key], ensure_ascii=True)
-            with engine.begin() as connection:
-                connection.execute(table.insert().values(**values))
-        upgrade_database(url)
-        upgrade_database(url)
-        store = core.FactStore(engine)
-        for name, original in originals.items():
-            assert getattr(store, "read_" + name)("acme") == [original]
-        population = store.read_repository_identities("acme", captured_through=T0)
-        assert len(population) == 7
-        assert all(item.repository_id is not None for item in population)
-    finally:
-        engine.dispose()
-
-
 def test_concurrent_competing_repository_claims_keep_one_ci_identity(postgres_store):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -446,35 +339,133 @@ def test_concurrent_competing_repository_claims_keep_one_ci_identity(postgres_st
     assert len(postgres_store.read_ci_outcomes("acme")) == 1
 
 
-def test_ci_boundary_counts_both_roles_even_when_ids_match(postgres_store):
-    postgres_store.store_pull_request_revision(revision(head_repository_id="12345"))
-    with postgres_store.read_snapshot() as snapshot:
-        with pytest.raises(core.OperationalReportLimitExceeded):
-            snapshot.repository_context_as_of("acme", limit=1)
-        assert snapshot.repository_context_as_of("acme", limit=2) == T0
+def interned(store):
+    with store._engine.connect() as connection:
+        return connection.execute(
+            text(
+                "SELECT repository_pk, org_id, provider, host, provider_repository_id "
+                "FROM repositories ORDER BY repository_pk"
+            )
+        ).all()
 
 
-def test_ci_boundary_has_separate_visible_rename_limit(postgres_store):
+def merge(**overrides):
+    return core.PullRequestMerge(
+        **{
+            **revision().model_dump(exclude={"schema_version"}),
+            "merged_at": T0,
+            "merge_commit_sha": "c" * 40,
+            **overrides,
+        }
+    )
+
+
+NO_HEAD = dict.fromkeys(
+    (
+        "head_repo",
+        "head_repository_provider",
+        "head_repository_host",
+        "head_repository_id",
+    )
+)
+
+
+def test_every_fact_shares_one_interned_identity_per_organization(postgres_store):
+    postgres_store.store_push(push(push_id="source"))
     postgres_store.store_ci_outcome(ci())
-    for index in range(2):
-        postgres_store.store_repository_rename(
-            core.RepositoryRename(
-                org_id="acme",
-                rename_id=f"rename-{index}",
-                old_repo=f"acme/name-{index}",
-                new_repo=f"acme/name-{index + 1}",
-                captured_at=T0 + timedelta(hours=index + 1),
-                **IDENTITY,
+    postgres_store.store_pull_request_revision(
+        revision(head_repo="acme/old", head_repository_id="12345")
+    )
+    # A repeated receipt, a renamed name and a Fact conflict intern nothing new.
+    postgres_store.store_push(push(repo="acme/new"))
+    with pytest.raises(core.RepositoryIdentityConflict):
+        postgres_store.store_ci_outcome(ci(repository_id="999"))
+    assert [row[1:] for row in interned(postgres_store)] == [
+        ("acme", "github", "github.com", "12345")
+    ]
+    postgres_store.store_push(push(org_id="foreign"))
+    postgres_store.store_push(push(repository_host="git.acme.test"))
+    assert len(interned(postgres_store)) == 3
+
+
+def test_concurrent_first_writers_share_one_key(postgres_store):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(8)
+
+    def store(index):
+        ready.wait()
+        # Opposite base and head order would deadlock without one intern order.
+        pair = ("12345", "999") if index % 2 else ("999", "12345")
+        return postgres_store.store_pull_request_revision(
+            revision(
+                pr_number=index + 1,
+                repository_id=pair[0],
+                head_repository_id=pair[1],
             )
         )
-    through = T0 + timedelta(hours=1)
-    with postgres_store.read_snapshot() as snapshot:
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert all(pool.map(store, range(8)))
+    assert len(interned(postgres_store)) == 2
+    assert {
+        (row.repository_id, row.head_repository_id)
+        for row in postgres_store.read_pull_request_revisions("acme")
+    } == {("12345", "999"), ("999", "12345")}
+
+
+def test_failed_fact_leaves_no_interned_identity(postgres_store):
+    postgres_store.store_push(push(push_id="taken"))
+    with pytest.raises(core.RepositoryIdentityConflict):
+        postgres_store.store_push(push(push_id="taken", repository_id="999"))
+    assert [row[-1] for row in interned(postgres_store)] == ["12345"]
+
+
+@pytest.mark.parametrize("column", ["repository_pk", "head_repository_pk"])
+def test_database_rejects_a_cross_tenant_repository(postgres_store, column):
+    postgres_store.store_pull_request_revision(revision(revision_id="ours"))
+    postgres_store.store_push(push(org_id="foreign"))
+    [foreign] = [row[0] for row in interned(postgres_store) if row[1] == "foreign"]
+    with pytest.raises(IntegrityError, match="foreign key"):
+        with postgres_store._engine.begin() as connection:
+            connection.execute(
+                text(f"UPDATE pull_request_revisions SET {column} = :key"),
+                {"key": foreign},
+            )
+
+
+@pytest.mark.parametrize("kind", ["merge", "revision"])
+def test_deleted_fork_keeps_the_pull_request_fact(postgres_store, kind):
+    build = merge if kind == "merge" else revision
+    store = getattr(postgres_store, f"store_pull_request_{kind}_receipt")
+    read = getattr(postgres_store, f"read_pull_request_{kind}s")
+    first = build(**NO_HEAD)
+    assert store(first).stored
+    assert read("acme") == [first]
+    with postgres_store._engine.connect() as connection:
+        table = f"pull_request_{kind}s"
         assert (
-            snapshot.repository_context_as_of("acme", as_of=through, limit=1) == through
+            connection.scalar(text(f"SELECT head_repository_pk FROM {table}")) is None
         )
-        with pytest.raises(core.OperationalReportLimitExceeded):
-            snapshot.repository_context_as_of("acme", limit=1)
-    postgres_store.quarantine_fact(
-        "acme", core.FactTable.REPOSITORY_RENAMES, "rename-1", reason="invalid"
+    # The other direction: a delivery repeats after the fork's deletion.
+    whole = build(pr_number=2)
+    assert store(whole).stored
+    repeated = store(build(pr_number=2, **NO_HEAD))
+    assert not repeated.stored and repeated.fact == whole
+    # A different head still contradicts the retained one.
+    with pytest.raises(core.RepositoryIdentityConflict):
+        store(build(pr_number=2, head_repository_id="777"))
+
+
+def test_absent_run_attempt_is_one_natural_key(postgres_store):
+    first = ci(run_attempt=None)
+    assert postgres_store.store_ci_outcome(first)
+    assert not postgres_store.store_ci_outcome(ci(run_attempt=None))
+    assert postgres_store.store_ci_outcome(ci(run_attempt=1))
+    assert (
+        postgres_store.read_ci_outcome_by_run(
+            "acme", core.CIProvider.GITHUB_ACTIONS, "run-1", run_attempt=None
+        )
+        == first
     )
-    assert postgres_store.repository_context_as_of("acme", limit=1) == through

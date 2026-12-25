@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Stored metadata witnesses preserve the complete repository resolver's answers."""
+"""A scoped context gives the whole organization's answers for its selection."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -17,9 +17,10 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_core.postgres_schema import session_commit_observations
+from sediment_core.store import _intern_repository
 from sediment_derive.repository_context import (
     read_repository_context,
-    read_repository_witness_context,
+    read_scoped_repository_context,
 )
 from sediment_derive.repository_identity import (
     RepositoryIdentity,
@@ -79,12 +80,16 @@ def _source_keys(facts):
     }
 
 
-def _contexts(store, facts, as_of=T0):
+def _contexts(store, facts, as_of=T0, names=frozenset({"acme/original", "acme/edge"})):
     with store.read_snapshot() as snapshot:
         return (
             read_repository_context(snapshot, ORG, as_of=as_of),
-            read_repository_witness_context(
-                snapshot, ORG, as_of=as_of, source_keys=_source_keys(facts)
+            read_scoped_repository_context(
+                snapshot,
+                ORG,
+                as_of=as_of,
+                source_keys=_source_keys(facts),
+                names=names,
             ),
         )
 
@@ -177,18 +182,24 @@ def test_all_roles_renames_and_reused_slugs_preserve_metadata(postgres_store):
                 **(IDENTITY | {"repository_id": repository_id}),
             )
         )
-    full, compact = _contexts(store, [requested, observed])
+    # The pull request's base is another Repository; nothing in 101's names leads
+    # there, so this selection must name it.
+    full, compact = _contexts(store, [requested, observed], names={"acme/target"})
     _assert_parity(full, compact, [requested, observed])
     key = compact.resolve_fact(requested).key
-    assert compact.repo_for(key) == "acme/aaa-head"
+    # The rename chain ends here, whatever sorts first among the other names.
+    assert compact.repo_for(key) == full.repo_for(key) == "acme/last"
     assert "acme/inherited" in compact.observed_repo_slugs(key)
     with pytest.raises(ValueError, match="not declared"):
         compact.select_repository(
             ORG, repo="acme/unknown", repository_identity=key.identity
         )
     with store.read_snapshot() as snapshot:
-        evidence, renames = snapshot.read_repository_context_witnesses(
-            ORG, captured_through=T0, source_keys=_source_keys([requested, observed])
+        evidence, renames = snapshot.read_repository_evidence(
+            ORG,
+            captured_through=T0,
+            source_keys=_source_keys([requested, observed]),
+            names={"acme/target"},
         )
     shuffled = build_repository_context(
         reversed(evidence), reversed(renames), ORG, as_of=T0
@@ -235,10 +246,24 @@ def test_observation_representatives_do_not_merge_invalid_and_valid_sources(
         _observation("b-valid", "identified", repo="acme/edge"),
         _observation("d-conflict", "identified", repo="acme/edge", repository_id="202"),
     ]
+    # The store refuses these; seed them as a quarantined or late source would leave.
     with store._engine.begin() as connection:
-        connection.execute(
-            insert(session_commit_observations), [row.model_dump() for row in variants]
-        )
+        for row in variants:
+            key = _intern_repository(
+                connection,
+                ORG,
+                (row.repository_provider, row.repository_host, row.repository_id),
+            )
+            values = row.model_dump() | {"repository_pk": key}
+            connection.execute(
+                insert(session_commit_observations).values(
+                    {
+                        k: v
+                        for k, v in values.items()
+                        if k in session_commit_observations.c
+                    }
+                )
+            )
     full, compact = _contexts(store, [])
     _assert_parity(full, compact, variants)
     expected = [

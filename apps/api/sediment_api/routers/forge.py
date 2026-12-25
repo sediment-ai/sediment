@@ -28,11 +28,12 @@ from sediment_capture import (
 )
 from sediment_core import (
     FactStore,
-    OperationalReportLimitExceeded,
+    FactTable,
     Push,
 )
-from sediment_derive import MirrorManager, MirrorPolicy, read_repository_context
+from sediment_derive import MirrorManager, MirrorPolicy
 from sediment_derive.mirror import MirrorError, MirrorPolicyError
+from sediment_derive.repository_context import read_scoped_repository_context
 from sediment_derive.repository_identity import REPOSITORY_IDENTITY_SKIP_REASONS
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -70,20 +71,23 @@ def _refresh_mirror(
     fetch_clone_url: str | None = None,
 ) -> None:
     """Resolve the retained Push's identity before a best-effort mirror fetch."""
-    # Context reads finish before Git locks. The full population prevents a
-    # selected Push from hiding another lifetime that claims its fetch location.
+    # Context reads finish before Git locks. Every claim on this Repository's
+    # names prevents a selected Push from hiding another lifetime at its location.
     try:
         boundary = datetime.now(UTC)
         with store.read_snapshot() as snapshot:
-            context = read_repository_context(snapshot, push.org_id, as_of=boundary)
+            context = read_scoped_repository_context(
+                snapshot,
+                push.org_id,
+                as_of=boundary,
+                source_keys={(FactTable.PUSHES, push.push_id, "repo")},
+                names={fetch_repo} if fetch_repo else frozenset(),
+            )
     except SQLAlchemyError as exc:
         _reraise_statement_timeout(exc)
         logger.error(
             "repository_context_database_unavailable repo=%s count=1", push.repo
         )
-        return
-    except OperationalReportLimitExceeded:
-        logger.warning("repository_context_declined reason=population_limit count=1")
         return
     except Exception:
         logger.warning("repository_context_declined reason=invalid_population count=1")
@@ -201,8 +205,7 @@ async def ingest_push(
     # Schedule the refresh on redeliveries too (stored=False): the fetch is
     # idempotent and a redelivery may be the retry after a failed mirror.
     # Skip repo-less pushes: parse_push stores them (facts first) but the
-    # mirror has no repo to fetch, and repo="" would collapse distinct repos
-    # into one shared mirror dir where fetch --prune thrashes their refs.
+    # mirror has no repo to fetch.
     if settings.mirror_path and push.repo:
         task = request.app.state.workers.submit_push(
             push, fetch_repo=fetch_repo, fetch_clone_url=fetch_clone_url

@@ -98,25 +98,11 @@ def _mirror(mirrors: Path, *, repository_id: str = "186853002"):
 
 
 def _identified_mirror(mirrors: Path, push: Push):
-    from sediment_core import REPOSITORY_IDENTITY_LIMIT
-    from sediment_derive import build_repository_context
+    from sediment_derive import read_repository_context
 
-    boundary = datetime.now(UTC)
-    with app.state.fact_store.read_snapshot() as snapshot:
-        context = build_repository_context(
-            snapshot.read_repository_identities(
-                settings.org_id,
-                captured_through=boundary,
-                limit=REPOSITORY_IDENTITY_LIMIT,
-            ),
-            snapshot.read_repository_renames(
-                settings.org_id,
-                captured_through=boundary,
-                limit=REPOSITORY_IDENTITY_LIMIT,
-            ),
-            settings.org_id,
-            as_of=boundary,
-        )
+    context = read_repository_context(
+        app.state.fact_store, settings.org_id, as_of=datetime.now(UTC)
+    )
     return MirrorManager(str(mirrors)).open_repository(context.resolve_fact(push).key)
 
 
@@ -261,11 +247,11 @@ def test_forks_with_equal_git_objects_use_separate_identified_mirrors(
     assert len({_identified_mirror(mirrors, source).path for source in sources}) == 2
 
 
-@pytest.mark.parametrize("failure", ["database", "limit", "invalid"])
+@pytest.mark.parametrize("failure", ["database", "invalid"])
 def test_context_read_failure_preserves_push_receipt_without_git(
     client, tmp_path, monkeypatch, caplog, failure
 ):
-    from sediment_core.store import OperationalReportLimitExceeded, _FactSnapshot
+    from sediment_core.store import _FactSnapshot
 
     remote, head = _make_remote(tmp_path)
     mirrors = tmp_path / "mirrors"
@@ -273,15 +259,13 @@ def test_context_read_failure_preserves_push_receipt_without_git(
     monkeypatch.setattr(settings, "dev_mode", True)
 
     def fail(*args, **kwargs):
-        if failure == "limit":
-            raise OperationalReportLimitExceeded("private identity diagnostic")
         if failure == "invalid":
             raise ValueError("private identity diagnostic")
         raise OperationalError(
             "private statement", {}, Exception("private identity diagnostic")
         )
 
-    monkeypatch.setattr(_FactSnapshot, "read_repository_identities", fail)
+    monkeypatch.setattr(_FactSnapshot, "read_repository_evidence", fail)
     push = parse_push(
         _push_payload(str(remote), head, repository_id=186853002),
         org_id=settings.org_id,
@@ -295,7 +279,6 @@ def test_context_read_failure_preserves_push_receipt_without_git(
     assert not mirrors.exists()
     expected = {
         "database": "repository_context_database_unavailable",
-        "limit": "repository_context_declined reason=population_limit count=1",
         "invalid": "repository_context_declined reason=invalid_population count=1",
     }[failure]
     assert expected in caplog.text
@@ -309,7 +292,7 @@ def test_identity_snapshot_closes_before_mirror_ensure(client, tmp_path, monkeyp
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     monkeypatch.setattr(settings, "dev_mode", True)
     connections = []
-    original_read = _FactSnapshot.read_repository_identities
+    original_read = _FactSnapshot.read_repository_evidence
     original_ensure = MirrorManager.ensure
 
     def read(snapshot, *args, **kwargs):
@@ -320,7 +303,7 @@ def test_identity_snapshot_closes_before_mirror_ensure(client, tmp_path, monkeyp
         assert connections and all(connection.closed for connection in connections)
         return original_ensure(self, *args, **kwargs)
 
-    monkeypatch.setattr(_FactSnapshot, "read_repository_identities", read)
+    monkeypatch.setattr(_FactSnapshot, "read_repository_evidence", read)
     monkeypatch.setattr(MirrorManager, "ensure", ensure)
     push = parse_push(
         _push_payload(str(remote), head, repository_id=186853002),
@@ -408,7 +391,7 @@ def test_repo_less_push_stores_fact_but_skips_mirror(
     client: TestClient, tmp_path: Path, monkeypatch
 ) -> None:
     # parse_push stores a push whose payload omits repository.full_name (facts
-    # first), with repo="". The route must NOT refresh: repo="" collapses
+    # first), with repo=None. The route must NOT refresh: no name collapses
     # distinct repos into one shared mirror dir. Fact stored, no mirror dir.
     mirrors = tmp_path / "mirrors"
     monkeypatch.setattr(settings, "mirror_path", str(mirrors))
@@ -428,7 +411,7 @@ def test_repo_less_push_stores_fact_but_skips_mirror(
     assert not mirrors.exists()
     pushes = app.state.fact_store.read_pushes(settings.org_id)
     assert len(pushes) == 1
-    assert pushes[0].repo == ""
+    assert pushes[0].repo is None
 
 
 OLD_REPO = "acme-corp/old-service"

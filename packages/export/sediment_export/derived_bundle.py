@@ -34,7 +34,7 @@ from pydantic import (
 )
 from sediment_core import (
     INFERENCE_SESSION_BYTES_LIMIT,
-    REPOSITORY_IDENTITY_LIMIT,
+    TRAINING_FACT_ROW_LIMIT,
     CIOutcome,
     CommitSha,
     DeveloperDecision,
@@ -54,7 +54,6 @@ from sediment_core.store import (
     InferenceCallSummary,
     ReportInferenceCall,
     _FactSnapshot,
-    RepositorySourceReadKey,
 )
 from sediment_derive import (
     AbandonmentPolicy,
@@ -77,12 +76,13 @@ from sediment_derive.inference_call import (
     inference_observed_at,
     model_call_ids,
 )
+from sediment_derive.repository_context import ScopedRepositoryReader
 from sediment_derive.repository_identity import (
+    REPOSITORY_IDENTITY_POLICY_VERSION,
     CommitKey,
     RepositoryContext,
     repository_sort_key,
     repository_read_key,
-    repository_identity_evidence_of,
     resolve_repository_rows,
 )
 from sediment_derive.rollout import (
@@ -111,9 +111,11 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 5
+_BUNDLE_SCHEMA_VERSION = 6
 _IDENTITY_POPULATION = "session-and-alias-witnesses-v1"
 _IDENTITY_LIMIT = 50_000
+# An untrusted bundle may not make a reader build an unbounded context.
+_REPOSITORY_ROW_LIMIT = 50_000
 _RECORD_ENCODING = "sediment-record-json-v1"
 _TIMESTAMP_PATTERN = (
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
@@ -289,20 +291,20 @@ class BundleImplementationVersions:
     attribution: Literal[AttributionPolicy().policy_version]
     attributed_completion: Literal[ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION]
     rollout: Literal[ROLLOUT_IMPLEMENTATION_VERSION]
-    repository_identity: Literal["1"]
+    repository_identity: Literal["2"]
 
 
 @dataclass(frozen=True)
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[5]
+    bundle_schema_version: Literal[6]
     record_encoding: Literal["sediment-record-json-v1"]
     unique_alias_owners: Annotated[
         tuple[Sha256, ...], Field(max_length=COMPOSITE_FILTER_KEY_LIMIT)
     ]
     identity_population: Literal["session-and-alias-witnesses-v1"]
-    repository_population: Literal["repository-witnesses-v1"]
+    repository_population: Literal["scoped-repository-witnesses-v1"]
     org_id: Annotated[OrgId, Field(min_length=1)]
     scope: BundleScope
     policy: BundlePolicy
@@ -707,29 +709,17 @@ def _build_derived_bundle(
             snapshot, org_id, inference_calls, policy.attribution
         )
         observation_sessions = sessions | {call.session_id for call, _ in candidates}
-        if len(observation_sessions) > REPOSITORY_IDENTITY_LIMIT:
+        if len(observation_sessions) > TRAINING_FACT_ROW_LIMIT:
             raise OperationalReportLimitExceeded(
                 "Session observation filter exceeds limit"
             )
         session_observations = snapshot.read_session_commit_observations(
             org_id,
             session_ids=observation_sessions,
-            limit=REPOSITORY_IDENTITY_LIMIT,
+            limit=TRAINING_FACT_ROW_LIMIT,
         )
-        source_keys: set[RepositorySourceReadKey] = {
-            (FactTable.PUSHES, p.push_id, "repo") for p in pushes
-        }
-        source_keys.update(
-            (FactTable.SESSION_COMMIT_OBSERVATIONS, o.observation_id, "repo")
-            for o in session_observations
-        )
-        sources, renames = snapshot.read_repository_context_witnesses(
-            org_id, captured_through=boundary, source_keys=source_keys
-        )
-        repository_renames = tuple(renames)
-        context = resolve_repository_rows(
-            sources, repository_renames, org_id, as_of=boundary
-        )
+        repository_reader = ScopedRepositoryReader(snapshot, org_id, boundary)
+        context = repository_reader.include(pushes, session_observations)
         disk_repositories = tuple(
             sorted(mirrors.list_mirrored_repositories(org_id), key=repository_sort_key)
         )
@@ -777,21 +767,18 @@ def _build_derived_bundle(
                     for key in commits
                 },
             )
-            evidence = {(e.source_table, e.source_fact_id, e.role): e for e in sources}
-            for outcome in ci_outcomes:
-                evidence[FactTable.CI_OUTCOMES, outcome.outcome_id, "repo"] = (
-                    repository_identity_evidence_of(outcome)
-                )
-            if len(evidence) > REPOSITORY_IDENTITY_LIMIT:
-                raise OperationalReportLimitExceeded(
-                    "Repository identity witness population exceeds limit"
-                )
+            context = repository_reader.include(ci_outcomes)
             repository_identities = tuple(
-                sorted(evidence.values(), key=_repository_evidence_sort_key)
+                sorted(repository_reader.evidence, key=_repository_evidence_sort_key)
             )
-            context = resolve_repository_rows(
-                repository_identities, repository_renames, org_id, as_of=boundary
-            )
+            repository_renames = tuple(repository_reader.renames)
+            if (
+                max(len(repository_identities), len(repository_renames))
+                > _REPOSITORY_ROW_LIMIT
+            ):
+                raise OperationalReportLimitExceeded(
+                    "Repository evidence exceeds the bundle row limit"
+                )
             del candidates
             assembly_policy = AttributedCompletionPolicy(
                 attribution=policy.attribution,
@@ -1072,7 +1059,7 @@ def write_bundle_with_digests(
             record_encoding=_RECORD_ENCODING,
             identity_population=_IDENTITY_POPULATION,
             unique_alias_owners=bundle.unique_alias_owners,
-            repository_population="repository-witnesses-v1",
+            repository_population="scoped-repository-witnesses-v1",
             org_id=bundle.org_id,
             scope=_bundle_scope(bundle.scope),
             policy=_bundle_policy(bundle.policy),
@@ -1209,7 +1196,7 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
             raise BundleValidationError("identity population exceeds row limit")
         if (
             name in {"repository_identities", "repository_renames"}
-            and meta.rows > REPOSITORY_IDENTITY_LIMIT
+            and meta.rows > _REPOSITORY_ROW_LIMIT
         ):
             raise BundleValidationError("repository population exceeds row limit")
         decoded[name] = stage.records(name).capture_jsonl(source / expected_path, meta)
@@ -1573,7 +1560,7 @@ def _implementation_versions() -> BundleImplementationVersions:
         attribution=AttributionPolicy().policy_version,
         attributed_completion=ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
         rollout=ROLLOUT_IMPLEMENTATION_VERSION,
-        repository_identity="1",
+        repository_identity=REPOSITORY_IDENTITY_POLICY_VERSION,
     )
 
 
@@ -1615,7 +1602,7 @@ def _bundle_repository_context(
             raise BundleValidationError(
                 "repository population must be an explicit tuple"
             )
-        if len(population) > REPOSITORY_IDENTITY_LIMIT:
+        if len(population) > _REPOSITORY_ROW_LIMIT:
             raise BundleValidationError("repository population exceeds row limit")
         for item in population:
             if not isinstance(item, expected_type):

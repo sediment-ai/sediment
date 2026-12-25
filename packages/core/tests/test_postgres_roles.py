@@ -224,6 +224,9 @@ def mutation_statements(administrator, role):
         "UPDATE inference_call_aliases SET call_id=call_id",
         "DELETE FROM inference_call_aliases",
         "TRUNCATE inference_call_aliases",
+        "UPDATE repositories SET host=host",
+        "DELETE FROM repositories",
+        "TRUNCATE repositories CASCADE",
         "TRUNCATE sessions",
         "UPDATE fact_quarantine SET reason=reason",
         "DELETE FROM fact_quarantine",
@@ -252,8 +255,14 @@ def mutation_statements(administrator, role):
     else:
         statements += [
             f'INSERT INTO "{table}" DEFAULT VALUES'
-            for table in [*FactTable, "sessions", "inference_call_aliases"]
+            for table in [
+                *FactTable,
+                "sessions",
+                "inference_call_aliases",
+                "repositories",
+            ]
         ]
+        statements.append("SELECT nextval('repositories_repository_pk_seq')")
     return statements
 
 
@@ -414,7 +423,7 @@ def test_repeat_provision_reconciles_privileged_role_and_column_drift(role_datab
     denied(runtime, "SET ROLE sediment_migrator")
 
 
-def test_legacy_behind_migration_preserves_logical_values(role_database):
+def test_provisioning_a_populated_older_database_explains_the_refusal(role_database):
     from alembic import command
     from sediment_core.postgres_migrations import (
         _alembic_config,
@@ -433,13 +442,14 @@ def test_legacy_behind_migration_preserves_logical_values(role_database):
         connection.exec_driver_sql(
             "INSERT INTO fact_quarantine (quarantine_id, org_id, fact_table, fact_id, action, reason, recorded_at) VALUES ('retained', 'acme', 'inference_calls', 'call', 'quarantine', 'legacy reason', '2026-01-01T00:00:00Z')"
         )
-    provision(url)
-    assert inspect_revision(role_url(url, ROLES[0])).state is RevisionState.AT_HEAD
-    assert (
-        FactStore(connect(ROLES[2])).read_quarantine_log("acme")[0].reason
-        == "legacy reason"
-    )
-    assert FactStore(connect(ROLES[2])).quarantine_revision("acme") == 1
+    with pytest.raises(
+        role_module().DatabasePrivilegeError,
+        match="Create a fresh PostgreSQL 17 database",
+    ):
+        provision(url)
+    inspection = inspect_revision(url)
+    assert inspection.state is RevisionState.BEHIND
+    assert inspection.database_revision == "0008_session_commit_observations"
 
 
 def test_transfer_tolerates_column_drift_behind_a_tracked_revision(role_database):
@@ -536,7 +546,9 @@ def test_provisioning_catches_unreconciled_column_drift_after_migration(
         # No migration between 0008 and head restores this column, so
         # provisioning must still fail — now from _verify_known_columns()
         # after migration, not from the premature pre-migration check.
-        connection.exec_driver_sql("ALTER TABLE pushes DROP COLUMN forced")
+        connection.exec_driver_sql(
+            "ALTER TABLE developer_decisions DROP COLUMN explicit"
+        )
     with pytest.raises(
         role_module().DatabasePrivilegeError, match="unexpected columns"
     ):
@@ -879,7 +891,7 @@ def test_check_on_a_behind_schema_names_only_the_revision(role_database):
     assert result.revision.value == "behind"
     assert [str(failure) for failure in result.failures] == [
         "database schema revision is behind; the supported head is "
-        "0017_session_commit_lookup; "
+        "0018_repository_interning; "
         "fix: run `sediment db upgrade` with the release that supports this schema"
     ]
 

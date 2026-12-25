@@ -134,7 +134,7 @@ applications from creating roles.
 | Dedicated database | Owned by the administrator. `PUBLIC` holds no `CONNECT`, `CREATE`, or `TEMP`. The three roles hold `CONNECT`. Contains no objects outside Sediment's schema that the runtime or operator role can reach. |
 | `public` schema | `PUBLIC` holds no privileges. The three roles hold `USAGE`; only the migrator role holds `CREATE`. |
 | Migrator role | `LOGIN`; no `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION`, or `BYPASSRLS`; no memberships; owns every Sediment object, or no Sediment object exists yet. |
-| Runtime role | The existing `_validate_privileges` policy, unchanged: `SELECT` and `INSERT` on Fact tables, `sessions`, and `inference_call_aliases`; `UPDATE` on the four `sessions` columns; no memberships, ownership, elevated attributes, grant options, or reachable functions. |
+| Runtime role | The existing `_validate_privileges` policy, unchanged: `SELECT` and `INSERT` on Fact tables, `sessions`, `inference_call_aliases`, and `repositories`; `UPDATE` on the four `sessions` columns; `USAGE` on the `repositories` key sequence; no memberships, ownership, elevated attributes, grant options, or reachable functions. |
 | Operator role | The existing policy, unchanged: `SELECT` on every table, `INSERT` on `fact_quarantine`, and `USAGE` on its identity sequence. |
 
 The migrator check is new; today no step validates the migrator. The runtime and

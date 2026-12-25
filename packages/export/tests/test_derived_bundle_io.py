@@ -263,7 +263,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
         == 2
     )
     manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["bundle_schema_version"] == 5
+    assert manifest["bundle_schema_version"] == 6
     assert manifest["policy_digest"] == bundle.policy.digest
     assert manifest["counts"] == {
         "inference_calls": 1,
@@ -662,7 +662,7 @@ def test_v5_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
     destination = tmp_path / "v2"
     write_derived_bundle(bundle, destination)
     manifest = json.loads((destination / "manifest.json").read_bytes())
-    assert manifest["bundle_schema_version"] == 5
+    assert manifest["bundle_schema_version"] == 6
     assert manifest["identity_population"] == "session-and-alias-witnesses-v1"
     assert manifest["record_encoding"] == "sediment-record-json-v1"
     assert manifest["fragmented"] == bundle.fragmented
@@ -1656,7 +1656,7 @@ def test_bundle_bounds_each_repository_population_independently(
     import sediment_export.derived_bundle as implementation
     from sediment_core import RepositoryRename
 
-    monkeypatch.setattr(implementation, "REPOSITORY_IDENTITY_LIMIT", 1)
+    monkeypatch.setattr(implementation, "_REPOSITORY_ROW_LIMIT", 1)
     if population == "repository_identities":
         bundle = _identified_bundle()
     else:

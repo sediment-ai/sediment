@@ -63,7 +63,6 @@ class PullRequestRevisionSkipReason(StrEnum):
     UNSUPPORTED_ACTION = "unsupported_pull_request_action"
     INVALID_BOUNDARY = "invalid_pull_request_revision_boundary"
     SYNCHRONIZE_HEAD_MISMATCH = "synchronize_head_mismatch"
-    HEAD_REPOSITORY_DELETED = "head_repository_deleted"
     REPOSITORY_IDENTITY_ABSENT = "repository_identity_absent"
     REPOSITORY_IDENTITY_INVALID = "repository_identity_invalid"
 
@@ -194,23 +193,19 @@ def _positive_int_or_none(value: object) -> int | None:
 
 def _head_repository_deleted(head: dict[str, object]) -> bool:
     """GitHub sets ``head.repo: null`` once a pull request's source fork no
-    longer exists. The head ref, SHA, and label can still be present. No head
-    repository name survives to satisfy the boundary's required
-    ``head_repo``. Distinguishing this case from other malformed-payload
-    causes keeps the evidence loss countable instead of folded into an
-    unrelated reason."""
-    return head.get("repo") is None
+    longer exists. The base, head ref, and SHA remain valid evidence. A
+    missing or malformed ``repo`` is not a deletion."""
+    return "repo" in head and head["repo"] is None
 
 
-def _repo_slug_or_absent(value: object) -> str:
-    """``owner/repo`` lowercased, or ``""`` — the absent sentinel — when a
-    crafted payload's full_name has no usable shape. The missing-repo
-    warnings downstream are the trail; a junk repo must degrade, never raise
-    at fact construction."""
+def _repo_slug_or_absent(value: object) -> str | None:
+    """``owner/repo`` lowercased, or None when a crafted payload's full_name
+    has no usable shape. The missing-repo warnings downstream are the trail; a
+    junk repo must degrade, never raise at fact construction."""
     try:
         return normalize_repo_slug(_coerce_str(value))
     except ValueError:
-        return ""
+        return None
 
 
 def parse_push_result(
@@ -297,8 +292,8 @@ def parse_push(
 class _PRBoundary:
     repository: dict[str, object]
     head_repository: dict[str, object]
-    repo: str
-    head_repo: str
+    repo: str | None
+    head_repo: str | None
     pr_number: int | None
     head_ref: str | None
     base_ref: str | None
@@ -344,9 +339,10 @@ def _pr_common_kwargs(
         raise ValueError("non-string commit sha")
     head_sha = normalize_commit_sha(head_sha_value)
     base_sha = normalize_commit_sha(base_sha_value)
+    head_deleted = _head_repository_deleted(boundary.head)
     if (
         not boundary.repo
-        or not boundary.head_repo
+        or (not boundary.head_repo and not head_deleted)
         or boundary.pr_number is None
         or not boundary.head_ref
         or not boundary.base_ref
@@ -357,14 +353,23 @@ def _pr_common_kwargs(
     )
     if repo_reason is not None:
         raise _RepositoryIdentityDeclined(repo_reason)
-    head_identity, head_reason = _repository_identity_fields(
-        boundary.head_repository,
-        org_id=org_id,
-        github_host=github_host,
-        role="head_repo",
-    )
-    if head_reason is not None:
-        raise _RepositoryIdentityDeclined(head_reason)
+    if head_deleted:
+        head_identity = dict.fromkeys(
+            (
+                "head_repository_provider",
+                "head_repository_host",
+                "head_repository_id",
+            )
+        )
+    else:
+        head_identity, head_reason = _repository_identity_fields(
+            boundary.head_repository,
+            org_id=org_id,
+            github_host=github_host,
+            role="head_repo",
+        )
+        if head_reason is not None:
+            raise _RepositoryIdentityDeclined(head_reason)
     return {
         "org_id": org_id,
         **repo_identity,
@@ -411,16 +416,6 @@ def parse_pull_request_merge_result(
     if not isinstance(pull_request, dict) or pull_request.get("merged") is not True:
         return None, None
     boundary = _extract_pr_boundary(payload, pull_request)
-    if _head_repository_deleted(boundary.head):
-        logger.warning(
-            "pull_request_merge_head_repository_deleted",
-            extra={
-                "org_id": org_id,
-                "repo": boundary.repo,
-                "pr_number": boundary.pr_number,
-            },
-        )
-        return None, None
     try:
         common = _pr_common_kwargs(
             boundary,
@@ -492,16 +487,6 @@ def parse_pull_request_revision(
     boundary = _extract_pr_boundary(
         payload, pull_request if isinstance(pull_request, dict) else {}
     )
-    if _head_repository_deleted(boundary.head):
-        logger.warning(
-            "pull_request_revision_head_repository_deleted",
-            extra={
-                "org_id": org_id,
-                "repo": boundary.repo,
-                "pr_number": boundary.pr_number,
-            },
-        )
-        return None, PullRequestRevisionSkipReason.HEAD_REPOSITORY_DELETED
     try:
         common = _pr_common_kwargs(
             boundary,
@@ -679,8 +664,6 @@ def parse_repository_rename(
                 raise ValueError
             new_repo = normalize_repo_slug(full_name)
             old_repo = normalize_repo_slug(f"{new_repo.split('/')[0]}/{old_name}")
-            if not old_repo or not new_repo:
-                raise ValueError
             if old_repo == new_repo:
                 reason = RepositoryCaptureSkipReason.NAME_UNCHANGED
             else:

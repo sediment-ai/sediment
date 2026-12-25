@@ -18,7 +18,7 @@ from sediment_core import (
     InferenceMessage,
     NonEmptyId,
     ReasoningPart,
-    RepoSlug,
+    RequiredRepoSlug,
     TextPart,
     ToolCallPart,
     ToolCallResponsePart,
@@ -60,7 +60,7 @@ class SWETaskSettings(BaseModel):
     """One operator-supplied task and runtime bound to an exact source patch."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     base_commit: CommitSha
     problem_statement: str = Field(min_length=1)
     test_patch: str

@@ -58,14 +58,15 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sediment_core import OrgId, RepoSlug
+from sediment_core import OrgId, RequiredRepoSlug
 
 from .mirror import MirrorManager
+from .repository_context import read_scoped_repository_context
 from .repository_identity import (
     RepositoryIdentity,
     RepositoryKey,
     repository_identity_of,
-    resolve_repository_rows,
+    repository_read_key,
 )
 
 if TYPE_CHECKING:
@@ -102,7 +103,7 @@ class MirrorGCResult:
     persisted — recomputed fresh on every invocation."""
 
     org_id: OrgId
-    repo: RepoSlug | None
+    repo: RequiredRepoSlug | None
     action: GCAction
     last_push_captured_at: datetime | None
     skip_reason: str | None  # closed vocabulary: within_retention,
@@ -141,11 +142,12 @@ def gc_mirrors(
 
     last_push_by_repo: dict[RepositoryKey, datetime] = {}
     with store.read_snapshot() as snapshot:
-        context = resolve_repository_rows(
-            snapshot.read_repository_identities(org_id, captured_through=now),
-            snapshot.read_repository_renames(org_id, captured_through=now),
+        mirrored = mirrors.list_mirrored_repositories(org_id)
+        context = read_scoped_repository_context(
+            snapshot,
             org_id,
             as_of=now,
+            repositories={repository_read_key(key) for key in mirrored},
         )
         for push in snapshot.iter_push_gc_rows(org_id):
             key = RepositoryKey(org_id, repository_identity_of(push))
@@ -155,10 +157,9 @@ def gc_mirrors(
                 last_push_by_repo[key] = captured_at
 
     results: list[MirrorGCResult] = []
-    for key in mirrors.list_mirrored_repositories(org_id):
+    for key in mirrored:
         identity = key.identity
-        names = context.observed_repo_slugs(key)
-        repo = names[0] if names else None
+        repo = context.repo_for(key) if context.observed_repo_slugs(key) else None
         last_push = last_push_by_repo.get(key)
         if last_push is None:
             action, skip_reason = GCAction.KEPT, "quarantine_ambiguous"

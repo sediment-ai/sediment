@@ -10,9 +10,16 @@ import threading
 
 import pytest
 from gitfixtures import commit_all, make_remote, make_work_repo, run_git
-from sediment_core import FactTable, ForgeProvider, Push, RepositoryIdentityEvidence
+from sediment_core import (
+    FactTable,
+    ForgeProvider,
+    Push,
+    RepositoryIdentityEvidence,
+    RepositoryRename,
+)
 from sediment_derive.mirror import MirrorManager, MirrorPolicyError
 from sediment_derive.gc import GCAction, gc_mirrors
+from sediment_derive.repository_context import read_scoped_repository_context
 from sediment_derive.repository_identity import (
     build_repository_context,
 )
@@ -441,3 +448,61 @@ with manager.read_repository_snapshot([key, other]):
         text=True,
         timeout=10,
     )
+
+
+def test_stored_evidence_decides_refresh_after_rename_and_quarantine(
+    tmp_path, remote, postgres_store
+):
+    """A scoped read sees the claims that make a fetch location unsafe."""
+    renamed = _push(remote, repo="acme-corp/beta")
+    postgres_store.store_push(renamed)
+    postgres_store.store_repository_rename(
+        RepositoryRename(
+            rename_id="rename",
+            org_id=ORG,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
+            old_repo="acme-corp/alpha",
+            new_repo="acme-corp/beta",
+            captured_at=T0,
+        )
+    )
+    delayed = _push(remote).model_copy(
+        update={"ref": "refs/heads/delayed", "captured_at": T0 + timedelta(hours=1)}
+    )
+    postgres_store.store_push(delayed)
+    manager = MirrorManager(str(tmp_path / "mirrors"))
+
+    def context(as_of=T0 + timedelta(hours=2)):
+        with postgres_store.read_snapshot() as snapshot:
+            return read_scoped_repository_context(
+                snapshot,
+                ORG,
+                as_of=as_of,
+                source_keys={
+                    (FactTable.PUSHES, push.push_id, "repo")
+                    for push in (renamed, delayed)
+                },
+            )
+
+    current = context()
+    key = current.resolve_fact(delayed).key
+    # The late old-name Push doesn't reverse the rename or move the Mirror.
+    assert current.repo_for(key) == "acme-corp/beta"
+    first = manager.ensure(delayed, repository_context=current)
+    assert manager.ensure(renamed, repository_context=current).path == first.path
+    assert context(as_of=T0).resolve_fact(delayed).key is None
+
+    reused = _push(remote, repository_id="202")
+    postgres_store.store_push(reused)
+    for change in (None, postgres_store.quarantine_fact, postgres_store.release_fact):
+        if change is not None:
+            change(ORG, FactTable.PUSHES, reused.push_id, reason="review")
+        if change == postgres_store.quarantine_fact:
+            manager.ensure(delayed, repository_context=context())
+        else:
+            with pytest.raises(MirrorPolicyError, match="identity_unresolved"):
+                manager.ensure(delayed, repository_context=context())
+        # The current name has one claimant throughout.
+        manager.ensure(renamed, repository_context=context())

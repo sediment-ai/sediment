@@ -49,54 +49,6 @@ from test_inference_alias_migration import insert_legacy
 T0 = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
 
 
-def test_composite_filter_key_limit_allows_maximum_and_rejects_before_execute() -> None:
-    class Rows:
-        def mappings(self):
-            return self
-
-        def all(self):
-            return []
-
-    class Connection:
-        def __init__(self) -> None:
-            self.executions = 0
-
-        def execute(self, statement):
-            self.executions += 1
-            return Rows()
-
-    connection = Connection()
-    maximum = {
-        ((ForgeProvider.GITHUB, "github.com", str(index + 1)), f"{index:040x}")
-        for index in range(store_module.REPOSITORY_FILTER_KEY_LIMIT)
-    }
-
-    assert (
-        store_module._read_ci_outcomes(
-            connection,
-            "acme",
-            False,
-            repository_commits=maximum,
-            limit=1,
-        )
-        == []
-    )
-    assert connection.executions == 1
-
-    with pytest.raises(
-        store_module.OperationalReportLimitExceeded, match="exceeds 15000"
-    ):
-        store_module._read_ci_outcomes(
-            connection,
-            "acme",
-            False,
-            repository_commits=maximum
-            | {((ForgeProvider.GITHUB, "github.com", "999999"), "f" * 40)},
-            limit=1,
-        )
-    assert connection.executions == 1
-
-
 def _session_commit_observation(**overrides) -> SessionCommitObservation:
     commit_sha = str(overrides.get("commit_sha", "a" * 40))
     values = {
@@ -2463,7 +2415,8 @@ def test_postgres_snapshot_derivation_projections_omit_unused_raw(
         )
         [projected_outcome] = snapshot.read_ci_outcomes("acme", include_raw=False)
 
-    assert all(".raw" not in sql for sql in statements)
+    # A joined read names every column in its subquery; only the outer list is read.
+    assert all(".raw" not in sql.partition("FROM")[0] for sql in statements)
     assert call_summary.gateway_provider is GatewayProvider.LITELLM
     assert rollout_call.input_messages == call.input_messages
     assert rollout_call.output_messages == call.output_messages

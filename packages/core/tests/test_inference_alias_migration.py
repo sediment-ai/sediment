@@ -18,10 +18,8 @@ from sediment_core import (
     ToolCallPart,
 )
 from sediment_core.postgres_migrations import (
-    MigrationError,
     _alembic_config,
     inspect_revision,
-    upgrade_database,
 )
 from sediment_core.postgres_schema import fact_quarantine
 from test_inference_call_witnesses import BOUNDARY, call
@@ -35,6 +33,14 @@ def legacy_engine(postgres_database_factory):
         config.attributes["connection"] = connection
         command.upgrade(config, "0010_repository_identity")
     return url, engine
+
+
+def finish_upgrade(engine):
+    """Upgrade past the alias revision; 0018 refuses a populated database."""
+    with engine.connect() as connection:
+        config = _alembic_config()
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0017_session_commit_lookup")
 
 
 def insert_legacy(connection, fact):
@@ -72,20 +78,25 @@ def test_alias_migration_backfills_all_canonical_identifiers_and_repeats(
                     "SELECT inference_call_id, input_messages, output_messages, raw FROM inference_calls ORDER BY inference_call_id"
                 )
             ).all()
-        with engine.begin() as connection:
-            connection.execute(
-                fact_quarantine.insert().values(
-                    **QuarantineRecord(
-                        org_id="acme",
-                        fact_table=FactTable.INFERENCE_CALLS,
-                        fact_id="quarantined",
-                        action=QuarantineAction.QUARANTINE,
-                        reason="test",
-                    ).model_dump(mode="python")
+
+        # The store writes Quarantine records only at the schema head.
+        def record(action):
+            with engine.begin() as connection:
+                connection.execute(
+                    fact_quarantine.insert().values(
+                        **QuarantineRecord(
+                            org_id="acme",
+                            fact_table=FactTable.INFERENCE_CALLS,
+                            fact_id="quarantined",
+                            action=action,
+                            reason="test",
+                        ).model_dump(mode="python")
+                    )
                 )
-            )
-        upgrade_database(url)
-        upgrade_database(url)
+
+        record(QuarantineAction.QUARANTINE)
+        finish_upgrade(engine)
+        finish_upgrade(engine)
         with engine.connect() as connection:
             after = connection.execute(
                 text(
@@ -112,9 +123,7 @@ def test_alias_migration_backfills_all_canonical_identifiers_and_repeats(
         assert not store.read_inference_call_identity_witnesses(
             "acme", call_ids={"hidden"}, observed_through=BOUNDARY
         )
-        store.release_fact(
-            "acme", FactTable.INFERENCE_CALLS, "quarantined", reason="test"
-        )
+        record(QuarantineAction.RELEASE)
         assert [
             item.inference_call_id
             for item in store.read_inference_call_identity_witnesses(
@@ -142,8 +151,8 @@ def test_failed_alias_migration_rolls_back_and_can_retry(postgres_database_facto
 
     event.listen(Engine, "before_cursor_execute", fail)
     try:
-        with pytest.raises(MigrationError):
-            upgrade_database(url)
+        with pytest.raises(RuntimeError, match="injected index"):
+            finish_upgrade(engine)
     finally:
         event.remove(Engine, "before_cursor_execute", fail)
     try:
@@ -160,7 +169,7 @@ def test_failed_alias_migration_rolls_back_and_can_retry(postgres_database_facto
                 ).scalar_one()
                 == 1
             )
-        upgrade_database(url)
+        finish_upgrade(engine)
         assert (
             FactStore(engine)
             .read_inference_call_identity_witnesses(

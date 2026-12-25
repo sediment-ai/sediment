@@ -48,7 +48,7 @@ from sediment_core import (
     PullRequestMerge,
     PullRequestRevision,
     Push,
-    RepoSlug,
+    RequiredRepoSlug,
     RetryLinkage,
     SessionCommitObservation,
 )
@@ -315,7 +315,7 @@ class LifecycleStratum:
     dimension: StratumDimension
     value: str
     accepted_calls: NonNegativeInt
-    repo: RepoSlug | None = None
+    repo: RequiredRepoSlug | None = None
     repository_identity: RepositoryIdentity | None = None
 
 

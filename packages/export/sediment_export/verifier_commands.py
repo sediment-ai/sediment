@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sediment_core import RepoSlug, normalize_repo_slug
+from sediment_core import RequiredRepoSlug, normalize_repo_slug
 
 logger = logging.getLogger("sediment.export.verifier_commands")
 
@@ -44,7 +44,7 @@ class VerifierCommands:
     configured. A stateless value object — the projection holds one for the
     duration of a run and asks it per task row."""
 
-    _by_repo: dict[RepoSlug, str]
+    _by_repo: dict[RequiredRepoSlug, str]
 
     @classmethod
     def empty(cls) -> VerifierCommands:
@@ -116,7 +116,7 @@ class VerifierCommands:
             )
             return cls.empty()
 
-        by_repo: dict[RepoSlug, str] = {}
+        by_repo: dict[RequiredRepoSlug, str] = {}
         for repo, entry in repos.items():
             command = (
                 entry.get("verification_command") if isinstance(entry, dict) else None
@@ -131,10 +131,8 @@ class VerifierCommands:
             # schema lowercases — an operator key typed in GitHub's display
             # case must not silently stop matching.
             try:
-                key: RepoSlug = normalize_repo_slug(str(repo))
+                key: RequiredRepoSlug = normalize_repo_slug(str(repo))
             except ValueError:
-                key = ""
-            if not key:
                 logger.warning(
                     "verifier_command_entry_invalid",
                     extra={"path": str(p), "repo": repo},
@@ -152,7 +150,7 @@ class VerifierCommands:
         )
         return cls(_by_repo=by_repo)
 
-    def for_repo(self, repo: RepoSlug) -> str | None:
+    def for_repo(self, repo: RequiredRepoSlug) -> str | None:
         """Return the configured verification command for ``repo``."""
         return self._by_repo.get(repo)
 

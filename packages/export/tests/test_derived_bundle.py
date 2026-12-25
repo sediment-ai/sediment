@@ -497,7 +497,7 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v5(
 
     assert bundle.attributed_completions[0].ci_outcomes == [outcome]
     assert bundle.rollouts[0].terminal_outcomes == [outcome]
-    assert manifest["bundle_schema_version"] == 5
+    assert manifest["bundle_schema_version"] == 6
     assert manifest["implementation_versions"]["attribution"] == "3"
     assert read_derived_bundle(destination) == bundle
 
@@ -749,9 +749,9 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
     destination = write_derived_bundle(bundle, tmp_path / "bundle")
     assert read_derived_bundle(destination) == bundle
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["bundle_schema_version"] == 5
-    assert manifest["repository_population"] == "repository-witnesses-v1"
-    assert manifest["implementation_versions"]["repository_identity"] == "1"
+    assert manifest["bundle_schema_version"] == 6
+    assert manifest["repository_population"] == "scoped-repository-witnesses-v1"
+    assert manifest["implementation_versions"]["repository_identity"] == "2"
     assert set(manifest["files"]) == {
         "attributed_completions",
         "rollouts",
@@ -764,8 +764,41 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
         postgres_store, mirrors, ORG, scope=DerivationScope(users=("nobody",))
     )
     assert not scoped.attributed_completions and not scoped.rollouts
-    assert scoped.repository_identities == bundle.repository_identities
-    assert scoped.repository_renames == bundle.repository_renames
+    # A bundle declares evidence for the Repositories its records name.
+    assert scoped.as_of == bundle.as_of
+    assert not scoped.repository_identities and not scoped.repository_renames
+
+
+def test_insertion_order_and_internal_keys_never_reach_the_bundle(
+    tmp_path, fresh_postgres_store
+):
+    store = fresh_postgres_store()
+    bundle, mirrors, push, outcome, observation, rename = _identified_scenario(
+        tmp_path, store
+    )
+    [call] = store.read_inference_calls(ORG)
+    first = write_derived_bundle(bundle, tmp_path / "first")
+    # An observation needs its source Push; every other order is free.
+    store = fresh_postgres_store()
+    with store._engine.begin() as connection:
+        connection.exec_driver_sql(
+            "SELECT setval('repositories_repository_pk_seq', 900000)"
+        )
+    store.store_inference_call(call)
+    store.store_repository_rename(rename)
+    store.store_ci_outcome(outcome)
+    store.store_push(push)
+    store.store_session_commit_observation(observation)
+    second = write_derived_bundle(
+        build_derived_bundle(store, mirrors, ORG), tmp_path / "second"
+    )
+    files = sorted(path.name for path in first.iterdir())
+    assert files == sorted(path.name for path in second.iterdir())
+    for name in files:
+        content = (first / name).read_bytes()
+        assert content == (second / name).read_bytes()
+        assert b"repository_pk" not in content
+    assert bundle.attributed_completions[0].repo == rename.new_repo
 
 
 def test_rename_only_bundle_has_repository_capture_boundary(tmp_path, postgres_store):
@@ -785,7 +818,7 @@ def test_rename_only_bundle_has_repository_capture_boundary(tmp_path, postgres_s
         postgres_store, MirrorManager(str(tmp_path / "mirrors")), ORG
     )
     assert bundle.as_of == T0
-    assert bundle.repository_renames == (rename,)
+    assert bundle.repository_renames == ()
     assert (
         read_derived_bundle(write_derived_bundle(bundle, tmp_path / "rename-only"))
         == bundle

@@ -20,7 +20,7 @@ from sediment_core import (
     OrgId,
     PullRequestMerge,
     PullRequestRevision,
-    RepoSlug,
+    RequiredRepoSlug,
     SessionCommitObservation,
 )
 
@@ -112,7 +112,7 @@ class MergeRetention:
     """One attributed file measured at final-head and merge boundaries."""
 
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     pr_number: int
     merge_id: NonEmptyId
     inference_call_id: NonEmptyId
@@ -137,7 +137,7 @@ class MergeMembershipOutcome:
     """One Attribution's pull-request membership classification."""
 
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     inference_call_id: NonEmptyId
     session_id: NonEmptyId
     source_commit_sha: CommitSha

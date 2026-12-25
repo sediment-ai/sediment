@@ -14,7 +14,6 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from itertools import batched
 from math import ceil
 
 from sediment_core import (
@@ -29,7 +28,6 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_core.store import (
-    REPOSITORY_FILTER_KEY_LIMIT,
     InferenceCallIdentity,
     InferenceCallSummary,
     OperationalReportLimitExceeded,
@@ -1315,26 +1313,15 @@ def _assemble_model_report(
                     ):
                         share_commits[CommitKey(resolved.key, sha)].add(window)
             if evidence.sources is not None and share_commits:
-                notes = []
-                for batch in batched(share_commits, REPOSITORY_FILTER_KEY_LIMIT):
-                    notes.extend(
-                        snapshot.report_share_notes(
-                            org_id,
-                            as_of=now,
-                            windows={
-                                (
-                                    repository_read_key(k.repository),
-                                    k.commit_sha,
-                                ): share_commits[k]
-                                for k in batch
-                            },
-                            limit=max(1, evidence.supporting_fact_limit - len(notes)),
-                        )
-                    )
-                    if len(notes) > evidence.supporting_fact_limit:
-                        raise OperationalReportLimitExceeded(
-                            "Session commit observation population exceeds limit"
-                        )
+                notes = snapshot.report_share_notes(
+                    org_id,
+                    as_of=now,
+                    windows={
+                        (repository_read_key(key.repository), key.commit_sha): windows
+                        for key, windows in share_commits.items()
+                    },
+                    limit=evidence.supporting_fact_limit,
+                )
                 seen_notes.update(n.observation_id for n in notes)
                 if len(seen_notes) > evidence.supporting_fact_limit:
                     raise OperationalReportLimitExceeded(

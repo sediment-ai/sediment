@@ -14,9 +14,6 @@ from sediment_core import (
     CIOutcome,
     DeveloperDecision,
     EditObservation,
-    FactTable,
-    PullRequestMerge,
-    PullRequestRevision,
     Push,
     SessionCommitObservation,
 )
@@ -26,7 +23,6 @@ from sediment_core.store import (
     InferenceCallSummary,
     ReportInferenceCall,
     _FactSnapshot,
-    check_repository_filter_size,
 )
 from sediment_derive import (
     Attribution,
@@ -36,22 +32,23 @@ from sediment_derive import (
 )
 from sediment_derive.attribution import tokenize
 from sediment_derive.inference_call import render_scoring_text
-from sediment_derive.repository_context import validate_context_boundary
+from sediment_derive.repository_context import (
+    ScopedRepositoryReader,
+    validate_context_boundary,
+)
 from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryContext,
     RepositoryKey,
-    project_validated_fact_evidence,
     repository_read_key,
-    resolve_repository_rows,
 )
 from sediment_derive.session_commit import SessionCommitBindingResult
 
 SUPPORTING_FACT_LIMIT = 50_000
 
 
-class ReportSources:
-    """Keep name and rename witnesses, adding only same-snapshot source proofs."""
+class ReportSources(ScopedRepositoryReader):
+    """Scoped repository evidence, plus one report's missing-name count."""
 
     def __init__(
         self,
@@ -60,17 +57,11 @@ class ReportSources:
         as_of: datetime,
         context: RepositoryContext | None,
     ):
-        self.snapshot = snapshot
-        self.org_id = org_id
-        self.as_of = as_of
         # A returned context proves only the previous report's selected sources.
         # Rebuild from this snapshot, including any quarantine changes.
         validate_context_boundary(org_id, as_of, context)
-        self.loaded = set()
-        self.rows = {}
-        self.renames = {}
+        super().__init__(snapshot, org_id, as_of)
         self.missing_pushes = 0
-        self.context = resolve_repository_rows([], [], org_id, as_of=as_of)
 
     def lifecycle_mirrors(self, pushes: list[Push]) -> set[RepositoryKey]:
         """Initially lock only bases needed for attribution."""
@@ -79,89 +70,6 @@ class ReportSources:
             for push in pushes
             if (resolved := self.context.resolve_fact(push)).key is not None
         }
-
-    def _witnesses(self, keys, names):
-        evidence, renames = self.snapshot.read_repository_context_witnesses(
-            self.org_id,
-            captured_through=self.as_of,
-            source_keys=set(),
-            repositories=keys,
-            slugs=names,
-        )
-        aliases = set()
-        for item in evidence:
-            self.rows[item.source_table, item.source_fact_id, item.role] = item
-            if (
-                item.repository_provider,
-                item.repository_host,
-                item.repository_id,
-            ) in keys and item.repo:
-                aliases.add(item.repo)
-        for rename in renames:
-            self.renames[rename.rename_id] = rename
-            if (
-                rename.repository_provider,
-                rename.repository_host,
-                rename.repository_id,
-            ) in keys:
-                aliases.update((rename.old_repo, rename.new_repo))
-        return aliases - names
-
-    def include(
-        self,
-        *populations: Iterable[
-            Push
-            | SessionCommitObservation
-            | CIOutcome
-            | PullRequestMerge
-            | PullRequestRevision
-        ],
-    ) -> RepositoryContext:
-        keys, names = set(), set()
-        before = len(self.rows)
-        anchors = set()
-        for facts in populations:
-            for fact in facts:
-                if isinstance(
-                    fact, SessionCommitObservation
-                ) and not fact.source_push_id.startswith("local-post-commit:"):
-                    anchors.add(fact.source_push_id)
-                roles = (
-                    ("repo", "head_repo")
-                    if isinstance(fact, (PullRequestRevision, PullRequestMerge))
-                    else ("repo",)
-                )
-                for role in roles:
-                    row = project_validated_fact_evidence(fact, role=role)
-                    self.rows[row.source_table, row.source_fact_id, role] = row
-                    key = (
-                        row.repository_provider,
-                        row.repository_host,
-                        row.repository_id,
-                    )
-                    if key not in self.loaded:
-                        keys.add(key)
-                        if row.repo:
-                            names.add(row.repo)
-        if keys:
-            aliases = self._witnesses(keys, names)
-            # Historical names may have competing claims from other lifetimes.
-            if aliases:
-                self._witnesses(set(), aliases)
-            self.loaded.update(keys)
-        missing = {
-            key for key in anchors if (FactTable.PUSHES, key, "repo") not in self.rows
-        }
-        if missing:
-            for row in self.snapshot.report_push_sources(
-                self.org_id, missing, self.as_of
-            ):
-                self.rows[row.source_table, row.source_fact_id, row.role] = row
-        if len(self.rows) != before:
-            self.context = resolve_repository_rows(
-                self.rows.values(), self.renames.values(), self.org_id, as_of=self.as_of
-            )
-        return self.context
 
 
 @dataclass(frozen=True)
@@ -438,8 +346,8 @@ def load_operational_cohort(
 def scoped_attribution_commits(
     attributions: Iterable[Attribution], repository_context: RepositoryContext
 ) -> set[CommitKey]:
-    """Bound distinct commit keys before resolving scoped CI evidence."""
-    commit_keys = {
+    """Select the distinct commits whose CI evidence a scoped report needs."""
+    return {
         key
         for item in attributions
         if (
@@ -452,8 +360,6 @@ def scoped_attribution_commits(
         )
         is not None
     }
-    check_repository_filter_size(len(commit_keys))
-    return commit_keys
 
 
 def read_scoped_ci_outcomes(

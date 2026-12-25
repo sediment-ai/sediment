@@ -18,7 +18,7 @@ from sediment_core import (
     ForgeProvider,
     NonEmptyId,
     OrgId,
-    RepoSlug,
+    RequiredRepoSlug,
     WorkflowName,
 )
 from sediment_derive import (
@@ -224,7 +224,7 @@ def test_resolution_identity_fields_use_validated_domain_types() -> None:
     workflow = get_type_hints(CIWorkflowResolution, include_extras=True)
 
     assert resolution["org_id"] == OrgId
-    assert resolution["repo"] == RepoSlug
+    assert resolution["repo"] == RequiredRepoSlug
     assert resolution["commit_sha"] == CommitSha
     assert resolution["source_outcome_ids"] == tuple[NonEmptyId, ...]
     assert workflow["run_id"] == NonEmptyId

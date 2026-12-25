@@ -19,7 +19,7 @@ from sediment_core import (
     CommitSha,
     NonEmptyId,
     OrgId,
-    RepoSlug,
+    RequiredRepoSlug,
     WorkflowName,
 )
 
@@ -108,7 +108,7 @@ class CIResolution:
     """One commit's aggregate CI verdict, reliability, and exact evidence ids."""
 
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     commit_sha: CommitSha
     verdict: CIResult | None
     reliability: float | None
@@ -223,7 +223,7 @@ def derive_ci_resolution_result(
         repo = (
             repository_context.repo_for(repository)
             if repository_context is not None
-            else min(item.repo for item in result.outcomes_by_commit[commit])
+            else min(filter(None, (i.repo for i in result.outcomes_by_commit[commit])))
         )
         workflows = tuple(sorted(by_commit[commit], key=_workflow_key))
         verdicts = {item.verdict for item in workflows if item.verdict is not None}

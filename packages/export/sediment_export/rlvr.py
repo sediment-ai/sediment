@@ -38,7 +38,7 @@ from sediment_core import (
     InteractionMode,
     NonEmptyId,
     OrgId,
-    RepoSlug,
+    RequiredRepoSlug,
     TextPart,
     ToolCallPart,
 )
@@ -213,7 +213,7 @@ class SedimentTaskRow:
     recipe_id: RLVREcipeId
     recipe_version: RLVRRecipeVersion
     reward_source: RLVRRewardSource
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     base_commit: CommitSha
     problem_statement: str
     reference_patch: str
@@ -226,7 +226,7 @@ class SedimentTaskRow:
     repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[SEDIMENT_TASK_ROW_SCHEMA_ID] = SEDIMENT_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[4] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[5] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -250,7 +250,7 @@ class SedimentRolloutRow:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SEDIMENT_ROLLOUT_ROW_SCHEMA_ID] = SEDIMENT_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[5] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[6] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -269,7 +269,7 @@ class SWEBenchMetadata:
     repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[SWE_BENCH_TASK_ROW_SCHEMA_ID] = SWE_BENCH_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[4] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[5] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -277,7 +277,7 @@ class SWEBenchTaskRow:
     """One passing historical patch in the SWE-bench task shape."""
 
     instance_id: NonEmptyId
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     base_commit: CommitSha
     problem_statement: str
     patch: str
@@ -304,7 +304,7 @@ class NemoGymMetadata:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[5] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[6] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -333,7 +333,7 @@ class NemoGymRolloutRow:
 
 @dataclass(frozen=True)
 class _PatchEvidence:
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     first_commit: CommitSha
     base_commit: CommitSha
     reference_patch: str
@@ -440,7 +440,9 @@ def _body(value: object) -> dict:
     return body
 
 
-def _verification(repo: RepoSlug, commands: VerifierCommands) -> Verification | None:
+def _verification(
+    repo: RequiredRepoSlug, commands: VerifierCommands
+) -> Verification | None:
     command = commands.for_repo(repo)
     return Verification(command) if command is not None else None
 
@@ -448,7 +450,7 @@ def _verification(repo: RepoSlug, commands: VerifierCommands) -> Verification | 
 def _resolve_reference_patch(
     rollout: Rollout,
     mirrors: MirrorManager,
-    repo: RepoSlug,
+    repo: RequiredRepoSlug,
     verifier_commit: CommitSha,
     *,
     repository_context: RepositoryContext | None = None,

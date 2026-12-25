@@ -63,6 +63,7 @@ from sediment_core.models import AwareDatetime
 from sediment_core.store import (
     InferenceCallSummary,
     PushSummary as StoredPushSummary,
+    RepositoryReadKey,
     SessionTimelineProjection,
     SessionFactCoverage,
 )
@@ -74,10 +75,7 @@ from sediment_derive.inference_call import (
     inference_user_id,
 )
 
-from sediment_derive import repository_context
-from sediment_derive.repository_context import (
-    read_repository_witness_context,
-)
+from sediment_derive.repository_context import read_scoped_repository_context
 from sediment_derive.context_retrieval import (
     CONTEXT_DEFAULT_RESPONSE_BYTES,
     CONTEXT_MIN_RESPONSE_BYTES,
@@ -182,6 +180,15 @@ _SELECTION_ERRORS = {
             "deadline applies."
         )
     },
+}
+_CI_CONFLICT = {
+    409: {
+        "description": (
+            "The closed `detail.reason` is `repository_selector_ambiguous` or "
+            "`non_finite_number`. No partial result is emitted; stored Facts remain "
+            "intact."
+        )
+    }
 }
 _QUERY_CONFLICT = {
     409: {
@@ -919,6 +926,14 @@ def _selector_identity(provider, host, repository_id) -> RepositoryIdentity | No
     return RepositoryIdentity(provider, host, repository_id) if all(supplied) else None
 
 
+def _selected_repositories(
+    identity: RepositoryIdentity | None,
+) -> set[RepositoryReadKey]:
+    if identity is None:
+        return set()
+    return {repository_read_key(RepositoryKey(settings.org_id, identity))}
+
+
 def _query_repository(context, repo, identity) -> RepositoryKey | None:
     try:
         return context.select_repository(
@@ -1062,24 +1077,21 @@ def _ci_repository(
     identity: RepositoryIdentity | None,
     as_of: datetime | None,
 ) -> tuple[RepositoryKey | None, datetime]:
-    key = (
-        RepositoryKey(settings.org_id, identity)
-        if repo is None and identity is not None
-        else None
-    )
-    boundary, named = snapshot.repository_context_boundary(
+    boundary = (
+        as_of
+        or snapshot.repository_facts_as_of(settings.org_id)
+        or datetime.min.replace(tzinfo=UTC)
+    ).astimezone(UTC)
+    if repo is None and identity is None:
+        return None, boundary
+    context = read_scoped_repository_context(
+        snapshot,
         settings.org_id,
-        as_of=as_of,
-        ci_repository=repository_read_key(key) if key is not None else None,
-        limit=repository_context.REPOSITORY_IDENTITY_LIMIT,
+        as_of=boundary,
+        repositories=_selected_repositories(identity),
+        names={repo} - {None},
     )
-    if repo is None and (key is None or named):
-        return key, boundary
-    # Slugs and IDs without a direct CI name need the complete name history.
-    context = read_repository_witness_context(
-        snapshot, settings.org_id, as_of=boundary, source_keys=set()
-    )
-    return _query_repository(context, repo, identity), context.as_of
+    return _query_repository(context, repo, identity), boundary
 
 
 @router.get(
@@ -1093,7 +1105,7 @@ def _ci_repository(
         'returns 200 `{"found": false}` without disclosing another organization\'s '
         "rows."
     ),
-    responses=_QUERY_CONFLICT
+    responses=_CI_CONFLICT
     | {
         503: {
             "description": "Database unavailable, or work capacity or execution budget exceeded."
@@ -1133,10 +1145,6 @@ def query_ci_outcome(
         raise HTTPException(
             status_code=409, detail={"reason": "repository_selector_ambiguous"}
         ) from None
-    except OperationalReportLimitExceeded:
-        raise HTTPException(
-            status_code=409, detail={"reason": "repository_evidence_limit"}
-        ) from None
     if outcome is None:
         return _query_response(
             CIOutcomeNotFound(found=False), CIOutcomeFound | CIOutcomeNotFound
@@ -1162,7 +1170,7 @@ def query_ci_outcome(
         "repository, boundary, filters, and quarantine revision. They don't retain "
         "a transaction between requests."
     ),
-    responses=_QUERY_CONFLICT
+    responses=_CI_CONFLICT
     | {
         422: validation_error(
             "The repository selector or required bounds are absent or invalid, the start "
@@ -1201,45 +1209,38 @@ def query_ci_failures(
             status_code=422, detail="CI summaries require a repository selector"
         )
     boundary = as_of if as_of is not None else captured_before
-    try:
-        with store.read_snapshot() as snapshot:
-            key, evidence_as_of = _ci_repository(snapshot, repo, identity, boundary)
-            if key is None:
-                if cursor is not None:
-                    _decode_ci_cursor(cursor, "")
-                return _query_response(
-                    CIOutcomePage(result=result, outcomes=[], next_cursor=None),
-                    CIOutcomePage,
-                )
-            filter_key = _ci_filter_key(
-                repository_key=key,
-                org_id=settings.org_id,
-                as_of=evidence_as_of,
-                quarantine_revision=snapshot.quarantine_revision(settings.org_id),
-                captured_after=captured_after,
-                captured_before=captured_before,
-                result=result,
-                workflow_name=workflow_name,
-                pr_number=pr_number,
+    with store.read_snapshot() as snapshot:
+        key, evidence_as_of = _ci_repository(snapshot, repo, identity, boundary)
+        if key is None:
+            if cursor is not None:
+                _decode_ci_cursor(cursor, "")
+            return _query_response(
+                CIOutcomePage(result=result, outcomes=[], next_cursor=None),
+                CIOutcomePage,
             )
-            before = (
-                _decode_ci_cursor(cursor, filter_key) if cursor is not None else None
-            )
-            outcomes = snapshot.read_ci_outcome_summaries(
-                settings.org_id,
-                repository_key=repository_read_key(key),
-                result=result,
-                captured_between=(captured_after, captured_before),
-                captured_through=evidence_as_of,
-                before=before,
-                workflow_name=workflow_name,
-                pr_number=pr_number,
-                limit=limit + 1,
-            )
-    except OperationalReportLimitExceeded:
-        raise HTTPException(
-            status_code=409, detail={"reason": "repository_evidence_limit"}
-        ) from None
+        filter_key = _ci_filter_key(
+            repository_key=key,
+            org_id=settings.org_id,
+            as_of=evidence_as_of,
+            quarantine_revision=snapshot.quarantine_revision(settings.org_id),
+            captured_after=captured_after,
+            captured_before=captured_before,
+            result=result,
+            workflow_name=workflow_name,
+            pr_number=pr_number,
+        )
+        before = _decode_ci_cursor(cursor, filter_key) if cursor is not None else None
+        outcomes = snapshot.read_ci_outcome_summaries(
+            settings.org_id,
+            repository_key=repository_read_key(key),
+            result=result,
+            captured_between=(captured_after, captured_before),
+            captured_through=evidence_as_of,
+            before=before,
+            workflow_name=workflow_name,
+            pr_number=pr_number,
+            limit=limit + 1,
+        )
     page = outcomes[:limit]
     next_cursor = None
     if len(outcomes) > limit:
@@ -1331,13 +1332,7 @@ def _run_session_query(
             if dossier.coverage["compute_allocations"].visible > 0
             else []
         )
-        # The limit applies to the organization even for a Session without commits.
         boundary = datetime.now(UTC)
-        snapshot.repository_context_as_of(
-            settings.org_id,
-            as_of=boundary,
-            limit=repository_context.REPOSITORY_IDENTITY_LIMIT,
-        )
         observations = snapshot.read_session_commit_observations(
             settings.org_id,
             session_ids={session_id},
@@ -1345,7 +1340,7 @@ def _run_session_query(
             limit=_SESSION_DOSSIER_LIMIT,
         )
         if observations:
-            context = read_repository_witness_context(
+            context = read_scoped_repository_context(
                 snapshot,
                 settings.org_id,
                 as_of=boundary,
@@ -1625,7 +1620,17 @@ def _run_query(
         outcomes = snapshot.read_ci_outcomes(
             settings.org_id, captured_through=boundary, commit_sha=commit_sha
         )
-        context = read_repository_witness_context(
+        selected = repo is not None or repository_identity is not None
+        repositories = _selected_repositories(repository_identity)
+        if not selected and settings.mirror_path:
+            # Any mirrored Repository can own the commit; others can't be searched.
+            repositories = {
+                repository_read_key(key)
+                for key in MirrorManager(
+                    settings.mirror_path
+                ).list_mirrored_repositories(settings.org_id)
+            }
+        context = read_scoped_repository_context(
             snapshot,
             settings.org_id,
             as_of=boundary,
@@ -1634,8 +1639,9 @@ def _run_query(
                 for row in observations
             }
             | {(FactTable.CI_OUTCOMES, row.outcome_id, "repo") for row in outcomes},
+            repositories=repositories,
+            names={repo} - {None},
         )
-        selected = repo is not None or repository_identity is not None
         selected_key = (
             _query_repository(context, repo, repository_identity) if selected else None
         )

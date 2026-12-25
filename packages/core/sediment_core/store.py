@@ -8,7 +8,7 @@ import logging
 import math
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -37,7 +37,6 @@ from sqlalchemy import (
     true,
     union,
     union_all,
-    values,
 )
 from sqlalchemy.dialects.postgresql import (
     ARRAY,
@@ -93,7 +92,7 @@ from .models import (
     PullRequestMerge,
     PullRequestRevision,
     Push,
-    RepoSlug,
+    RequiredRepoSlug,
     RepositoryRename,
     QuarantineAction,
     QuarantineRecord,
@@ -107,21 +106,17 @@ from .postgres_engine import (
     create_postgres_engine,
     database_operation_error,
 )
+from . import postgres_schema as schema
 from .postgres_schema import (
-    ci_outcomes,
     compute_allocations,
     developer_decisions,
     edit_observations,
     fact_quarantine,
     inference_call_aliases,
     inference_calls,
-    pull_request_merges,
-    pull_request_revisions,
-    pushes,
     rejected_edits,
+    repositories,
     retry_linkages,
-    repository_renames,
-    session_commit_observations,
     sessions,
 )
 from .redaction import RedactionReason, redact_fact
@@ -133,6 +128,50 @@ _INTERACTION_MODE_BY_VALUE = {member.value: member for member in InteractionMode
 _COMPUTE_ALLOCATION_SOURCE_BY_VALUE = {
     member.value: member for member in ComputeAllocationSource
 }
+
+
+def _repository_relation(table: Table):
+    """One Fact table's public columns, with interned identities joined back.
+
+    Reads use this relation, so ``repository_pk`` never leaves the store.
+    PostgreSQL drops the outer joins when a read needs no identity column, and
+    turns them into inner joins under an identity filter.
+    """
+    columns = [c for c in table.c if not c.name.endswith("repository_pk")]
+    source = table
+    for prefix in ("repository", "head_repository"):
+        if f"{prefix}_pk" not in table.c:
+            continue
+        interned = repositories.alias(f"{table.name}_{prefix}")
+        source = source.outerjoin(
+            interned,
+            and_(
+                interned.c.org_id == table.c.org_id,
+                interned.c.repository_pk == table.c[f"{prefix}_pk"],
+            ),
+        )
+        columns.extend(
+            (
+                interned.c.provider.label(f"{prefix}_provider"),
+                interned.c.host.label(f"{prefix}_host"),
+                interned.c.provider_repository_id.label(f"{prefix}_id"),
+            )
+        )
+        if prefix == "repository" and table in (
+            schema.pushes,
+            schema.pull_request_merges,
+            schema.pull_request_revisions,
+        ):
+            columns.append(interned.c.provider.label("provider"))
+    return select(*columns).select_from(source).subquery(table.name)
+
+
+ci_outcomes = _repository_relation(schema.ci_outcomes)
+pushes = _repository_relation(schema.pushes)
+session_commit_observations = _repository_relation(schema.session_commit_observations)
+pull_request_merges = _repository_relation(schema.pull_request_merges)
+pull_request_revisions = _repository_relation(schema.pull_request_revisions)
+repository_renames = _repository_relation(schema.repository_renames)
 
 
 def _active_quarantined_select(org_id: str):
@@ -175,7 +214,13 @@ _FACT_TABLES = {
     FactTable.COMPUTE_ALLOCATIONS: compute_allocations,
 }
 
-REPOSITORY_IDENTITY_LIMIT = 50_000
+# Tables as stored, for writes, counts and reads by ``repository_pk``.
+_STORED_TABLES = {
+    fact_table: schema.metadata.tables[fact_table.value] for fact_table in FactTable
+}
+
+# Rows of one Fact family that a training read may load.
+TRAINING_FACT_ROW_LIMIT = 50_000
 
 # Encoded TEXT budgets precede transfer and canonical Python decoding. These
 # are execution capacity limits, independent of Derivation policy versions.
@@ -218,7 +263,7 @@ class RepositoryIdentityEvidence:
     source_fact_id: NonEmptyId
     role: Literal["repo", "head_repo"]
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug | None
     repository_provider: ForgeProvider
     repository_host: ForgeHost
     repository_id: ProviderRepositoryId
@@ -228,7 +273,7 @@ class RepositoryIdentityEvidence:
 
 RepositorySourceReadKey = tuple[FactTable, NonEmptyId, Literal["repo", "head_repo"]]
 _REPOSITORY_SOURCE_KEY = TypeAdapter(RepositorySourceReadKey)
-_REPOSITORY_SOURCE_ROLES = (
+_REPOSITORY_SOURCE_ROLES: tuple[tuple[FactTable, str], ...] = (
     (FactTable.PUSHES, "repo"),
     (FactTable.CI_OUTCOMES, "repo"),
     (FactTable.SESSION_COMMIT_OBSERVATIONS, "repo"),
@@ -237,9 +282,16 @@ _REPOSITORY_SOURCE_ROLES = (
     (FactTable.PULL_REQUEST_REVISIONS, "repo"),
     (FactTable.PULL_REQUEST_REVISIONS, "head_repo"),
 )
+_REPOSITORY_FACT_TABLES = frozenset(
+    {
+        FactTable.REPOSITORY_RENAMES,
+        *(fact_table for fact_table, _ in _REPOSITORY_SOURCE_ROLES),
+    }
+)
 
 
-_REPOSITORY_COMPONENTS = ("repository_provider", "repository_host", "repository_id")
+_IDENTITY_PARTS = ("provider", "host", "id")
+_REPOSITORY_COMPONENTS = tuple(f"repository_{part}" for part in _IDENTITY_PARTS)
 
 
 _REPO_FACT_CONFLICT_FIELDS: dict[type, tuple[str, ...]] = {
@@ -282,27 +334,29 @@ _REPO_FACT_NATURAL_COLS: dict[type, tuple[str, ...]] = {
 }
 
 
-def _repository_natural_conditions(table: Table, fact: object) -> list[object]:
+def _forge_scoped(fact: object) -> bool:
+    """A run or rename delivery ID belongs to one Repository in its forge."""
+    return isinstance(fact, CIOutcome) or (
+        isinstance(fact, RepositoryRename) and fact.source_event_id is not None
+    )
+
+
+def _repository_natural_conditions(table, fact: object) -> list[object]:
     conditions: list[object] = [table.c.org_id == fact.org_id]
-    if isinstance(fact, RepositoryRename):
-        cols = (
-            ("rename_id",)
-            if fact.source_event_id is None
-            else ("repository_provider", "repository_host", "source_event_id")
-        )
-        return [*conditions, *(table.c[c] == getattr(fact, c) for c in cols)]
+    if isinstance(fact, RepositoryRename) and fact.source_event_id is None:
+        return [*conditions, table.c.rename_id == fact.rename_id]
     components = (
-        _REPOSITORY_COMPONENTS[:2]
-        if isinstance(fact, CIOutcome)
-        else _REPOSITORY_COMPONENTS
+        _REPOSITORY_COMPONENTS[:2] if _forge_scoped(fact) else _REPOSITORY_COMPONENTS
     )
     conditions.extend(table.c[c] == getattr(fact, c) for c in components)
-    if isinstance(fact, CIOutcome):
+    if isinstance(fact, RepositoryRename):
+        conditions.append(table.c.source_event_id == fact.source_event_id)
+    elif isinstance(fact, CIOutcome):
         conditions.extend(
             (
                 table.c.provider == fact.provider,
                 table.c.run_id == fact.run_id,
-                func.coalesce(table.c.run_attempt, 0) == (fact.run_attempt or 0),
+                table.c.run_attempt.is_not_distinct_from(fact.run_attempt),
             )
         )
     else:
@@ -313,31 +367,90 @@ def _repository_natural_conditions(table: Table, fact: object) -> list[object]:
     return conditions
 
 
+def _intern_repository(
+    connection: Connection, org_id: OrgId, key: RepositoryReadKey
+) -> int:
+    """Return one identity's internal key, inserting it when it is new.
+
+    A conflicting insert waits for the other writer. The writer's READ
+    COMMITTED transaction then sees that row in the following statement.
+    """
+    identity = dict(
+        zip(
+            ("org_id", "provider", "host", "provider_repository_id"),
+            (org_id, *key),
+            strict=True,
+        )
+    )
+    inserted = connection.execute(
+        insert(repositories)
+        .values(**identity)
+        .on_conflict_do_nothing()
+        .returning(repositories.c.repository_pk)
+    ).scalar_one_or_none()
+    if inserted is not None:
+        return inserted
+    return connection.execute(
+        select(repositories.c.repository_pk).where(
+            *(repositories.c[name] == value for name, value in identity.items())
+        )
+    ).scalar_one()
+
+
+def _repository_row(
+    connection: Connection, fact: object, table: Table, values: dict[str, object]
+) -> dict[str, object]:
+    """Replace a Fact's public identities with keys interned in its transaction."""
+    keys = {
+        prefix: tuple(getattr(fact, f"{prefix}_{part}") for part in _IDENTITY_PARTS)
+        for prefix in ("repository", "head_repository")
+        if getattr(fact, f"{prefix}_id", None) is not None
+    }
+    # One order for every writer, so two pull requests can't deadlock.
+    interned = {
+        key: _intern_repository(connection, fact.org_id, key)
+        for key in sorted(set(keys.values()))
+    }
+    return {name: values[name] for name in values if name in table.c} | {
+        f"{prefix}_pk": interned[key] for prefix, key in keys.items()
+    }
+
+
 def _repository_receipt(
     connection: Connection,
     fact: object,
-    table: Table,
-    primary_key: str,
+    fact_table: FactTable,
     values: dict[str, object],
 ) -> RepositoryFactReceipt:
-    stored = (
+    table, stored_table = _FACT_TABLES[fact_table], _STORED_TABLES[fact_table]
+    primary_key = _FACT_PRIMARY_KEYS[fact_table].name
+    natural = and_(*_repository_natural_conditions(table, fact))
+    claimed = False
+    if _forge_scoped(fact):
+        # The UNIQUE index covers one Repository. Serialize writers of this forge
+        # ID, so a second Repository can't also claim it.
+        scope = [fact_table.value, fact.org_id, *_repository_forge_id(fact)]
         connection.execute(
-            insert(table)
-            .values(**values)
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended(json.dumps(scope), literal(0))
+                )
+            )
+        )
+        claimed = connection.execute(select(1).where(natural)).first() is not None
+    if not claimed:
+        stored = connection.execute(
+            insert(stored_table)
+            .values(**_repository_row(connection, fact, stored_table, values))
             .on_conflict_do_nothing()
-            .returning(table.c[primary_key])
+            .returning(stored_table.c[primary_key])
         ).scalar_one_or_none()
-        is not None
-    )
-    if stored:
-        return RepositoryFactReceipt(getattr(fact, primary_key), True, fact)
+        if stored is not None:
+            return RepositoryFactReceipt(getattr(fact, primary_key), True, fact)
     rows = (
         connection.execute(
             select(table).where(
-                or_(
-                    table.c[primary_key] == getattr(fact, primary_key),
-                    and_(*_repository_natural_conditions(table, fact)),
-                )
+                or_(table.c[primary_key] == getattr(fact, primary_key), natural)
             )
         )
         .mappings()
@@ -356,6 +469,13 @@ def _repository_receipt(
         *_REPOSITORY_COMPONENTS,
         *_REPO_FACT_CONFLICT_FIELDS.get(type(fact), ()),
     ]
+    if isinstance(fact, (PullRequestMerge, PullRequestRevision)) and None in (
+        fact.head_repository_id,
+        retained.head_repository_id,
+    ):
+        # A redelivery after the fork's deletion lacks its head; it doesn't
+        # contradict the retained one.
+        fields = [name for name in fields if not name.startswith("head_repository_")]
     if any(getattr(fact, name) != getattr(retained, name) for name in fields):
         raise RepositoryIdentityConflict(
             "repository Fact identity conflicts with retained evidence"
@@ -363,12 +483,16 @@ def _repository_receipt(
     return RepositoryFactReceipt(getattr(retained, primary_key), False, retained)
 
 
-# Two bound values per composite key leave headroom below PostgreSQL's 65,535
+def _repository_forge_id(fact: CIOutcome | RepositoryRename) -> tuple[object, ...]:
+    forge = (fact.repository_provider, fact.repository_host)
+    if isinstance(fact, CIOutcome):
+        return *forge, fact.provider, fact.run_id, fact.run_attempt
+    return *forge, fact.source_event_id
+
+
+# Two bound values per key leave headroom below PostgreSQL's 65,535
 # bind-parameter ceiling for tenancy and time-bound predicates.
 COMPOSITE_FILTER_KEY_LIMIT = 30_000
-# Identified composite filters bind four values per key, with headroom for
-# tenant, capture bounds, and optional filters under PostgreSQL's 65,535 cap.
-REPOSITORY_FILTER_KEY_LIMIT = 15_000
 RepositoryReadKey = tuple[ForgeProvider, ForgeHost, ProviderRepositoryId]
 RepositoryCommitReadKey = tuple[RepositoryReadKey, CommitSha]
 RepositoryPRReadKey = tuple[
@@ -384,18 +508,26 @@ class RepositoryReadAmbiguous(ValueError):
     """A read selector identifies more than one retained repository namespace."""
 
 
-def _report_repositories(columns, keys):
-    """Bind parallel arrays so large witness sets stay below the parameter ceiling."""
-    if not keys:
+def _in_rows(columns, rows):
+    """Match composite keys through one array per column, whatever their number."""
+    if not rows:
         return false()
-    rows = [_REPOSITORY_READ_KEY.validate_python(key) for key in sorted(keys)]
+    arrays = zip(columns, zip(*rows, strict=True), strict=True)
     return tuple_(*columns).in_(
         select(
             *(
-                func.unnest(literal(list(values), type_=ARRAY(column.type)))
-                for column, values in zip(columns, zip(*rows, strict=True), strict=True)
+                func.unnest(literal(list(items), type_=ARRAY(column.type)))
+                for column, items in arrays
             )
         )
+    )
+
+
+def _repository_filter(table, keys: set[RepositoryReadKey]):
+    """Match Repositories by public identity."""
+    return _in_rows(
+        [table.c[name] for name in _REPOSITORY_COMPONENTS],
+        sorted(_REPOSITORY_READ_KEY.validate_python(key) for key in keys),
     )
 
 
@@ -411,56 +543,19 @@ def _repository_selector_condition(table, key: RepositoryReadKey):
     )
 
 
-def check_repository_filter_size(count: int) -> None:
-    """Apply the same key budget to SQL filters and in-memory report joins."""
-    if count > REPOSITORY_FILTER_KEY_LIMIT:
-        raise OperationalReportLimitExceeded(
-            f"Repository filter exceeds {REPOSITORY_FILTER_KEY_LIMIT} keys"
-        )
-
-
-def _repository_composite_condition(
-    table, value_column, *, qualified_keys, pr: bool = False, extra_bindings: int = 0
-):
-    """One SQL owner for canonical repository composite filters."""
-    if qualified_keys is None:
-        return None
-    check_repository_filter_size(len(qualified_keys))
-    rows: set[tuple[object, ...]] = set()
+def _repository_value_filter(table, value_column, qualified_keys, *, pr: bool = False):
+    """Match (Repository, commit) or (Repository, pull request) keys."""
     adapter = _REPOSITORY_PR_READ_KEY if pr else _REPOSITORY_COMMIT_READ_KEY
-    for raw in qualified_keys:
-        try:
-            key, value = adapter.validate_python(raw)
-        except (ValueError, TypeError):
-            raise ValueError("invalid qualified repository filter") from None
-        rows.add((*key, value))
-    if 4 * len(rows) + extra_bindings > 60_000:
-        raise OperationalReportLimitExceeded(
-            "Repository filter exceeds parameter bound"
-        )
-    if not rows:
-        return false()
-    return _repository_membership(
-        (
-            table.c.repository_provider,
-            table.c.repository_host,
-            table.c.repository_id,
-            value_column,
-        ),
+    try:
+        rows = {
+            (*key, value) for key, value in map(adapter.validate_python, qualified_keys)
+        }
+    except (ValueError, TypeError):
+        raise ValueError("invalid qualified repository filter") from None
+    return _in_rows(
+        [*(table.c[name] for name in _REPOSITORY_COMPONENTS), value_column],
         sorted(rows),
     )
-
-
-def _repository_membership(columns, rows):
-    if not rows:
-        return false()
-    # A tuple-IN literal list expands into an OR expression tree in PostgreSQL.
-    # VALUES stays a relation, so accepted populations don't exhaust stack depth.
-    population = values(
-        *(sql_column(f"key_{index}", item.type) for index, item in enumerate(columns)),
-        name="repository_filter",
-    ).data(rows)
-    return tuple_(*columns).in_(population.select())
 
 
 class OperationalReportLimitExceeded(ValueError):
@@ -650,7 +745,7 @@ class PushSummary:
     provider: str
     push_id: NonEmptyId
     org_id: OrgId
-    repo: RepoSlug
+    repo: RequiredRepoSlug | None
     before_sha: CommitSha
     after_sha: CommitSha
     forced: bool
@@ -836,8 +931,7 @@ class _FactReadMixin:
         include_quarantined=False,
     ):
         with self._conn() as connection:
-            limit = REPOSITORY_IDENTITY_LIMIT if limit is None else limit
-            _repository_read_bounds(captured_through, limit)
+            _validate_bounded_fact_read(captured_through, limit, "Repository rename")
             conditions = (
                 [repository_renames.c.captured_at <= captured_through]
                 if captured_through is not None
@@ -858,203 +952,145 @@ class _FactReadMixin:
                 label="Repository rename",
             )
 
-    def read_repository_identities(
+    def read_repository_evidence(
         self,
-        org_id: str,
+        org_id: OrgId,
         *,
         captured_through: datetime,
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ):
+        repositories: Set[RepositoryReadKey] | None = frozenset(),
+        names: Set[str] = frozenset(),
+        source_keys: Set[RepositorySourceReadKey] = frozenset(),
+    ) -> tuple[list[RepositoryIdentityEvidence], list[RepositoryRename]]:
+        """Read the visible evidence that names Repositories at one boundary.
+
+        A selection returns each requested source, then follows Repositories to
+        their names and reused names to every Repository that claims them. One
+        source Fact represents each repeated name, so the result proves names
+        and claims, not source counts. ``repositories=None`` returns every
+        source in the organization, for a Derivation over all its Facts.
+        """
+        org_id = _EVIDENCE_ORG.validate_python(org_id)
+        if captured_through.utcoffset() is None:
+            raise ValueError("captured_through must be timezone-aware")
+        evidence: dict[RepositorySourceReadKey, RepositoryIdentityEvidence] = {}
+        renames: dict[str, RepositoryRename] = {}
         with self._snap() as snapshot:
-            if captured_through is None:
-                raise ValueError("repository identities require a capture boundary")
-            _repository_read_bounds(captured_through, limit)
-            result = []
-            for fact_table, role in _REPOSITORY_SOURCE_ROLES:
-                table = _FACT_TABLES[fact_table]
-                rows = snapshot._connection.execute(
-                    select(*_repository_projection_columns(fact_table, role))
-                    .where(
-                        *_fact_conditions(org_id, fact_table, False),
-                        table.c.captured_at <= captured_through,
-                    )
-                    .order_by(table.c.captured_at, _FACT_PRIMARY_KEYS[fact_table])
-                    .limit(limit + 1 - len(result))
-                ).mappings()
-                for row in rows:
-                    result.append(_repository_evidence(row, fact_table, role))
-                    if len(result) > limit:
-                        raise OperationalReportLimitExceeded(
-                            f"Repository identity population exceeds {limit}"
+            connection = snapshot._connection
+
+            def read(filters) -> list[RepositoryIdentityEvidence]:
+                branches = [
+                    _evidence_select(org_id, captured_through, *key).where(condition)
+                    for key, condition in filters.items()
+                ]
+                if not branches:
+                    return []
+                rows = connection.execute(union_all(*branches)).mappings()
+                found = [_repository_evidence(row) for row in rows]
+                evidence.update(
+                    ((row.source_table, row.source_fact_id, row.role), row)
+                    for row in found
+                )
+                return found
+
+            def read_sources(keys) -> list[RepositoryIdentityEvidence]:
+                requested: dict[tuple[FactTable, str], set[str]] = {}
+                for fact_table, fact_id, role in keys:
+                    requested.setdefault((fact_table, role), set()).add(fact_id)
+                return read(
+                    {
+                        key: _in_values(_FACT_PRIMARY_KEYS[key[0]], ids)
+                        for key, ids in sorted(requested.items())
+                    }
+                )
+
+            def with_anchors(rows) -> list[RepositoryIdentityEvidence]:
+                return rows + read_sources(
+                    {(FactTable.PUSHES, row.source_push_id, "repo") for row in rows}
+                    - {(FactTable.PUSHES, None, "repo"), *evidence}
+                )
+
+            def read_renames(condition) -> list[RepositoryRename]:
+                rows = _query_fact_models(
+                    connection,
+                    org_id,
+                    FactTable.REPOSITORY_RENAMES,
+                    False,
+                    RepositoryRename,
+                    conditions=(
+                        repository_renames.c.captured_at <= captured_through,
+                        condition,
+                    ),
+                    order_by=(repository_renames.c.rename_id,),
+                )
+                renames.update((row.rename_id, row) for row in rows)
+                return rows
+
+            if repositories is None:
+                read(dict.fromkeys(_REPOSITORY_SOURCE_ROLES, true()))
+                read_renames(true())
+            else:
+                for key in source_keys:
+                    fact_table, _, role = _REPOSITORY_SOURCE_KEY.validate_python(key)
+                    if (fact_table, role) not in _REPOSITORY_SOURCE_ROLES:
+                        raise ValueError("invalid repository source role")
+                sources = with_anchors(read_sources(source_keys))
+                seen_keys: set[RepositoryReadKey] = set()
+                seen_names: set[str] = set()
+                next_keys = {
+                    *map(_REPOSITORY_READ_KEY.validate_python, repositories),
+                    *map(_repository_components, sources),
+                }
+                next_names = {*names, *(row.repo for row in sources if row.repo)}
+                while next_keys or next_names:
+                    seen_keys |= next_keys
+                    seen_names |= next_names
+                    interned = _interned_keys(connection, org_id, next_keys)
+                    named = connection.execute(
+                        union_all(
+                            *(
+                                _name_representatives(
+                                    org_id, captured_through, *key, interned, next_names
+                                )
+                                for key in _REPOSITORY_SOURCE_ROLES
+                            )
                         )
-            return sorted(
-                result,
+                    )
+                    found = with_anchors(
+                        read_sources(
+                            {
+                                (_FACT_TABLE_BY_VALUE[fact_table], fact_id, role)
+                                for fact_table, fact_id, role in named
+                            }
+                            - evidence.keys()
+                        )
+                    )
+                    edges = read_renames(_rename_filter(org_id, interned, next_names))
+                    next_keys = {
+                        _repository_components(row) for row in (*found, *edges)
+                    } - seen_keys
+                    next_names = {
+                        *(row.repo for row in found if row.repo),
+                        *(
+                            name
+                            for row in edges
+                            for name in (row.old_repo, row.new_repo)
+                        ),
+                    } - seen_names
+        return (
+            sorted(
+                evidence.values(),
                 key=lambda item: (
                     item.captured_at.astimezone(UTC),
                     item.source_table,
                     item.source_fact_id,
                     item.role,
                 ),
-            )
-
-    def read_repository_context_witnesses(
-        self,
-        org_id: OrgId,
-        *,
-        captured_through: datetime,
-        source_keys: set[RepositorySourceReadKey],
-        repositories: set[RepositoryReadKey] | None = None,
-        slugs: set[str] | None = None,
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ) -> tuple[list[RepositoryIdentityEvidence], list[RepositoryRename]]:
-        with self._snap() as snapshot:
-            """Compact scalar states; the pure resolver still interprets every witness.
-
-            Stored primary/delivery uniqueness rules out contradictory source copies.
-            Distinct observation states include source availability and raw source
-            identity/name, so invalid sources cannot conceal successful name witnesses.
-            This population proves names and claims, not complete source counts.
-            """
-            org_id = _EVIDENCE_ORG.validate_python(org_id)
-            if captured_through is None:
-                raise ValueError("repository witnesses require a capture boundary")
-            _repository_read_bounds(captured_through, limit)
-            # Queries separate table/role branches, binding only one ID per key. The
-            # existing 50,000-source ceiling leaves room below 65,535 parameters.
-            if len(source_keys) > REPOSITORY_IDENTITY_LIMIT:
-                raise OperationalReportLimitExceeded(
-                    f"Repository source filter exceeds {REPOSITORY_IDENTITY_LIMIT} keys"
-                )
-            requested = {}
-            for value in source_keys:
-                fact_table, fact_id, role = _REPOSITORY_SOURCE_KEY.validate_python(
-                    value
-                )
-                if (fact_table, role) not in _REPOSITORY_SOURCE_ROLES:
-                    raise ValueError("invalid repository source role")
-                requested.setdefault((fact_table, role), set()).add(fact_id)
-
-            sources = {}
-
-            def retain(row, fact_table, role):
-                item = _repository_evidence(row, fact_table, role)
-                sources[(fact_table, item.source_fact_id, role)] = item
-                if len(sources) > limit:
-                    raise OperationalReportLimitExceeded(
-                        f"Repository identity witness population exceeds {limit}"
-                    )
-
-            def selected(components, *labels):
-                if repositories is None:
-                    return true()
-                return or_(
-                    _report_repositories(components, repositories),
-                    *(
-                        column
-                        == func.any(literal(sorted(slugs), type_=ARRAY(column.type)))
-                        for column in labels
-                        if slugs
-                    ),
-                )
-
-            repo_rows = (
-                [
-                    _REPOSITORY_READ_KEY.validate_python(key)
-                    for key in sorted(repositories)
-                ]
-                if repositories is not None
-                else None
-            )
-            has_repos = bool(repo_rows)
-            sorted_slugs = sorted(slugs) if slugs else []
-            has_slugs = bool(sorted_slugs)
-            requested_roles = tuple(sorted(requested))
-            statement = _witness_union_statement(
-                filtered=repositories is not None,
-                has_repos=has_repos,
-                has_slugs=has_slugs,
-                requested_roles=requested_roles,
-            )
-            params: dict[str, object] = {
-                "tenant": org_id,
-                "captured_through": captured_through,
-                "limit_plus_one": limit + 1,
-            }
-            if has_repos and repo_rows is not None:
-                providers, hosts, repo_ids = zip(*repo_rows, strict=True)
-                params["repo_providers"] = list(providers)
-                params["repo_hosts"] = list(hosts)
-                params["repo_ids"] = list(repo_ids)
-            if has_slugs:
-                params["slugs"] = sorted_slugs
-            for idx, role_key in enumerate(requested_roles):
-                params[f"req_ids_{idx}"] = sorted(requested[role_key])
-
-            for row in snapshot._connection.execute(statement, params).mappings():
-                fact_table = _FACT_TABLE_BY_VALUE[row["source_table"]]
-                role = row["role"]
-                payload = {
-                    "org_id": row["org_id"],
-                    "source_fact_id": row["source_fact_id"],
-                    "repo": row["repo"],
-                    "captured_at": row["captured_at"],
-                    "repository_provider": row["repository_provider"],
-                    "repository_host": row["repository_host"],
-                    "repository_id": row["repository_id"],
-                }
-                if fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS:
-                    payload["source_push_id"] = row["source_push_id"]
-                retain(payload, fact_table, role)
-                if (
-                    fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
-                    and row["anchor_source_fact_id"] is not None
-                ):
-                    retain(
-                        {
-                            "org_id": row["anchor_org_id"],
-                            "source_fact_id": row["anchor_source_fact_id"],
-                            "repo": row["anchor_repo"],
-                            "captured_at": row["anchor_captured_at"],
-                            "repository_provider": row["anchor_repository_provider"],
-                            "repository_host": row["anchor_repository_host"],
-                            "repository_id": row["anchor_repository_id"],
-                        },
-                        FactTable.PUSHES,
-                        "repo",
-                    )
-
-            rename_state = [
-                repository_renames.c[field]
-                for field in (*_REPOSITORY_COMPONENTS, "old_repo", "new_repo")
-            ]
-            rename_rows = _bounded_fact_rows(
-                snapshot._connection,
-                select(repository_renames)
-                .ext(distinct_on(*rename_state))
-                .where(
-                    *_fact_conditions(org_id, FactTable.REPOSITORY_RENAMES, False),
-                    repository_renames.c.captured_at <= captured_through,
-                )
-                .where(selected(rename_state[:3], *rename_state[3:]))
-                .order_by(*rename_state, repository_renames.c.rename_id),
-                limit,
-                "Repository rename witness",
-            )
-            return (
-                sorted(
-                    sources.values(),
-                    key=lambda item: (
-                        item.captured_at.astimezone(UTC),
-                        item.source_table,
-                        item.source_fact_id,
-                        item.role,
-                    ),
-                ),
-                sorted(
-                    (RepositoryRename.model_validate(row) for row in rename_rows),
-                    key=lambda item: (item.captured_at.astimezone(UTC), item.rename_id),
-                ),
-            )
+            ),
+            sorted(
+                renames.values(),
+                key=lambda item: (item.captured_at.astimezone(UTC), item.rename_id),
+            ),
+        )
 
     def read_inference_calls(
         self,
@@ -1282,8 +1318,7 @@ class _FactReadMixin:
                 *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
                 ci_outcomes.c.provider == provider.value,
                 ci_outcomes.c.run_id == run_id,
-                func.coalesce(ci_outcomes.c.run_attempt, 0)
-                == (run_attempt if run_attempt is not None else 0),
+                ci_outcomes.c.run_attempt.is_not_distinct_from(run_attempt),
             ]
             if repository_key is not None:
                 conditions.append(
@@ -1398,14 +1433,13 @@ class _FactReadMixin:
             if limit is not None and (type(limit) is not int or limit <= 0):
                 raise ValueError("Push cohort limit must be positive")
             _validate_bounded_fact_read(captured_through, limit, "Push")
-            repository_condition = _repository_composite_condition(
-                pushes,
-                pushes.c.after_sha,
-                qualified_keys=repository_commits,
-            )
             conditions = []
-            if repository_condition is not None:
-                conditions.append(repository_condition)
+            if repository_commits is not None:
+                conditions.append(
+                    _repository_value_filter(
+                        pushes, pushes.c.after_sha, repository_commits
+                    )
+                )
             if captured_through is not None:
                 conditions.append(pushes.c.captured_at <= captured_through)
             if captured_between is not None:
@@ -1468,14 +1502,15 @@ class _FactReadMixin:
                 raise ValueError("as_of must be timezone-aware")
             if limit is not None and (type(limit) is not int or limit <= 0):
                 raise ValueError("Session commit observation limit must be positive")
-            repository_condition = _repository_composite_condition(
-                session_commit_observations,
-                session_commit_observations.c.commit_sha,
-                qualified_keys=repository_commits,
-                pr=False,
-                extra_bindings=len(session_ids or ()) + (commit_sha is not None),
-            )
             conditions = []
+            if repository_commits is not None:
+                conditions.append(
+                    _repository_value_filter(
+                        session_commit_observations,
+                        session_commit_observations.c.commit_sha,
+                        repository_commits,
+                    )
+                )
             if as_of is not None:
                 conditions.append(session_commit_observations.c.captured_at <= as_of)
             if commit_sha is not None:
@@ -1483,8 +1518,6 @@ class _FactReadMixin:
                     session_commit_observations.c.commit_sha
                     == _COMMIT_SHA.validate_python(commit_sha)
                 )
-            if repository_condition is not None:
-                conditions.append(repository_condition)
             if session_ids is not None:
                 conditions.append(
                     session_commit_observations.c.session_id.in_(sorted(session_ids))
@@ -1565,15 +1598,11 @@ class _FactReadMixin:
             if not 1 <= limit <= 1000:
                 raise ValueError("delivery summary limit must be between 1 and 1000")
             _validate_bounded_fact_read(captured_through, None, "delivery summary")
-            push_condition = _repository_composite_condition(
-                pushes,
-                pushes.c.after_sha,
-                qualified_keys=repository_commits,
+            push_condition = _repository_value_filter(
+                pushes, pushes.c.after_sha, repository_commits
             )
-            ci_condition = _repository_composite_condition(
-                ci_outcomes,
-                ci_outcomes.c.commit_sha,
-                qualified_keys=repository_commits,
+            ci_condition = _repository_value_filter(
+                ci_outcomes, ci_outcomes.c.commit_sha, repository_commits
             )
             if len(repository_commits) > limit:
                 raise ValueError("Session exceeds the delivery summary limit")
@@ -1625,34 +1654,22 @@ class _FactReadMixin:
             _validate_bounded_fact_read(captured_through, limit, "Pull request merge")
             if merged_through is not None and merged_through.tzinfo is None:
                 raise ValueError("merged_through must be timezone-aware")
-            repository_condition = _repository_composite_condition(
-                pull_request_merges,
-                pull_request_merges.c.pr_number,
-                qualified_keys=repository_prs,
-                pr=True,
-                extra_bindings=0,
-            )
             conditions = []
-            if repositories is not None:
-                check_repository_filter_size(len(repositories))
+            if repository_prs is not None:
                 conditions.append(
-                    _repository_membership(
-                        tuple(
-                            pull_request_merges.c[name]
-                            for name in _REPOSITORY_COMPONENTS
-                        ),
-                        sorted(
-                            _REPOSITORY_READ_KEY.validate_python(key)
-                            for key in repositories
-                        ),
+                    _repository_value_filter(
+                        pull_request_merges,
+                        pull_request_merges.c.pr_number,
+                        repository_prs,
+                        pr=True,
                     )
                 )
+            if repositories is not None:
+                conditions.append(_repository_filter(pull_request_merges, repositories))
             if captured_through is not None:
                 conditions.append(pull_request_merges.c.captured_at <= captured_through)
             if merged_through is not None:
                 conditions.append(pull_request_merges.c.merged_at <= merged_through)
-            if repository_condition is not None:
-                conditions.append(repository_condition)
             return _query_fact_models(
                 connection,
                 org_id,
@@ -1683,20 +1700,20 @@ class _FactReadMixin:
             _validate_bounded_fact_read(
                 captured_through, limit, "Pull request revision"
             )
-            repository_condition = _repository_composite_condition(
-                pull_request_revisions,
-                pull_request_revisions.c.pr_number,
-                qualified_keys=repository_prs,
-                pr=True,
-                extra_bindings=0,
-            )
             conditions = []
+            if repository_prs is not None:
+                conditions.append(
+                    _repository_value_filter(
+                        pull_request_revisions,
+                        pull_request_revisions.c.pr_number,
+                        repository_prs,
+                        pr=True,
+                    )
+                )
             if captured_through is not None:
                 conditions.append(
                     pull_request_revisions.c.captured_at <= captured_through
                 )
-            if repository_condition is not None:
-                conditions.append(repository_condition)
             return _query_fact_models(
                 connection,
                 org_id,
@@ -1717,16 +1734,25 @@ class _FactReadMixin:
 
     def training_as_of(self, org_id: str) -> datetime | None:
         """Newest visible input across the bundle source tables, independent of scope."""
-        latest = []
-        for kind in sorted(
+        return self._newest_visible(
+            org_id,
             {
                 FactTable.INFERENCE_CALLS,
                 FactTable.DEVELOPER_DECISIONS,
                 FactTable.EDIT_OBSERVATIONS,
-                FactTable.REPOSITORY_RENAMES,
-                *(kind for kind, _ in _REPOSITORY_SOURCE_ROLES),
-            }
-        ):
+                *_REPOSITORY_FACT_TABLES,
+            },
+        )
+
+    def repository_facts_as_of(self, org_id: str) -> datetime | None:
+        """Newest visible repository-scoped Fact, the implicit context boundary."""
+        return self._newest_visible(org_id, _REPOSITORY_FACT_TABLES)
+
+    def _newest_visible(
+        self, org_id: str, fact_tables: Set[FactTable]
+    ) -> datetime | None:
+        latest = []
+        for kind in sorted(fact_tables):
             table = _FACT_TABLES[kind]
             timestamp = (
                 table.c.observed_at
@@ -1742,61 +1768,6 @@ class _FactReadMixin:
             )
         with self._conn() as connection:
             return connection.scalar(select(func.greatest(*latest)))
-
-    def repository_context_boundary(
-        self,
-        org_id: str,
-        *,
-        as_of: datetime | None = None,
-        ci_repository: RepositoryReadKey | None = None,
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ) -> tuple[datetime, bool]:
-        """Check both context limits and return ``(boundary, has_named_ci_fact)``."""
-        through = as_of or datetime.max.replace(tzinfo=UTC)
-        _repository_read_bounds(through, limit)
-        provider, host, identifier = (
-            _REPOSITORY_READ_KEY.validate_python(ci_repository)
-            if ci_repository is not None
-            else (None, None, None)
-        )
-        with self._conn() as connection:
-            sources, renames, latest, named = connection.execute(
-                _CI_CONTEXT_SUMMARY,
-                dict(
-                    tenant=org_id,
-                    through=through,
-                    ceiling=limit + 1,
-                    requested_provider=provider,
-                    requested_host=host,
-                    requested_id=identifier,
-                ),
-            ).one()
-        if sources > limit or renames > limit:
-            raise OperationalReportLimitExceeded(
-                "repository evidence population exceeds limit"
-            )
-        boundary = (as_of or latest or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
-        return boundary, bool(named)
-
-    def repository_context_as_of(
-        self,
-        org_id: str,
-        *,
-        as_of: datetime | None = None,
-        ci_repository: RepositoryReadKey | None = None,
-        limit: int = REPOSITORY_IDENTITY_LIMIT,
-    ) -> datetime | None:
-        """Check both context limits and return the authoritative read boundary.
-
-        For an exact ID, return None unless a visible named CI Fact proves it.
-        Other Facts may still declare that identity, requiring full resolution.
-        """
-        boundary, named = self.repository_context_boundary(
-            org_id, as_of=as_of, ci_repository=ci_repository, limit=limit
-        )
-        if ci_repository is not None and not named:
-            return None
-        return boundary
 
     def read_training_sessions(
         self,
@@ -1876,7 +1847,7 @@ class _FactReadMixin:
                 Push,
                 conditions=[matches],
                 order_by=(c.captured_at, c.push_id),
-                limit=REPOSITORY_IDENTITY_LIMIT,
+                limit=TRAINING_FACT_ROW_LIMIT,
                 label="Push",
             )
 
@@ -1887,9 +1858,7 @@ class _FactReadMixin:
         if not commits:
             return []
         c = ci_outcomes.c
-        match = _repository_composite_condition(
-            ci_outcomes, c.commit_sha, qualified_keys=commits
-        )
+        match = _repository_value_filter(ci_outcomes, c.commit_sha, commits)
         run_key = (c.provider, c.repository_provider, c.repository_host, c.run_id)
         runs = (
             select(*run_key)
@@ -1906,7 +1875,7 @@ class _FactReadMixin:
                 include_raw=False,
                 conditions=[tuple_(*run_key).in_(runs)],
                 order_by=(c.captured_at, c.outcome_id),
-                limit=REPOSITORY_IDENTITY_LIMIT,
+                limit=TRAINING_FACT_ROW_LIMIT,
                 label="CI outcome",
             )
 
@@ -2706,11 +2675,11 @@ class FactStore(_FactReadMixin):
         return stored
 
     def _store_repository_receipt(
-        self, fact: object, table: Table, id_column: str
+        self, fact: object, fact_table: FactTable
     ) -> RepositoryFactReceipt:
         with self._engine.begin() as connection:
             return _repository_receipt(
-                connection, fact, table, id_column, fact.model_dump(mode="python")
+                connection, fact, fact_table, fact.model_dump(mode="python")
             )
 
     def store_decision(self, decision: DeveloperDecision) -> bool:
@@ -2813,7 +2782,7 @@ class FactStore(_FactReadMixin):
         values["raw"] = _serialize(outcome.raw)
         with self._engine.begin() as connection:
             receipt = _repository_receipt(
-                connection, outcome, ci_outcomes, "outcome_id", values
+                connection, outcome, FactTable.CI_OUTCOMES, values
             )
         _log_redaction(
             table=FactTable.CI_OUTCOMES,
@@ -2828,7 +2797,7 @@ class FactStore(_FactReadMixin):
 
     def store_push_receipt(self, push: Push) -> RepositoryFactReceipt:
         push, redaction_counts = redact_fact(push)
-        receipt = self._store_repository_receipt(push, pushes, "push_id")
+        receipt = self._store_repository_receipt(push, FactTable.PUSHES)
         _log_redaction(
             table=FactTable.PUSHES,
             fact_id=push.push_id,
@@ -2864,8 +2833,7 @@ class FactStore(_FactReadMixin):
             receipt = _repository_receipt(
                 connection,
                 observation,
-                session_commit_observations,
-                "observation_id",
+                FactTable.SESSION_COMMIT_OBSERVATIONS,
                 observation.model_dump(mode="python"),
             )
             if receipt.stored:
@@ -2880,7 +2848,7 @@ class FactStore(_FactReadMixin):
     def store_pull_request_merge_receipt(
         self, merge: PullRequestMerge
     ) -> RepositoryFactReceipt:
-        return self._store_repository_receipt(merge, pull_request_merges, "merge_id")
+        return self._store_repository_receipt(merge, FactTable.PULL_REQUEST_MERGES)
 
     def store_pull_request_revision(self, revision: PullRequestRevision) -> bool:
         return self.store_pull_request_revision_receipt(revision).stored
@@ -2889,7 +2857,7 @@ class FactStore(_FactReadMixin):
         self, revision: PullRequestRevision
     ) -> RepositoryFactReceipt:
         return self._store_repository_receipt(
-            revision, pull_request_revisions, "revision_id"
+            revision, FactTable.PULL_REQUEST_REVISIONS
         )
 
     def store_repository_rename(self, rename: RepositoryRename) -> bool:
@@ -2898,7 +2866,7 @@ class FactStore(_FactReadMixin):
     def store_repository_rename_receipt(
         self, rename: RepositoryRename
     ) -> RepositoryFactReceipt:
-        return self._store_repository_receipt(rename, repository_renames, "rename_id")
+        return self._store_repository_receipt(rename, FactTable.REPOSITORY_RENAMES)
 
     def read_sessions(self, org_id: str) -> list[SessionRecord]:
         statement = (
@@ -3263,10 +3231,8 @@ class _FactSnapshot(_FactReadMixin):
             Push,
             conditions=(
                 *_captured_between_conditions(c.captured_at, bounds),
-                _report_repositories(
-                    [c[name] for name in _REPOSITORY_COMPONENTS], repositories
-                ),
-                c.repo != "",
+                _repository_filter(pushes, repositories),
+                c.repo.is_not(None),
                 ~c.push_id.in_(sorted(already_loaded)),
             ),
             order_by=(c.captured_at, c.push_id),
@@ -3331,7 +3297,7 @@ class _FactSnapshot(_FactReadMixin):
                 *_fact_conditions(org_id, FactTable.PUSHES, False),
                 pushes.c.captured_at >= start,
                 pushes.c.captured_at < end,
-                pushes.c.repo == "",
+                pushes.c.repo.is_(None),
             )
         )
 
@@ -3344,7 +3310,6 @@ class _FactSnapshot(_FactReadMixin):
     ) -> list[SessionCommitObservation]:
         """Only Sessions with visible calls eligible for this commit can affect notes share."""
         _validate_bounded_fact_read(as_of, limit, "Session commit observation")
-        check_repository_filter_size(len(windows))
         rows = []
         for raw, spans in windows.items():
             key, sha = _REPOSITORY_COMMIT_READ_KEY.validate_python(raw)
@@ -3414,25 +3379,6 @@ class _FactSnapshot(_FactReadMixin):
             label="Session commit observation",
         )
 
-    def report_push_sources(
-        self, org_id: OrgId, push_ids: set[str], as_of: datetime
-    ) -> list[RepositoryIdentityEvidence]:
-        """Project visible source Pushes for selected Session commit observations."""
-        _repository_read_bounds(as_of, REPOSITORY_IDENTITY_LIMIT)
-        if len(push_ids) > REPOSITORY_IDENTITY_LIMIT:
-            raise OperationalReportLimitExceeded(
-                "Repository source filter exceeds limit"
-            )
-        query = select(*_repository_projection_columns(FactTable.PUSHES, "repo")).where(
-            *_fact_conditions(org_id, FactTable.PUSHES, False),
-            pushes.c.captured_at <= as_of,
-            pushes.c.push_id.in_(sorted(push_ids)),
-        )
-        return [
-            _repository_evidence(row, FactTable.PUSHES, "repo")
-            for row in self._connection.execute(query).mappings()
-        ]
-
     def report_ci_attempts(
         self,
         org_id: OrgId,
@@ -3443,8 +3389,8 @@ class _FactSnapshot(_FactReadMixin):
         """Close selected commits over the forge run namespace, including conflicts."""
         _validate_bounded_fact_read(as_of, limit, "CI outcome")
         c = ci_outcomes.c
-        condition = _repository_composite_condition(
-            ci_outcomes, c.commit_sha, qualified_keys=repository_commits
+        condition = _repository_value_filter(
+            ci_outcomes, c.commit_sha, repository_commits
         )
         if not repository_commits:
             return []
@@ -3475,7 +3421,7 @@ class _FactSnapshot(_FactReadMixin):
         uq_ci_run guarantees one result per attempt. A missing slug declines
         its entire run. Workflow identity ignores empty optional fields.
         """
-        _repository_read_bounds(as_of, REPOSITORY_IDENTITY_LIMIT)
+        _require_aware(as_of, "as_of must be timezone-aware")
         c = ci_outcomes.c
 
         if sources_only:
@@ -3485,7 +3431,7 @@ class _FactSnapshot(_FactReadMixin):
                 .where(
                     *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
                     c.captured_at <= as_of,
-                    c.repo == "",
+                    c.repo.is_(None),
                 )
             )
             return {"repository_identity_absent": absent} if absent else {}
@@ -3521,7 +3467,7 @@ class _FactSnapshot(_FactReadMixin):
                 c.repository_host,
                 func.min(c.repository_id).label("repo_id"),
                 func.min(c.commit_sha).label("sha"),
-                func.count().filter(c.repo == "").label("absent"),
+                func.count().filter(c.repo.is_(None)).label("absent"),
                 func.coalesce(conflict, False).label("conflict"),
                 verdict.label("verdict"),
             )
@@ -4331,13 +4277,6 @@ def _read_ci_outcomes(
     limit: int | None = None,
 ) -> list[CIOutcome]:
     _validate_bounded_fact_read(captured_through, limit, "CI outcome")
-    repository_condition = _repository_composite_condition(
-        ci_outcomes,
-        ci_outcomes.c.commit_sha,
-        qualified_keys=repository_commits,
-        pr=False,
-        extra_bindings=len(outcome_ids or ()) + (commit_sha is not None),
-    )
     conditions = []
     if outcome_ids is not None:
         conditions.append(ci_outcomes.c.outcome_id.in_(sorted(outcome_ids)))
@@ -4347,8 +4286,12 @@ def _read_ci_outcomes(
         conditions.append(
             ci_outcomes.c.commit_sha == _COMMIT_SHA.validate_python(commit_sha)
         )
-    if repository_condition is not None:
-        conditions.append(repository_condition)
+    if repository_commits is not None:
+        conditions.append(
+            _repository_value_filter(
+                ci_outcomes, ci_outcomes.c.commit_sha, repository_commits
+            )
+        )
     if outcome_ids is not None and not outcome_ids:
         return []
     return _query_fact_models(
@@ -4366,37 +4309,144 @@ def _read_ci_outcomes(
     )
 
 
-def _repository_read_bounds(captured_through, limit):
-    if captured_through is not None and captured_through.utcoffset() is None:
-        raise ValueError("captured_through must be timezone-aware")
-    if type(limit) is not int or not 1 <= limit <= REPOSITORY_IDENTITY_LIMIT:
-        raise ValueError(
-            f"repository evidence limit must be 1..{REPOSITORY_IDENTITY_LIMIT}"
-        )
+def _in_values(column, items: Collection[str] | Collection[int]):
+    """Bind one array, so a large selection stays below the parameter ceiling."""
+    return column == func.any(literal(sorted(items), type_=ARRAY(column.type)))
 
 
-def _repository_projection_columns(fact_table, role):
+def _evidence_select(
+    org_id: str, captured_through: datetime, fact_table: FactTable, role: str
+):
+    """Project one role of a repository Fact; an absent head has no evidence."""
     table = _FACT_TABLES[fact_table]
     prefix = "head_repository" if role == "head_repo" else "repository"
-    columns = [
+    return select(
+        literal(fact_table.value).label("source_table"),
+        literal(role).label("role"),
         table.c.org_id,
         _FACT_PRIMARY_KEYS[fact_table].label("source_fact_id"),
         table.c[role].label("repo"),
         table.c.captured_at,
         *(
-            table.c[f"{prefix}_{field}"].label(f"repository_{field}")
-            for field in ("provider", "host", "id")
+            table.c[f"{prefix}_{part}"].label(f"repository_{part}")
+            for part in _IDENTITY_PARTS
         ),
+        (
+            table.c.source_push_id
+            if fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
+            else null().cast(Text)
+        ).label("source_push_id"),
+    ).where(
+        *_fact_conditions(org_id, fact_table, False),
+        table.c.captured_at <= captured_through,
+        table.c[f"{prefix}_id"].is_not(None),
+    )
+
+
+def _interned_keys(
+    connection: Connection, org_id: str, keys: Set[RepositoryReadKey]
+) -> list[int]:
+    """Look up internal keys first: PostgreSQL plans a bound array by its size."""
+    if not keys:
+        return []
+    columns = [
+        repositories.c[name] for name in ("provider", "host", "provider_repository_id")
     ]
+    return list(
+        connection.scalars(
+            select(repositories.c.repository_pk).where(
+                repositories.c.org_id == org_id, _in_rows(columns, sorted(keys))
+            )
+        )
+    )
+
+
+def _name_representatives(
+    org_id: str,
+    captured_through: datetime,
+    fact_table: FactTable,
+    role: str,
+    interned_keys: list[int],
+    names: Set[str],
+):
+    """Select one visible source per (Repository, name) among the selection.
+
+    An observation proves a name only through its own visible source Push, so
+    supported and unsupported observations keep separate representatives.
+    """
+    # ponytail: this aggregates every Fact of a selected Repository. A name
+    # index led by repository_pk would allow a skip scan if one grows too large.
+    table = _STORED_TABLES[fact_table]
+    primary_key = table.c[_FACT_PRIMARY_KEYS[fact_table].name]
+    interned = table.c["head_repository_pk" if role == "head_repo" else "repository_pk"]
+    source, state = table, [interned, table.c[role]]
     if fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS:
-        columns.append(table.c.source_push_id)
-    return columns
+        anchor = schema.pushes.alias("anchor")
+        source = table.outerjoin(
+            anchor,
+            and_(
+                *_fact_conditions(org_id, FactTable.PUSHES, False, anchor),
+                anchor.c.push_id == table.c.source_push_id,
+                anchor.c.repository_pk == interned,
+                anchor.c.captured_at <= captured_through,
+            ),
+        )
+        state.append(
+            or_(
+                anchor.c.push_id.is_not(None),
+                table.c.source_push_id.like("local-post-commit:%"),
+            )
+        )
+    selections = (_in_values(interned, interned_keys), _in_values(table.c[role], names))
+    # Separate branches let each selection use its own index.
+    return union_all(
+        *(
+            select(
+                literal(fact_table.value),
+                func.min(primary_key.collate("C")),
+                literal(role),
+            )
+            .select_from(source)
+            .where(
+                *_fact_conditions(org_id, fact_table, False, table),
+                table.c.captured_at <= captured_through,
+                table.c[role].is_not(None),
+                selection,
+            )
+            .group_by(*state)
+            for selection in selections
+        )
+    )
 
 
-def _repository_evidence(row, fact_table, role):
-    values = dict(row)
-    values["repository_provider"] = ForgeProvider(values["repository_provider"])
-    return RepositoryIdentityEvidence(source_table=fact_table, role=role, **values)
+def _rename_filter(org_id: str, interned_keys: list[int], names: Set[str]):
+    table = schema.repository_renames
+    return repository_renames.c.rename_id.in_(
+        union_all(
+            *(
+                select(table.c.rename_id).where(table.c.org_id == org_id, selection)
+                for selection in (
+                    _in_values(table.c.repository_pk, interned_keys),
+                    _in_values(table.c.old_repo, names),
+                    _in_values(table.c.new_repo, names),
+                )
+            )
+        )
+    )
+
+
+def _repository_components(row) -> RepositoryReadKey:
+    return row.repository_provider, row.repository_host, row.repository_id
+
+
+def _repository_evidence(row: Mapping) -> RepositoryIdentityEvidence:
+    return RepositoryIdentityEvidence(
+        **{
+            **row,
+            "source_table": _FACT_TABLE_BY_VALUE[row["source_table"]],
+            "repository_provider": ForgeProvider(row["repository_provider"]),
+        }
+    )
 
 
 def _session_dossier_coverage(
@@ -4686,9 +4736,10 @@ def _serialize(value: object) -> str:
 
 
 def _fact_conditions(
-    org_id: str, fact_table: FactTable, include_quarantined: bool
+    org_id: str, fact_table: FactTable, include_quarantined: bool, table=None
 ) -> tuple[object, ...]:
-    table = _FACT_TABLES[fact_table]
+    """Tenant and Quarantine conditions on a read relation or a stored table."""
+    table = _FACT_TABLES[fact_table] if table is None else table
     if include_quarantined:
         return (table.c.org_id == org_id,)
     latest_actions = (
@@ -4709,179 +4760,8 @@ def _fact_conditions(
     )
     return (
         table.c.org_id == org_id,
-        _FACT_PRIMARY_KEYS[fact_table].not_in(active_quarantined),
+        table.c[_FACT_PRIMARY_KEYS[fact_table].name].not_in(active_quarantined),
     )
-
-
-@lru_cache(maxsize=16)
-def _witness_union_statement(
-    *,
-    filtered: bool,
-    has_repos: bool,
-    has_slugs: bool,
-    requested_roles: tuple[tuple[FactTable, str], ...],
-):
-    """Reuse compiled witness SQL shapes; all values bind per snapshot read."""
-    tenant = bindparam("tenant")
-    captured_through = bindparam("captured_through")
-    limit_plus_one = bindparam("limit_plus_one")
-    active_q = _active_quarantined_cte(tenant, "witness_active_q")
-
-    def not_quarantined(fact_table: FactTable):
-        return _FACT_PRIMARY_KEYS[fact_table].not_in(
-            select(active_q.c.fact_id).where(active_q.c.fact_table == fact_table.value)
-        )
-
-    def selected_filter(components, *labels):
-        if not filtered:
-            return true()
-        clauses = []
-        if has_repos:
-            clauses.append(
-                tuple_(*components).in_(
-                    select(
-                        func.unnest(
-                            bindparam("repo_providers", type_=ARRAY(components[0].type))
-                        ),
-                        func.unnest(
-                            bindparam("repo_hosts", type_=ARRAY(components[1].type))
-                        ),
-                        func.unnest(
-                            bindparam("repo_ids", type_=ARRAY(components[2].type))
-                        ),
-                    )
-                )
-            )
-        if has_slugs:
-            for column in labels:
-                clauses.append(
-                    column == func.any(bindparam("slugs", type_=ARRAY(column.type)))
-                )
-        return or_(*clauses) if clauses else false()
-
-    anchor = (
-        select(*_repository_projection_columns(FactTable.PUSHES, "repo"))
-        .where(
-            pushes.c.org_id == tenant,
-            not_quarantined(FactTable.PUSHES),
-            pushes.c.captured_at <= captured_through,
-        )
-        .cte("eligible_source_push")
-    )
-    requested_index = {role_key: idx for idx, role_key in enumerate(requested_roles)}
-    null_text = null().cast(Text)
-    null_ts = null().cast(pushes.c.captured_at.type)
-    branches = []
-    for fact_table, role in _REPOSITORY_SOURCE_ROLES:
-        table = _FACT_TABLES[fact_table]
-        pk = _FACT_PRIMARY_KEYS[fact_table]
-        columns = _repository_projection_columns(fact_table, role)
-        state = [
-            column
-            for column in columns
-            if column.name in (*_REPOSITORY_COMPONENTS, "repo")
-        ]
-        base_where = (
-            table.c.org_id == tenant,
-            not_quarantined(fact_table),
-            table.c.captured_at <= captured_through,
-        )
-        is_observation = fact_table is FactTable.SESSION_COMMIT_OBSERVATIONS
-        req_idx = requested_index.get((fact_table, role))
-        if is_observation:
-            state.extend(
-                (
-                    anchor.c.source_fact_id.is_not(None),
-                    anchor.c.repository_provider,
-                    anchor.c.repository_host,
-                    anchor.c.repository_id,
-                    anchor.c.repo,
-                )
-            )
-            winners = (
-                select(func.min(pk).label("winner_id"))
-                .select_from(
-                    table.outerjoin(
-                        anchor, anchor.c.source_fact_id == table.c.source_push_id
-                    )
-                )
-                .where(*base_where, selected_filter(columns[4:7], columns[2]))
-                .group_by(*state)
-                .limit(limit_plus_one)
-                .subquery()
-            )
-            emit_columns = [
-                literal(fact_table.value).label("source_table"),
-                literal(role).label("role"),
-                *columns,
-                *(column.label(f"anchor_{column.name}") for column in anchor.c),
-            ]
-            branches.append(
-                select(*emit_columns)
-                .select_from(
-                    table.join(winners, pk == winners.c.winner_id).outerjoin(
-                        anchor, anchor.c.source_fact_id == table.c.source_push_id
-                    )
-                )
-                .where(table.c.org_id == tenant)
-            )
-            if req_idx is not None:
-                branches.append(
-                    select(*emit_columns)
-                    .select_from(
-                        table.outerjoin(
-                            anchor,
-                            anchor.c.source_fact_id == table.c.source_push_id,
-                        )
-                    )
-                    .where(
-                        *base_where,
-                        pk
-                        == func.any(
-                            bindparam(f"req_ids_{req_idx}", type_=ARRAY(pk.type))
-                        ),
-                    )
-                    .limit(limit_plus_one)
-                )
-        else:
-            winners = (
-                select(func.min(pk).label("winner_id"))
-                .where(*base_where, selected_filter(columns[4:7], columns[2]))
-                .group_by(*state)
-                .limit(limit_plus_one)
-                .subquery()
-            )
-            emit_columns = [
-                literal(fact_table.value).label("source_table"),
-                literal(role).label("role"),
-                *columns,
-                null_text.label("source_push_id"),
-                null_text.label("anchor_org_id"),
-                null_text.label("anchor_source_fact_id"),
-                null_text.label("anchor_repo"),
-                null_ts.label("anchor_captured_at"),
-                null_text.label("anchor_repository_provider"),
-                null_text.label("anchor_repository_host"),
-                null_text.label("anchor_repository_id"),
-            ]
-            branches.append(
-                select(*emit_columns)
-                .select_from(table.join(winners, pk == winners.c.winner_id))
-                .where(table.c.org_id == tenant)
-            )
-            if req_idx is not None:
-                branches.append(
-                    select(*emit_columns)
-                    .where(
-                        *base_where,
-                        pk
-                        == func.any(
-                            bindparam(f"req_ids_{req_idx}", type_=ARRAY(pk.type))
-                        ),
-                    )
-                    .limit(limit_plus_one)
-                )
-    return union_all(*branches)
 
 
 @lru_cache(maxsize=32)
@@ -4918,59 +4798,6 @@ def _inference_summary_statement(
         )
     statement = statement.order_by(calls.observed_at, calls.inference_call_id)
     return statement.limit(bindparam("row_limit")) if bounded else statement
-
-
-def _ci_context_summary():
-    """Build a parameterized statement only. All evidence stays snapshot-local."""
-
-    def branch(kind):
-        table = _FACT_TABLES[kind]
-        named = false()
-        if kind == FactTable.CI_OUTCOMES:
-            named = and_(
-                table.c.repository_provider == bindparam("requested_provider"),
-                table.c.repository_host == bindparam("requested_host"),
-                table.c.repository_id == bindparam("requested_id"),
-                table.c.repo != "",
-            )
-        return select(table.c.captured_at, named.label("named")).where(
-            *_fact_conditions(bindparam("tenant"), kind, False),
-            table.c.captured_at <= bindparam("through"),
-        )
-
-    # Each pull request contributes both base and head, even for equal IDs.
-    # The resolver bounds source roles and renames independently.
-    sources = (
-        union_all(*(branch(kind) for kind, _ in _REPOSITORY_SOURCE_ROLES))
-        .limit(bindparam("ceiling"))
-        .subquery()
-    )
-    renames = (
-        branch(FactTable.REPOSITORY_RENAMES).limit(bindparam("ceiling")).subquery()
-    )
-    rename_stats = (
-        select(func.count().label("n"), func.max(renames.c.captured_at).label("latest"))
-        .select_from(renames)
-        .subquery()
-    )
-    source_stats = (
-        select(
-            func.count().label("n"),
-            func.max(sources.c.captured_at).label("latest"),
-            func.bool_or(sources.c.named).label("named"),
-        )
-        .select_from(sources)
-        .subquery()
-    )
-    return select(
-        source_stats.c.n,
-        rename_stats.c.n,
-        func.greatest(source_stats.c.latest, rename_stats.c.latest),
-        source_stats.c.named,
-    ).select_from(source_stats.join(rename_stats, true()))
-
-
-_CI_CONTEXT_SUMMARY = _ci_context_summary()
 
 
 def _quarantine_revision_subquery(org_id: str):
@@ -5020,8 +4847,9 @@ def _fact_table_count_branches(
     active_quarantined = _active_quarantined_cte(org_id, "active_quarantined")
     subqueries = []
     for fact_table in fact_tables:
-        table = _FACT_TABLES[fact_table]
-        pk = _FACT_PRIMARY_KEYS[fact_table]
+        # A pre-upgrade schema has the stored table but no read relation.
+        table = _STORED_TABLES[fact_table]
+        pk = table.c[_FACT_PRIMARY_KEYS[fact_table].name]
         where_conds = [table.c.org_id == org_id]
         if session_id is not None:
             where_conds.append(table.c.session_id == session_id)
@@ -5188,8 +5016,8 @@ def _count_facts(
     *,
     include_quarantined: bool,
 ) -> int:
-    table = _FACT_TABLES[fact_table]
-    conditions = _fact_conditions(org_id, fact_table, include_quarantined)
+    table = _STORED_TABLES[fact_table]
+    conditions = _fact_conditions(org_id, fact_table, include_quarantined, table)
     statement = select(func.count()).select_from(table).where(*conditions)
     return int(connection.execute(statement).scalar_one())
 

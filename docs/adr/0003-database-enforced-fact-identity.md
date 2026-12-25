@@ -11,8 +11,12 @@ writers. Fact identity and transaction boundaries belong in the database.
 ## Decision
 
 `UNIQUE` indexes enforce natural Fact identity. A redelivery collapses at
-insertion time and returns the retained Fact identity. Partial and expression
-indexes represent optional key components without application-level dedup scans.
+insertion time and returns the retained Fact identity. Partial indexes and
+`UNIQUE NULLS NOT DISTINCT` represent optional key components without
+application-level dedup scans. An absent component is `NULL`. New keys don't use
+`coalesce` expressions or sentinel values, which can collide with real input.
+The remaining `coalesce` indexes on Decisions, Edit observations and Compute
+allocations move to this form when their own tables change (#597).
 Fact batches and their Session metadata commit atomically.
 
 [ADR 0012](0012-postgresql-fact-store.md) defines PostgreSQL as the sole Fact

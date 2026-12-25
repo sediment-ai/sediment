@@ -57,7 +57,7 @@ from typing import Annotated
 
 from pydantic import Field, ValidatorFunctionWrapHandler, WrapValidator
 from sediment_core import (
-    REPOSITORY_IDENTITY_LIMIT,
+    TRAINING_FACT_ROW_LIMIT,
     CIOutcome,
     DeveloperDecision,
     EditObservation,
@@ -390,13 +390,13 @@ def _load_and_verify_ci_population(
                 org_id,
                 include_raw=False,
                 captured_through=as_of or datetime.max.replace(tzinfo=UTC),
-                limit=REPOSITORY_IDENTITY_LIMIT,
+                limit=TRAINING_FACT_ROW_LIMIT,
             )
         )
         if ci_population is None
-        else tuple(islice(ci_population, REPOSITORY_IDENTITY_LIMIT + 1))
+        else tuple(islice(ci_population, TRAINING_FACT_ROW_LIMIT + 1))
     )
-    if len(loaded) > REPOSITORY_IDENTITY_LIMIT:
+    if len(loaded) > TRAINING_FACT_ROW_LIMIT:
         raise OperationalReportLimitExceeded("CI population exceeds limit")
     if ci_population is None and ci_outcomes is None:
         return loaded, {}

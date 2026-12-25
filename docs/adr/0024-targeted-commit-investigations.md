@@ -1,6 +1,7 @@
 # ADR 0024 — Commit investigations select work before loading content
 
-Status: accepted
+Status: accepted. [ADR 0031](0031-interned-repository-identities.md) replaces its
+repository metadata witnesses with scoped evidence reads.
 
 Implementation tracker: [Issue #79](https://github.com/sediment-ai/sediment/issues/79).
 

@@ -17,7 +17,7 @@ collapses redeliveries; ``stored: false`` means success, not an error.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sediment_core import (
     BranchName,
     CIOutcome,
@@ -31,7 +31,7 @@ from sediment_core import (
     ProviderRepositoryId,
     NonEmptyId,
     NonEmptyContent,
-    RepoSlug,
+    RequiredRepoSlug,
     WorkflowName,
     WorkflowPath,
 )
@@ -53,7 +53,7 @@ class VendorCIRequest(BaseModel):
     the envelope, so malformed input 422s at the door rather than
     surfacing as a ValidationError-turned-500 inside the handler:
     ``CommitSha`` (40- and 64-char object names — a SHA-256 repo can use
-    this door), ``RepoSlug`` (required — a vendor fact without a repo has
+    this door), ``RequiredRepoSlug`` (required — a vendor fact without a repo has
     no CI-attach join), ``BranchName`` (``refs/heads/x`` normalizes to
     ``x``, one recovery lineage bucket per pipeline), and a required
     non-empty ``run_id``. ``run_url`` is optional location metadata."""
@@ -73,7 +73,7 @@ class VendorCIRequest(BaseModel):
         )
     )
     run_attempt: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
-    repo: RepoSlug
+    repo: RequiredRepoSlug
     repository_provider: ForgeProvider
     repository_host: ForgeHost
     repository_id: ProviderRepositoryId
@@ -91,15 +91,6 @@ class VendorCIRequest(BaseModel):
     source_event_type: NonEmptyContent | None = None
     source_spec_version: NonEmptyContent | None = None
     source_event_id: NonEmptyId | None = None
-
-    @field_validator("repo")
-    @classmethod
-    def _repo_required(cls, v: str) -> str:
-        # RepoSlug admits "" as the webhook parsers' absent sentinel; a
-        # vendor caller controls its own pipeline and must name the repo.
-        if not v:
-            raise ValueError("repo is required (owner/repo)")
-        return v
 
 
 @router.post(

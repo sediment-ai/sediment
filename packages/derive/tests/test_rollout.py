@@ -1541,6 +1541,6 @@ def test_preloaded_rollout_populations_preserve_scope_and_capacity(
                 ORG,
                 ci_population=[outcome.model_copy(update={"org_id": "other"})],
             )
-        monkeypatch.setattr(rollout, "REPOSITORY_IDENTITY_LIMIT", 1)
+        monkeypatch.setattr(rollout, "TRAINING_FACT_ROW_LIMIT", 1)
         with pytest.raises(OperationalReportLimitExceeded, match="CI population"):
             derive_rollout_result(snapshot, mirrors, ORG, ci_population=outcomes * 2)

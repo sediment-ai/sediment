@@ -81,53 +81,38 @@ def test_parse_pull_request_merge_skips_non_string_repository_identities() -> No
     assert parse_pull_request_merge(payload, org_id="acme-corp") is None
 
 
-def test_parse_pull_request_merge_declines_deleted_source_fork(caplog) -> None:
-    import logging
-
+def test_deleted_source_fork_keeps_the_pull_request_fact() -> None:
+    """GitHub sends ``head.repo: null`` once a contributor deletes the fork."""
     payload = _payload()
     pull_request = payload["pull_request"]
     assert isinstance(pull_request, dict)
     head = pull_request["head"]
     assert isinstance(head, dict)
     head["repo"] = None
-    with caplog.at_level(logging.WARNING):
-        assert parse_pull_request_merge(payload, org_id="acme-corp") is None
-    [record] = [
-        item
-        for item in caplog.records
-        if item.message == "pull_request_merge_head_repository_deleted"
-    ]
-    assert (record.org_id, record.repo, record.pr_number) == (
-        "acme-corp",
-        "acme-corp/backend-service",
-        41,
-    )
-
-
-def test_parse_pull_request_revision_declines_deleted_source_fork(caplog) -> None:
-    import logging
-
-    payload = _payload()
+    merge = parse_pull_request_merge(payload, org_id="acme-corp")
     payload["action"] = "opened"
+    revision, reason = parse_pull_request_revision(payload, org_id="acme-corp")
+    assert reason is None
+    for fact in (merge, revision):
+        assert fact is not None and fact.repo == "acme-corp/backend-service"
+        assert fact.head_sha == head["sha"] and fact.head_ref == head["ref"]
+        assert {
+            fact.head_repo,
+            fact.head_repository_provider,
+            fact.head_repository_host,
+            fact.head_repository_id,
+        } == {None}
+
+
+def test_missing_head_repository_field_still_declines() -> None:
+    """Only an explicit null means a deleted fork; an absent field is malformed."""
+    payload = _payload()
     pull_request = payload["pull_request"]
     assert isinstance(pull_request, dict)
     head = pull_request["head"]
     assert isinstance(head, dict)
-    head["repo"] = None
-    with caplog.at_level(logging.WARNING):
-        revision, reason = parse_pull_request_revision(payload, org_id="acme-corp")
-    assert revision is None
-    assert reason is PullRequestRevisionSkipReason.HEAD_REPOSITORY_DELETED
-    [record] = [
-        item
-        for item in caplog.records
-        if item.message == "pull_request_revision_head_repository_deleted"
-    ]
-    assert (record.org_id, record.repo, record.pr_number) == (
-        "acme-corp",
-        "acme-corp/backend-service",
-        41,
-    )
+    del head["repo"]
+    assert parse_pull_request_merge(payload, org_id="acme-corp") is None
 
 
 def test_parse_pull_request_merge_skips_non_string_commit_shas() -> None:

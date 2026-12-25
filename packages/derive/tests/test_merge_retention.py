@@ -20,7 +20,7 @@ from sediment_core import (
     PullRequestMerge,
     PullRequestRevision,
     Push,
-    RepoSlug,
+    RequiredRepoSlug,
     SessionCommitObservation,
 )
 from sediment_derive import (
@@ -93,11 +93,11 @@ def _context_for(facts, *, as_of: datetime = T0):
 
 
 class _BoundaryStore:
-    def read_repository_identities(self, org_id, **kwargs):
-        return []
+    def repository_facts_as_of(self, org_id):
+        return None
 
-    def read_repository_renames(self, org_id, **kwargs):
-        return []
+    def read_repository_evidence(self, org_id, **kwargs):
+        return [], []
 
     def read_snapshot(self):
         return nullcontext(self)
@@ -119,7 +119,7 @@ def test_merge_retention_identity_fields_use_validated_domain_types() -> None:
     hints = get_type_hints(MergeRetention, include_extras=True)
 
     assert hints["org_id"] == OrgId
-    assert hints["repo"] == RepoSlug
+    assert hints["repo"] == RequiredRepoSlug
     assert hints["merge_id"] == NonEmptyId
     assert hints["inference_call_id"] == NonEmptyId
     assert hints["session_id"] == NonEmptyId
@@ -129,7 +129,7 @@ def test_merge_retention_identity_fields_use_validated_domain_types() -> None:
 
     membership_hints = get_type_hints(MergeMembershipOutcome, include_extras=True)
     assert membership_hints["org_id"] == OrgId
-    assert membership_hints["repo"] == RepoSlug
+    assert membership_hints["repo"] == RequiredRepoSlug
     assert membership_hints["inference_call_id"] == NonEmptyId
     assert membership_hints["session_id"] == NonEmptyId
     assert membership_hints["source_commit_sha"] == CommitSha

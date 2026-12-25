@@ -346,65 +346,6 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
     )
 
 
-def test_operational_model_report_rejects_oversized_derived_keys_before_read(
-    tmp_path, postgres_store, monkeypatch
-) -> None:
-    from types import SimpleNamespace
-
-    from sediment_api.services import operational_reports
-    from sediment_core import store as store_module
-    from sediment_derive import RepositoryIdentity
-    from sediment_export import outcome_report
-
-    scope = OperationalReportScope.trailing_days(
-        30, as_of=datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
-    )
-    for index, (repo, sha) in enumerate(
-        (("acme/one", "a" * 40), ("acme/two", "b" * 40)), 1
-    ):
-        postgres_store.store_push(
-            Push(
-                push_id=f"push-limit-{index}",
-                org_id="acme",
-                provider=ForgeProvider.GITHUB,
-                repo=repo,
-                clone_url=f"https://github.com/{repo}.git",
-                ref="refs/heads/main",
-                before_sha="0" * 40,
-                after_sha=sha,
-                captured_at=scope.as_of,
-                repository_provider="github",
-                repository_host="github.com",
-                repository_id=str(index),
-            )
-        )
-    attributions = [
-        SimpleNamespace(
-            org_id="acme",
-            repo="acme/one",
-            commit_sha="a" * 40,
-            repository_identity=RepositoryIdentity("github", "github.com", "1"),
-        ),
-        SimpleNamespace(
-            org_id="acme",
-            repo="acme/two",
-            commit_sha="b" * 40,
-            repository_identity=RepositoryIdentity("github", "github.com", "2"),
-        ),
-    ]
-    monkeypatch.setattr(store_module, "REPOSITORY_FILTER_KEY_LIMIT", 1)
-    monkeypatch.setattr(
-        outcome_report,
-        "derive_attribution_result",
-        lambda *a, **k: SimpleNamespace(attributions=attributions),
-    )
-
-    with pytest.raises(ValueError, match="Repository filter exceeds"):
-        operational_reports.generate_operational_model_report(
-            postgres_store, MirrorManager(tmp_path / "mirrors"), "acme", scope
-        )
-
-
 @pytest.mark.parametrize("evidence_lag_days", [0, 7])
 def test_scoped_model_service_keeps_cohort_when_evidence_cutoff_advances(
     postgres_store, tmp_path, evidence_lag_days
