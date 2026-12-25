@@ -12,6 +12,7 @@ only in CI.
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 FIB = (
@@ -57,3 +58,44 @@ def make_remote(tmp_path: Path, work: Path) -> Path:
     head = run_git(work, "rev-parse", "HEAD").strip()
     run_git(remote, "update-ref", "refs/pull/1/head", head)
     return remote
+
+
+FIB_TEST = "from fibonacci import fibonacci\n\nassert fibonacci(1) == 1\n"
+ITERATIVE = (
+    "def fib(count):\n"
+    "    left, right = 0, 1\n"
+    "    for _ in range(count):\n"
+    "        left, right = right, left + right\n"
+    "    return left\n"
+)
+
+
+@dataclass(frozen=True)
+class OntologyHistory:
+    remote: Path
+    base: str
+    source: str
+    head: str
+
+
+def make_ontology_history(tmp_path: Path, monkeypatch) -> OntologyHistory:
+    """Keep Git object IDs stable across fresh checkouts."""
+    with monkeypatch.context() as env:
+        env.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        env.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        work = make_work_repo(tmp_path)
+
+        def commit(minute: int, message: str) -> str:
+            stamp = f"2026-09-12T12:0{minute}:00Z"
+            env.setenv("GIT_AUTHOR_DATE", stamp)
+            env.setenv("GIT_COMMITTER_DATE", stamp)
+            return commit_all(work, message)
+
+        (work / "README.md").write_text("Fibonacci implementations\n")
+        base = commit(0, "start project")
+        (work / "fibonacci.py").write_text(FIB)
+        (work / "test_fibonacci.py").write_text(FIB_TEST)
+        source = commit(3, "add recursive implementation and test")
+        (work / "iterative.py").write_text(ITERATIVE)
+        head = commit(4, "add iterative alternative")
+        return OntologyHistory(make_remote(tmp_path, work), base, source, head)

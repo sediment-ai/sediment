@@ -365,3 +365,18 @@ def pytest_collection_modifyitems(
     offset = 0 if shard == "even" else 1
     config.hook.pytest_deselected(items=items[1 - offset :: 2])
     items[:] = items[offset::2]
+
+
+@pytest.fixture()
+def ontology_history(tmp_path, monkeypatch):
+    from packages.derive.tests.gitfixtures import make_ontology_history
+
+    return make_ontology_history(tmp_path, monkeypatch)
+
+
+@pytest.fixture()
+def ontology_facts(ontology_history):
+    """Unstored Facts so each phase can vary one input before delivery."""
+    from packages.export.tests.ontology_fixtures import scenario_facts
+
+    return scenario_facts(ontology_history)
