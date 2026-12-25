@@ -96,6 +96,39 @@ uv run sediment db upgrade --database-url "$SEDIMENT_TEST_DATABASE_URL"
 While you work, run the smallest relevant suite, such as
 `uv run pytest packages/core` or `uv run pytest scripts/tests/test_check_docs.py`.
 
+## Ontology replay contracts
+
+After [local setup](#local-setup), run the shared controls with PostgreSQL 17
+and local Git. They run in the normal pytest suite and need no forge credentials.
+
+```bash
+uv run pytest -q packages/export/tests/test_ontology_contract.py
+```
+
+Use `conftest.py::ontology_history` for the three commits and
+`conftest.py::ontology_facts` for the two tenants' synthetic inputs. Change inputs
+before calling `packages/export/tests/ontology_fixtures.py::deliver`.
+The controls compare source identities, Decisions, decline counts and exact
+SFT, DPO and diff-SFT bytes across fresh stores. They check receipt times and
+Quarantine revisions separately. The negative control changes a Decision ID
+while preserving the number of Attributed completions.
+
+The table assigns each remaining [#611](https://github.com/sediment-ai/sediment/issues/611)
+case to the PR that implements it. Extend the listed tests as each change lands.
+
+| Owner | Case to cover | Test locations |
+| --- | --- | --- |
+| #595 | Keep a repository lifetime across renames. Exclude reused names, forks, other tenants and quarantined names. | `packages/derive/tests/test_repository_identity_resolution.py`, `packages/export/tests/test_ontology_contract.py` |
+| #596 | Quarantine a conflicting user and then every Fact. Release and compare Session visibility and identity at the new revision. | `packages/core/tests/test_store.py`, `packages/export/tests/test_ontology_contract.py` |
+| #597 | Scope model and tool references by Session and namespace. Decline two owners in one scope. | `packages/derive/tests/test_attachment.py`, `packages/derive/tests/test_rollout.py` |
+| #599 | Preserve source references and distinct keyless observations across translation. Collapse retries. | `packages/capture/tests/test_otlp.py`, `packages/core/tests/test_store.py` |
+| #600 | Replay hook and pi deliveries with repeated references, retries and keyless observations. | `cli/tests/test_transcript.py`, `shims/pi/test/delivery.test.ts` |
+| #598 | Preserve nested argument order and mixed integers and floats through SFT. Store signed and integration receipts for one CI attempt in either order. | `packages/export/tests/test_sft.py`, `packages/core/tests/test_store.py` |
+| #598, #603 | Keep earlier snapshots stable after late delivery. Count coverage or declines for partial Push lists and unsupported content. | `packages/export/tests/test_repository_identity_assembly.py`, `packages/derive/tests/test_derive_attribution.py` |
+| #601 | With lint passing, tests fail, cancel and pass. Only tests yield a Recovery pair, even with delayed receipts. | `packages/derive/tests/test_recovery.py` |
+| #602, #604 | Retain file and commit relationships without duplicating call rows. Pair two calls for DPO and exclude policy denials from human labels. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_objective_evidence_recipes.py` |
+| #605 | Remove Mirrors and database access. Compare direct and offline SFT, DPO, diff-SFT, RLVR and Recovery bytes and decline counts. Reject rehashed contradictions. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_bundle_consistency.py` |
+
 ## Full pre-review check
 
 Fetch the base branch so the documentation and schema checks can compare
