@@ -27,6 +27,9 @@ Pydantic Fact models remain the source of truth for validated domain shapes.
 
 - Concurrent senders share one database identity rule.
 - Redelivery succeeds without mutating an existing Fact.
-- Application code does not reproduce database constraints with scans or locks.
+- Application code does not reproduce database constraints with scans or locks,
+  except for the narrow forge-scoped advisory lock on `CIOutcome` and
+  `RepositoryRename` delivery IDs recorded in
+  [ADR 0031](0031-interned-repository-identities.md).
 - Schema changes preserve natural-key, receipt, and transaction contracts and
   include database-backed tests.

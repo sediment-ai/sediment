@@ -385,7 +385,9 @@ def _intern_repository(
     inserted = connection.execute(
         insert(repositories)
         .values(**identity)
-        .on_conflict_do_nothing()
+        .on_conflict_do_nothing(
+            index_elements=("org_id", "provider", "host", "provider_repository_id")
+        )
         .returning(repositories.c.repository_pk)
     ).scalar_one_or_none()
     if inserted is not None:
@@ -439,6 +441,11 @@ def _repository_receipt(
         )
         claimed = connection.execute(select(1).where(natural)).first() is not None
     if not claimed:
+        # Roll back any newly interned Repository key when the Fact itself is a
+        # non-conflicting duplicate (e.g. a deleted-fork redelivery carrying a
+        # previously unseen head_repository_id), so stored=False leaves no
+        # unreferenced row in `repositories`.
+        savepoint = connection.begin_nested()
         stored = connection.execute(
             insert(stored_table)
             .values(**_repository_row(connection, fact, stored_table, values))
@@ -446,7 +453,9 @@ def _repository_receipt(
             .returning(stored_table.c[primary_key])
         ).scalar_one_or_none()
         if stored is not None:
+            savepoint.commit()
             return RepositoryFactReceipt(getattr(fact, primary_key), True, fact)
+        savepoint.rollback()
     rows = (
         connection.execute(
             select(table).where(
@@ -499,6 +508,7 @@ RepositoryPRReadKey = tuple[
     RepositoryReadKey, Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]
 ]
 _COMMIT_SHA = TypeAdapter(CommitSha)
+_REQUIRED_REPO_SLUG = TypeAdapter(RequiredRepoSlug)
 _REPOSITORY_READ_KEY = TypeAdapter(RepositoryReadKey)
 _REPOSITORY_COMMIT_READ_KEY = TypeAdapter(RepositoryCommitReadKey)
 _REPOSITORY_PR_READ_KEY = TypeAdapter(RepositoryPRReadKey)
@@ -960,6 +970,7 @@ class _FactReadMixin:
         repositories: Set[RepositoryReadKey] | None = frozenset(),
         names: Set[str] = frozenset(),
         source_keys: Set[RepositorySourceReadKey] = frozenset(),
+        expand: bool = True,
     ) -> tuple[list[RepositoryIdentityEvidence], list[RepositoryRename]]:
         """Read the visible evidence that names Repositories at one boundary.
 
@@ -968,6 +979,8 @@ class _FactReadMixin:
         source Fact represents each repeated name, so the result proves names
         and claims, not source counts. ``repositories=None`` returns every
         source in the organization, for a Derivation over all its Facts.
+        ``expand=False`` reads only direct matches for the requested selection
+        without following transitive renames or competing repositories.
         """
         org_id = _EVIDENCE_ORG.validate_python(org_id)
         if captured_through.utcoffset() is None:
@@ -1033,6 +1046,9 @@ class _FactReadMixin:
                     fact_table, _, role = _REPOSITORY_SOURCE_KEY.validate_python(key)
                     if (fact_table, role) not in _REPOSITORY_SOURCE_ROLES:
                         raise ValueError("invalid repository source role")
+                normalized_names = {
+                    _REQUIRED_REPO_SLUG.validate_python(name) for name in names
+                }
                 sources = with_anchors(read_sources(source_keys))
                 seen_keys: set[RepositoryReadKey] = set()
                 seen_names: set[str] = set()
@@ -1040,20 +1056,27 @@ class _FactReadMixin:
                     *map(_REPOSITORY_READ_KEY.validate_python, repositories),
                     *map(_repository_components, sources),
                 }
-                next_names = {*names, *(row.repo for row in sources if row.repo)}
+                next_names = {
+                    *normalized_names,
+                    *(row.repo for row in sources if row.repo),
+                }
                 while next_keys or next_names:
                     seen_keys |= next_keys
                     seen_names |= next_names
                     interned = _interned_keys(connection, org_id, next_keys)
-                    named = connection.execute(
-                        union_all(
-                            *(
-                                _name_representatives(
-                                    org_id, captured_through, *key, interned, next_names
-                                )
-                                for key in _REPOSITORY_SOURCE_ROLES
-                            )
+                    if not interned and not next_names:
+                        break
+                    rep_branches = [
+                        branch
+                        for key in _REPOSITORY_SOURCE_ROLES
+                        for branch in _name_representatives(
+                            org_id, captured_through, *key, interned, next_names
                         )
+                    ]
+                    named = (
+                        connection.execute(union_all(*rep_branches))
+                        if rep_branches
+                        else ()
                     )
                     found = with_anchors(
                         read_sources(
@@ -1064,7 +1087,14 @@ class _FactReadMixin:
                             - evidence.keys()
                         )
                     )
-                    edges = read_renames(_rename_filter(org_id, interned, next_names))
+                    rename_condition = _rename_filter(org_id, interned, next_names)
+                    edges = (
+                        read_renames(rename_condition)
+                        if rename_condition is not None
+                        else []
+                    )
+                    if not expand:
+                        break
                     next_keys = {
                         _repository_components(row) for row in (*found, *edges)
                     } - seen_keys
@@ -2674,10 +2704,17 @@ class FactStore(_FactReadMixin):
             )
         return stored
 
+    @contextmanager
+    def _repository_write_tx(self) -> Iterator[Connection]:
+        """Run repository interning and forge-scoped checks under READ COMMITTED."""
+        with self._engine.begin() as connection:
+            connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            yield connection
+
     def _store_repository_receipt(
         self, fact: object, fact_table: FactTable
     ) -> RepositoryFactReceipt:
-        with self._engine.begin() as connection:
+        with self._repository_write_tx() as connection:
             return _repository_receipt(
                 connection, fact, fact_table, fact.model_dump(mode="python")
             )
@@ -2780,7 +2817,7 @@ class FactStore(_FactReadMixin):
         outcome, redaction_counts = redact_fact(outcome)
         values = outcome.model_dump(exclude={"raw"}, mode="python")
         values["raw"] = _serialize(outcome.raw)
-        with self._engine.begin() as connection:
+        with self._repository_write_tx() as connection:
             receipt = _repository_receipt(
                 connection, outcome, FactTable.CI_OUTCOMES, values
             )
@@ -2809,7 +2846,7 @@ class FactStore(_FactReadMixin):
     def store_session_commit_observation(
         self, observation: SessionCommitObservation
     ) -> bool:
-        with self._engine.begin() as connection:
+        with self._repository_write_tx() as connection:
             if not observation.source_push_id.startswith("local-post-commit:"):
                 source = (
                     connection.execute(
@@ -4397,42 +4434,47 @@ def _name_representatives(
                 table.c.source_push_id.like("local-post-commit:%"),
             )
         )
-    selections = (_in_values(interned, interned_keys), _in_values(table.c[role], names))
-    # Separate branches let each selection use its own index.
-    return union_all(
-        *(
-            select(
-                literal(fact_table.value),
-                func.min(primary_key.collate("C")),
-                literal(role),
-            )
-            .select_from(source)
-            .where(
-                *_fact_conditions(org_id, fact_table, False, table),
-                table.c.captured_at <= captured_through,
-                table.c[role].is_not(None),
-                selection,
-            )
-            .group_by(*state)
-            for selection in selections
+    selections = [
+        selection
+        for present, selection in (
+            (bool(interned_keys), _in_values(interned, interned_keys)),
+            (bool(names), _in_values(table.c[role], names)),
         )
-    )
+        if present
+    ]
+    # Separate branches let each selection use its own index.
+    return [
+        select(
+            literal(fact_table.value),
+            func.min(primary_key.collate("C")),
+            literal(role),
+        )
+        .select_from(source)
+        .where(
+            *_fact_conditions(org_id, fact_table, False, table),
+            table.c.captured_at <= captured_through,
+            table.c[role].is_not(None),
+            selection,
+        )
+        .group_by(*state)
+        for selection in selections
+    ]
 
 
 def _rename_filter(org_id: str, interned_keys: list[int], names: Set[str]):
     table = schema.repository_renames
-    return repository_renames.c.rename_id.in_(
-        union_all(
-            *(
-                select(table.c.rename_id).where(table.c.org_id == org_id, selection)
-                for selection in (
-                    _in_values(table.c.repository_pk, interned_keys),
-                    _in_values(table.c.old_repo, names),
-                    _in_values(table.c.new_repo, names),
-                )
-            )
+    branches = [
+        select(table.c.rename_id).where(table.c.org_id == org_id, selection)
+        for present, selection in (
+            (bool(interned_keys), _in_values(table.c.repository_pk, interned_keys)),
+            (bool(names), _in_values(table.c.old_repo, names)),
+            (bool(names), _in_values(table.c.new_repo, names)),
         )
-    )
+        if present
+    ]
+    if not branches:
+        return None
+    return repository_renames.c.rename_id.in_(union_all(*branches))
 
 
 def _repository_components(row) -> RepositoryReadKey:

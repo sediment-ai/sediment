@@ -726,7 +726,7 @@
               "type": "null"
             }
           ],
-          "description": "`owner/repo`, lowercased. Empty string when the sender omitted it."
+          "description": "`owner/repo`, lowercased. Null when the sender omitted it."
         },
         "commit_sha": {
           "type": "string",

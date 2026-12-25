@@ -453,9 +453,95 @@ def test_deleted_fork_keeps_the_pull_request_fact(postgres_store, kind):
     assert store(whole).stored
     repeated = store(build(pr_number=2, **NO_HEAD))
     assert not repeated.stored and repeated.fact == whole
+    # Reverse order: a duplicate delivery carrying a previously unseen head
+    # against a stored deleted-fork PR must not orphan a row in `repositories`.
+    before_interned = interned(postgres_store)
+    reverse_dup = store(build(pr_number=1, head_repository_id="888"))
+    assert not reverse_dup.stored and reverse_dup.fact == first
+    assert interned(postgres_store) == before_interned
     # A different head still contradicts the retained one.
     with pytest.raises(core.RepositoryIdentityConflict):
         store(build(pr_number=2, head_repository_id="777"))
+
+
+def test_concurrent_competing_repository_renames_keep_one_identity(postgres_store):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(4)
+
+    def store(repo_id: str):
+        ready.wait()
+        try:
+            return postgres_store.store_repository_rename(
+                core.RepositoryRename(
+                    rename_id=f"rename-{repo_id}",
+                    org_id="acme",
+                    repository_provider="github",
+                    repository_host="github.com",
+                    repository_id=repo_id,
+                    old_repo="acme/old",
+                    new_repo="acme/new",
+                    source_event_id="delivery-race-1",
+                    captured_at=T0,
+                )
+            )
+        except core.RepositoryIdentityConflict:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(store, ["101", "202", "303", "404"]))
+    assert results.count(True) == 1
+    assert results.count("conflict") == 3
+    assert len(postgres_store.read_repository_renames("acme")) == 1
+
+
+def test_repository_writes_hold_read_committed_even_on_repeatable_read_engine(
+    postgres_database_factory,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import create_engine
+
+    engine = create_engine(
+        postgres_database_factory(), isolation_level="REPEATABLE READ"
+    )
+    try:
+        store = core.FactStore(engine)
+        ready = Barrier(4)
+
+        def write_ci(repo_id: str):
+            ready.wait()
+            try:
+                return store.store_ci_outcome(
+                    ci(outcome_id=f"rr-{repo_id}", repository_id=repo_id)
+                )
+            except core.RepositoryIdentityConflict:
+                return "conflict"
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(write_ci, ["101", "202", "303", "404"]))
+        assert results.count(True) == 1
+        assert results.count("conflict") == 3
+        assert len(store.read_ci_outcomes("acme")) == 1
+
+        intern_ready = Barrier(6)
+
+        def write_same_repo(index: int):
+            intern_ready.wait()
+            return store.store_push(
+                push(
+                    push_id=f"rr-push-{index}",
+                    ref=f"refs/heads/rr-{index}",
+                    repository_id="555",
+                )
+            )
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            assert all(pool.map(write_same_repo, range(6)))
+    finally:
+        engine.dispose()
 
 
 def test_absent_run_attempt_is_one_natural_key(postgres_store):

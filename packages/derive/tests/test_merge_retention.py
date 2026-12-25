@@ -1687,3 +1687,115 @@ def test_merge_candidate_file_and_unobserved_edge_counts_are_distinct(tmp_path):
     assert result.attributed_candidates == 2
     assert result.skipped["session_commit_unobserved"] == 1
     assert result.membership["attribution_without_merge"] == 2
+
+
+def test_deleted_fork_pr_does_not_poison_unrelated_prs_in_base_repo(
+    tmp_path: Path, postgres_store
+) -> None:
+    work = make_work_repo(tmp_path)
+    (work / "README.md").write_text("base\n")
+    base = commit_all(work, "base")
+    (work / "math_utils.py").write_text(FIB)
+    source = commit_all(work, "add fibonacci")
+    remote = make_remote(tmp_path, work)
+    push = Push(
+        push_id="push-1",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        **_REPO_FIELDS,
+        clone_url=str(remote),
+        ref="refs/heads/main",
+        before_sha=base,
+        after_sha=source,
+        captured_at=T0,
+    )
+    normal_merge = PullRequestMerge(
+        merge_id="merge-normal",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        **_PR_FIELDS,
+        pr_number=10,
+        head_repo=REPO,
+        head_ref="feature",
+        head_sha=source,
+        base_ref="main",
+        base_sha=base,
+        merge_commit_sha=source,
+        merged_at=T0,
+        captured_at=T0,
+    )
+    deleted_fork_merge = PullRequestMerge(
+        merge_id="merge-deleted-fork",
+        org_id=ORG,
+        provider=ForgeProvider.GITHUB,
+        repo=REPO,
+        **_REPO_FIELDS,
+        pr_number=99,
+        head_repo=None,
+        head_repository_provider=None,
+        head_repository_host=None,
+        head_repository_id=None,
+        head_ref="contributor-branch",
+        head_sha="9" * 40,
+        base_ref="main",
+        base_sha=base,
+        merge_commit_sha=base,
+        merged_at=T0,
+        captured_at=T0,
+    )
+    postgres_store.store_push(push)
+    postgres_store.store_pull_request_merge(normal_merge)
+    postgres_store.store_pull_request_merge(deleted_fork_merge)
+    mirrors = MirrorManager(str(tmp_path / "mirrors"))
+    mirrors.ensure(push, repository_context=_context_for([push]))
+    attrs = [_attribution(source, file_path="math_utils.py")]
+    obs = _store_observations(postgres_store, attrs)
+
+    result = derive_merge_retention_result(
+        postgres_store,
+        mirrors,
+        ORG,
+        attributions=attrs,
+        session_commit_observations=obs,
+    )
+    assert result.membership == {}
+    assert result.joined_candidates == 1
+    assert len(result.rows) == 1
+    assert result.rows[0].pr_number == 10
+
+
+def test_declined_repo_less_ci_outcome_marks_repository_uncertain(
+    tmp_path: Path, postgres_store
+) -> None:
+    source = "a" * 40
+    postgres_store.store_push(_anchor_push(after_sha=source))
+    postgres_store.store_ci_outcome(
+        CIOutcome(
+            outcome_id="ci-no-repo",
+            org_id=ORG,
+            provider="github_actions",
+            run_id="run-no-repo",
+            repo=None,
+            commit_sha=source,
+            branch="main",
+            result="passed",
+            pr_number=7,
+            captured_at=T0,
+            **_REPO_FIELDS,
+        )
+    )
+    attrs = [_attribution(source, suffix="no-repo-ci")]
+    obs = _store_observations(postgres_store, attrs)
+    result = derive_merge_retention_result(
+        postgres_store,
+        MirrorManager(str(tmp_path / "missing-mirrors")),
+        ORG,
+        attributions=attrs,
+        session_commit_observations=obs,
+    )
+    assert result.membership == {"ancestry_check_failed": 1}
+    assert [outcome.status for outcome in result.membership_outcomes] == [
+        "ancestry_unresolved"
+    ]

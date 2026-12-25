@@ -44,6 +44,7 @@ from .repository_identity import (
     RepositoryIdentitySkipReason,
     RepositoryKey,
     commit_sort_key,
+    repository_identity_of,
     repository_sort_key,
 )
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
@@ -277,6 +278,7 @@ def _index_merge_population(
     dict[int, RepositoryKey | None],
     set[tuple[CommitKey, int]],
     set[str],
+    set[RepositoryKey],
 ]:
     """Index eligible merges, revisions, head keys, and CI PR memberships."""
     merges_by_repo: dict[RepositoryKey, list[PullRequestMerge]] = {}
@@ -286,6 +288,7 @@ def _index_merge_population(
     head_keys: dict[int, RepositoryKey | None] = {}
     ci_memberships: set[tuple[CommitKey, int]] = set()
     unresolved_names: set[str] = set()
+    unresolved_keys: set[RepositoryKey] = set()
     for merge in sorted(
         merge_facts, key=lambda item: (item.repo, item.pr_number, item.merge_id)
     ):
@@ -294,6 +297,9 @@ def _index_merge_population(
         key = resolve(merge)
         if key is None:
             unresolved_names.add(merge.repo)
+            unresolved_keys.add(
+                RepositoryKey(merge.org_id, repository_identity_of(merge))
+            )
             continue
         merges_by_repo.setdefault(key, []).append(merge)
         head_key = resolve(merge, "head_repo")
@@ -310,6 +316,9 @@ def _index_merge_population(
         key = resolve(revision)
         if key is None:
             unresolved_names.add(revision.repo)
+            unresolved_keys.add(
+                RepositoryKey(revision.org_id, repository_identity_of(revision))
+            )
             continue
         revisions_by_pull_request.setdefault((key, revision.pr_number), []).append(
             revision
@@ -325,13 +334,18 @@ def _index_merge_population(
         if key is not None:
             ci_memberships.add((CommitKey(key, outcome.commit_sha), outcome.pr_number))
         else:
-            unresolved_names.add(outcome.repo)
+            if outcome.repo is not None:
+                unresolved_names.add(outcome.repo)
+            unresolved_keys.add(
+                RepositoryKey(outcome.org_id, repository_identity_of(outcome))
+            )
     return (
         merges_by_repo,
         revisions_by_pull_request,
         head_keys,
         ci_memberships,
         unresolved_names,
+        unresolved_keys,
     )
 
 
@@ -443,6 +457,7 @@ def _derive_merge_retention_result(
         head_keys,
         ci_memberships,
         unresolved_names,
+        unresolved_keys,
     ) = _index_merge_population(
         merge_facts,
         revision_facts,
@@ -467,9 +482,13 @@ def _derive_merge_retention_result(
                     ci_memberships,
                     commit,
                 )
-                uncertain = uncertain or bool(
-                    unresolved_names.intersection(
-                        context.observed_repo_slugs(commit.repository)
+                uncertain = (
+                    uncertain
+                    or commit.repository in unresolved_keys
+                    or bool(
+                        unresolved_names.intersection(
+                            context.observed_repo_slugs(commit.repository)
+                        )
                     )
                 )
                 membership_by_source[commit] = candidates, uncertain
@@ -502,13 +521,22 @@ def _derive_merge_retention_result(
             result.joined_candidates += 1
             joined_repo_prs.add((commit.repository, merge.pr_number))
             head_key = head_keys[id(merge)]
-            if head_key is None:
-                continue  # Membership can be exact even when the head cannot score.
+            target_mirror = opened[commit.repository]
+            if head_key is not None:
+                head_mirror = opened.get(head_key)
+            elif (
+                merge.head_repository_id is None
+                and target_mirror is not None
+                and target_mirror.commit_exists(merge.head_sha)
+            ):
+                head_mirror = target_mirror
+            else:
+                head_mirror = None
             row = _score_joined_candidate(
                 attribution,
                 merge,
-                opened[commit.repository],
-                opened.get(head_key),
+                target_mirror,
+                head_mirror,
                 policy,
                 provenance,
                 scorer,
@@ -584,17 +612,36 @@ def _membership_candidates(
         if (commit, merge.pr_number) in ci_memberships:
             candidates.append(merge)
             continue
-        heads = [(head_keys[id(merge)], merge.head_sha)]
+        heads = [
+            (head_keys[id(merge)], merge.head_sha, merge.head_repository_id is None)
+        ]
         for revision in revisions_by_pull_request.get(
             (commit.repository, merge.pr_number), ()
         ):
-            heads.append((head_keys[id(revision)], revision.head_sha))
+            deleted_fork = revision.head_repository_id is None
+            heads.append((head_keys[id(revision)], revision.head_sha, deleted_fork))
             if revision.previous_head_sha is not None:
-                heads.append((head_keys[id(revision)], revision.previous_head_sha))
+                heads.append(
+                    (head_keys[id(revision)], revision.previous_head_sha, deleted_fork)
+                )
         matched, unresolved = False, False
-        for head_key, head_sha in heads:
-            head = opened.get(head_key)
-            if head is None or target is None:
+        for head_key, head_sha, deleted_fork in heads:
+            if target is None:
+                unresolved = True
+                continue
+            if head_key is not None:
+                head = opened.get(head_key)
+                if head is None:
+                    unresolved = True
+                    continue
+            elif deleted_fork:
+                # A deleted contributor fork has no head mirror; fall back to
+                # the base mirror when it retained the PR head commit, and do
+                # not poison unrelated commits when the deleted fork is gone.
+                if not target.commit_exists(head_sha):
+                    continue
+                head = target
+            else:
                 unresolved = True
                 continue
             try:

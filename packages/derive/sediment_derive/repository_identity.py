@@ -215,7 +215,8 @@ def _project_fact(fact, role: RepositoryRole) -> RepositoryIdentityEvidence:
         raise ValueError("repository Fact has no head role")
     prefix = "head_repository" if role == "head_repo" else "repository"
     if getattr(fact, f"{prefix}_id") is None:
-        raise ValueError("repository Fact has no captured head repository")
+        detail = "head repository" if role == "head_repo" else "repository"
+        raise ValueError(f"repository Fact has no captured {detail}")
     return RepositoryIdentityEvidence(
         source_table=table,
         source_fact_id=fact_id,
@@ -346,6 +347,33 @@ class RepositoryContext:
     ) -> RepositoryResolution:
         """Require the supplied Fact's complete projection to match its source."""
         if role == "head_repo" and getattr(fact, "head_repository_id", fact) is None:
+            if not isinstance(fact, (PullRequestMerge, PullRequestRevision)):
+                return RepositoryResolution(reason="repository_identity_conflict")
+            if (
+                fact.head_repo is not None
+                or fact.head_repository_provider is not None
+                or fact.head_repository_host is not None
+            ):
+                return RepositoryResolution(reason="repository_identity_conflict")
+            base = self.resolve_fact(fact, role="repo")
+            if base.reason in (
+                "repository_identity_conflict",
+                "repository_source_absent",
+            ):
+                return base
+            table = (
+                FactTable.PULL_REQUEST_MERGES
+                if isinstance(fact, PullRequestMerge)
+                else FactTable.PULL_REQUEST_REVISIONS
+            )
+            fact_id = (
+                fact.merge_id
+                if isinstance(fact, PullRequestMerge)
+                else fact.revision_id
+            )
+            head_key = (table, fact_id, "head_repo")
+            if head_key in self._sources or head_key in self._resolutions:
+                return RepositoryResolution(reason="repository_identity_conflict")
             return RepositoryResolution(reason="repository_identity_absent")
         try:
             (
@@ -598,20 +626,63 @@ def _current_name(
         return next(iter(names)), True
     proposals = set()
     if renames:
-        graph: dict[str, set[str]] = {}
+        out_edges: dict[str, set[str]] = {}
+        in_edges: dict[str, set[str]] = {}
+        nodes: set[str] = set()
         for old, new, _ in renames:
-            graph.setdefault(new, set()).add(old)
-        terminals = graph.keys() - {old for old, _, _ in renames}
-        try:
-            TopologicalSorter(graph).prepare()
-        except CycleError:
-            pass
-        else:
-            if len(terminals) == 1:
-                proposals |= terminals
+            out_edges.setdefault(old, set()).add(new)
+            in_edges.setdefault(new, set()).add(old)
+            nodes.update((old, new))
+        roots = [node for node in nodes if not in_edges.get(node)]
+        terminals = [node for node in nodes if not out_edges.get(node)]
+        is_single_chain = (
+            len(roots) == 1
+            and len(terminals) == 1
+            and all(len(targets) <= 1 for targets in out_edges.values())
+            and all(len(sources) <= 1 for sources in in_edges.values())
+        )
+        if is_single_chain:
+            try:
+                TopologicalSorter(in_edges).prepare()
+            except CycleError:
+                is_single_chain = False
+        chain_consistent = True
+        if is_single_chain:
+            # Walk the single chain from root to terminal so any observed event
+            # times can be checked for order contradictions even when some
+            # timestamps repeat or are absent.
+            pos: dict[str, int] = {}
+            cursor = roots[0]
+            index = 0
+            while True:
+                pos[cursor] = index
+                next_nodes = out_edges.get(cursor)
+                if not next_nodes:
+                    break
+                cursor = next(iter(next_nodes))
+                index += 1
+            if len(pos) != len(nodes):
+                is_single_chain = False
+            else:
+                timed_steps = sorted(
+                    (pos[old], occurred_at)
+                    for old, _, occurred_at in renames
+                    if occurred_at is not None
+                )
+                for left_idx, (left_pos, left_time) in enumerate(timed_steps):
+                    for right_pos, right_time in timed_steps[left_idx + 1 :]:
+                        if left_pos < right_pos and left_time > right_time:
+                            chain_consistent = False
+                            break
+                    if not chain_consistent:
+                        break
+        if is_single_chain and chain_consistent:
+            proposals.add(terminals[0])
         times = {occurred_at for _, _, occurred_at in renames}
         if None not in times and len(times) == len(renames):
             proposals.add(max(renames, key=lambda edge: edge[2])[1])
+        if is_single_chain and not chain_consistent:
+            return min(names), False
     if len(proposals) == 1:
         return proposals.pop(), True
     return min(names), False

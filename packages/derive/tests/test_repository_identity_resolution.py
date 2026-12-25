@@ -819,6 +819,20 @@ def _at(hours):
         ([(SLUG_A, SLUG_B, 2), (SLUG_A, SLUG_C, 1)], SLUG_B),
         # The chain and the source times disagree.
         ([(SLUG_A, SLUG_B, 2), (SLUG_B, SLUG_C, 1)], None),
+        # Converging and diamond DAGs are not a single chain.
+        ([(SLUG_A, SLUG_C, None), (SLUG_B, SLUG_C, None)], None),
+        (
+            [
+                (SLUG_A, SLUG_B, None),
+                (SLUG_A, SLUG_C, None),
+                (SLUG_B, SLUG_D, None),
+                (SLUG_C, SLUG_D, None),
+            ],
+            None,
+        ),
+        # Repeated or missing timestamps must not hide a time contradiction.
+        ([(SLUG_A, SLUG_B, 2), (SLUG_B, SLUG_C, 1), (SLUG_C, SLUG_D, 1)], None),
+        ([(SLUG_A, SLUG_B, 2), (SLUG_A, SLUG_B, None), (SLUG_B, SLUG_C, 1)], None),
     ],
 )
 def test_label_follows_rename_evidence_and_never_receipt_order(
@@ -899,6 +913,70 @@ def test_deleted_fork_head_is_a_counted_absence(identity_api):
     assert (
         context.resolve_fact(fact, role="head_repo").reason
         == "repository_identity_absent"
+    )
+    # Tampered copy claiming deleted fork when stored evidence has a head repo.
+    with_head = fact.model_copy(
+        update={
+            "revision_id": "rev-with-head",
+            "head_repo": SLUG_B,
+            "head_repository_provider": "github",
+            "head_repository_host": "github.com",
+            "head_repository_id": "202",
+        }
+    )
+    tampered_context = identity_api.build_repository_context(
+        (
+            identity_api.repository_identity_evidence_of(with_head),
+            identity_api.repository_identity_evidence_of(with_head, role="head_repo"),
+        ),
+        (),
+        ORG,
+        as_of=T1,
+    )
+    assert (
+        tampered_context.resolve_fact(
+            with_head.model_copy(
+                update={
+                    "head_repo": None,
+                    "head_repository_provider": None,
+                    "head_repository_host": None,
+                    "head_repository_id": None,
+                }
+            ),
+            role="head_repo",
+        ).reason
+        == "repository_identity_conflict"
+    )
+    # Malformed partial head constructed bypassing Pydantic validation.
+    malformed = PullRequestRevision.model_construct(
+        **{**fact.model_dump(), "head_repo": SLUG_B}
+    )
+    assert (
+        context.resolve_fact(malformed, role="head_repo").reason
+        == "repository_identity_conflict"
+    )
+    # Absent or foreign-org deleted-fork PR returns source_absent, not identity_absent,
+    # while a foreign-org copy colliding with an existing source_id returns conflict.
+    assert (
+        context.resolve_fact(
+            fact.model_copy(update={"revision_id": "unseen"}), role="head_repo"
+        ).reason
+        == "repository_source_absent"
+    )
+    assert (
+        context.resolve_fact(
+            fact.model_copy(
+                update={"revision_id": "foreign-rev", "org_id": "other-org"}
+            ),
+            role="head_repo",
+        ).reason
+        == "repository_source_absent"
+    )
+    assert (
+        context.resolve_fact(
+            fact.model_copy(update={"org_id": "other-org"}), role="head_repo"
+        ).reason
+        == "repository_identity_conflict"
     )
     with pytest.raises(ValueError, match="no captured head"):
         identity_api.repository_identity_evidence_of(fact, role="head_repo")

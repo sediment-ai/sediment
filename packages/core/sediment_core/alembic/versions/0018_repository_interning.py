@@ -13,7 +13,7 @@ Start from a fresh database (see ``docs/operate/maintain.md``).
 from __future__ import annotations
 
 from alembic import op
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, exists, literal, select, table as sql_table, text
 
 from sediment_core.postgres_migrations import MigrationError
 
@@ -45,7 +45,7 @@ _POPULATED_TABLES = (
 _CREATE = (
     r"""
     CREATE TABLE repositories (
-        repository_pk BIGSERIAL NOT NULL,
+        repository_pk BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL,
         org_id TEXT NOT NULL,
         provider TEXT NOT NULL,
         host TEXT NOT NULL,
@@ -341,6 +341,11 @@ _CREATE = (
         ON repository_renames (org_id, old_repo)
     """,
     r"""
+    CREATE INDEX ix_repository_renames_org_delivery
+        ON repository_renames (org_id, source_event_id)
+        WHERE source_event_id IS NOT NULL
+    """,
+    r"""
     CREATE INDEX ix_repository_renames_repository
         ON repository_renames (org_id, repository_pk)
     """,
@@ -357,7 +362,9 @@ def refuse_facts(connection: Connection) -> None:
     tables = [
         table
         for table in _POPULATED_TABLES
-        if connection.scalar(text(f"SELECT to_regclass('public.{table}')"))
+        if connection.scalar(
+            text("SELECT to_regclass(:name)"), {"name": f"public.{table}"}
+        )
     ]
     if not tables:
         return
@@ -366,7 +373,9 @@ def refuse_facts(connection: Connection) -> None:
     populated = [
         table
         for table in tables
-        if connection.scalar(text(f"SELECT EXISTS (SELECT 1 FROM {table})"))
+        if connection.scalar(
+            select(exists(select(literal(1)).select_from(sql_table(table))))
+        )
     ]
     if populated:
         raise MigrationError(

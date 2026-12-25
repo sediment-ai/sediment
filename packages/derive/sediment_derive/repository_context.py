@@ -86,17 +86,52 @@ class ScopedRepositoryReader:
     """
 
     def __init__(self, snapshot, org_id: OrgId, as_of: datetime):
+        if as_of.utcoffset() is None:
+            raise ValueError("as_of must be an aware datetime")
         self.snapshot = snapshot
         self.org_id = org_id
         self.as_of = as_of
+        self._boundary = as_of.astimezone(UTC)
         self._loaded: set[RepositoryReadKey] = set()
-        self._rows: dict[RepositorySourceReadKey, RepositoryIdentityEvidence] = {}
+        self._rows: dict[
+            tuple[RepositorySourceReadKey, tuple[object, ...]],
+            RepositoryIdentityEvidence,
+        ] = {}
+        self._source_keys: set[RepositorySourceReadKey] = set()
         self._renames: dict[str, RepositoryRename] = {}
         self.context = resolve_repository_rows([], [], org_id, as_of=as_of)
 
+    @staticmethod
+    def _row_key(
+        row: RepositoryIdentityEvidence,
+    ) -> tuple[RepositorySourceReadKey, tuple[object, ...]]:
+        source_key: RepositorySourceReadKey = (
+            row.source_table,
+            row.source_fact_id,
+            row.role,
+        )
+        signature = (
+            row.org_id,
+            row.repo,
+            row.repository_provider,
+            row.repository_host,
+            row.repository_id,
+            row.captured_at.astimezone(UTC),
+            row.source_push_id,
+        )
+        return source_key, signature
+
     @property
     def evidence(self) -> list[RepositoryIdentityEvidence]:
-        return list(self._rows.values())
+        return sorted(
+            self._rows.values(),
+            key=lambda row: (
+                row.captured_at.astimezone(UTC),
+                row.source_table,
+                row.source_fact_id,
+                row.role,
+            ),
+        )
 
     @property
     def renames(self) -> list[RepositoryRename]:
@@ -112,6 +147,7 @@ class ScopedRepositoryReader:
         repositories: Set[RepositoryReadKey] = frozenset(),
         names: Set[RequiredRepoSlug] = frozenset(),
         source_keys: Set[RepositorySourceReadKey] = frozenset(),
+        expand: bool = True,
     ) -> RepositoryContext:
         """Add stored evidence for the selection and resolve all of it."""
         evidence, renames = self.snapshot.read_repository_evidence(
@@ -120,15 +156,19 @@ class ScopedRepositoryReader:
             repositories=repositories,
             names=names,
             source_keys=source_keys,
+            expand=expand,
         )
-        self._rows.update(
-            ((row.source_table, row.source_fact_id, row.role), row) for row in evidence
-        )
+        for row in evidence:
+            key = self._row_key(row)
+            self._rows[key] = row
+            self._source_keys.add(key[0])
         self._renames.update((row.rename_id, row) for row in renames)
-        self._loaded.update(
-            (row.repository_provider, row.repository_host, row.repository_id)
-            for row in evidence
-        )
+        if expand:
+            self._loaded.update(
+                (row.repository_provider, row.repository_host, row.repository_id)
+                for row in evidence
+            )
+            self._loaded.update(repositories)
         self.context = _resolve(
             self._rows.values(), self._renames.values(), self.org_id, self.as_of
         )
@@ -150,6 +190,12 @@ class ScopedRepositoryReader:
         anchors: set[RepositorySourceReadKey] = set()
         for facts in populations:
             for fact in facts:
+                if (
+                    fact.org_id != self.org_id
+                    or fact.captured_at.utcoffset() is None
+                    or fact.captured_at.astimezone(UTC) > self._boundary
+                ):
+                    continue
                 if isinstance(
                     fact, SessionCommitObservation
                 ) and not fact.source_push_id.startswith("local-post-commit:"):
@@ -160,7 +206,9 @@ class ScopedRepositoryReader:
                     ):
                         continue
                     row = project_validated_fact_evidence(fact, role=role)
-                    self._rows[row.source_table, row.source_fact_id, role] = row
+                    row_key = self._row_key(row)
+                    self._rows[row_key] = row
+                    self._source_keys.add(row_key[0])
                     keys.add(
                         (
                             row.repository_provider,
@@ -169,10 +217,13 @@ class ScopedRepositoryReader:
                         )
                     )
         keys -= self._loaded
-        anchors -= self._rows.keys()
-        if keys or anchors or len(self._rows) != before:
-            self._loaded |= keys
+        anchors -= self._source_keys
+        if keys or anchors:
             return self.read(repositories=keys, source_keys=anchors)
+        if len(self._rows) != before:
+            self.context = _resolve(
+                self._rows.values(), self._renames.values(), self.org_id, self.as_of
+            )
         return self.context
 
 
@@ -184,10 +235,14 @@ def read_scoped_repository_context(
     repositories: Set[RepositoryReadKey] = frozenset(),
     names: Set[RequiredRepoSlug] = frozenset(),
     source_keys: Set[RepositorySourceReadKey] = frozenset(),
+    expand: bool = True,
 ) -> RepositoryContext:
     """Resolve selected sources, Repositories or names, not the organization."""
     return ScopedRepositoryReader(snapshot, org_id, as_of).read(
-        repositories=repositories, names=names, source_keys=source_keys
+        repositories=repositories,
+        names=names,
+        source_keys=source_keys,
+        expand=expand,
     )
 
 

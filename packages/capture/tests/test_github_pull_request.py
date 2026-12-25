@@ -105,14 +105,21 @@ def test_deleted_source_fork_keeps_the_pull_request_fact() -> None:
 
 
 def test_missing_head_repository_field_still_declines() -> None:
-    """Only an explicit null means a deleted fork; an absent field is malformed."""
-    payload = _payload()
-    pull_request = payload["pull_request"]
-    assert isinstance(pull_request, dict)
-    head = pull_request["head"]
-    assert isinstance(head, dict)
-    del head["repo"]
-    assert parse_pull_request_merge(payload, org_id="acme-corp") is None
+    """Only an explicit null means a deleted fork; absent or malformed values decline."""
+    for malformed in ("__missing__", {}, "bad"):
+        payload = _payload()
+        pull_request = payload["pull_request"]
+        assert isinstance(pull_request, dict)
+        head = pull_request["head"]
+        assert isinstance(head, dict)
+        if malformed == "__missing__":
+            del head["repo"]
+        else:
+            head["repo"] = malformed
+        assert parse_pull_request_merge(payload, org_id="acme-corp") is None
+        payload["action"] = "opened"
+        revision, reason = parse_pull_request_revision(payload, org_id="acme-corp")
+        assert revision is None and reason is not None
 
 
 def test_parse_pull_request_merge_skips_non_string_commit_shas() -> None:

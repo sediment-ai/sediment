@@ -73,7 +73,7 @@ organization. A scoped writer cannot make either claim. A v4 reader could
 mistake an omitted competitor for evidence of uniqueness, so v5 changes
 the version and both population declarations. A separate v4 reader could
 still validate archived bundles under the old rules. This reader accepts
-only v5. Changing a version number or filling in an empty array cannot
+only v6. Changing a version number or filling in an empty array cannot
 migrate a bundle.
 
 A list of checked aliases alone cannot distinguish a unique lookup from

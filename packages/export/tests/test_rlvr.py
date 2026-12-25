@@ -1997,3 +1997,25 @@ def test_rlvr_preserves_siblings_with_stage_like_names(tmp_path):
     for name in ("other", ".sediment-training-abcdefgh"):
         assert (tmp_path / name / "keep").read_text() == "unrelated"
         assert (tmp_path / f"{name}.sediment-stage-lock").is_file()
+
+
+def test_nemo_verification_ignores_repo_less_terminal_outcomes(
+    tmp_path: Path, postgres_store_factory
+) -> None:
+    from sediment_export import rlvr as rlvr_module
+    from sediment_export.verifier_commands import VerifierCommands
+
+    rollouts, *_ = _scenario(postgres_store_factory, tmp_path)
+    [rollout] = rollouts
+    commands = VerifierCommands(_by_repo={REPO: "pytest -q"})
+    repo_less = rollout.terminal_outcomes[0].model_copy(update={"repo": None})
+    only_none = replace(rollout, terminal_outcomes=(repo_less,))
+    assert rlvr_module._nemo_verification(only_none, commands, None) is not None
+    mixed = replace(
+        rollout,
+        terminal_outcomes=(
+            rollout.terminal_outcomes[0],
+            repo_less.model_copy(update={"outcome_id": "outcome-repo-less"}),
+        ),
+    )
+    assert rlvr_module._nemo_verification(mixed, commands, None) is not None

@@ -206,7 +206,7 @@ async def ingest_push(
     # idempotent and a redelivery may be the retry after a failed mirror.
     # Skip repo-less pushes: parse_push stores them (facts first) but the
     # mirror has no repo to fetch.
-    if settings.mirror_path and push.repo:
+    if settings.mirror_path and push.repo and fetch_repo:
         task = request.app.state.workers.submit_push(
             push, fetch_repo=fetch_repo, fetch_clone_url=fetch_clone_url
         )

@@ -143,8 +143,8 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
         def quarantine_revision(self, org_id):
             return 0
 
-        def read_repository_context_witnesses(
-            self, org_id, *, captured_through, source_keys
+        def read_repository_evidence(
+            self, org_id, *, captured_through, source_keys=(), **kwargs
         ):
             assert captured_through == scope.as_of and not source_keys
             return [], []

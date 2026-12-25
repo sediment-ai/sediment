@@ -878,3 +878,52 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                 )
         finally:
             engine.dispose()
+
+
+def test_repo_less_push_redelivery_does_not_fetch_alternate_clone_url(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    remote, head = _make_remote(tmp_path)
+    mirrors = tmp_path / "mirrors"
+    monkeypatch.setattr(settings, "mirror_path", str(mirrors))
+    monkeypatch.setattr(settings, "dev_mode", True)
+
+    first = _post_push(client, _push_payload(str(remote), head))
+    assert first.status_code == 200 and first.json()["stored"] is True
+
+    called = []
+    monkeypatch.setattr(
+        app.state.workers,
+        "submit_push",
+        lambda *args, **kwargs: called.append((args, kwargs)),
+    )
+    redelivery = _push_payload(str(tmp_path / "other.git"), head)
+    redelivery["repository"].pop("full_name")
+    second = _post_push(client, redelivery)
+    assert second.status_code == 200 and second.json()["stored"] is False
+    assert not called
+
+
+def test_mirror_refresh_target_without_context_rejects_null_repo(
+    tmp_path: Path,
+) -> None:
+    from sediment_core import ForgeProvider, Push
+    from sediment_derive.mirror import MirrorPolicyError
+
+    push = Push(
+        push_id="push-null-repo",
+        org_id=settings.org_id,
+        provider=ForgeProvider.GITHUB,
+        repo=None,
+        repository_provider=ForgeProvider.GITHUB,
+        repository_host="github.com",
+        repository_id="101",
+        clone_url="https://github.com/acme/repo.git",
+        ref="refs/heads/main",
+        before_sha="0" * 40,
+        after_sha="a" * 40,
+        captured_at=datetime.now(UTC),
+    )
+    manager = MirrorManager(str(tmp_path / "mirrors"))
+    with pytest.raises(MirrorPolicyError, match="repository_identity_absent"):
+        manager._refresh_target(push, None, None, None)

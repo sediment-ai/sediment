@@ -73,7 +73,7 @@ and no cap applies.
 
 A Derivation over the whole organization reads every visible source, because it
 also counts the sources that it declines. It has no identity cap either. Bundles
-keep a 50,000-row reader limit against untrusted input.
+keep a 50,000-row limit on both the writer and the reader against untrusted input.
 
 ### Label a repository from its renames
 
@@ -89,7 +89,7 @@ The label is for display. It never attaches evidence or selects a Mirror.
 
 Capture time never orders names: a delayed Push with the old name can arrive
 after the rename. An ambiguous label is the smallest name.
-`RepositoryContext.ambiguous_labels` counts these repositories, and the reader
+`RepositoryContext.ambiguous_labels` records these repositories, and the reader
 logs the count. The resolver's Policy version is `2`.
 
 ### Carried forward from ADR 0019

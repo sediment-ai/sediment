@@ -202,9 +202,9 @@ FROM pushes WHERE org_id=%s AND push_id='push-520'""",
                 """INSERT INTO pushes
 (schema_version,repository_pk,push_id,org_id,
  repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
-VALUES (2,(SELECT repository_pk FROM repositories WHERE provider_repository_id='123'),'candidate',%s,'synthetic/unrelated',
+VALUES (2,(SELECT repository_pk FROM repositories WHERE org_id=%s AND provider='github' AND host='github.com' AND provider_repository_id='123'),'candidate',%s,'synthetic/unrelated',
 '""','refs/heads/main',repeat('0',40),repeat('a',40),false,%s)""",
-                (ORG, START),
+                (ORG, ORG, START),
             )
         if name in GROWTH:
             conn.exec_driver_sql(

@@ -45,7 +45,9 @@ from sediment_core import (
     Push,
     OperationalReportLimitExceeded,
     RepositoryIdentityEvidence,
+    RepositoryReadKey,
     RepositoryRename,
+    RepositorySourceReadKey,
 )
 from sediment_core.models import ScalarIdentity
 from sediment_core.store import (
@@ -768,17 +770,6 @@ def _build_derived_bundle(
                 },
             )
             context = repository_reader.include(ci_outcomes)
-            repository_identities = tuple(
-                sorted(repository_reader.evidence, key=_repository_evidence_sort_key)
-            )
-            repository_renames = tuple(repository_reader.renames)
-            if (
-                max(len(repository_identities), len(repository_renames))
-                > _REPOSITORY_ROW_LIMIT
-            ):
-                raise OperationalReportLimitExceeded(
-                    "Repository evidence exceeds the bundle row limit"
-                )
             del candidates
             assembly_policy = AttributedCompletionPolicy(
                 attribution=policy.attribution,
@@ -866,6 +857,76 @@ def _build_derived_bundle(
                 }
             )
             quarantine_revision = snapshot.quarantine_revision(org_id)
+            bundle_repos: set[RepositoryReadKey] = set()
+            bundle_sources: set[RepositorySourceReadKey] = set()
+            for attributed_row in cast(
+                Sequence[AttributedCompletion], selected_attributed
+            ):
+                if attributed_row.abandonment is None:
+                    bundle_sources.add(
+                        (FactTable.PUSHES, attributed_row.source_push_id, "repo")
+                    )
+                    if attributed_row.repository_identity is not None:
+                        bundle_repos.add(
+                            (
+                                attributed_row.repository_identity.provider,
+                                attributed_row.repository_identity.host,
+                                attributed_row.repository_identity.repository_id,
+                            )
+                        )
+                for outcome in attributed_row.ci_outcomes:
+                    bundle_sources.add(
+                        (FactTable.CI_OUTCOMES, outcome.outcome_id, "repo")
+                    )
+                for observation in attributed_row.session_commit_observations:
+                    bundle_sources.add(
+                        (
+                            FactTable.SESSION_COMMIT_OBSERVATIONS,
+                            observation.observation_id,
+                            "repo",
+                        )
+                    )
+            for rollout_row in cast(Sequence[Rollout], selected_rollouts):
+                for commit in rollout_row.commits:
+                    if commit.repository_identity is not None:
+                        bundle_repos.add(
+                            (
+                                commit.repository_identity.provider,
+                                commit.repository_identity.host,
+                                commit.repository_identity.repository_id,
+                            )
+                        )
+                for outcome in rollout_row.terminal_outcomes:
+                    bundle_sources.add(
+                        (FactTable.CI_OUTCOMES, outcome.outcome_id, "repo")
+                    )
+                for observation in rollout_row.session_commit_observations:
+                    bundle_sources.add(
+                        (
+                            FactTable.SESSION_COMMIT_OBSERVATIONS,
+                            observation.observation_id,
+                            "repo",
+                        )
+                    )
+            if bundle_repos or bundle_sources:
+                bundle_reader = ScopedRepositoryReader(snapshot, org_id, boundary)
+                bundle_reader.read(
+                    repositories=bundle_repos, source_keys=bundle_sources
+                )
+                repository_identities = tuple(
+                    sorted(bundle_reader.evidence, key=_repository_evidence_sort_key)
+                )
+                repository_renames = tuple(bundle_reader.renames)
+            else:
+                repository_identities = ()
+                repository_renames = ()
+            if (
+                max(len(repository_identities), len(repository_renames))
+                > _REPOSITORY_ROW_LIMIT
+            ):
+                raise OperationalReportLimitExceeded(
+                    "Repository evidence exceeds the bundle row limit"
+                )
             referenced = stage.records("inference_calls")
             with contextlib.closing(
                 snapshot.iter_inference_calls_by_ids(org_id, referenced_ids)
@@ -1850,6 +1911,10 @@ class _BundleConsistencyState:
                     raise BundleValidationError(
                         f"{identity}: repository identity is unresolved"
                     )
+                if row.repo != self.context.repo_for(commit.repository):
+                    raise BundleValidationError(
+                        f"{identity}: repository label does not match resolved evidence"
+                    )
                 source = self.context.resolve_source(
                     FactTable.PUSHES, row.source_push_id
                 )
@@ -1886,19 +1951,23 @@ class _BundleConsistencyState:
                 row_key=("rollout", row.org_id, row.session_id),
             )
             turns = [turn for segment in row.segments for turn in segment]
-            commits = {
-                self.context.commit_key(
+            commits: set[CommitKey] = set()
+            for commit in row.commits:
+                resolved = self.context.commit_key(
                     row.org_id,
                     commit.repo,
                     commit.commit_sha,
                     repository_identity=commit.repository_identity,
                 )
-                for commit in row.commits
-            }
-            if None in commits:
-                raise BundleValidationError(
-                    f"{identity}: repository identity is unresolved"
-                )
+                if resolved is None:
+                    raise BundleValidationError(
+                        f"{identity}: repository identity is unresolved"
+                    )
+                if commit.repo != self.context.repo_for(resolved.repository):
+                    raise BundleValidationError(
+                        f"{identity}: repository label does not match resolved evidence"
+                    )
+                commits.add(resolved)
             self.check_carried_facts(
                 row,
                 attributed=False,
@@ -1906,7 +1975,7 @@ class _BundleConsistencyState:
                 call_ids=[turn.inference_call_id for turn in turns],
                 decisions=[d for turn in turns for d in turn.decisions],
                 outcomes=row.terminal_outcomes,
-                commits={c for c in commits if c is not None},
+                commits=commits,
             )
 
     def validate_cross_artifact_replay(self) -> None:

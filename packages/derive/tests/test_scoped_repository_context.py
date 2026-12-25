@@ -272,3 +272,59 @@ def test_observation_representatives_do_not_merge_invalid_and_valid_sources(
         "repository_identity_conflict",
     ]
     assert [compact.resolve_fact(row).reason for row in variants] == expected
+
+
+def test_scoped_reader_enforces_boundary_conflict_detection_and_logs_ambiguity(
+    postgres_store, caplog
+):
+    import logging
+
+    from sediment_derive.repository_context import ScopedRepositoryReader
+
+    store = postgres_store
+    in_bounds = _push("p-in", repo="acme/one", captured_at=T0)
+    second_name = _push("p-two", repo="acme/two", captured_at=T0)
+    future_push = _push(
+        "p-future",
+        repo="acme/future",
+        repository_id="303",
+        captured_at=T0 + timedelta(hours=1),
+    )
+    foreign_push = _push(
+        "p-foreign", org_id="other-org", repo="other/repo", repository_id="404"
+    )
+    store.store_push(in_bounds)
+    store.store_push(second_name)
+    store.store_push(future_push)
+    store.store_push(foreign_push)
+
+    with caplog.at_level(logging.INFO, logger="sediment_derive.repository_context"):
+        with store.read_snapshot() as snapshot:
+            reader = ScopedRepositoryReader(snapshot, ORG, T0)
+            ctx = reader.include([in_bounds, future_push, foreign_push])
+            # Out-of-boundary and foreign Facts never enter evidence or context.
+            assert {row.source_fact_id for row in reader.evidence} == {"p-in", "p-two"}
+            assert {key.identity.repository_id for key in ctx.repository_keys()} == {
+                "101"
+            }
+            assert ctx.ambiguous_labels == set(ctx.repository_keys())
+            assert "repository_label_ambiguous org_id=acme count=1" in caplog.text
+
+            # Re-including a conflicting copy of an already-loaded source must
+            # surface repository_identity_conflict instead of overwriting it.
+            conflicting = in_bounds.model_copy(update={"repo": "acme/tampered"})
+            updated = reader.include([conflicting])
+            assert (
+                updated.resolve_source(FactTable.PUSHES, "p-in").reason
+                == "repository_identity_conflict"
+            )
+            # Evidence property is deterministically sorted regardless of call order.
+            assert reader.evidence == sorted(
+                reader.evidence,
+                key=lambda row: (
+                    row.captured_at.astimezone(UTC),
+                    row.source_table,
+                    row.source_fact_id,
+                    row.role,
+                ),
+            )

@@ -1776,13 +1776,28 @@ def test_commit_query_long_note_window_only_loads_observed_sessions(
 def test_commit_query_compacts_repeated_repository_evidence_before_cap(
     client: TestClient, seeded_attribution: str, monkeypatch
 ) -> None:
+    from sediment_core.store import _FactSnapshot
+
     for index in range(20):
         app.state.fact_store.store_ci_outcome(
             _ci_outcome(outcome_id=f"history-{index}", run_id=f"history-{index}")
         )
-    response = client.get(f"/query/commit/{seeded_attribution}", headers=AUTH)
-    assert response.status_code == 200
-    assert response.json()["repos"][0]["decisions"] == 1
+    returned_ci_evidence: list[int] = []
+    original = _FactSnapshot.read_repository_evidence
+
+    def record(snapshot, *args, **kwargs):
+        evidence, renames = original(snapshot, *args, **kwargs)
+        returned_ci_evidence.append(
+            sum(1 for row in evidence if row.source_table == FactTable.CI_OUTCOMES)
+        )
+        return evidence, renames
+
+    monkeypatch.setattr(_FactSnapshot, "read_repository_evidence", record)
+    from sediment_api.routers.query import _run_query
+
+    result = _run_query(seeded_attribution, app.state.fact_store)
+    assert result["repos"][0]["decisions"] == 1
+    assert returned_ci_evidence and max(returned_ci_evidence) == 1
 
 
 def test_commit_query_avoids_complete_history_readers(
@@ -1801,6 +1816,88 @@ def test_commit_query_avoids_complete_history_readers(
         "read_inference_call_identities",
     ):
         monkeypatch.setattr(_FactSnapshot, name, reject_complete_read)
+    original_evidence = _FactSnapshot.read_repository_evidence
+
+    def reject_org_wide_evidence(snapshot, *args, repositories=frozenset(), **kwargs):
+        assert repositories is not None, (
+            "commit investigation called org-wide read_repository_evidence"
+        )
+        return original_evidence(snapshot, *args, repositories=repositories, **kwargs)
+
+    monkeypatch.setattr(
+        _FactSnapshot, "read_repository_evidence", reject_org_wide_evidence
+    )
     result = _run_query(seeded_attribution, app.state.fact_store)
     assert result["attributed"] is True
     assert result["repos"][0]["decisions"] == 1
+
+
+def test_ci_and_session_queries_handle_null_repo_and_non_expanding_selector(
+    client: TestClient, seeded_attribution: str, monkeypatch
+) -> None:
+    from sediment_core.store import _FactSnapshot
+
+    store = app.state.fact_store
+    now = datetime.now(UTC)
+    store.store_ci_outcome(
+        _ci_outcome(
+            outcome_id="ci-null-repo",
+            run_id="run-null-repo",
+            repo=None,
+            commit_sha=seeded_attribution,
+            result=CIResult.FAILED,
+            captured_at=now,
+        )
+    )
+    expand_flags: list[bool] = []
+    original = _FactSnapshot.read_repository_evidence
+
+    def spy(snapshot, *args, **kwargs):
+        expand_flags.append(kwargs.get("expand", True))
+        return original(snapshot, *args, **kwargs)
+
+    monkeypatch.setattr(_FactSnapshot, "read_repository_evidence", spy)
+
+    outcome_resp = client.get(
+        "/query/ci/outcome",
+        params={
+            "provider": "github_actions",
+            "run_id": "run-null-repo",
+            "run_attempt": 2,
+            "repository_provider": "github",
+            "repository_host": "github.com",
+            "repository_id": "101",
+        },
+        headers=AUTH,
+    )
+    assert outcome_resp.status_code == 200
+    assert outcome_resp.json()["found"] is True
+    assert outcome_resp.json()["outcome"]["repo"] is None
+
+    failures_resp = client.get(
+        "/query/ci/failures",
+        params={
+            "captured_after": (now - timedelta(minutes=5)).isoformat(),
+            "captured_before": (now + timedelta(minutes=5)).isoformat(),
+            "repository_provider": "github",
+            "repository_host": "github.com",
+            "repository_id": "101",
+        },
+        headers=AUTH,
+    )
+    assert failures_resp.status_code == 200
+    assert any(
+        row["outcome_id"] == "ci-null-repo" and row["repo"] is None
+        for row in failures_resp.json()["outcomes"]
+    )
+    assert expand_flags and all(flag is False for flag in expand_flags)
+
+    session_resp = client.get("/query/session/sess-query", headers=AUTH)
+    assert session_resp.status_code == 200
+    payload = session_resp.json()
+    assert payload["found"] is True
+    null_entries = [
+        row for row in payload["ci_outcomes"] if row["outcome_id"] == "ci-null-repo"
+    ]
+    assert len(null_entries) == 1
+    assert "repo" not in null_entries[0]

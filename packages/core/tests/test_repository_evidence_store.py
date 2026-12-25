@@ -330,3 +330,100 @@ def test_read_pushes_preserves_serialized_clone_url_losslessly(postgres_store):
     assert len(rows) == 1
     assert rows[0].clone_url == exotic_url
     assert rows[0].captured_at == T0
+
+
+def test_evidence_read_normalizes_names_and_rejects_invalid_names(postgres_store):
+    postgres_store.store_push(push("p-case", repo="acme/project"))
+    rows, _ = read(postgres_store, names={"Acme/Project"})
+    assert ids(rows) == {"p-case"}
+    with pytest.raises(ValueError):
+        read(postgres_store, names={"acme/project\x00"})
+
+
+def test_evidence_read_handles_deleted_fork_pr_and_non_expanding_selector(
+    postgres_store,
+):
+    from sediment_core import PullRequestMerge, PullRequestRevision
+
+    postgres_store.store_pull_request_merge(
+        PullRequestMerge(
+            merge_id="m-deleted",
+            org_id=ORG,
+            provider="github",
+            repo="acme/base",
+            pr_number=1,
+            head_repo=None,
+            head_repository_provider=None,
+            head_repository_host=None,
+            head_repository_id=None,
+            head_ref="fork-branch",
+            head_sha="a" * 40,
+            base_ref="main",
+            base_sha="b" * 40,
+            merge_commit_sha="c" * 40,
+            merged_at=T0,
+            captured_at=T0,
+            **IDENTITY,
+        )
+    )
+    postgres_store.store_pull_request_revision(
+        PullRequestRevision(
+            revision_id="rev-deleted",
+            org_id=ORG,
+            provider="github",
+            repo="acme/base",
+            pr_number=1,
+            head_repo=None,
+            head_repository_provider=None,
+            head_repository_host=None,
+            head_repository_id=None,
+            head_ref="fork-branch",
+            head_sha="a" * 40,
+            base_ref="main",
+            base_sha="b" * 40,
+            captured_at=T0,
+            **IDENTITY,
+        )
+    )
+    postgres_store.store_repository_rename(
+        RepositoryRename(
+            rename_id="r-chain-1",
+            org_id=ORG,
+            old_repo="acme/base",
+            new_repo="acme/mid",
+            captured_at=T0,
+            **IDENTITY,
+        )
+    )
+    postgres_store.store_push(push("p-competing", repo="acme/mid", repository_id="202"))
+    rows, renames = read(postgres_store, repositories={key("101")})
+    assert {"m-deleted", "rev-deleted", "p-competing"} <= ids(rows)
+    assert all(row.role == "repo" for row in rows)
+    assert [r.rename_id for r in renames] == ["r-chain-1"]
+
+    # expand=False returns direct matches for the requested key without walking
+    # into competing repositories via rename targets.
+    direct_rows, direct_renames = postgres_store.read_repository_evidence(
+        ORG, captured_through=T0, repositories={key("101")}, expand=False
+    )
+    assert "p-competing" not in ids(direct_rows)
+    assert [r.rename_id for r in direct_renames] == ["r-chain-1"]
+
+
+def test_snapshot_caches_quarantine_revision_in_single_query(postgres_store):
+    rev_queries: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        if "fact_quarantine" in statement:
+            rev_queries.append(statement)
+
+    event.listen(postgres_store._engine, "before_cursor_execute", record)
+    try:
+        with postgres_store.read_snapshot() as snapshot:
+            first = snapshot.quarantine_revision(ORG)
+            second = snapshot.quarantine_revision(ORG)
+            third = snapshot.quarantine_revision(ORG)
+        assert first == second == third == 0
+    finally:
+        event.remove(postgres_store._engine, "before_cursor_execute", record)
+    assert len(rev_queries) == 1

@@ -250,7 +250,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/ci-outcome/v5.jso
 | `provider` | [`CIProvider`](#ciprovider) | The normalized CI system selected by a capture adapter or declared by the bearer-authenticated vendor integration. |
 | `run_id` | string | The CI provider's pipeline-run ID. Identified runs also carry a forge provider and host; run_attempt distinguishes attempts. |
 | `run_attempt` | integer or null | The positive provider attempt number. Null when the provider omits it. |
-| `repo` | string or null | `owner/repo`, lowercased. Empty string when the sender omitted it. |
+| `repo` | string or null | `owner/repo`, lowercased. Null when the sender omitted it. |
 | `commit_sha` | string | Full-length commit sha, lowercased. |
 | `branch` | string | The branch the run or commit belongs to. |
 | `result` | [`CIResult`](#ciresult) | Sediment's normalized terminal result. |
@@ -283,7 +283,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/push/v5.json). ID
 | `push_id` | string | Stable id for this push. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`ForgeProvider`](#forgeprovider) | Which system this fact came from. |
-| `repo` | string or null | `owner/repo`, lowercased. Empty string when the sender omitted it. |
+| `repo` | string or null | `owner/repo`, lowercased. Null when the sender omitted it. |
 | `clone_url` | string | Where the mirror fetches this repo from. |
 | `ref` | string | The ref that moved, e.g. `refs/heads/main`. |
 | `before_sha` | string | The ref's tip before the push. |
@@ -306,9 +306,9 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/pull-request-merg
 | `merge_id` | string | Stable id for this pull request merge boundary. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`ForgeProvider`](#forgeprovider) | Which system this fact came from. |
-| `repo` | string | `owner/repo`, lowercased. Empty string when the sender omitted it. |
+| `repo` | string | The non-empty `owner/repo` that owns the pull request, lowercased. |
 | `pr_number` | integer | The positive pull request number within the repository. |
-| `head_repo` | string or null | The repository that supplied the pull request head. |
+| `head_repo` | string or null | The repository that supplied the pull request head, or null when the contributor fork was deleted. |
 | `head_repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured head repository provider, independent of the target identity. |
 | `head_repository_host` | string or null | Captured head repository host, independent of the target identity. |
 | `head_repository_id` | string or null | Captured immutable head repository ID, independent of the target identity. |
@@ -336,9 +336,9 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/pull-request-revi
 | `revision_id` | string | Stable id for this observed pull request revision. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`ForgeProvider`](#forgeprovider) | Which system this fact came from. |
-| `repo` | string | `owner/repo`, lowercased. Empty string when the sender omitted it. |
+| `repo` | string | The non-empty `owner/repo` that owns the pull request, lowercased. |
 | `pr_number` | integer | The positive pull request number within the repository. |
-| `head_repo` | string or null | The repository that supplied the pull request head. |
+| `head_repo` | string or null | The repository that supplied the pull request head, or null when the contributor fork was deleted. |
 | `head_repository_provider` | [`ForgeProvider`](#forgeprovider) or null | Captured head repository provider, independent of the target identity. |
 | `head_repository_host` | string or null | Captured head repository host, independent of the target identity. |
 | `head_repository_id` | string or null | Captured immutable head repository ID, independent of the target identity. |
@@ -1317,7 +1317,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-bundle/reposito
 | `source_fact_id` | string | Exact source Fact ID retained without replacement. |
 | `role` | `repo` or `head_repo` | Target repository or independent pull-request head repository role. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
-| `repo` | string or null | `owner/repo`, lowercased. Empty string when the sender omitted it. |
+| `repo` | string or null | `owner/repo`, lowercased. Null when the sender omitted it. |
 | `repository_provider` | [`ForgeProvider`](#forgeprovider) | Captured forge provider. |
 | `repository_host` | string | Configured lowercase forge host. |
 | `repository_id` | string | Immutable provider repository ID within its forge host. |

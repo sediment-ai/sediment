@@ -2012,7 +2012,9 @@ components:
           - type: 'null'
           title: Run Attempt
         repo:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Repo
         commit_sha:
           type: string
@@ -2072,7 +2074,6 @@ components:
       - provider
       - run_id
       - run_attempt
-      - repo
       - commit_sha
       - branch
       - result
@@ -3066,7 +3067,9 @@ components:
         provider:
           $ref: '#/components/schemas/ForgeProvider'
         repo:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Repo
         ref:
           type: string
@@ -3097,7 +3100,6 @@ components:
       required:
       - push_id
       - provider
-      - repo
       - ref
       - before_sha
       - after_sha
@@ -3198,7 +3200,9 @@ components:
           - type: 'null'
           title: Run Attempt
         repo:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Repo
         commit_sha:
           type: string
@@ -3253,7 +3257,6 @@ components:
       - provider
       - run_id
       - run_attempt
-      - repo
       - commit_sha
       - branch
       - result

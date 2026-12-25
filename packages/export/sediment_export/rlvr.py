@@ -721,9 +721,9 @@ def _nemo_verification(
 ) -> Verification | None:
     if resolution is not None:
         return _verification(resolution.repo, commands)
-    repos = {result.repo for result in rollout.terminal_outcomes} or {
-        commit.repo for commit in rollout.commits
-    }
+    repos = {
+        result.repo for result in rollout.terminal_outcomes if result.repo is not None
+    } or {commit.repo for commit in rollout.commits}
     return _verification(repos.pop(), commands) if len(repos) == 1 else None
 
 

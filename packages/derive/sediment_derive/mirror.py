@@ -749,6 +749,8 @@ class MirrorManager:
         repo = push.repo if fetch_repo is None else fetch_repo
         clone_url = push.clone_url if fetch_clone_url is None else fetch_clone_url
         if repository_context is None:
+            if repo is None:
+                raise MirrorPolicyError("repository_identity_absent")
             if repo != push.repo:
                 raise MirrorPolicyError("repository_mirror_identity_unresolved")
             key = RepositoryKey(push.org_id, repository_identity_of(push))

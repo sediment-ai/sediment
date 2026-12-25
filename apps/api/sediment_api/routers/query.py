@@ -741,7 +741,7 @@ async def query_context_evidence_read(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class SessionCIOutcomeSummary:
     """CI navigation metadata without free-form provider content."""
 
@@ -749,7 +749,7 @@ class SessionCIOutcomeSummary:
     provider: CIProvider
     run_id: str
     run_attempt: int | None
-    repo: str
+    repo: str | None = None
     commit_sha: str
     branch: str
     result: CIResult
@@ -766,17 +766,22 @@ class SessionCIOutcomeSummary:
 
 def _ci_schema_order(schema: dict) -> None:
     """Keep the published OpenAPI field order when adding reason by inheritance."""
-    required = schema["required"]
-    required.remove("reason")
-    required.insert(required.index("pr_number"), "reason")
     properties = schema["properties"]
-    schema["properties"] = {name: properties[name] for name in required} | properties
+    if "reason" in properties and "pr_number" in properties:
+        order = [name for name in properties if name != "reason"]
+        order.insert(order.index("pr_number"), "reason")
+        schema["properties"] = {name: properties[name] for name in order}
+    required = schema.get("required")
+    if isinstance(required, list) and "reason" in required and "pr_number" in required:
+        required.remove("reason")
+        required.insert(required.index("pr_number"), "reason")
 
 
 @dataclass(frozen=True, kw_only=True)
 class CIOutcomeSummary(SessionCIOutcomeSummary):
     __pydantic_config__ = ConfigDict(json_schema_extra=_ci_schema_order)
 
+    repo: str | None
     reason: str | None
 
 
@@ -863,11 +868,11 @@ class AttributedCommitSummary:
     repository_identity: RepositoryIdentity | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PushSummary:
     push_id: str
     provider: ForgeProvider
-    repo: str
+    repo: str | None = None
     ref: str
     before_sha: str
     after_sha: str
@@ -1089,7 +1094,8 @@ def _ci_repository(
         settings.org_id,
         as_of=boundary,
         repositories=_selected_repositories(identity),
-        names={repo} - {None},
+        names=frozenset() if identity is not None else ({repo} - {None}),
+        expand=False,
     )
     return _query_repository(context, repo, identity), boundary
 
@@ -1300,10 +1306,6 @@ async def query_session_dossier(
     def work(store: FactStore) -> Response:
         try:
             dossier = _run_session_query(session_id, store)
-        except OperationalReportLimitExceeded:
-            raise HTTPException(
-                status_code=409, detail={"reason": "repository_evidence_limit"}
-            ) from None
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return _query_response(

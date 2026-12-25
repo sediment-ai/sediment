@@ -207,7 +207,7 @@ def _pr_table(
 repositories = Table(
     "repositories",
     metadata,
-    Column("repository_pk", BigInteger, primary_key=True, autoincrement=True),
+    Column("repository_pk", BigInteger, Identity(always=True), primary_key=True),
     Column("org_id", Text, nullable=False),
     Column("provider", Text, nullable=False),
     Column("host", Text, nullable=False),
@@ -863,6 +863,12 @@ Index(
 )
 
 # Selected identities and reused names read their evidence through these.
+Index(
+    "ix_repository_renames_org_delivery",
+    repository_renames.c.org_id,
+    repository_renames.c.source_event_id,
+    postgresql_where=repository_renames.c.source_event_id.is_not(None),
+)
 Index(
     "ix_repository_renames_repository",
     repository_renames.c.org_id,
