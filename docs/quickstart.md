@@ -54,8 +54,10 @@ Login reads the operator and capture tokens from
 `logged in to http://127.0.0.1:8000 (org default)`.
 Loopback login saves the operator and `ingest:client` credentials separately.
 The demo reads a separate gateway key from the server’s private
-`server.env`. After upgrading an older server, restart it to generate that
-key, then log in again. Team enrollment grants only `ingest:client`.
+`server.env`. If an older server has no `SEDIMENT_INGEST_TOKENS` setting,
+restart it to generate scoped keys, then log in again. A blank or repeated
+setting stops startup. Use `{}` to disable named credentials, including
+the demo gateway key. Team enrollment grants only `ingest:client`.
 
 With a custom `sediment server --root`, pipe that server's operator token
 to the `sediment login --with-token --server` command printed at startup.

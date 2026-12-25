@@ -1538,18 +1538,17 @@ def local_server_stub(monkeypatch):
             if not key.startswith("SEDIMENT_")
         },
     )
-    monkeypatch.setenv(
-        "SEDIMENT_MIGRATOR_DATABASE_URL",
-        "postgresql://sediment_migrator:private-migrator@localhost/sediment",
-    )
+    migrator_url = "postgresql://sediment_migrator@localhost/sediment"
+    monkeypatch.setenv("SEDIMENT_MIGRATOR_DATABASE_URL", migrator_url)
     monkeypatch.setenv(
         "SEDIMENT_DATABASE_URL",
-        "postgresql://sediment_runtime:private-runtime@localhost/sediment",
+        "postgresql://sediment_runtime@localhost/sediment",
     )
     monkeypatch.setitem(
         sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *a, **k: None)
     )
     monkeypatch.setattr(roles, "migrate_database", lambda *a, **k: True)
+    return migrator_url
 
 
 def test_server_never_generates_a_shadow_token_over_env(
@@ -1585,10 +1584,7 @@ def test_server_second_run_names_the_env_file_not_the_environment(
         "SEDIMENT_GITHUB_WEBHOOK_SECRET",
     ):
         os.environ.pop(name, None)
-    monkeypatch.setenv(
-        "SEDIMENT_MIGRATOR_DATABASE_URL",
-        "postgresql://sediment_migrator:private-migrator@localhost/sediment",
-    )
+    monkeypatch.setenv("SEDIMENT_MIGRATOR_DATABASE_URL", local_server_stub)
     assert main(["server", "--root", str(root)]) == 0
     assert f"Using credentials from {root / 'server.env'}" in capsys.readouterr().out
     assert (root / "server.env").read_bytes() == original
@@ -1613,9 +1609,38 @@ def test_server_keeps_generated_tokens_out_of_output_and_logs(
     assert (root / "server.env").stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize(
+    ("saved", "override"),
+    [
+        ("", None),
+        ("  ", None),
+        ("{}\nSEDIMENT_INGEST_TOKENS={}", None),
+        ("{}", ""),
+        ("{}", "  "),
+    ],
+)
+def test_server_rejects_ambiguous_ingest_map_before_writing_credentials(
+    tmp_path, monkeypatch, local_server_stub, capsys, saved, override
+):
+    root = tmp_path / "server-root"
+    root.mkdir()
+    env_file = root / "server.env"
+    original = "SEDIMENT_OPERATOR_TOKEN=private-operator\n"
+    original += f"SEDIMENT_INGEST_TOKENS={saved}\n"
+    if override is not None:
+        monkeypatch.setenv("SEDIMENT_INGEST_TOKENS", override)
+    env_file.write_text(original)
+
+    assert main(["server", "--root", str(root)]) == 1
+    output = capsys.readouterr()
+    assert "SEDIMENT_INGEST_TOKENS" in output.err
+    assert "private-operator" not in output.err + output.out
+    assert env_file.read_text() == original
+
+
 @pytest.mark.parametrize("scoped", [True, False])
 def test_server_only_adds_missing_scoped_credentials_to_an_existing_file(
-    tmp_path, monkeypatch, local_server_stub, scoped
+    tmp_path, monkeypatch, local_server_stub, capsys, scoped
 ) -> None:
     root = tmp_path / "server-root"
     root.mkdir()
@@ -1653,12 +1678,14 @@ def test_server_only_adds_missing_scoped_credentials_to_an_existing_file(
             key: f"ingest:{key}" for key in ("gateway", "ci", "compute")
         }
         os.environ.pop("SEDIMENT_INGEST_TOKENS", None)
-        monkeypatch.setenv(
-            "SEDIMENT_MIGRATOR_DATABASE_URL",
-            "postgresql://sediment_migrator:private-migrator@localhost/sediment",
-        )
+        monkeypatch.setenv("SEDIMENT_MIGRATOR_DATABASE_URL", local_server_stub)
         assert main(["server", "--root", str(root)]) == 0
         assert env_file.read_text() == saved
+        assert "SEDIMENT_MIGRATOR_DATABASE_URL" not in os.environ
+        output = capsys.readouterr()
+        assert "postgresql://" not in output.out + output.err + saved
+        for entry in json.loads(value).values():
+            assert entry["token"] not in output.out + output.err
     assert env_file.stat().st_mode & 0o777 == 0o600
 
 
@@ -1990,6 +2017,6 @@ def test_server_treats_a_missing_port_as_the_default(
 ) -> None:
     monkeypatch.setenv(
         "SEDIMENT_MIGRATOR_DATABASE_URL",
-        "postgresql://sediment_migrator:private-migrator@localhost:5432/sediment",
+        "postgresql://sediment_migrator@localhost:5432/sediment",
     )
     assert main(["server", "--root", str(tmp_path / "server-root")]) == 0

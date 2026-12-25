@@ -639,11 +639,17 @@ def _load_server_env(env_file: Path) -> dict[str, str]:
 
 
 def _env_pairs(content: str) -> dict[str, str]:
-    return {
-        key: value
-        for key, sep, value in (line.partition("=") for line in content.splitlines())
-        if sep and key and not key.startswith("#")
-    }
+    pairs = {}
+    for line in content.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or not key or key.startswith("#"):
+            continue
+        if key == "SEDIMENT_INGEST_TOKENS" and key in pairs:
+            raise ValueError(
+                "SEDIMENT_INGEST_TOKENS occurs more than once in server.env"
+            )
+        pairs[key] = value
+    return pairs
 
 
 @cli.command(
@@ -709,15 +715,22 @@ def _server_credentials(path: Path, *, external: bool) -> tuple[dict[str, str], 
     ):
         content = stream.read()
         saved = _env_pairs(content)
+        ingest = os.getenv(
+            "SEDIMENT_INGEST_TOKENS", saved.get("SEDIMENT_INGEST_TOKENS")
+        )
+        if ingest is not None and not ingest.strip():
+            raise ValueError(
+                "SEDIMENT_INGEST_TOKENS cannot be blank. Use {} for no named credentials."
+            )
         required = ["SEDIMENT_OPERATOR_TOKEN", "SEDIMENT_GITHUB_WEBHOOK_SECRET"]
         keys = (*_TOKENS, *_PASSWORDS)
         values = {key: os.getenv(key) or saved.get(key, "") for key in keys}
-        if not values["SEDIMENT_INGEST_TOKENS"]:
+        if ingest is None:
             required.append("SEDIMENT_API_BEARER_TOKEN")
         if not external:
             required.extend(_PASSWORDS)
         additions = {key: secrets.token_hex(32) for key in required if not values[key]}
-        if not values["SEDIMENT_INGEST_TOKENS"]:
+        if ingest is None:
             additions["SEDIMENT_INGEST_TOKENS"] = json.dumps(
                 {
                     name: {"scope": f"ingest:{name}", "token": secrets.token_hex(32)}
