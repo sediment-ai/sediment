@@ -1689,7 +1689,7 @@ def test_merge_candidate_file_and_unobserved_edge_counts_are_distinct(tmp_path):
     assert result.membership["attribution_without_merge"] == 2
 
 
-def test_deleted_fork_pr_does_not_poison_unrelated_prs_in_base_repo(
+def test_unresolvable_facts_do_not_poison_unrelated_prs_in_base_repo(
     tmp_path: Path, postgres_store
 ) -> None:
     work = make_work_repo(tmp_path)
@@ -1748,6 +1748,21 @@ def test_deleted_fork_pr_does_not_poison_unrelated_prs_in_base_repo(
     postgres_store.store_push(push)
     postgres_store.store_pull_request_merge(normal_merge)
     postgres_store.store_pull_request_merge(deleted_fork_merge)
+    # Neither does a nameless CI outcome for another commit.
+    postgres_store.store_ci_outcome(
+        CIOutcome(
+            org_id=ORG,
+            provider="github_actions",
+            run_id="nameless",
+            repo=None,
+            commit_sha="7" * 40,
+            branch="other",
+            result="passed",
+            pr_number=555,
+            captured_at=T0,
+            **_REPO_FIELDS,
+        )
+    )
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(push, repository_context=_context_for([push]))
     attrs = [_attribution(source, file_path="math_utils.py")]
@@ -1766,8 +1781,9 @@ def test_deleted_fork_pr_does_not_poison_unrelated_prs_in_base_repo(
     assert result.rows[0].pr_number == 10
 
 
-def test_declined_repo_less_ci_outcome_marks_repository_uncertain(
-    tmp_path: Path, postgres_store
+@pytest.mark.parametrize("same_commit", [True, False])
+def test_declined_repo_less_ci_outcome_marks_only_its_commit_uncertain(
+    tmp_path: Path, postgres_store, same_commit
 ) -> None:
     source = "a" * 40
     postgres_store.store_push(_anchor_push(after_sha=source))
@@ -1778,7 +1794,7 @@ def test_declined_repo_less_ci_outcome_marks_repository_uncertain(
             provider="github_actions",
             run_id="run-no-repo",
             repo=None,
-            commit_sha=source,
+            commit_sha=source if same_commit else "7" * 40,
             branch="main",
             result="passed",
             pr_number=7,
@@ -1795,7 +1811,10 @@ def test_declined_repo_less_ci_outcome_marks_repository_uncertain(
         attributions=attrs,
         session_commit_observations=obs,
     )
-    assert result.membership == {"ancestry_check_failed": 1}
-    assert [outcome.status for outcome in result.membership_outcomes] == [
-        "ancestry_unresolved"
-    ]
+    reason, status = (
+        ("ancestry_check_failed", "ancestry_unresolved")
+        if same_commit
+        else ("attribution_without_merge", "without_merge")
+    )
+    assert result.membership == {reason: 1}
+    assert [outcome.status for outcome in result.membership_outcomes] == [status]

@@ -279,6 +279,7 @@ def _index_merge_population(
     set[tuple[CommitKey, int]],
     set[str],
     set[RepositoryKey],
+    set[CommitKey],
 ]:
     """Index eligible merges, revisions, head keys, and CI PR memberships."""
     merges_by_repo: dict[RepositoryKey, list[PullRequestMerge]] = {}
@@ -289,6 +290,7 @@ def _index_merge_population(
     ci_memberships: set[tuple[CommitKey, int]] = set()
     unresolved_names: set[str] = set()
     unresolved_keys: set[RepositoryKey] = set()
+    unresolved_commits: set[CommitKey] = set()
     for merge in sorted(
         merge_facts, key=lambda item: (item.repo, item.pr_number, item.merge_id)
     ):
@@ -336,8 +338,12 @@ def _index_merge_population(
         else:
             if outcome.repo is not None:
                 unresolved_names.add(outcome.repo)
-            unresolved_keys.add(
-                RepositoryKey(outcome.org_id, repository_identity_of(outcome))
+            # A CI outcome asserts membership for its own commit only.
+            unresolved_commits.add(
+                CommitKey(
+                    RepositoryKey(outcome.org_id, repository_identity_of(outcome)),
+                    outcome.commit_sha,
+                )
             )
     return (
         merges_by_repo,
@@ -346,6 +352,7 @@ def _index_merge_population(
         ci_memberships,
         unresolved_names,
         unresolved_keys,
+        unresolved_commits,
     )
 
 
@@ -458,6 +465,7 @@ def _derive_merge_retention_result(
         ci_memberships,
         unresolved_names,
         unresolved_keys,
+        unresolved_commits,
     ) = _index_merge_population(
         merge_facts,
         revision_facts,
@@ -485,6 +493,7 @@ def _derive_merge_retention_result(
                 uncertain = (
                     uncertain
                     or commit.repository in unresolved_keys
+                    or commit in unresolved_commits
                     or bool(
                         unresolved_names.intersection(
                             context.observed_repo_slugs(commit.repository)
