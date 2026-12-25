@@ -27,6 +27,11 @@
 - Remove the 50,000-row repository evidence cap. Queries, Mirror refreshes,
   scoped reports and bundles read only the repositories they need. CI queries no
   longer return `repository_evidence_limit` (#595).
+- **Breaking** (#612). Give each `SEDIMENT_INGEST_TOKENS` entry a `scope`
+  and `token`. Re-enroll clients with `login --capture`. The legacy bearer
+  key is client-only. Set `SEDIMENT_GATEWAY_INGEST_TOKEN` for LiteLLM.
+  Operator credentials only read. The API verifies each write's source
+  and checks signed GitHub URLs against the configured forge host.
 - Rename `SEDIMENT_OTLP_ENDPOINT` to `SEDIMENT_EVENTS_ENDPOINT` for first-party
   native `/v1/events` clients, remove `/v1/logs` URL rewriting, and remove the
   retired first-party OTLP HTTP `409` guard on `POST /v1/logs` (#594).

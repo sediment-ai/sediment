@@ -19,12 +19,23 @@ from _doc_gen import REPO_ROOT, markdown_table, run_single_page_cli  # noqa: E40
 SPEC_PATH = REPO_ROOT / "openapi.yaml"
 OUT_PATH = REPO_ROOT / "docs" / "reference" / "api.md"
 
-BEARER_AUTH = (
-    "ingest or operator",
-    "Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy "
-    "`$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit "
-    "operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.",
-)
+INGEST_AUTH = {
+    f"{name}BearerAuth": (
+        f"ingest:{name}",
+        f"Bearer token with `ingest:{name}` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `{source}`."
+        + (
+            " Also accepts the client-only `$SEDIMENT_API_BEARER_TOKEN`."
+            if name == "client"
+            else ""
+        ),
+    )
+    for name, source in (
+        ("client", "client_self_asserted"),
+        ("gateway", "gateway"),
+        ("ci", "ci_integration"),
+        ("compute", "platform"),
+    )
+}
 OPERATOR_AUTH = (
     "operator",
     "Bearer token — `Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN`. "
@@ -45,7 +56,7 @@ HMAC_AUTH = (
     "HMAC signature",
     "GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the "
     "raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies "
-    "the signature before checking the event type.",
+    "the signature and checks forge URLs against `SEDIMENT_GITHUB_HOST` before checking the event type. Verified source `forge_hmac`.",
 )
 OPEN_AUTH = ("none", "None — the liveness probe is unauthenticated.")
 
@@ -53,9 +64,9 @@ _AUTH = {
     frozenset(): OPEN_AUTH,
     frozenset({"githubWebhookSignature"}): HMAC_AUTH,
     frozenset({"operatorBearerAuth"}): OPERATOR_AUTH,
-    frozenset({"bearerAuth", "operatorBearerAuth"}): BEARER_AUTH,
+    **{frozenset({scheme}): auth for scheme, auth in INGEST_AUTH.items()},
     frozenset({"retrievalBearerAuth", "operatorBearerAuth"}): RETRIEVAL_AUTH,
-    frozenset({"bearerAuth", "operatorBearerAuth", "retrievalBearerAuth"}): PROBE_AUTH,
+    frozenset({*INGEST_AUTH, "operatorBearerAuth", "retrievalBearerAuth"}): PROBE_AUTH,
 }
 
 

@@ -87,7 +87,29 @@ def test_signed_capture_uses_configured_host_and_retained_receipt(
 
     monkeypatch.setattr(settings, "mirror_path", None)
     monkeypatch.setattr(settings, "github_host", "github.example.test")
-    payload = _payload(kind)
+    payload = json.loads(
+        json.dumps(_payload(kind))
+        .replace("api.github.com", "github.com")
+        .replace("github.com", settings.github_host)
+    )
+    from sediment_core.store import VerifiedSource
+    from sediment_api.main import app
+
+    store = app.state.fact_store
+    method = (
+        "store_"
+        + {"workflow_run": "ci_outcome", "repository": "repository_rename"}.get(
+            kind, kind
+        )
+        + "_receipt"
+    )
+    original = getattr(store, method)
+
+    def signed(fact, *, source):
+        assert source is VerifiedSource.FORGE
+        return original(fact, source=source)
+
+    monkeypatch.setattr(store, method, signed)
     first = _post(client, kind, payload)
     assert first.status_code == 200, first.text
     assert first.json()["stored"] is True
@@ -178,12 +200,11 @@ def _vendor_payload():
 
 
 def _vendor_post(client, payload):
-    from sediment_api.config import settings
 
     return client.post(
         "/ingest/ci",
         json=payload,
-        headers={"Authorization": f"Bearer {settings.api_bearer_token}"},
+        headers={"Authorization": "Bearer test-ci-credential-3a7e-9d21"},
     )
 
 
@@ -282,3 +303,90 @@ def test_github_host_is_validated_configuration(host):
 
     with pytest.raises(ValidationError):
         Settings(**{**settings.model_dump(), "github_host": host})
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "push",
+        "workflow_run",
+        "pull_request_merge",
+        "pull_request_revision",
+        "repository",
+    ],
+)
+def test_forge_rejects_bad_signatures_and_conflicting_signed_hosts(client, kind):
+    payload = _payload(kind)
+    assert _post(client, kind, payload, valid=False).status_code == 401
+    for key, value in (
+        ("clone_url", "https://other.example/acme/x.git"),
+        ("ssh_url", "git@other.example:acme/x.git"),
+        ("host", "other.example"),
+        ("url", "https://github.com.other.example/repos/acme/x"),
+        ("html_url", "https://github.com@other.example/x"),
+    ):
+        body = {**payload, "repository": {**payload["repository"], key: value}}
+        response = _post(client, kind, body)
+        assert response.status_code == 403
+        assert "other.example" not in response.text
+    if kind.startswith("pull_request"):
+        payload["pull_request"]["head"]["repo"]["html_url"] = "https://other.example/x"
+        assert _post(client, kind, payload).status_code == 403
+    if kind == "workflow_run":
+        payload["workflow_run"]["html_url"] = "https://other.example/run"
+        assert _post(client, kind, payload).status_code == 403
+    assert _facts(kind) == []
+
+
+FORGE_KINDS = ["push", "workflow_run", "pull_request_merge", "pull_request_revision"]
+
+
+@pytest.mark.parametrize("kind", FORGE_KINDS)
+def test_mirrored_repository_webhooks_are_stored(client, kind):
+    payload = _payload(kind)
+    payload["repository"]["mirror_url"] = "git://git.example.org/acme/x.git"
+    response = _post(client, kind, payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["stored"] is True
+
+
+@pytest.mark.parametrize("kind", FORGE_KINDS)
+def test_ghe_com_webhooks_use_the_tenant_api_and_ssh_forms(client, monkeypatch, kind):
+    from sediment_api.config import settings
+
+    host = "octocorp.ghe.com"
+    monkeypatch.setattr(settings, "github_host", host)
+    payload = json.loads(json.dumps(_payload(kind)).replace("github.com", host))
+    payload["repository"].update(
+        url=f"https://api.{host}/repos/acme/x", ssh_url=f"octocorp@{host}:acme/x.git"
+    )
+    for key, value in (
+        ("url", "https://api.other.ghe.com/repos/acme/x"),
+        ("html_url", f"https://api.{host}/acme/x"),
+        ("ssh_url", f"other@{host}:acme/x.git"),
+        ("ssh_url", "octocorp@other.ghe.com:acme/x.git"),
+    ):
+        body = {**payload, "repository": {**payload["repository"], key: value}}
+        assert _post(client, kind, body).status_code == 403
+    assert _facts(kind) == []
+    response = _post(client, kind, payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["stored"] is True
+
+
+def test_misrouted_event_with_external_links_is_skipped(client):
+    from sediment_api.config import settings
+
+    body = json.dumps(
+        {**_payload("push"), "target_url": "https://ci.example.org/1"}
+    ).encode()
+    response = client.post(
+        "/ingest/github/push",
+        content=body,
+        headers={
+            "X-GitHub-Event": "status",
+            "X-Hub-Signature-256": sign_payload(body, settings.github_webhook_secret),
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["skipped"] is True

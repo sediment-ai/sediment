@@ -36,7 +36,7 @@ router = APIRouter(tags=["v1"])
         "Auth probe for `sediment login`: the deployment's tenant and the API "
         "version, reported verbatim so the client can detect skew."
         "\n\n"
-        '`{"org_id": "<tenant>", "version": "<api version>", "authority": "<ingest, '
+        '`{"org_id": "<tenant>", "version": "<api version>", "authority": "<ingest:client, ingest:gateway, ingest:ci, ingest:compute, '
         'operator, or retrieval>", "client_id": "<configured client>"}`. Retrieval '
         "authority also receives source_session_id under singleton configuration or "
         "sorted source_session_ids under plural configuration. These identifiers "

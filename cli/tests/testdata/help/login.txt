@@ -8,7 +8,7 @@ Usage: sediment login [OPTIONS] [URL]
 
 Options:
   --server TEXT  Server URL, in place of the URL argument.
-  --capture      Save an ingest token and keep your operator login.
+  --capture      Save an ingest:client token and keep your operator login.
   --with-token   Read one token from stdin for unattended login.
   -h, --help     Show this message and exit.
 

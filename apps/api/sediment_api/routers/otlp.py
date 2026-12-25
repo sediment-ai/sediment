@@ -18,8 +18,10 @@ from sediment_capture import parse_otlp_logs
 from sediment_core import DeveloperDecision, FactStore
 from starlette.concurrency import run_in_threadpool
 
+from sediment_core.store import VerifiedSource
+
 from ..config import settings
-from ..deps import get_store, verify_ingest_token
+from ..deps import get_store, require_ingest
 from ..ingest_envelopes import OTLPExportLogsResponse
 from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
@@ -49,7 +51,7 @@ router = APIRouter(tags=["otlp"])
 )
 async def ingest_otlp_logs(
     request: Request,
-    _: None = Depends(verify_ingest_token),
+    source: VerifiedSource = Depends(require_ingest("ingest:client")),
     store: FactStore = Depends(get_store),
 ) -> OTLPExportLogsResponse:
     try:
@@ -64,9 +66,20 @@ async def ingest_otlp_logs(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="OTLP body must be a JSON object")
 
+    if {
+        "attestation",
+        "authority",
+        "tenant",
+        "org_id",
+        "origin",
+        "source",
+    } & payload.keys():
+        raise HTTPException(
+            status_code=422, detail="OTLP cannot set verified request metadata"
+        )
     capture = parse_otlp_logs(payload, org_id=settings.org_id)
     stored = await run_in_threadpool(
-        _store_translated_decisions, store, capture.decisions
+        _store_translated_decisions, store, capture.decisions, source
     )
     record_counts = {
         "received": capture.records_received,
@@ -102,6 +115,7 @@ async def ingest_otlp_logs(
 def _store_translated_decisions(
     store: FactStore,
     decisions: list[DeveloperDecision],
+    source: VerifiedSource,
 ) -> int:
     """Store one translated external OTLP decision batch outside the event loop."""
-    return sum(store.store_decisions(decisions))
+    return sum(store.store_decisions(decisions, source=source))

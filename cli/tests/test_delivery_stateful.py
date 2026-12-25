@@ -21,7 +21,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, 
 from sediment_cli import delivery
 
 URL = "http://127.0.0.1:9"
-ENV = {"SEDIMENT_INGEST_URL": URL, "SEDIMENT_API_BEARER_TOKEN": "synthetic"}
+ENV = {"SEDIMENT_INGEST_URL": URL, "SEDIMENT_GATEWAY_INGEST_TOKEN": "synthetic"}
 DAY = 86400
 REPLIES = {
     "stored": (200, b'{"fact_id":"retained","stored":true}'),

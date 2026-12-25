@@ -194,7 +194,7 @@ def test_dev_mode_skips_secret_checks() -> None:
     settings = Settings(
         org_id="acme",
         dev_mode=True,
-        api_bearer_token="changeme",
+        api_bearer_token="change-me",
         github_webhook_secret="changeme",
     )
     assert settings.validate_production_security() == []
@@ -260,7 +260,7 @@ def test_problem_messages_never_echo_secret_values() -> None:
     settings = Settings(
         org_id="acme",
         dev_mode=False,
-        api_bearer_token="changeme",
+        api_bearer_token="change-me",
         github_webhook_secret="changeme",
     )
     blob = " ".join(settings.validate_production_security())

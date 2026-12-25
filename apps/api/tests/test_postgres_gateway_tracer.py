@@ -50,10 +50,11 @@ def test_authenticated_gateway_tracer_round_trips_through_postgres(
 
     class RecordingStore:
         def store_inference_call_receipt(
-            self, call: InferenceCall
+            self, call: InferenceCall, *, source
         ) -> InferenceCallReceipt:
+            assert source.value == "gateway"
             translated.append(call)
-            return store.store_inference_call_receipt(call)
+            return store.store_inference_call_receipt(call, source=source)
 
     async def postgres_store_override():
         yield RecordingStore()
@@ -72,7 +73,7 @@ def test_authenticated_gateway_tracer_round_trips_through_postgres(
             assert rejected.status_code == 401
 
             headers = {
-                "Authorization": f"Bearer {settings.api_bearer_token}",
+                "Authorization": "Bearer test-gateway-credential-3a7e-9d21",
                 "Content-Type": "application/json",
             }
             response = client.post(

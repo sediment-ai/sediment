@@ -7,6 +7,9 @@ Use these terms for domain concepts. Keep literal identifiers intact.
 ### Fact
 An immutable observation. Only Facts persist as domain state. _Avoid:_ "event" for stored rows (events arrive, and Facts are stored).
 
+### Verified source (`VerifiedSource`)
+The authority the API verified for a claim. A scoped token supplies `client_self_asserted`, `gateway`, `ci_integration` or `platform`. A valid signature for the configured forge host supplies `forge_hmac`. A provider name or a link to a Push cannot change this source. See [ADR 0018](docs/adr/0018-static-credential-authorities.md).
+
 ### Session (`sessions` table)
 The aggregate root for developer Facts. Conflicting known identities clear `user_id` permanently. Observation times bound the Session. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 

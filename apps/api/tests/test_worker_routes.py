@@ -313,14 +313,18 @@ def test_stalled_git_remote_expires_without_blocking_ingest(
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
     monkeypatch.setattr(settings, "dev_mode", True)
     monkeypatch.setattr(workers, "MIRROR_BUDGET_SECONDS", 2)
+    # Sign the configured forge URL. Only the Git transport uses the stalled fixture.
+    clone_url = "https://github.com/owner/repo.git"
+    remote = f"http://127.0.0.1:{server.server_port}/repo.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{remote}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", clone_url)
     responses = []
     pending = threading.Thread(
         target=lambda: responses.append(
             _post_push(
                 client,
-                _push_payload(
-                    f"http://127.0.0.1:{server.server_port}/repo.git", "a" * 40
-                ),
+                _push_payload(clone_url, "a" * 40),
             )
         )
     )
@@ -331,7 +335,7 @@ def test_stalled_git_remote_expires_without_blocking_ingest(
         assert (
             _post_push(
                 client,
-                _push_payload("https://github.com/owner/repo.git", "b" * 40, repo=""),
+                _push_payload(clone_url, "b" * 40, repo=""),
             ).status_code
             == 200
         )

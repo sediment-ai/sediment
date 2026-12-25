@@ -44,12 +44,36 @@ In `.env`, set `SEDIMENT_ORG_ID` to your organization and
 
 **GitHub Enterprise only.** Webhooks use `SEDIMENT_GITHUB_HOST`, independent
 of the fetch list. Set it in `.env` to the checkout's `sediment.repositoryHost`
-without scheme or port. To pass it to the API, add this line under
-`services.api.environment` in `docker-compose.yml`.
+without scheme or port. Compose passes the host to the API. Use a unique
+webhook secret for that host. A valid signature with a conflicting forge URL
+returns 403 before storage.
 
-```yaml
-SEDIMENT_GITHUB_HOST: "${SEDIMENT_GITHUB_HOST:-github.com}"
+### Assign ingest credentials
+
+The generator creates `gateway`, `ci` and `compute` entries plus one
+`ingest:client` entry per `--ingest-client`. Give each sender only its own
+`token` value. Each name in `SEDIMENT_INGEST_TOKENS` requires one scope.
+
+```json
+{
+  "alice-laptop": {"scope":"ingest:client","token":"<client secret>"},
+  "gateway": {"scope":"ingest:gateway","token":"<gateway secret>"},
+  "ci": {"scope":"ingest:ci","token":"<CI secret>"},
+  "compute": {"scope":"ingest:compute","token":"<platform secret>"}
+}
 ```
+
+Before upgrading, replace each old string entry with a scoped object.
+Keep the JSON on one line in the private environment file. Generate distinct
+secrets with `openssl rand -hex 32`. Restart the API and re-enroll clients
+with `sediment login --capture`. The legacy `SEDIMENT_API_BEARER_TOKEN`
+can only send client events and logs. Check the returned `authority` at
+`/v1/me` before enabling a sender.
+
+For a remote demo on a disposable deployment, log in as an operator,
+enroll a client and set `SEDIMENT_GATEWAY_INGEST_TOKEN` in the operator
+process before running `sediment demo --force`. The demo checks all three
+credentials before writing. Never distribute the gateway key to developers.
 
 ### Configure PostgreSQL
 
@@ -175,7 +199,7 @@ Set these in the gateway's private environment.
 
 ```bash
 export SEDIMENT_INGEST_URL=https://sediment-api.example.com
-export SEDIMENT_API_BEARER_TOKEN='<ingest-only token>'
+export SEDIMENT_GATEWAY_INGEST_TOKEN='<gateway secret>'
 ```
 
 - Match the token to a gateway entry in `SEDIMENT_INGEST_TOKENS`.
@@ -201,9 +225,8 @@ With the default `.env`, `docker compose up` omits the gateway. The
 delivery helper read-only. Scan and patch the pinned LiteLLM image yourself.
 
 In `.env`, set `ANTHROPIC_API_KEY` for `claude-*`. Keep
-`SEDIMENT_GATEWAY_INGEST_TOKEN` equal to the generated `gateway` entry in
-`SEDIMENT_INGEST_TOKENS`. Compose passes it to the callback as
-`SEDIMENT_API_BEARER_TOKEN`.
+`SEDIMENT_GATEWAY_INGEST_TOKEN` equal to the `token` of the generated `gateway` entry in
+`SEDIMENT_INGEST_TOKENS`. Compose passes only this ingest key to the callback.
 
 **Restrict clients to machines you control.** This gateway requires the
 administrative `LITELLM_MASTER_KEY` for model requests. Other keys can

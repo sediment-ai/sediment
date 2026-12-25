@@ -187,7 +187,7 @@ def test_quickstart_end_to_end(quickstart_server, installed_repo, tmp_path, caps
     assert identities["SEDIMENT_OPERATOR_TOKEN"] not in env_sh
     login = api_client.read_config()["servers"][url]
     assert login["authority"] == "operator"
-    assert login["capture_authority"] == "ingest"
+    assert login["capture_authority"] == "ingest:client"
     assert (
         httpx.get(
             f"{url}/v1/facts", headers={"Authorization": f"Bearer {token}"}

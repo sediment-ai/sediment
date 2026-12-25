@@ -10,7 +10,7 @@ but Python 3 and a checkout.
 
     python3 scripts/smoke.py [base_url]     # default http://127.0.0.1:8000
 
-Credentials come from SEDIMENT_API_BEARER_TOKEN or SEDIMENT_OPERATOR_TOKEN,
+Credentials come from SEDIMENT_INGEST_TOKEN and SEDIMENT_GATEWAY_INGEST_TOKEN,
 plus SEDIMENT_GITHUB_WEBHOOK_SECRET. Explicit environment credentials take
 precedence over the .env at the repo root.
 
@@ -109,19 +109,22 @@ def main() -> int:
     except ValueError as error:
         logger.error("invalid deployment URL: %s", error)
         return 2
-    token = (
-        os.environ.get("SEDIMENT_API_BEARER_TOKEN")
-        or os.environ.get("SEDIMENT_OPERATOR_TOKEN")
-        or _env("SEDIMENT_API_BEARER_TOKEN")
-        or _env("SEDIMENT_OPERATOR_TOKEN")
-    )
+    token = _env("SEDIMENT_INGEST_TOKEN") or _env("SEDIMENT_API_BEARER_TOKEN")
+    gateway = _env("SEDIMENT_GATEWAY_INGEST_TOKEN")
     secret = _env("SEDIMENT_GITHUB_WEBHOOK_SECRET")
-    if not token or not secret:
+    if not token:
+        try:
+            entries = json.loads(_env("SEDIMENT_INGEST_TOKENS") or "{}")
+            token = next(
+                (v["token"] for v in entries.values() if v["scope"] == "ingest:client"),
+                "",
+            )
+        except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+            logger.error("Invalid SEDIMENT_INGEST_TOKENS")
+            return 2
+    if not token or not gateway or not secret:
         logger.error(
-            "SEDIMENT_OPERATOR_TOKEN (or SEDIMENT_API_BEARER_TOKEN) and "
-            "SEDIMENT_GITHUB_WEBHOOK_SECRET are required "
-            "in the environment or %s",
-            HERE.parent / ".env",
+            "Set a client token, SEDIMENT_GATEWAY_INGEST_TOKEN and SEDIMENT_GITHUB_WEBHOOK_SECRET"
         )
         return 2
     bearer = {"Authorization": f"Bearer {token}"}
@@ -158,7 +161,9 @@ def main() -> int:
         ),
     }
     status, body = _post(
-        f"{base}/ingest/gateway", json.dumps(envelope).encode(), bearer
+        f"{base}/ingest/gateway",
+        json.dumps(envelope).encode(),
+        {"Authorization": f"Bearer {gateway}"},
     )
     check(
         "gateway inference call",

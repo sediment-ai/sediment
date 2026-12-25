@@ -30,8 +30,10 @@ from sediment_capture import (
 from sediment_core import FactStore, RepositoryIdentityConflict
 from starlette.concurrency import run_in_threadpool
 
+from sediment_core.store import VerifiedSource
+
 from ..config import settings
-from ..deps import get_store, verify_ingest_token
+from ..deps import get_store, require_ingest
 from ..ingest_envelopes import EventsIngestResponse
 from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
@@ -79,13 +81,13 @@ def attach_events_openapi_schema(spec: dict[str, object]) -> None:
 
 
 def _store_native_facts(
-    store: FactStore, validated: NativeEventsResult
+    store: FactStore, validated: NativeEventsResult, source: VerifiedSource
 ) -> tuple[list[tuple[str, int, int]], int]:
     commit_stored = 0
     commit_conflicts = 0
     for observation in validated.session_commit_observations:
         try:
-            if store.store_session_commit_observation(observation):
+            if store.store_session_commit_observation(observation, source=source):
                 commit_stored += 1
         except RepositoryIdentityConflict:
             commit_conflicts += 1
@@ -93,22 +95,26 @@ def _store_native_facts(
         (
             "developer_decisions",
             len(validated.decisions),
-            sum(store.store_decisions(validated.decisions)),
+            sum(store.store_decisions(validated.decisions, source=source)),
         ),
         (
             "edit_observations",
             len(validated.edit_observations),
-            sum(store.store_edit_observations(validated.edit_observations)),
+            sum(
+                store.store_edit_observations(
+                    validated.edit_observations, source=source
+                )
+            ),
         ),
         (
             "rejected_edits",
             len(validated.rejected_edits),
-            sum(store.store_rejected_edits(validated.rejected_edits)),
+            sum(store.store_rejected_edits(validated.rejected_edits, source=source)),
         ),
         (
             "retry_linkages",
             len(validated.retry_linkages),
-            sum(store.store_retry_linkages(validated.retry_linkages)),
+            sum(store.store_retry_linkages(validated.retry_linkages, source=source)),
         ),
         (
             "session_commit_observations",
@@ -137,7 +143,7 @@ def _store_native_facts(
 )
 async def ingest_events(
     request: Request,
-    _: None = Depends(verify_ingest_token),
+    source: VerifiedSource = Depends(require_ingest("ingest:client")),
     store: FactStore = Depends(get_store),
 ) -> EventsIngestResponse:
     raw_body = await request.body()
@@ -154,7 +160,7 @@ async def ingest_events(
 
     validated = validate_native_events(envelope.events, org_id=settings.org_id)
     counts, commit_conflicts = await run_in_threadpool(
-        _store_native_facts, store, validated
+        _store_native_facts, store, validated, source
     )
 
     skips = validated.skips

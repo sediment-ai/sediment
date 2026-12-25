@@ -18,7 +18,7 @@ model_list:
 litellm_settings:
   # The Sediment capture callback (litellm/sediment_callback.py, mounted next
   # to this file). Fire-and-forget on success events; reads SEDIMENT_INGEST_URL and
-  # SEDIMENT_API_BEARER_TOKEN from the environment.
+  # SEDIMENT_GATEWAY_INGEST_TOKEN from the environment.
   callbacks: sediment_callback.handler
 
 general_settings:

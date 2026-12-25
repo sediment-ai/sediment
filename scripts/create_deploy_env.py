@@ -95,7 +95,7 @@ def create_environment(
     """Create a 0600 environment file, refusing existing paths and shared writers."""
     # Keep this bootstrap script stdlib-only. The Settings contract test checks
     # that these names and generated secrets satisfy the server's authority rules.
-    seen = {"gateway", "operator", "legacy", "retrieval"}
+    seen = {"ci", "compute", "gateway", "operator", "legacy", "retrieval"}
     for client in ingest_clients:
         if (
             not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", client)
@@ -104,7 +104,7 @@ def create_environment(
             raise ValueError(
                 "ingest client names must be unique, unreserved, and 1–64 ASCII "
                 "letters, digits, dots, underscores, or hyphens, starting with "
-                "a letter or digit (gateway is generated automatically)"
+                "a letter or digit (gateway, ci and compute are generated automatically)"
             )
         seen.add(client)
     parent = path.parent.stat()
@@ -158,8 +158,18 @@ def create_environment(
     values["LITELLM_MASTER_KEY"] = "sk-" + secrets.token_hex(32)
     values["SEDIMENT_INGEST_TOKENS"] = json.dumps(
         {
-            "gateway": values["SEDIMENT_GATEWAY_INGEST_TOKEN"],
-            **{client: secrets.token_hex(32) for client in ingest_clients},
+            "gateway": {
+                "scope": "ingest:gateway",
+                "token": values["SEDIMENT_GATEWAY_INGEST_TOKEN"],
+            },
+            **{
+                name: {"scope": f"ingest:{name}", "token": secrets.token_hex(32)}
+                for name in ("ci", "compute")
+            },
+            **{
+                client: {"scope": "ingest:client", "token": secrets.token_hex(32)}
+                for client in ingest_clients
+            },
         },
         separators=(",", ":"),
     )
@@ -201,7 +211,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="NAME",
-        help="generate a separate ingest-only token for this client; repeat per client",
+        help="generate a separate ingest:client token for this client; repeat per client",
     )
     parser.add_argument("--domain", help="public hostname; enables LiteLLM and HTTPS")
     return parser

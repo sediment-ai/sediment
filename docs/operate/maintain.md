@@ -45,9 +45,9 @@ Rebuild bundles after new capture. This release refuses bundles before v6.
 
 Edit the private Compose `.env` or the stopped bare service's `server.env`.
 
-- **Machine** — Replace its entry in `SEDIMENT_INGEST_TOKENS` or remove it
+- **Machine** — Replace the `token` in its `ingest:client` entry in `SEDIMENT_INGEST_TOKENS` or remove it
   to revoke access. Retire `SEDIMENT_API_BEARER_TOKEN` after legacy clients migrate.
-- **Gateway** — Keep the `gateway` entry and `SEDIMENT_GATEWAY_INGEST_TOKEN`
+- **Gateway** — Keep the `gateway` entry’s `token` and `SEDIMENT_GATEWAY_INGEST_TOKEN`
   in sync. Update the callback and replay worker.
 - **Operator** — Rotate `SEDIMENT_OPERATOR_TOKEN` separately.
 

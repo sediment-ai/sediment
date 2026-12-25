@@ -36,3 +36,18 @@ def client(postgres_database_url, postgres_engine, monkeypatch):
     monkeypatch.setattr(settings, "dev_mode", True)
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def integration_credentials(monkeypatch):
+    from sediment_api.config import settings, IngestCredential
+
+    for name in ("gateway", "ci", "compute"):
+        monkeypatch.setitem(
+            settings.ingest_tokens,
+            name,
+            IngestCredential(
+                scope=f"ingest:{name}",
+                token=SecretStr(f"test-{name}-credential-3a7e-9d21"),
+            ),
+        )

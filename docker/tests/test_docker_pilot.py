@@ -78,7 +78,7 @@ def test_fresh_docker_pilot_enrollment_and_restart(tmp_path):
         for line in (checkout / ".env").read_text().splitlines()
         if line and not line.startswith("#")
     )
-    ingest = json.loads(values["SEDIMENT_INGEST_TOKENS"])["pilot-developer"]
+    ingest = json.loads(values["SEDIMENT_INGEST_TOKENS"])["pilot-developer"]["token"]
     operator = values["SEDIMENT_OPERATOR_TOKEN"]
     secrets.extend(
         [
@@ -152,7 +152,15 @@ def test_fresh_docker_pilot_enrollment_and_restart(tmp_path):
                     "pilot-check",
                     *command,
                 )
-            return run(*command, cwd=repo, env=client_env, input=input)
+            env = client_env
+            if args[0] == "demo":
+                env = dict(
+                    client_env,
+                    SEDIMENT_GATEWAY_INGEST_TOKEN=values[
+                        "SEDIMENT_GATEWAY_INGEST_TOKEN"
+                    ],
+                )
+            return run(*command, cwd=repo, env=env, input=input)
 
         run("git", "init", "-q", cwd=repo, env=client_env)
         run(
@@ -176,7 +184,7 @@ def test_fresh_docker_pilot_enrollment_and_restart(tmp_path):
             str(repo),
         )
         doctor = client("doctor", str(repo), source_env=True)
-        assert "ingest token valid" in doctor
+        assert "ingest:client token valid" in doctor
         assert "capture endpoint: SEDIMENT_EVENTS_ENDPOINT is accepted" in doctor
         for name in (".sediment/env.sh", ".codex/sediment-pilot.config.toml"):
             path = user_dir / name
@@ -236,7 +244,10 @@ def test_fresh_docker_pilot_enrollment_and_restart(tmp_path):
             url,
             env={
                 **environment,
-                "SEDIMENT_OPERATOR_TOKEN": operator,
+                "SEDIMENT_INGEST_TOKEN": ingest,
+                "SEDIMENT_GATEWAY_INGEST_TOKEN": values[
+                    "SEDIMENT_GATEWAY_INGEST_TOKEN"
+                ],
                 "SEDIMENT_GITHUB_WEBHOOK_SECRET": values[
                     "SEDIMENT_GITHUB_WEBHOOK_SECRET"
                 ],

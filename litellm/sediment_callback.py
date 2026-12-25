@@ -63,8 +63,10 @@ SEDIMENT_INGEST_URL = os.environ.get(
 ).rstrip("/")
 # No placeholder default: an unset token surfaces as a warning at proxy start
 # plus a blocked delivery, never a credential that might match a placeholder.
-if not os.environ.get("SEDIMENT_API_BEARER_TOKEN"):
-    logger.warning("SEDIMENT_API_BEARER_TOKEN not set; delivery requires credentials")
+if not os.environ.get("SEDIMENT_GATEWAY_INGEST_TOKEN"):
+    logger.warning(
+        "SEDIMENT_GATEWAY_INGEST_TOKEN not set; delivery requires credentials"
+    )
 # When set, dump the raw payloads to this dir for fixture building.
 CAPTURE_DIR = os.environ.get("SEDIMENT_CAPTURE_DIR")
 

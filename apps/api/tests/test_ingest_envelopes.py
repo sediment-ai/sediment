@@ -109,12 +109,20 @@ def test_gateway_stored_duplicate_and_skipped_bodies(client: TestClient) -> None
     )
     body = {"provider": "litellm", "session_id": "sess-envelope", "payload": payload}
 
-    first = client.post("/ingest/gateway", json=body, headers=_bearer())
-    again = client.post("/ingest/gateway", json=body, headers=_bearer())
+    first = client.post(
+        "/ingest/gateway",
+        json=body,
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+    )
+    again = client.post(
+        "/ingest/gateway",
+        json=body,
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+    )
     skipped = client.post(
         "/ingest/gateway",
         json={"provider": "litellm", "payload": {"litellm_call_id": "no-session"}},
-        headers=_bearer(),
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
     )
 
     for response in (first, again, skipped):

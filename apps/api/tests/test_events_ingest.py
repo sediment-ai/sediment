@@ -12,10 +12,10 @@ from pydantic import SecretStr
 from sediment_capture import EventSkipReason, MAX_EVENTS_PER_BATCH, MAX_TEXT_BYTES
 from sediment_core import AgentHarness, ForgeProvider, InteractionMode, Push
 
-from sediment_api.config import settings
+from sediment_api.config import settings, IngestCredential
 from sediment_api.main import app
 
-AUTH = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
+AUTH = {"Authorization": "Bearer test-ingest-token-3a7e-9d21"}
 OCCURRED_AT = "2026-07-08T21:55:25.478460+00:00"
 COMMIT_SHA = "a" * 40
 
@@ -354,7 +354,12 @@ def test_auth_authorities_on_events_route(
     monkeypatch.setattr(
         settings,
         "ingest_tokens",
-        {"hook-client": SecretStr("ingest-token-for-events-1234567890")},
+        {
+            "hook-client": IngestCredential(
+                scope="ingest:client",
+                token=SecretStr("ingest-token-for-events-1234567890"),
+            )
+        },
     )
     monkeypatch.setattr(
         settings,
@@ -391,9 +396,9 @@ def test_auth_authorities_on_events_route(
         client.post(
             "/v1/events",
             json=_batch(_decision_event(call_id="auth-operator")),
-            headers=AUTH,
+            headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
         ).status_code
-        == 200
+        == 403
     )
     assert (
         client.post(
@@ -405,7 +410,6 @@ def test_auth_authorities_on_events_route(
     )
     assert {d.call_id for d in _store().read_decisions(settings.org_id)} == {
         "auth-ingest",
-        "auth-operator",
         "auth-legacy",
     }
 

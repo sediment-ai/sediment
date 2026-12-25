@@ -54,7 +54,7 @@ def _post(client, body):
     return client.post(
         "/ingest/gateway",
         json=body,
-        headers={"Authorization": f"Bearer {settings.api_bearer_token}"},
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
     )
 
 

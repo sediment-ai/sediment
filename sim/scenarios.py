@@ -637,13 +637,19 @@ class SimWorld:
 
         from fastapi.testclient import TestClient
         from pydantic import SecretStr
-        from sediment_api.config import settings
+        from sediment_api.config import settings, IngestCredential
         from sediment_api.main import app
 
         self.settings = settings
         overrides = {
             "org_id": ORG,
             "api_bearer_token": "sim-token-9c41-ingest-2b7f",
+            "ingest_tokens": {
+                "gateway": IngestCredential(
+                    scope="ingest:gateway",
+                    token=SecretStr("sim-token-9c41-gateway-2b7f"),
+                )
+            },
             "database_url": SecretStr(self.database_url),
             "mirror_path": str(self.workdir / "mirrors"),
             "github_host": "git.simcorp.example",
@@ -728,7 +734,11 @@ class SimWorld:
             "user_id": user_id,
             "payload": payload,
         }
-        resp = self.client.post("/ingest/gateway", json=body, headers=self._auth())
+        resp = self.client.post(
+            "/ingest/gateway",
+            json=body,
+            headers={"Authorization": "Bearer sim-token-9c41-gateway-2b7f"},
+        )
         assert resp.status_code == 200 and resp.json()["stored"] is True, resp.text
         return resp.json()["fact_id"]
 
@@ -834,6 +844,9 @@ class SimWorld:
         if run_attempt is not None:
             run["run_attempt"] = run_attempt
         run["conclusion"] = conclusion
+        run["jobs_url"] = (
+            f"https://git.simcorp.example/api/v3/actions/runs/{run['id']}/jobs"
+        )
         run["html_url"] = (
             f"https://git.simcorp.example/simcorp-billing/actions/runs/{run['id']}"
         )

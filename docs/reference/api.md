@@ -36,15 +36,15 @@ Every route, in ingest → read order:
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| [`POST /ingest/gateway`](#post-ingestgateway) | ingest or operator | Inference-call facts from an LLM gateway. |
+| [`POST /ingest/gateway`](#post-ingestgateway) | ingest:gateway | Inference-call facts from an LLM gateway. |
 | [`POST /ingest/github/push`](#post-ingestgithubpush) | HMAC signature | Push facts from a GitHub `push` webhook. |
 | [`POST /ingest/github/repository`](#post-ingestgithubrepository) | HMAC signature | Immutable Repository rename receipts. |
 | [`POST /ingest/github/ci`](#post-ingestgithubci) | HMAC signature | CI outcome facts from a GitHub `workflow_run` webhook. |
 | [`POST /ingest/github/pull-request`](#post-ingestgithubpull-request) | HMAC signature | Revision and merge-boundary facts from a GitHub `pull_request` webhook. |
-| [`POST /ingest/ci`](#post-ingestci) | ingest or operator | CI outcome facts from any non-GitHub pipeline. |
-| [`POST /ingest/compute`](#post-ingestcompute) | ingest or operator | Compute allocation Facts from the platform that runs a coding agent. |
-| [`POST /v1/logs`](#post-v1logs) | ingest or operator | External vendor OTLP log records (Claude Code, Codex, and Copilot Developer decisions). |
-| [`POST /v1/events`](#post-v1events) | ingest or operator | Native typed batch ingest for first-party Sediment clients. |
+| [`POST /ingest/ci`](#post-ingestci) | ingest:ci | CI outcome Facts reported by a CI integration. |
+| [`POST /ingest/compute`](#post-ingestcompute) | ingest:compute | Compute allocation Facts from the platform that runs a coding agent. |
+| [`POST /v1/logs`](#post-v1logs) | ingest:client | External vendor OTLP log records (Claude Code, Codex, and Copilot Developer decisions). |
+| [`POST /v1/events`](#post-v1events) | ingest:client | Native typed batch ingest for first-party Sediment clients. |
 | [`GET /query/evidence`](#get-queryevidence) | operator | Complete bounded metadata inventory for one Session. |
 | [`GET /query/evidence/manifest`](#get-queryevidencemanifest) | operator | Message and part references for one captured Inference call. |
 | [`POST /query/evidence/read`](#post-queryevidenceread) | operator | Read-only fetch of complete canonical parts by exact occurrence reference. |
@@ -71,7 +71,7 @@ Every route, in ingest → read order:
 
 Stores one inference-call fact: `{"fact_id": "<uuid>", "stored": <bool>}`. `stored: false` means a redelivery collapsed on a UNIQUE index (ADR 0003) — success, not an error. A call whose session cannot be resolved is declined with 200 `{"skipped": true, "reason": "no_session"}`.
 
-**Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
+**Auth:** Bearer token with `ingest:gateway` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `gateway`.
 
 Request body — `GatewayIngestRequest` (`application/json`):
 
@@ -90,7 +90,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | `provider` names a gateway with no adapter. |
 | `401` | Missing or invalid credentials |
-| `403` | Ingest or operator authority required. |
+| `403` | ingest:gateway authority required. |
 | `409` | Primary and natural Inference call identities conflict; `detail.code` is `inference_call_identity_conflict`. No foreign Fact ID is returned. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
@@ -100,7 +100,7 @@ Status codes:
 
 `{"fact_id": "<uuid>", "stored": <bool>}`. A non-`push` `X-GitHub-Event`, or a push carrying nothing storable, returns 200 `{"skipped": true, "reason": "<why>"}` so GitHub stops retrying. A stored Push may schedule a background mirror refresh. Queries compute Attribution on demand (ADR 0001).
 
-**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature before checking the event type.
+**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature and checks forge URLs against `SEDIMENT_GITHUB_HOST` before checking the event type. Verified source `forge_hmac`.
 
 Parameters:
 
@@ -115,6 +115,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | Signature valid, but the body is not a JSON object — a malformed request from an authenticated sender, so 400, not 401 (`deps.py::read_verified_webhook`). |
 | `401` | Missing or invalid credentials |
+| `403` | Signed payload conflicts with the configured forge host. |
 | `409` | Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
@@ -126,7 +127,7 @@ Store an immutable rename receipt independently of mirror availability.
 
 `{"fact_id": "<uuid>", "stored": <bool>}` after storage, including when mirrors are disabled. A declined event returns 200 `{"skipped": true, "reason": "<why>"}`. Renames never move an identified mirror.
 
-**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature before checking the event type.
+**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature and checks forge URLs against `SEDIMENT_GITHUB_HOST` before checking the event type. Verified source `forge_hmac`.
 
 Parameters:
 
@@ -142,6 +143,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | Signature valid, but the body is not a JSON object — a malformed request from an authenticated sender, so 400, not 401 (`deps.py::read_verified_webhook`). |
 | `401` | Missing or invalid credentials |
+| `403` | Signed payload conflicts with the configured forge host. |
 | `409` | Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
@@ -151,7 +153,7 @@ Status codes:
 
 `{"fact_id": "<uuid>", "stored": <bool>}` for a completed `workflow_run`. Any other event, or a run still in flight, returns 200 `{"skipped": true, "reason": "<why>"}`.
 
-**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature before checking the event type.
+**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature and checks forge URLs against `SEDIMENT_GITHUB_HOST` before checking the event type. Verified source `forge_hmac`.
 
 Parameters:
 
@@ -167,6 +169,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | Signature valid, but the body is not a JSON object — a malformed request from an authenticated sender, so 400, not 401 (`deps.py::read_verified_webhook`). |
 | `401` | Missing or invalid credentials |
+| `403` | Signed payload conflicts with the configured forge host. |
 | `409` | Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
@@ -176,7 +179,7 @@ Status codes:
 
 `{"fact_id": "<uuid>", "stored": <bool>}` for an opened, synchronized, or merged pull request. Another event type, an unmerged closure, or a malformed boundary returns 200 `{"skipped": true, "reason": "<why>"}`.
 
-**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature before checking the event type.
+**Auth:** GitHub webhook signature — `X-Hub-Signature-256`, HMAC-SHA256 over the raw body keyed with `SEDIMENT_GITHUB_WEBHOOK_SECRET`. The server verifies the signature and checks forge URLs against `SEDIMENT_GITHUB_HOST` before checking the event type. Verified source `forge_hmac`.
 
 Parameters:
 
@@ -192,6 +195,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | Signature valid, but the body is not a JSON object — a malformed request from an authenticated sender, so 400, not 401 (`deps.py::read_verified_webhook`). |
 | `401` | Missing or invalid credentials |
+| `403` | Signed payload conflicts with the configured forge host. |
 | `409` | Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
@@ -201,7 +205,7 @@ Status codes:
 
 `{"fact_id": "<uuid>", "stored": <bool>}`. The envelope forbids unknown fields: a caller naming an org or inventing a field is rejected at the door, not ignored.
 
-**Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
+**Auth:** Bearer token with `ingest:ci` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `ci_integration`.
 
 Request body — `VendorCIRequest` (`application/json`):
 
@@ -234,7 +238,7 @@ Status codes:
 |---|---|
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
-| `403` | Ingest or operator authority required. |
+| `403` | ingest:ci authority required. |
 | `409` | Repository identity conflicts with a retained receipt; `detail.code` is `repository_identity_conflict`. No foreign Fact ID is returned. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
@@ -244,7 +248,7 @@ Status codes:
 
 `{"fact_id": "<uuid>", "stored": <bool>}`. Send one request when a Session's environment starts and one on every resize. The envelope requires at least one limit and forbids unknown fields; a redelivery of the same allocation returns `stored: false`.
 
-**Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
+**Auth:** Bearer token with `ingest:compute` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `platform`.
 
 Request body — `ComputeAllocationRequest` (`application/json`):
 
@@ -262,7 +266,7 @@ Status codes:
 |---|---|
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
-| `403` | Ingest or operator authority required. |
+| `403` | ingest:compute authority required. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
 | `503` | PostgreSQL Fact store unavailable; the request does not acknowledge successful storage. |
@@ -271,7 +275,7 @@ Status codes:
 
 Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
 
-**Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
+**Auth:** Bearer token with `ingest:client` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `client_self_asserted`. Also accepts the client-only `$SEDIMENT_API_BEARER_TOKEN`.
 
 Status codes:
 
@@ -280,7 +284,7 @@ Status codes:
 | `200` | Successful Response |
 | `400` | The body is not JSON, or not a JSON object — 400 so the exporter drops it instead of retrying. |
 | `401` | Missing or invalid credentials |
-| `403` | Ingest or operator authority required. |
+| `403` | ingest:client authority required. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `503` | PostgreSQL Fact store unavailable. |
 
@@ -290,7 +294,7 @@ Ingest a strict versioned batch of first-party Sediment Fact events.
 
 `{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`. Accepts `schema_version: 1` and a bounded `events` list discriminated by `kind` (`developer_decision`, `edit_observation`, `rejected_edit`, `retry_linkage`, or `session_commit_observation`). Malformed envelopes return 422; individual invalid or conflicting items fail soft and count under the closed `EventSkipReason` vocabulary without dropping valid siblings. Tenancy binds to `SEDIMENT_ORG_ID`, never to the request.
 
-**Auth:** Bearer token from the named `SEDIMENT_INGEST_TOKENS` map or the legacy `$SEDIMENT_API_BEARER_TOKEN`. The operator token also permits explicit operator ingest. Missing or invalid credentials return 401; retrieval authority returns 403.
+**Auth:** Bearer token with `ingest:client` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `client_self_asserted`. Also accepts the client-only `$SEDIMENT_API_BEARER_TOKEN`.
 
 Request body — `NativeEventBatch` (`application/json`):
 
@@ -305,7 +309,7 @@ Status codes:
 |---|---|
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
-| `403` | Ingest or operator authority required. |
+| `403` | ingest:client authority required. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
 | `503` | PostgreSQL Fact store unavailable. |
@@ -680,7 +684,7 @@ Status codes:
 
 Auth probe for `sediment login`: the deployment's tenant and the API version, reported verbatim so the client can detect skew.
 
-`{"org_id": "<tenant>", "version": "<api version>", "authority": "<ingest, operator, or retrieval>", "client_id": "<configured client>"}`. Retrieval authority also receives source_session_id under singleton configuration or sorted source_session_ids under plural configuration. These identifiers never select tenancy.
+`{"org_id": "<tenant>", "version": "<api version>", "authority": "<ingest:client, ingest:gateway, ingest:ci, ingest:compute, operator, or retrieval>", "client_id": "<configured client>"}`. Retrieval authority also receives source_session_id under singleton configuration or sorted source_session_ids under plural configuration. These identifiers never select tenancy.
 
 **Auth:** Any configured bearer authority. The response identifies the configured authority and client, never the token. Missing or invalid credentials return 401.
 

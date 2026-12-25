@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import json
 import os
 from pathlib import Path
 import secrets
@@ -33,9 +34,13 @@ def server(root, url, a):
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        token = secrets.token_hex(32)
         os.environ.update(
             SEDIMENT_DATABASE_URL=runtime.render_as_string(hide_password=False),
-            SEDIMENT_API_BEARER_TOKEN=secrets.token_hex(32),
+            SEDIMENT_GATEWAY_INGEST_TOKEN=token,
+            SEDIMENT_INGEST_TOKENS=json.dumps(
+                {"gateway": {"scope": "ingest:gateway", "token": token}}
+            ),
             SEDIMENT_OPERATOR_TOKEN=secrets.token_hex(32),
             SEDIMENT_GITHUB_WEBHOOK_SECRET=secrets.token_hex(32),
             SEDIMENT_ORG_ID=ORG,
@@ -90,7 +95,8 @@ def server(root, url, a):
             request = urllib.request.Request(
                 base + "/v1/facts",
                 headers={
-                    "Authorization": "Bearer " + os.environ["SEDIMENT_API_BEARER_TOKEN"]
+                    "Authorization": "Bearer "
+                    + os.environ["SEDIMENT_GATEWAY_INGEST_TOKEN"]
                 },
             )
             try:
