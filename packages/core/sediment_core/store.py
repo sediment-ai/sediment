@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -2506,12 +2507,6 @@ class VerifiedSource(StrEnum):
     FORGE = "forge_hmac"
 
 
-def _check_source(source: VerifiedSource | None, *allowed: VerifiedSource) -> None:
-    """Direct offline writers have no request context. Check every HTTP source."""
-    if source is not None and not any(source is candidate for candidate in allowed):
-        raise ValueError("verified source cannot write this Fact")
-
-
 class FactStore(_FactReadMixin):
     """The PostgreSQL fact store over a process-owned SQLAlchemy engine."""
 
@@ -2529,6 +2524,22 @@ class FactStore(_FactReadMixin):
         self._engine = engine
         self._statement_timeout_ms = statement_timeout_ms
         self._statement_deadline = statement_deadline
+        self._source_required = False
+
+    def requiring_source(self) -> FactStore:
+        """Return a view that refuses writes without a Verified source."""
+        view = copy.copy(self)
+        view._source_required = True
+        return view
+
+    def _check_source(
+        self, source: VerifiedSource | None, *allowed: VerifiedSource
+    ) -> None:
+        """Only direct offline writers may omit the source."""
+        if source is None and not self._source_required:
+            return
+        if not any(source is candidate for candidate in allowed):
+            raise ValueError("verified source cannot write this Fact")
 
     def _resolved_statement_timeout_ms(self, override: int | None) -> int | None:
         if override is not None:
@@ -2569,7 +2580,7 @@ class FactStore(_FactReadMixin):
         Exact primary/natural-key matches include quarantine; replay cannot
         release an existing Fact. Conflicting identities expose no retained ID.
         """
-        _check_source(source, VerifiedSource.GATEWAY)
+        self._check_source(source, VerifiedSource.GATEWAY)
         call, redaction_counts = redact_fact(call)
         aliases = {
             part.id
@@ -2742,7 +2753,7 @@ class FactStore(_FactReadMixin):
         *,
         source: VerifiedSource | None = None,
     ) -> list[bool]:
-        _check_source(source, VerifiedSource.CLIENT)
+        self._check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             decisions,
             table=developer_decisions,
@@ -2761,7 +2772,7 @@ class FactStore(_FactReadMixin):
         *,
         source: VerifiedSource | None = None,
     ) -> list[bool]:
-        _check_source(source, VerifiedSource.CLIENT)
+        self._check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             observations,
             table=edit_observations,
@@ -2776,7 +2787,7 @@ class FactStore(_FactReadMixin):
     def store_rejected_edits(
         self, rejected: list[RejectedEdit], *, source: VerifiedSource | None = None
     ) -> list[bool]:
-        _check_source(source, VerifiedSource.CLIENT)
+        self._check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             rejected,
             table=rejected_edits,
@@ -2791,7 +2802,7 @@ class FactStore(_FactReadMixin):
     def store_retry_linkages(
         self, linkages: list[RetryLinkage], *, source: VerifiedSource | None = None
     ) -> list[bool]:
-        _check_source(source, VerifiedSource.CLIENT)
+        self._check_source(source, VerifiedSource.CLIENT)
         return self._store_session_fact_batch(
             linkages,
             table=retry_linkages,
@@ -2805,7 +2816,7 @@ class FactStore(_FactReadMixin):
     def store_compute_allocation_receipt(
         self, allocation: ComputeAllocation, *, source: VerifiedSource | None = None
     ) -> ComputeAllocationReceipt:
-        _check_source(source, VerifiedSource.PLATFORM)
+        self._check_source(source, VerifiedSource.PLATFORM)
         # No content field and no raw payload: Basic redaction has nothing to
         # inspect, like Push and SessionCommitObservation.
         values = allocation.model_dump(mode="python")
@@ -2847,7 +2858,7 @@ class FactStore(_FactReadMixin):
     def store_ci_outcome_receipt(
         self, outcome: CIOutcome, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
-        _check_source(source, VerifiedSource.CI, VerifiedSource.FORGE)
+        self._check_source(source, VerifiedSource.CI, VerifiedSource.FORGE)
         outcome, redaction_counts = redact_fact(outcome)
         values = outcome.model_dump(exclude={"raw"}, mode="python")
         values["raw"] = _serialize(outcome.raw)
@@ -2869,7 +2880,7 @@ class FactStore(_FactReadMixin):
     def store_push_receipt(
         self, push: Push, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
-        _check_source(source, VerifiedSource.FORGE)
+        self._check_source(source, VerifiedSource.FORGE)
         push, redaction_counts = redact_fact(push)
         receipt = self._store_repository_receipt(push, pushes, "push_id")
         _log_redaction(
@@ -2886,7 +2897,7 @@ class FactStore(_FactReadMixin):
         *,
         source: VerifiedSource | None = None,
     ) -> bool:
-        _check_source(source, VerifiedSource.CLIENT)
+        self._check_source(source, VerifiedSource.CLIENT)
         with self._engine.begin() as connection:
             if not observation.source_push_id.startswith("local-post-commit:"):
                 source = (
@@ -2927,7 +2938,7 @@ class FactStore(_FactReadMixin):
     def store_pull_request_merge_receipt(
         self, merge: PullRequestMerge, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
-        _check_source(source, VerifiedSource.FORGE)
+        self._check_source(source, VerifiedSource.FORGE)
         return self._store_repository_receipt(merge, pull_request_merges, "merge_id")
 
     def store_pull_request_revision(self, revision: PullRequestRevision) -> bool:
@@ -2936,7 +2947,7 @@ class FactStore(_FactReadMixin):
     def store_pull_request_revision_receipt(
         self, revision: PullRequestRevision, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
-        _check_source(source, VerifiedSource.FORGE)
+        self._check_source(source, VerifiedSource.FORGE)
         return self._store_repository_receipt(
             revision, pull_request_revisions, "revision_id"
         )
@@ -2947,7 +2958,7 @@ class FactStore(_FactReadMixin):
     def store_repository_rename_receipt(
         self, rename: RepositoryRename, *, source: VerifiedSource | None = None
     ) -> RepositoryFactReceipt:
-        _check_source(source, VerifiedSource.FORGE)
+        self._check_source(source, VerifiedSource.FORGE)
         return self._store_repository_receipt(rename, repository_renames, "rename_id")
 
     def read_sessions(self, org_id: str) -> list[SessionRecord]:

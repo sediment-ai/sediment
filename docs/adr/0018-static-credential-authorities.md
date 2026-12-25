@@ -36,7 +36,8 @@ only `ingest:client`. Reserve `operator`, `retrieval` and `legacy`.
 | `ingest:compute` | `/ingest/compute` | `platform` |
 | GitHub HMAC for the configured host | `/ingest/github/*` | `forge_hmac` |
 
-The API passes a typed Verified source to storage. A Session commit
+The API passes a typed Verified source to storage. Storage refuses an API
+write without one. Only direct offline writers can omit it. A Session commit
 observation stays self-asserted even when it references a known Push.
 A provider name such as `github_actions` cannot turn a CI integration's
 claim into a signed delivery. Only the platform can assert a randomized

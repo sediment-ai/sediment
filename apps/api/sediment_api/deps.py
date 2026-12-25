@@ -211,8 +211,8 @@ def require_context_session(session_id: NonEmptyId) -> None:
 
 
 def get_store(request: Request) -> FactStore:
-    """Borrow the lifespan-owned PostgreSQL fact store for one request."""
-    return request.app.state.fact_store
+    """Borrow the lifespan-owned store. Its writes require a Verified source."""
+    return request.app.state.fact_store.requiring_source()
 
 
 async def _read_body_capped(request: Request, limit: int) -> bytearray:

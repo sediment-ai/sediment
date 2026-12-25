@@ -2,6 +2,7 @@
 """Every bearer door enforces the configured credential authority."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from pathlib import Path
@@ -9,6 +10,7 @@ from pydantic import SecretStr
 
 from sediment_api.config import Settings, settings, IngestCredential
 from sediment_core.store import VerifiedSource
+from sediment_api.deps import get_store
 from sediment_api.main import app
 
 INGEST = {
@@ -369,3 +371,9 @@ def test_bearer_cannot_replace_a_signature(client, credentials, route, event):
         assert response.status_code == 401
     inventory = app.state.fact_store.count_fact_inventory(credentials.org_id)
     assert not any(item["total"] for item in inventory["tables"].values())
+
+
+def test_routes_receive_a_store_that_requires_a_source(client):
+    store = get_store(SimpleNamespace(app=app))
+    with pytest.raises(ValueError, match="verified source"):
+        store.store_push(object())
