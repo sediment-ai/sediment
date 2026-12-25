@@ -15,6 +15,10 @@
 
 ### Fixed
 
+- Redact credentials in Push clone URLs, including SSH and Git URLs,
+  passwords containing `@`, embedded URLs and URLs with control characters.
+  Pass the URL to Git only for the fetch and clear previously saved Mirror
+  origin URLs on refresh (#594).
 - Enforce `UtcRepresentableDatetime` across all 12 Fact models, redact
   credentials in `Push.clone_url`, validate `EditObservationEvent.edit_part_index`
   strictly, bound scoped compute-report Inference call reads by `scope.as_of`,

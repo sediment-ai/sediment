@@ -309,7 +309,9 @@ def cancel_active_git_processes(stopping: threading.Event | None = None) -> None
         _signal_git_group(process, signal.SIGKILL)
 
 
-def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_git(
+    cwd: Path | None, *args: str, fetch_url: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run git and return the completed process — exit code NOT checked, for
     the callers whose answer *is* the exit code (``is_ancestor``).
 
@@ -321,9 +323,15 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
     surface the failure, just as a ``MirrorError``.
     """
     _effective_git_timeout(args[0])
+    env = _git_env()
+    command = ["git"]
+    if fetch_url is not None:
+        env["SEDIMENT_FETCH_URL"] = fetch_url
+        command.append("--config-env=remote.origin.url=SEDIMENT_FETCH_URL")
+    command.extend(args)
     try:
         process = subprocess.Popen(
-            ["git", *args],
+            command,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -338,7 +346,7 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
             text=True,
             errors="replace",
             start_new_session=True,
-            env=_git_env(),
+            env=env,
         )
     except OSError as exc:
         raise MirrorError(
@@ -361,9 +369,7 @@ def _run_git(cwd: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
                 f"git {args[0]} timed out after {timeout:.1f}s",
                 kind="git_timeout",
             ) from None
-        return subprocess.CompletedProcess(
-            ["git", *args], process.returncode, stdout, stderr
-        )
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     finally:
         with _ACTIVE_GIT_LOCK:
             del _ACTIVE_GIT[process]
@@ -870,13 +876,15 @@ class MirrorManager:
                     "mirror_created",
                     extra={"repo": repo, "path": str(path)},
                 )
-            # Reconcile the remote every time via `git config` (create-or-update),
-            # NOT `remote add`/`set-url`. This is idempotent and self-healing: a
-            # mirror half-created by an earlier crash (HEAD present, origin never
-            # configured) would otherwise take a `remote set-url` path that fails
-            # with "No such remote" on every future push and wedge permanently.
-            # It also picks up a rotated clone_url for free.
-            _git(path, "config", "remote.origin.url", clone_url)
+            # Git accepts multiple origin URLs. Clear any previous local values
+            # before supplying this delivery's URL to the fetch process alone.
+            cleared = _run_git(
+                path, "config", "--local", "--unset-all", "remote.origin.url"
+            )
+            if cleared.returncode not in (0, 5):  # 5 means no matching key.
+                raise MirrorError(
+                    "could not clear mirror origin", returncode=cleared.returncode
+                )
             first, *rest = FETCH_REFSPECS
             _git(path, "config", "--replace-all", "remote.origin.fetch", first)
             for refspec in rest:
@@ -890,7 +898,7 @@ class MirrorManager:
             # internal address (169.254.169.254, …) — SSRF past the host check.
             # Deny redirects so the confined host is the only host contacted.
             fetch_timeout = max(1, math.ceil(_effective_git_timeout("fetch")))
-            _git(
+            result = _run_git(
                 path,
                 "-c",
                 "http.followRedirects=false",
@@ -899,10 +907,15 @@ class MirrorManager:
                 "-c",
                 f"http.lowSpeedTime={fetch_timeout}",
                 "fetch",
+                "--no-write-fetch-head",
                 "--prune",
                 "--quiet",
                 "origin",
+                fetch_url=clone_url,
             )
+            if result.returncode:
+                # Remote diagnostics can echo the URL or its credentials.
+                raise MirrorError("git fetch failed", returncode=result.returncode)
             yield RepoMirror(path)
 
     def list_mirrored_repositories(self, org_id: str) -> list[RepositoryKey]:

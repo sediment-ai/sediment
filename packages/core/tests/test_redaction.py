@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 from collections import Counter
 from datetime import UTC, datetime
+from urllib.parse import quote, urlsplit
 
 import pytest
 from sediment_core import (
@@ -514,24 +515,120 @@ def test_propagates_many_structured_credentials_in_linear_time() -> None:
     )
 
 
-def test_redacts_push_clone_url_credentials() -> None:
-    push = Push(
+def _push(clone_url: str) -> Push:
+    return Push(
         org_id="acme",
         provider=ForgeProvider.GITHUB,
         repository_provider=ForgeProvider.GITHUB,
         repository_host="github.com",
         repository_id="101",
         repo="acme/repo",
-        clone_url="https://x-access-token:ghs_secret1234567890@github.com/acme/repo.git",
+        clone_url=clone_url,
         ref="refs/heads/main",
         before_sha="a" * 40,
         after_sha="b" * 40,
     )
 
+
+@pytest.mark.parametrize("scheme", ["http", "https", "ssh", "git", "SSH", "git+ssh"])
+@pytest.mark.parametrize(
+    "userinfo",
+    [
+        "x-access-token:synthetic-password",
+        "user:p@synthetic-password",
+        "user:p@@synthetic-password",
+        "user:p%40synthetic-password",
+        "synthetic-token",
+        ":synthetic-password",
+    ],
+)
+def test_redacts_push_clone_url_credentials(scheme: str, userinfo: str) -> None:
+    suffix = "github.com/acme/repo.git"
+    push = _push(f"{scheme}://{userinfo}@{suffix}")
+
     redacted, counts = redact_fact(push)
     again, again_counts = redact_fact(redacted)
 
-    assert redacted.clone_url == f"https://{REDACTION_MARKER}@github.com/acme/repo.git"
+    marker = quote(REDACTION_MARKER, safe="")
+    assert redacted.clone_url == f"{scheme}://{marker}@{suffix}"
+    assert urlsplit(redacted.clone_url).hostname == "github.com"
+    assert redacted.model_dump(exclude={"clone_url"}) == push.model_dump(
+        exclude={"clone_url"}
+    )
+    assert push.clone_url == f"{scheme}://{userinfo}@{suffix}"
     assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
     assert again == redacted
     assert again_counts == Counter()
+
+
+def test_clone_url_redaction_preserves_ipv6_port_path_query_and_fragment() -> None:
+    suffix = "[2001:db8::1]:2222/acme/repo@revision.git?contact=a@b#owner@host"
+    push = _push(f"ssh://user:p@synthetic-password@{suffix}")
+
+    redacted, counts = redact_fact(push)
+
+    assert redacted.clone_url == f"ssh://{quote(REDACTION_MARKER, safe='')}@{suffix}"
+    parsed = urlsplit(redacted.clone_url)
+    assert (parsed.hostname, parsed.port) == ("2001:db8::1", 2222)
+    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
+
+
+@pytest.mark.parametrize("prefix", ["\x1bhttps://", "\x01 \tssh://", "ht\ntps\t:/\r/"])
+def test_redacts_clone_url_as_recognized_by_urlsplit(prefix: str) -> None:
+    suffix = "forge.example:2222/acme/repo.git#keep\tthis"
+    push = _push(f"{prefix}dev:synthetic-password@{suffix}")
+    parsed = urlsplit(push.clone_url)
+    assert parsed.password == "synthetic-password"
+
+    redacted, counts = redact_fact(push)
+
+    assert redacted.clone_url == f"{prefix}{quote(REDACTION_MARKER, safe='')}@{suffix}"
+    assert urlsplit(redacted.clone_url) == parsed._replace(
+        netloc=f"{quote(REDACTION_MARKER, safe='')}@forge.example:2222"
+    )
+    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
+    assert redact_fact(redacted) == (redacted, Counter())
+
+
+def test_redacts_nested_clone_urls_without_redacting_unrelated_at_signs() -> None:
+    outer = "user:outer"
+    nested = "dev:p@synthetic-password"
+    push = _push(
+        f"https://{outer}@forge.example/repo@revision.git?contact=a@b"
+        f"&next=https://{nested}@other.example:443/repo"
+        "#fallback=ssh://git@[2001:db8::1]/repo"
+    )
+    redacted, counts = redact_fact(push)
+
+    marker = quote(REDACTION_MARKER, safe="")
+    assert redacted.clone_url == (
+        f"https://{marker}@forge.example/repo@revision.git?contact=a@b"
+        f"&next=https://{marker}@other.example:443/repo"
+        f"#fallback=ssh://{marker}@[2001:db8::1]/repo"
+    )
+    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 3})
+    assert redact_fact(redacted) == (redacted, Counter())
+
+
+@pytest.mark.parametrize(
+    "clone_url",
+    [
+        "https://github.com/acme/repo.git",
+        "ssh://[2001:db8::1]:2222/acme/repo.git",
+        "https://github.com/acme/repo@revision.git",
+        "https://github.com?contact=user@host",
+        "https://github.com#contact=user@host",
+        "https://github.com/acme/repo.git?next=ssh://host/repo@tag",
+        "git@github.com:acme/repo.git",
+        "/tmp/acme/repo@revision.git",
+        "file:///tmp/acme/repo.git",
+        "not-a-url\x00\ud800",
+    ],
+)
+def test_clone_url_without_userinfo_is_unchanged(clone_url: str) -> None:
+    push = _push(clone_url)
+
+    redacted, counts = redact_fact(push)
+
+    assert redacted == push
+    assert counts == Counter()

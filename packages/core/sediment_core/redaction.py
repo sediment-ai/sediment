@@ -8,6 +8,7 @@ from collections import Counter
 from enum import StrEnum
 from typing import TypeVar, cast
 from collections.abc import Callable
+from urllib.parse import quote
 
 from .models import (
     CIOutcome,
@@ -80,7 +81,14 @@ _API_KEY_ASSIGNMENT = re.compile(
     r")"
 )
 _PROVIDER_KEY = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])")
-_URL_CREDENTIALS = re.compile(r"(?i)(?P<prefix>\bhttps?://)(?P<userinfo>[^/@\s]+)(?=@)")
+# Find each authority delimiter, even in embedded URLs. urlsplit ignores
+# tabs and line breaks. Match through them without rewriting unrelated text.
+# Greediness picks the last @ before the end of the authority.
+_URL_CREDENTIALS = re.compile(
+    r"(?<=[A-Za-z0-9+.-])(?P<prefix>[\t\r\n]*:[\t\r\n]*/[\t\r\n]*/)"
+    r"(?P<userinfo>[^/?#]+)@"
+)
+_URL_REDACTION_MARKER = quote(REDACTION_MARKER, safe="")
 
 
 def _credential_key(key: object) -> bool:
@@ -300,10 +308,10 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[RedactionReason]]:
     if isinstance(fact, Push):
 
         def redact_url_credentials(match: re.Match[str]) -> str:
-            if match.group("userinfo") == REDACTION_MARKER:
+            if match.group("userinfo") == _URL_REDACTION_MARKER:
                 return match.group(0)
             counts[RedactionReason.URL_CREDENTIALS] += 1
-            return match.group("prefix") + REDACTION_MARKER
+            return match.group("prefix") + _URL_REDACTION_MARKER + "@"
 
         clone_url = _URL_CREDENTIALS.sub(redact_url_credentials, fact.clone_url)
         clone_url = _redact_text(clone_url, counts)
