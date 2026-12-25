@@ -293,6 +293,37 @@ def exercise_installed_smoke(
                     receipt.get("stored") is True and bool(receipt.get("fact_id")),
                     "gateway ingest did not store inference call",
                 )
+                claims = {
+                    "ci": {
+                        "repository_provider": "github",
+                        "repository_host": "github.com",
+                        "repository_id": "42",
+                        "repo": "rehearsal/project",
+                        "provider": "github_actions",
+                        "run_id": "42",
+                        "commit_sha": "a" * 40,
+                        "branch": "main",
+                        "result": "passed",
+                    },
+                    "compute": {
+                        "session_id": payload["session_id"],
+                        "allocation_source": "randomized",
+                        "cpu_millicores": 1000,
+                        "occurred_at": "2026-10-01T12:00:00Z",
+                    },
+                }
+                for name, claim in claims.items():
+                    result = httpx.post(
+                        f"{url}/ingest/{name}",
+                        headers=authorization(name),
+                        json=claim,
+                        timeout=10,
+                    )
+                    require(
+                        result.status_code == 200
+                        and result.json().get("stored") is True,
+                        f"{name} ingest did not store the claim",
+                    )
                 calls = FactStore(engine).read_inference_calls(org)
                 require(
                     len(calls) == 1

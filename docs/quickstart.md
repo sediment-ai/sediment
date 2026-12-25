@@ -59,7 +59,11 @@ The demo reads a separate gateway key from the new server’s private
 With a custom `sediment server --root`, pipe that server's operator token
 to the `sediment login --with-token --server` command printed at startup.
 If you used `--port 0`, replace `PORT` with the assigned port in the server
-log. Supply the server address only once.
+log. Before the demo, pipe the same root's `SEDIMENT_API_BEARER_TOKEN`
+to `sediment login --capture --with-token --server <url>`. Set
+`SEDIMENT_GATEWAY_INGEST_TOKEN` for the demo process to the `gateway`
+entry's `token` in that root's `SEDIMENT_INGEST_TOKENS`. Keep these values
+out of command arguments and shell history.
 
 ## 4. Verify ingest
 
