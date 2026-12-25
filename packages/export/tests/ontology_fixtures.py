@@ -5,9 +5,16 @@ from datetime import UTC, datetime, timedelta
 
 from sediment_core import (
     CIOutcome,
+    ComputeAllocation,
     DeveloperDecision,
+    EditObservation,
     InferenceCall,
+    PullRequestMerge,
+    PullRequestRevision,
     Push,
+    RejectedEdit,
+    RepositoryRename,
+    RetryLinkage,
     SessionCommitObservation,
 )
 from sediment_derive import MirrorManager
@@ -112,19 +119,27 @@ def scenario_facts(history: OntologyHistory):
     return (*calls, *decisions, push, other, observation, passed, reused)
 
 
-def deliver(store, mirrors: MirrorManager, facts):
+def deliver(store, mirrors: MirrorManager, facts, *, allow_duplicates: bool = False):
     writers = {
         InferenceCall: store.store_inference_call,
         DeveloperDecision: store.store_decision,
+        EditObservation: store.store_edit_observation,
+        RejectedEdit: store.store_rejected_edit,
+        RetryLinkage: store.store_retry_linkage,
+        ComputeAllocation: store.store_compute_allocation,
         Push: store.store_push,
         SessionCommitObservation: store.store_session_commit_observation,
         CIOutcome: store.store_ci_outcome,
+        PullRequestMerge: store.store_pull_request_merge,
+        PullRequestRevision: store.store_pull_request_revision,
+        RepositoryRename: store.store_repository_rename,
     }
     # A Session-to-commit observation requires its source Push in the store.
     for fact in sorted(
         facts, key=lambda item: isinstance(item, SessionCommitObservation)
     ):
         inserted = writers[type(fact)](fact)
-        assert inserted
+        if not allow_duplicates:
+            assert inserted
         if isinstance(fact, Push):
             mirrors.ensure(fact)

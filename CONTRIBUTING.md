@@ -115,20 +115,19 @@ while preserving the number of Attributed completions.
 
 The table assigns each remaining [#611](https://github.com/sediment-ai/sediment/issues/611)
 case to the PR that implements it. Extend the listed tests as each change lands.
-Package paths below start at `packages/` unless they start with `cli/` or `shims/`.
 
 | Owner | Case to cover | Test locations |
 | --- | --- | --- |
-| #595 | Keep a repository lifetime across renames. Exclude reused names, forks, other tenants and quarantined names. | `derive/tests/test_repository_identity_resolution.py`, `export/tests/test_ontology_contract.py` |
-| #596 | Quarantine a conflicting user and then every Fact. Release and compare Session visibility and identity at the new revision. | `core/tests/test_store.py`, `export/tests/test_ontology_contract.py` |
-| #597 | Scope model and tool references by Session and namespace. Decline two owners in one scope. | `derive/tests/test_attachment.py`, `derive/tests/test_rollout.py` |
-| #599 | Preserve source references and distinct keyless observations across translation. Collapse retries. | `capture/tests/test_otlp.py`, `core/tests/test_store.py` |
+| #595 | Keep a repository lifetime across renames. Exclude reused names, forks, other tenants and quarantined names. | `packages/derive/tests/test_repository_identity_resolution.py`, `packages/export/tests/test_ontology_contract.py` |
+| #596 | Quarantine a conflicting user and then every Fact. Release and compare Session visibility and identity at the new revision. | `packages/core/tests/test_store.py`, `packages/export/tests/test_ontology_contract.py` |
+| #597 | Scope model and tool references by Session and namespace. Decline two owners in one scope. | `packages/derive/tests/test_attachment.py`, `packages/derive/tests/test_rollout.py` |
+| #599 | Preserve source references and distinct keyless observations across translation. Collapse retries. | `packages/capture/tests/test_otlp.py`, `packages/core/tests/test_store.py` |
 | #600 | Replay hook and pi deliveries with repeated references, retries and keyless observations. | `cli/tests/test_transcript.py`, `shims/pi/test/delivery.test.ts` |
-| #598 | Preserve nested argument order and mixed integers and floats through SFT. Store signed and integration receipts for one CI attempt in either order. | `export/tests/test_sft.py`, `core/tests/test_store.py` |
-| #598, #603 | Keep earlier snapshots stable after late delivery. Count coverage or declines for partial Push lists and unsupported content. | `export/tests/test_repository_identity_assembly.py`, `derive/tests/test_derive_attribution.py` |
-| #601 | With lint passing, tests fail, cancel and pass. Only tests yield a Recovery pair, even with delayed receipts. | `derive/tests/test_recovery.py` |
-| #602, #604 | Retain file and commit relationships without duplicating call rows. Pair two calls for DPO and exclude policy denials from human labels. | `export/tests/test_ontology_contract.py`, `export/tests/test_objective_evidence_recipes.py` |
-| #605 | Remove Mirrors and database access. Compare direct and offline SFT, DPO, diff-SFT, RLVR and Recovery bytes and decline counts. Reject rehashed contradictions. | `export/tests/test_ontology_contract.py`, `export/tests/test_bundle_consistency.py` |
+| #598 | Preserve nested argument order and mixed integers and floats through SFT. Store signed and integration receipts for one CI attempt in either order. | `packages/export/tests/test_sft.py`, `packages/core/tests/test_store.py` |
+| #598, #603 | Keep earlier snapshots stable after late delivery. Count coverage or declines for partial Push lists and unsupported content. | `packages/export/tests/test_repository_identity_assembly.py`, `packages/derive/tests/test_derive_attribution.py` |
+| #601 | With lint passing, tests fail, cancel and pass. Only tests yield a Recovery pair, even with delayed receipts. | `packages/derive/tests/test_recovery.py` |
+| #602, #604 | Retain file and commit relationships without duplicating call rows. Pair two calls for DPO and exclude policy denials from human labels. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_objective_evidence_recipes.py` |
+| #605 | Remove Mirrors and database access. Compare direct and offline SFT, DPO, diff-SFT, RLVR and Recovery bytes and decline counts. Reject rehashed contradictions. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_bundle_consistency.py` |
 
 ## Full pre-review check
 

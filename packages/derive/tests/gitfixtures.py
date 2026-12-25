@@ -78,15 +78,31 @@ class OntologyHistory:
     head: str
 
 
+_AMBIENT_GIT_ENV_VARS = (
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+)
+
+
 def make_ontology_history(tmp_path: Path, monkeypatch) -> OntologyHistory:
     """Keep Git object IDs stable across fresh checkouts."""
     with monkeypatch.context() as env:
+        for variable in _AMBIENT_GIT_ENV_VARS:
+            env.delenv(variable, raising=False)
         env.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
         env.setenv("GIT_CONFIG_NOSYSTEM", "1")
         work = make_work_repo(tmp_path)
 
         def commit(minute: int, message: str) -> str:
-            stamp = f"2026-09-12T12:0{minute}:00Z"
+            stamp = f"2026-09-12T12:{minute:02d}:00Z"
             env.setenv("GIT_AUTHOR_DATE", stamp)
             env.setenv("GIT_COMMITTER_DATE", stamp)
             return commit_all(work, message)

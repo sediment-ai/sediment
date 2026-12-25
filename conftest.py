@@ -368,10 +368,12 @@ def pytest_collection_modifyitems(
 
 
 @pytest.fixture()
-def ontology_history(tmp_path, monkeypatch):
+def ontology_history(tmp_path_factory, monkeypatch):
     from packages.derive.tests.gitfixtures import make_ontology_history
 
-    return make_ontology_history(tmp_path, monkeypatch)
+    return make_ontology_history(
+        tmp_path_factory.mktemp("ontology-history"), monkeypatch
+    )
 
 
 @pytest.fixture()

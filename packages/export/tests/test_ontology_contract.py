@@ -2,16 +2,19 @@
 """Passing cross-phase controls for the current evidence model."""
 
 import json
+from datetime import timedelta
 from random import Random
 
 import pytest
-from sediment_core import DeveloperDecision, FactTable
+from sediment_core import CIOutcome, DeveloperDecision, FactTable
 from sediment_derive import MirrorManager
+from sediment_derive.attribution import AttributionSource
 from sediment_export import build_derived_bundle
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import DerivationScope
 from sediment_export.jsonl import write_jsonl
 
+from packages.derive.tests.gitfixtures import make_ontology_history, make_work_repo
 from packages.export.tests.ontology_fixtures import CUTOFF, START, deliver
 
 
@@ -26,46 +29,91 @@ def replay(postgres_store_factory, tmp_path_factory):
     return load
 
 
-def _snapshot(store, mirrors, org):
+def _snapshot(store, mirrors, org, *, expected_as_of=CUTOFF):
+    # DerivationScope selects InferenceCalls; bundle.as_of reflects the newest
+    # visible Fact in the store until explicit cutoff reads land (#598/#603).
     bundle = build_derived_bundle(
         store, mirrors, org, scope=DerivationScope(since=START, until=CUTOFF)
     )
-    assert bundle.as_of == CUTOFF
+    if expected_as_of is not None:
+        assert bundle.as_of == expected_as_of
     for row in (*bundle.attributed_completions, *bundle.rollouts):
         assert row.provenance.quarantine_revision == bundle.quarantine_revision
     return bundle
+
+
+def _without_receipt(model):
+    return model.model_dump(exclude={"captured_at"})
+
+
+def _repository_evidence_without_receipt(item):
+    return (
+        item.source_table,
+        item.source_fact_id,
+        item.role,
+        item.org_id,
+        item.repo,
+        item.repository_provider,
+        item.repository_host,
+        item.repository_id,
+        item.source_push_id,
+    )
 
 
 def _evidence(bundle):
     """Compare source relationships independently of receipt and revision metadata."""
     return (
         bundle.inference_call_identities,
-        bundle.repository_identities,
+        bundle.unique_alias_owners,
+        tuple(
+            sorted(
+                _repository_evidence_without_receipt(item)
+                for item in bundle.repository_identities
+            )
+        ),
+        tuple(
+            _without_receipt(item)
+            for item in sorted(
+                bundle.repository_renames, key=lambda item: item.rename_id
+            )
+        ),
         [
             (
                 row.org_id,
                 row.session_id,
                 row.inference_call_id,
+                row.repo,
                 row.repository_identity,
                 row.source_push_id,
                 row.commit_sha,
                 row.file_path,
+                row.similarity_score,
                 row.attribution_source,
-                tuple(d.model_dump(exclude={"captured_at"}) for d in row.decisions),
-                tuple(o.outcome_id for o in row.ci_outcomes),
-                tuple(o.observation_id for o in row.session_commit_observations),
+                row.split,
+                row.abandonment,
+                tuple(_without_receipt(d) for d in row.decisions),
+                tuple(_without_receipt(o) for o in row.ci_outcomes),
+                tuple(_without_receipt(o) for o in row.session_commit_observations),
             )
             for row in bundle.attributed_completions
         ],
         [
             (
+                rollout.org_id,
                 rollout.session_id,
                 rollout.commits,
+                rollout.attribution_source,
+                rollout.split,
+                tuple(_without_receipt(o) for o in rollout.terminal_outcomes),
+                tuple(_without_receipt(o) for o in rollout.session_commit_observations),
                 [
                     [
                         (
                             turn.inference_call_id,
-                            tuple(d.decision_id for d in turn.decisions),
+                            turn.new_messages,
+                            turn.completion,
+                            turn.tool_calls,
+                            tuple(_without_receipt(d) for d in turn.decisions),
                         )
                         for turn in segment
                     ]
@@ -89,8 +137,29 @@ def _training(bundle, mirrors, directory):
             bundle, objective=objective, mirrors=mirrors
         ) as result:
             write_jsonl(result.rows, path, split_enabled=False)
-            outputs[objective] = path.read_bytes(), dict(result.skipped)
+            content = path.read_bytes() if path.exists() else b""
+            outputs[objective] = content, dict(result.skipped)
     return outputs
+
+
+def _normalized_training(outputs, expected_revision: int):
+    """Strip quarantine_revision from provenance after checking its value."""
+    normalized = {}
+    for objective, (raw, skipped) in outputs.items():
+        rows = []
+        for line in raw.decode().splitlines():
+            row = json.loads(line)
+            provenance = row["metadata"]["provenance"]
+            if objective == "dpo":
+                for side in ("chosen", "rejected"):
+                    assert provenance[side]["quarantine_revision"] == expected_revision
+                    provenance[side]["quarantine_revision"] = None
+            else:
+                assert provenance["quarantine_revision"] == expected_revision
+                provenance["quarantine_revision"] = None
+            rows.append(row)
+        normalized[objective] = rows, skipped
+    return normalized
 
 
 def _receipts(store):
@@ -103,37 +172,102 @@ def _receipts(store):
     )
 
 
+def test_ontology_history_is_isolated_from_tmp_path_and_git_env(
+    ontology_history, tmp_path, monkeypatch, tmp_path_factory
+):
+    # Requesting ontology_history must not occupy the test's own tmp_path.
+    work = make_work_repo(tmp_path)
+    assert work.is_dir()
+
+    with monkeypatch.context() as env:
+        env.setenv("GIT_AUTHOR_NAME", "Ambient Author")
+        env.setenv("GIT_AUTHOR_EMAIL", "ambient@example.com")
+        env.setenv("GIT_COMMITTER_NAME", "Ambient Committer")
+        env.setenv("GIT_COMMITTER_EMAIL", "committer@example.com")
+        env.setenv("GIT_CONFIG_PARAMETERS", "'user.name=Override'")
+        polluted = make_ontology_history(
+            tmp_path_factory.mktemp("polluted-history"), monkeypatch
+        )
+
+    assert (polluted.base, polluted.source, polluted.head) == (
+        ontology_history.base,
+        ontology_history.source,
+        ontology_history.head,
+    )
+
+
 def test_replay_preserves_evidence_and_training(ontology_facts, replay, tmp_path):
     store, mirrors, original = replay(ontology_facts)
+    original_beta = _snapshot(store, mirrors, "beta")
     receipts = _receipts(store)
     assert len(receipts) == 2 and receipts[0] != receipts[1]
     swapped = dict(zip(receipts, reversed(receipts), strict=True))
-    changed = [
-        fact.model_copy(update={"captured_at": swapped[fact.captured_at]})
-        if isinstance(fact, DeveloperDecision) and fact.org_id == "alpha"
-        else fact
-        for fact in ontology_facts
-    ]
+    changed = []
+    for fact in ontology_facts:
+        if isinstance(fact, DeveloperDecision) and fact.org_id == "alpha":
+            changed.append(
+                fact.model_copy(update={"captured_at": swapped[fact.captured_at]})
+            )
+        elif isinstance(fact, CIOutcome) and fact.outcome_id == "red":
+            changed.append(
+                fact.model_copy(update={"captured_at": CUTOFF - timedelta(seconds=30)})
+            )
+        else:
+            changed.append(fact)
     Random(611).shuffle(changed)
     fresh, new_mirrors, repeated = replay(changed)
+    repeated_beta = _snapshot(fresh, new_mirrors, "beta")
     assert _receipts(fresh) == receipts[::-1]
     assert original.quarantine_revision == repeated.quarantine_revision == 0
     assert _evidence(original) == _evidence(repeated)
+    assert _evidence(original_beta) == _evidence(repeated_beta)
 
     outputs = _training(original, mirrors, tmp_path / "original")
     assert outputs == _training(repeated, new_mirrors, tmp_path / "repeated")
-    sft, reasons = outputs["sft"]
-    assert reasons["explicit_reject"] == 1
-    assert json.loads(sft)["metadata"]["completion_id"] == "recursive"
-    pair = json.loads(outputs["dpo"][0])["metadata"]
+    sft_raw, sft_reasons = outputs["sft"]
+    assert sft_reasons == {"explicit_reject": 1, "duplicate_completion": 1}
+    sft_meta = json.loads(sft_raw)["metadata"]
+    assert sft_meta["completion_id"] == "recursive"
+    assert sft_meta["eligibility_source"] == "explicit_accept"
+
+    dpo_raw, dpo_reasons = outputs["dpo"]
+    assert dpo_reasons == {}
+    pair = json.loads(dpo_raw)["metadata"]
     assert (pair["chosen_completion_id"], pair["rejected_completion_id"]) == (
         "recursive",
         "alternative",
     )
-    diff = json.loads(outputs["diff-sft"][0])
+    assert (pair["chosen_label_source"], pair["rejected_label_source"]) == (
+        "explicit_accept",
+        "explicit_reject",
+    )
+
+    diff_raw, diff_reasons = outputs["diff-sft"]
+    assert diff_reasons == {"explicit_reject": 1}
+    diff = json.loads(diff_raw)
+    assert diff["metadata"]["eligibility_source"] == "explicit_accept"
     assert diff["metadata"]["source_ids"]["decision_ids"] == ["decision-recursive"]
+    assert diff["metadata"]["source_ids"]["ci_outcome_ids"] == ["green"]
+    assert diff["metadata"]["source_ids"]["session_commit_observation_ids"] == ["note"]
     patch = diff["completion"][0]["content"]
     assert "+++ b/fibonacci.py" in patch and "+++ b/test_fibonacci.py" in patch
+
+    beta_outputs = _training(original_beta, mirrors, tmp_path / "original-beta")
+    assert beta_outputs == _training(
+        repeated_beta, new_mirrors, tmp_path / "repeated-beta"
+    )
+    beta_sft_raw, beta_sft_reasons = beta_outputs["sft"]
+    assert beta_sft_reasons == {}
+    assert json.loads(beta_sft_raw)["metadata"]["completion_id"] == "independent"
+    assert beta_outputs["dpo"] == (b"", {})
+    beta_diff_raw, beta_diff_reasons = beta_outputs["diff-sft"]
+    assert beta_diff_reasons == {}
+    beta_diff = json.loads(beta_diff_raw)
+    assert beta_diff["metadata"]["source_ids"]["decision_ids"] == [
+        "decision-independent"
+    ]
+    assert beta_diff["metadata"]["source_ids"]["ci_outcome_ids"] == []
+    assert "+++ b/iterative.py" in beta_diff["completion"][0]["content"]
 
 
 def test_qualified_sources_and_tenant_isolation(
@@ -158,9 +292,12 @@ def test_qualified_sources_and_tenant_isolation(
         "test_fibonacci.py",
     ]
     for row in source:
+        assert row.org_id == "alpha"
         assert row.inference_call_id == "recursive"
+        assert row.attribution_source == AttributionSource.GIT_NOTES
         assert row.repository_identity.repository_id == "101"
         assert row.source_push_id == "both"
+        assert [d.decision_id for d in row.decisions] == ["decision-recursive"]
         assert [o.observation_id for o in row.session_commit_observations] == ["note"]
         assert [o.outcome_id for o in row.ci_outcomes] == ["green"]
     [declined] = [
@@ -169,6 +306,20 @@ def test_qualified_sources_and_tenant_isolation(
         if row.commit_sha == ontology_history.head
     ]
     [accepted] = beta.attributed_completions
+    assert (declined.org_id, accepted.org_id) == ("alpha", "beta")
+    assert (declined.inference_call_id, accepted.inference_call_id) == (
+        "alternative",
+        "independent",
+    )
+    assert declined.attribution_source == AttributionSource.JACCARD
+    assert accepted.attribution_source == AttributionSource.JACCARD
+    assert (declined.source_push_id, accepted.source_push_id) == ("both", "last")
+    assert declined.ci_outcomes == [] and accepted.ci_outcomes == []
+    assert (
+        declined.session_commit_observations
+        == accepted.session_commit_observations
+        == ()
+    )
     assert accepted.commit_sha == declined.commit_sha
     [reject] = declined.decisions
     [accept] = accepted.decisions
@@ -179,9 +330,40 @@ def test_qualified_sources_and_tenant_isolation(
         "decision-independent",
     )
 
+    [alpha_rollout] = alpha.rollouts
+    assert alpha_rollout.org_id == "alpha"
+    assert alpha_rollout.session_id == "one"
+    assert alpha_rollout.attribution_source == AttributionSource.GIT_NOTES
+    assert [c.commit_sha for c in alpha_rollout.commits] == [ontology_history.source]
+    assert [o.outcome_id for o in alpha_rollout.terminal_outcomes] == ["green"]
+    assert [o.observation_id for o in alpha_rollout.session_commit_observations] == [
+        "note"
+    ]
+    assert [
+        (turn.inference_call_id, tuple(d.decision_id for d in turn.decisions))
+        for segment in alpha_rollout.segments
+        for turn in segment
+    ] == [
+        ("recursive", ("decision-recursive",)),
+        ("alternative", ("decision-alternative",)),
+    ]
 
-def test_changed_decision_identity_breaks_replay(ontology_facts, replay):
-    _, _, original = replay(ontology_facts)
+    [beta_rollout] = beta.rollouts
+    assert beta_rollout.org_id == "beta"
+    assert beta_rollout.session_id == "two"
+    assert beta_rollout.attribution_source == AttributionSource.JACCARD
+    assert [c.commit_sha for c in beta_rollout.commits] == [ontology_history.head]
+    assert beta_rollout.terminal_outcomes == []
+    assert beta_rollout.session_commit_observations == ()
+    assert [
+        (turn.inference_call_id, tuple(d.decision_id for d in turn.decisions))
+        for segment in beta_rollout.segments
+        for turn in segment
+    ] == [("independent", ("decision-independent",))]
+
+
+def test_changed_decision_identity_breaks_replay(ontology_facts, replay, tmp_path):
+    _, original_mirrors, original = replay(ontology_facts)
     changed = [
         fact.model_copy(update={"decision_id": "replacement"})
         if isinstance(fact, DeveloperDecision)
@@ -189,20 +371,54 @@ def test_changed_decision_identity_breaks_replay(ontology_facts, replay):
         else fact
         for fact in ontology_facts
     ]
-    _, _, substituted = replay(changed)
+    _, substituted_mirrors, substituted = replay(changed)
     assert original.inference_call_identities == substituted.inference_call_identities
     assert len(original.attributed_completions) == len(
         substituted.attributed_completions
     )
     assert _evidence(original) != _evidence(substituted)
 
+    original_attributed = [
+        tuple(d.decision_id for d in row.decisions)
+        for row in original.attributed_completions
+    ]
+    substituted_attributed = [
+        tuple(d.decision_id for d in row.decisions)
+        for row in substituted.attributed_completions
+    ]
+    assert original_attributed != substituted_attributed
+
+    original_rollout = [
+        tuple(d.decision_id for d in turn.decisions)
+        for rollout in original.rollouts
+        for segment in rollout.segments
+        for turn in segment
+    ]
+    substituted_rollout = [
+        tuple(d.decision_id for d in turn.decisions)
+        for rollout in substituted.rollouts
+        for segment in rollout.segments
+        for turn in segment
+    ]
+    assert original_rollout != substituted_rollout
+
+    original_training = _training(original, original_mirrors, tmp_path / "original")
+    substituted_training = _training(
+        substituted, substituted_mirrors, tmp_path / "substituted"
+    )
+    assert original_training["diff-sft"][0] != substituted_training["diff-sft"][0]
+    assert json.loads(substituted_training["diff-sft"][0])["metadata"]["source_ids"][
+        "decision_ids"
+    ] == ["replacement"]
+
 
 def test_restored_evidence_is_independent_of_revision_allocation(
-    ontology_facts, replay
+    ontology_facts, replay, tmp_path
 ):
     restored = []
-    for tenants in (("alpha",), ("beta", "alpha")):
+    for index, tenants in enumerate((("alpha",), ("beta", "alpha"))):
         store, mirrors, before = replay(ontology_facts)
+        before_training = _training(before, mirrors, tmp_path / f"before-{index}")
         for org in tenants:
             decision = (
                 "decision-recursive" if org == "alpha" else "decision-independent"
@@ -210,16 +426,43 @@ def test_restored_evidence_is_independent_of_revision_allocation(
             store.quarantine_fact(
                 org, FactTable.DEVELOPER_DECISIONS, decision, reason="review"
             )
-            if org == "alpha":
+            if org == "beta":
+                unaffected = _snapshot(store, mirrors, "alpha")
+                assert unaffected.quarantine_revision == before.quarantine_revision
+                assert _evidence(unaffected) == _evidence(before)
+            else:
                 hidden = _snapshot(store, mirrors, org)
                 assert _evidence(hidden) != _evidence(before)
+                assert all(
+                    decision not in {d.decision_id for d in row.decisions}
+                    for row in hidden.attributed_completions
+                )
+                assert all(
+                    decision not in {d.decision_id for d in turn.decisions}
+                    for rollout in hidden.rollouts
+                    for segment in rollout.segments
+                    for turn in segment
+                )
+                hidden_training = _training(
+                    hidden, mirrors, tmp_path / f"hidden-{index}"
+                )
+                assert all(raw == b"" for raw, _ in hidden_training.values())
             store.release_fact(
                 org, FactTable.DEVELOPER_DECISIONS, decision, reason="cleared"
             )
         after = _snapshot(store, mirrors, "alpha")
+        after_training = _training(after, mirrors, tmp_path / f"after-{index}")
         assert after.quarantine_revision > before.quarantine_revision
         assert _evidence(after) == _evidence(before)
-        restored.append(after)
-    first, second = restored
+        assert _normalized_training(
+            after_training, after.quarantine_revision
+        ) == _normalized_training(before_training, before.quarantine_revision)
+        restored.append((after, after_training))
+
+    (first, first_training), (second, second_training) = restored
     assert first.quarantine_revision != second.quarantine_revision
     assert _evidence(first) == _evidence(second)
+    assert first_training != second_training
+    assert _normalized_training(
+        first_training, first.quarantine_revision
+    ) == _normalized_training(second_training, second.quarantine_revision)
