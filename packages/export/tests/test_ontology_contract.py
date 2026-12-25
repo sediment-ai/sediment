@@ -15,7 +15,7 @@ from sediment_export.derived_bundle import DerivationScope
 from sediment_export.jsonl import write_jsonl
 
 from packages.derive.tests.gitfixtures import make_ontology_history, make_work_repo
-from packages.export.tests.ontology_fixtures import CUTOFF, START, deliver
+from packages.export.tests.ontology_fixtures import BETA_AS_OF, CUTOFF, START, deliver
 
 
 @pytest.fixture()
@@ -198,9 +198,10 @@ def test_ontology_history_is_isolated_from_tmp_path_and_git_env(
 
 def test_replay_preserves_evidence_and_training(ontology_facts, replay, tmp_path):
     store, mirrors, original = replay(ontology_facts)
-    original_beta = _snapshot(store, mirrors, "beta")
+    original_beta = _snapshot(store, mirrors, "beta", expected_as_of=BETA_AS_OF)
     receipts = _receipts(store)
-    assert len(receipts) == 2 and receipts[0] != receipts[1]
+    assert len(set(receipts)) == 3
+    # Reversal swaps the two receipts on the recursive call.
     swapped = dict(zip(receipts, reversed(receipts), strict=True))
     changed = []
     for fact in ontology_facts:
@@ -216,7 +217,7 @@ def test_replay_preserves_evidence_and_training(ontology_facts, replay, tmp_path
             changed.append(fact)
     Random(611).shuffle(changed)
     fresh, new_mirrors, repeated = replay(changed)
-    repeated_beta = _snapshot(fresh, new_mirrors, "beta")
+    repeated_beta = _snapshot(fresh, new_mirrors, "beta", expected_as_of=BETA_AS_OF)
     assert _receipts(fresh) == receipts[::-1]
     assert original.quarantine_revision == repeated.quarantine_revision == 0
     assert _evidence(original) == _evidence(repeated)
@@ -246,7 +247,10 @@ def test_replay_preserves_evidence_and_training(ontology_facts, replay, tmp_path
     assert diff_reasons == {"explicit_reject": 1}
     diff = json.loads(diff_raw)
     assert diff["metadata"]["eligibility_source"] == "explicit_accept"
-    assert diff["metadata"]["source_ids"]["decision_ids"] == ["decision-recursive"]
+    assert diff["metadata"]["source_ids"]["decision_ids"] == [
+        "decision-added-test",
+        "decision-recursive",
+    ]
     assert diff["metadata"]["source_ids"]["ci_outcome_ids"] == ["green"]
     assert diff["metadata"]["source_ids"]["session_commit_observation_ids"] == ["note"]
     patch = diff["completion"][0]["content"]
@@ -274,7 +278,7 @@ def test_qualified_sources_and_tenant_isolation(
     ontology_facts, ontology_history, replay
 ):
     store, mirrors, alpha = replay(ontology_facts)
-    beta = _snapshot(store, mirrors, "beta")
+    beta = _snapshot(store, mirrors, "beta", expected_as_of=BETA_AS_OF)
     assert {
         (c.org_id, c.session_id, c.inference_call_id) for c in alpha.inference_calls
     } == {("alpha", "one", "recursive"), ("alpha", "one", "alternative")}
@@ -297,7 +301,10 @@ def test_qualified_sources_and_tenant_isolation(
         assert row.attribution_source == AttributionSource.GIT_NOTES
         assert row.repository_identity.repository_id == "101"
         assert row.source_push_id == "both"
-        assert [d.decision_id for d in row.decisions] == ["decision-recursive"]
+        assert [d.decision_id for d in row.decisions] == [
+            "decision-recursive",
+            "decision-added-test",
+        ]
         assert [o.observation_id for o in row.session_commit_observations] == ["note"]
         assert [o.outcome_id for o in row.ci_outcomes] == ["green"]
     [declined] = [
@@ -344,7 +351,7 @@ def test_qualified_sources_and_tenant_isolation(
         for segment in alpha_rollout.segments
         for turn in segment
     ] == [
-        ("recursive", ("decision-recursive",)),
+        ("recursive", ("decision-recursive", "decision-added-test")),
         ("alternative", ("decision-alternative",)),
     ]
 
@@ -409,7 +416,7 @@ def test_changed_decision_identity_breaks_replay(ontology_facts, replay, tmp_pat
     assert original_training["diff-sft"][0] != substituted_training["diff-sft"][0]
     assert json.loads(substituted_training["diff-sft"][0])["metadata"]["source_ids"][
         "decision_ids"
-    ] == ["replacement"]
+    ] == ["decision-added-test", "replacement"]
 
 
 def test_restored_evidence_is_independent_of_revision_allocation(
@@ -420,12 +427,15 @@ def test_restored_evidence_is_independent_of_revision_allocation(
         store, mirrors, before = replay(ontology_facts)
         before_training = _training(before, mirrors, tmp_path / f"before-{index}")
         for org in tenants:
-            decision = (
-                "decision-recursive" if org == "alpha" else "decision-independent"
+            withheld = (
+                {"decision-recursive", "decision-added-test"}
+                if org == "alpha"
+                else {"decision-independent"}
             )
-            store.quarantine_fact(
-                org, FactTable.DEVELOPER_DECISIONS, decision, reason="review"
-            )
+            for decision in sorted(withheld):
+                store.quarantine_fact(
+                    org, FactTable.DEVELOPER_DECISIONS, decision, reason="review"
+                )
             if org == "beta":
                 unaffected = _snapshot(store, mirrors, "alpha")
                 assert unaffected.quarantine_revision == before.quarantine_revision
@@ -434,11 +444,11 @@ def test_restored_evidence_is_independent_of_revision_allocation(
                 hidden = _snapshot(store, mirrors, org)
                 assert _evidence(hidden) != _evidence(before)
                 assert all(
-                    decision not in {d.decision_id for d in row.decisions}
+                    withheld.isdisjoint(d.decision_id for d in row.decisions)
                     for row in hidden.attributed_completions
                 )
                 assert all(
-                    decision not in {d.decision_id for d in turn.decisions}
+                    withheld.isdisjoint(d.decision_id for d in turn.decisions)
                     for rollout in hidden.rollouts
                     for segment in rollout.segments
                     for turn in segment
@@ -447,9 +457,10 @@ def test_restored_evidence_is_independent_of_revision_allocation(
                     hidden, mirrors, tmp_path / f"hidden-{index}"
                 )
                 assert all(raw == b"" for raw, _ in hidden_training.values())
-            store.release_fact(
-                org, FactTable.DEVELOPER_DECISIONS, decision, reason="cleared"
-            )
+            for decision in sorted(withheld):
+                store.release_fact(
+                    org, FactTable.DEVELOPER_DECISIONS, decision, reason="cleared"
+                )
         after = _snapshot(store, mirrors, "alpha")
         after_training = _training(after, mirrors, tmp_path / f"after-{index}")
         assert after.quarantine_revision > before.quarantine_revision

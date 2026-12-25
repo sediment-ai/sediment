@@ -24,6 +24,8 @@ from packages.export.tests.export_factories import inference_call, message
 
 START = datetime(2026, 9, 12, 12, tzinfo=UTC)
 CUTOFF = START + timedelta(minutes=6)
+# Earlier than alpha's newest Fact, so a cross-tenant as_of read is visible.
+BETA_AS_OF = CUTOFF - timedelta(seconds=30)
 REPO = dict(
     repo="demo/math",
     repository_provider="github",
@@ -68,6 +70,19 @@ def scenario_facts(history: OntologyHistory):
                 captured_at=START + timedelta(minutes=3, seconds=minute),
             )
         )
+    # A second Decision on the same call. Its ID sorts before the first one's, while
+    # its source time sorts after, so neither IDs nor receipts can stand in for it.
+    recursive = decisions[0]
+    decisions.append(
+        recursive.model_copy(
+            update=dict(
+                decision_id="decision-added-test",
+                file_path="test_fibonacci.py",
+                occurred_at=recursive.occurred_at + timedelta(seconds=5),
+                captured_at=START + timedelta(minutes=3, seconds=9),
+            )
+        )
+    )
     push = Push(
         org_id="alpha",
         push_id="both",
@@ -81,7 +96,10 @@ def scenario_facts(history: OntologyHistory):
     )
     other = push.model_copy(
         update=dict(
-            org_id="beta", push_id="last", before_sha=history.source, captured_at=CUTOFF
+            org_id="beta",
+            push_id="last",
+            before_sha=history.source,
+            captured_at=BETA_AS_OF,
         )
     )
     observation = SessionCommitObservation(
