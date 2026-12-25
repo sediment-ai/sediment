@@ -1613,8 +1613,9 @@ def test_server_keeps_generated_tokens_out_of_output_and_logs(
     assert (root / "server.env").stat().st_mode & 0o777 == 0o600
 
 
-def test_server_preserves_a_complete_existing_credential_file(
-    tmp_path, local_server_stub
+@pytest.mark.parametrize("scoped", [True, False])
+def test_server_only_adds_missing_scoped_credentials_to_an_existing_file(
+    tmp_path, monkeypatch, local_server_stub, scoped
 ) -> None:
     root = tmp_path / "server-root"
     root.mkdir()
@@ -1634,10 +1635,30 @@ def test_server_preserves_a_complete_existing_credential_file(
         )
         + "OPERATOR_NOTE=preserve-this-line\n"
     )
+    if scoped:
+        original += "SEDIMENT_INGEST_TOKENS={}\n"
     env_file.write_text(original)
     env_file.chmod(0o644)
     assert main(["server", "--root", str(root)]) == 0
-    assert env_file.read_text() == original
+    saved = env_file.read_text()
+    assert saved.startswith(original)
+    added = saved.removeprefix(original)
+    if scoped:
+        assert not added
+    else:
+        # A file from before scoped credentials gains them once.
+        name, _, value = added.strip().partition("=")
+        assert name == "SEDIMENT_INGEST_TOKENS"
+        assert {key: entry["scope"] for key, entry in json.loads(value).items()} == {
+            key: f"ingest:{key}" for key in ("gateway", "ci", "compute")
+        }
+        os.environ.pop("SEDIMENT_INGEST_TOKENS", None)
+        monkeypatch.setenv(
+            "SEDIMENT_MIGRATOR_DATABASE_URL",
+            "postgresql://sediment_migrator:private-migrator@localhost/sediment",
+        )
+        assert main(["server", "--root", str(root)]) == 0
+        assert env_file.read_text() == saved
     assert env_file.stat().st_mode & 0o777 == 0o600
 
 

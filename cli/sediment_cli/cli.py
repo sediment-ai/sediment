@@ -543,7 +543,7 @@ def _demo_credentials(url: str) -> tuple[str, str]:
                     gateway = entry["token"]
             except (ValueError, KeyError, TypeError, RecursionError):
                 raise ValueError(
-                    "check local gateway credentials in server.env"
+                    "no ingest:gateway token in ~/.sediment/server/server.env. If SEDIMENT_INGEST_TOKENS is unset there, restart sediment server to generate it. Otherwise add a gateway entry."
                 ) from None
     client_token = os.getenv("SEDIMENT_INGEST_TOKEN")
     server = current_server()
@@ -554,11 +554,12 @@ def _demo_credentials(url: str) -> tuple[str, str]:
         and server[1].get("capture_authority") == "ingest:client"
     ):
         client_token = server[1].get("capture_token")
-    for scope, token in (("ingest:gateway", gateway), ("ingest:client", client_token)):
+    for scope, token, fix in (
+        ("ingest:gateway", gateway, "Set SEDIMENT_GATEWAY_INGEST_TOKEN."),
+        ("ingest:client", client_token, "Run sediment login --capture <url>."),
+    ):
         if not isinstance(token, str) or not token:
-            raise ValueError(
-                f"demo requires {scope}. Set SEDIMENT_GATEWAY_INGEST_TOKEN and enroll with login --capture."
-            )
+            raise ValueError(f"demo requires {scope}. {fix}")
         proof = probe_me(url, token)
         if proof["authority"] != scope or proof["org_id"] != identity["org_id"]:
             raise ValueError(f"demo requires {scope} for the same organization")
@@ -716,7 +717,7 @@ def _server_credentials(path: Path, *, external: bool) -> tuple[dict[str, str], 
         if not external:
             required.extend(_PASSWORDS)
         additions = {key: secrets.token_hex(32) for key in required if not values[key]}
-        if not content and not values["SEDIMENT_INGEST_TOKENS"]:
+        if not values["SEDIMENT_INGEST_TOKENS"]:
             additions["SEDIMENT_INGEST_TOKENS"] = json.dumps(
                 {
                     name: {"scope": f"ingest:{name}", "token": secrets.token_hex(32)}

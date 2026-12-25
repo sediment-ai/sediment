@@ -230,3 +230,28 @@ def test_demo_checks_both_scopes_before_writing(remote, monkeypatch, key, capsys
     assert token not in output.out + output.err
     assert app.state.fact_store.read_inference_calls(settings.org_id) == []
     assert app.state.fact_store.read_decisions(settings.org_id) == []
+
+
+@pytest.mark.parametrize("entries", [None, "{}"])
+def test_demo_explains_a_missing_local_gateway_credential(
+    tmp_path, monkeypatch, entries
+):
+    env_file = tmp_path / ".sediment/server/server.env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "SEDIMENT_OPERATOR_TOKEN=private-operator\n"
+        + (f"SEDIMENT_INGEST_TOKENS={entries}\n" if entries else "")
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("SEDIMENT_GATEWAY_INGEST_TOKEN")
+    monkeypatch.setattr(
+        cli,
+        "resolve_credentials",
+        lambda: ("http://127.0.0.1:8000", "private-operator"),
+    )
+    monkeypatch.setattr(
+        cli, "probe_me", lambda *_: {"authority": "operator", "org_id": "acme"}
+    )
+    with pytest.raises(ValueError, match="restart sediment server") as failure:
+        cli._demo_credentials("http://127.0.0.1:8000")
+    assert "private-operator" not in str(failure.value)
