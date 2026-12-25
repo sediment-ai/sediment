@@ -3,11 +3,11 @@
 
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-import json
 
 import pytest
 from psycopg import ServerCursor
-from sqlalchemy import event, func, select
+from pydantic import ValidationError
+from sqlalchemy import Text, event, func, select
 
 from sediment_core import (
     ContextCommitAnchor,
@@ -16,7 +16,6 @@ from sediment_core import (
     FactTable,
     InferenceCall,
     InferenceMessage,
-    Push,
     ReasoningPart,
     SessionCommitObservation,
     TextPart,
@@ -43,13 +42,14 @@ def call(identifier="call", *, org="acme", session="session", when=T0):
         session_id=session,
         gateway_provider="litellm",
         observed_at=when,
+        captured_at=when,
         model="model",
         model_provider="provider",
         user_id="private-user",
         input_messages=[
             InferenceMessage(role="empty", parts=[]),
             InferenceMessage(
-                role="user\x00\ud800",
+                role="user é",
                 parts=[TextPart(content="parser"), ReasoningPart(content="plan")],
             ),
         ],
@@ -101,7 +101,7 @@ def source_sizes(engine, discovery):
     if discovery:
         metadata = ("session_id", *metadata)
     size = sum(
-        func.coalesce(func.octet_length(inference_calls.c[name]), 0)
+        func.coalesce(func.octet_length(inference_calls.c[name].cast(Text)), 0)
         for name in (*metadata, "input_messages", "output_messages")
     )
     metadata_size = sum(
@@ -132,31 +132,19 @@ def anchor():
     return ContextCommitAnchor(**IDENTITY, commit_sha="a" * 40)
 
 
-def observe(store):
-    store.store_push(
-        Push(
-            push_id="source-push",
-            org_id="acme",
-            provider="github",
-            repo="acme/repo",
-            clone_url="https://private.invalid/repo",
-            ref="refs/heads/main",
-            before_sha="0" * 40,
-            after_sha="b" * 40,
-            captured_at=T0,
-            **IDENTITY,
-        )
-    )
+def observe(store, **changes):
     store.store_session_commit_observation(
         SessionCommitObservation(
-            observation_id="witness",
-            org_id="acme",
-            repo="acme/repo",
-            session_id="session",
-            commit_sha="a" * 40,
-            source_push_id="source-push",
-            captured_at=T0,
-            **IDENTITY,
+            **dict(
+                observation_id="witness",
+                org_id="acme",
+                repo="acme/repo",
+                session_id="session",
+                commit_sha="a" * 40,
+                captured_at=T0,
+                **IDENTITY,
+            )
+            | changes
         )
     )
 
@@ -354,14 +342,14 @@ def test_stream_cleanup_on_incomplete_consumption(
     if failure == "decode":
         values = call("z").model_dump(mode="python")
         values.update(
-            input_messages="invalid JSON",
-            output_messages="[]",
-            raw="{}",
+            input_messages=[{"parts": "not a list"}],
+            output_messages=[],
             call_alias_count=0,
         )
+        values.pop("schema_version")
         with postgres_engine.begin() as connection:
             connection.execute(inference_calls.insert().values(values))
-    expected = json.JSONDecodeError if failure == "decode" else RuntimeError
+    expected = ValidationError if failure == "decode" else RuntimeError
     with queries(postgres_engine) as recorded:
         with pytest.raises(expected) as caught:
             with postgres_store.read_snapshot() as snapshot:
@@ -578,11 +566,11 @@ def test_stream_never_parses_content_outside_visible_grant(
     ):
         values = call(identifier, org=org, session=session).model_dump(mode="python")
         values.update(
-            input_messages="invalid JSON",
-            output_messages="[]",
-            raw="{}",
+            input_messages=[{"parts": "not a list"}],
+            output_messages=[],
             call_alias_count=0,
         )
+        values.pop("schema_version")
         with postgres_engine.begin() as connection:
             connection.execute(inference_calls.insert().values(values))
     postgres_store.quarantine_fact(
@@ -611,7 +599,7 @@ def test_stream_commit_witnesses_are_accounted_before_transfer(
                 select(
                     sum(
                         func.octet_length(session_commit_observations.c[name])
-                        for name in ("session_id", "observation_id", "source_push_id")
+                        for name in ("session_id", "observation_id")
                     )
                 )
             ).scalar_one()
@@ -628,9 +616,7 @@ def test_stream_commit_witnesses_are_accounted_before_transfer(
             "acme", ["session"], anchor()
         ) as (meta, items):
             assert len(list(items)) == 4
-    assert meta.sessions[0].commit_match == evidence.ContextCommitMatch(
-        "witness", "source-push", T0
-    )
+    assert meta.sessions[0].commit_match == evidence.ContextCommitMatch("witness", T0)
     assert meta.commit == anchor()
     monkeypatch.setattr(evidence, constant, exact - 1)
     with queries(postgres_engine) as recorded:
@@ -651,31 +637,49 @@ def test_stream_commit_witnesses_are_accounted_before_transfer(
     )
 
 
-@pytest.mark.parametrize(
-    "table,identifier",
-    [
-        (FactTable.PUSHES, "source-push"),
-        (FactTable.SESSION_COMMIT_OBSERVATIONS, "witness"),
-    ],
-)
-def test_stream_commit_witness_shares_snapshot_and_parent_visibility(
-    postgres_store, table, identifier
-):
+def test_stream_commit_match_needs_a_visible_observation_and_no_push(postgres_store):
     observe(postgres_store)
+    anchored = ("acme", ["session"], anchor())
     with postgres_store.read_snapshot() as snapshot:
-        with snapshot.stream_context_discovery_source(
-            "acme", ["session"], anchor()
-        ) as (before, items):
-            postgres_store.quarantine_fact("acme", table, identifier, reason="hide")
+        with snapshot.stream_context_discovery_source(*anchored) as (before, items):
+            postgres_store.quarantine_fact(
+                "acme",
+                FactTable.SESSION_COMMIT_OBSERVATIONS,
+                "witness",
+                reason="hide",
+            )
             assert list(items) == []
-    assert before.sessions[0].commit_match is not None
+    assert postgres_store.read_pushes("acme") == []
+    assert before.sessions[0].commit_match == evidence.ContextCommitMatch("witness", T0)
     with postgres_store.read_snapshot() as snapshot:
-        with snapshot.stream_context_discovery_source(
-            "acme", ["session"], anchor()
-        ) as (after, items):
+        with snapshot.stream_context_discovery_source(*anchored) as (after, items):
             assert list(items) == []
     assert after.sessions[0].commit_match is None
     assert after.quarantine_revision > before.quarantine_revision
+
+
+def test_stream_commit_match_reports_one_witness_per_session(postgres_store):
+    observe(postgres_store)
+    observe(
+        postgres_store,
+        observation_id="later",
+        attestation="platform",
+        captured_at=T0 + timedelta(seconds=1),
+    )
+    for changes in (
+        {"observation_id": "foreign", "org_id": "other"},
+        {"observation_id": "fork", "repository_id": "43"},
+        {"observation_id": "ungranted", "session_id": "elsewhere"},
+    ):
+        observe(postgres_store, **changes)
+    with postgres_store.read_snapshot() as snapshot:
+        with snapshot.stream_context_discovery_source(
+            "acme", ["session"], anchor()
+        ) as (meta, items):
+            assert list(items) == []
+    assert [item.commit_match for item in meta.sessions] == [
+        evidence.ContextCommitMatch("witness", T0)
+    ]
 
 
 def test_stream_context_scan_consolidates_preflight_queries(

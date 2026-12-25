@@ -32,6 +32,7 @@ def _call(identifier=CALL, session=SESSION, org="testorg", **overrides):
         model="model/%?#",
         model_provider="provider",
         observed_at=T0,
+        captured_at=T0,
         user_id="private-user",
         raw={"secret": "private-raw"},
         input_messages=[
@@ -94,8 +95,9 @@ def _manifest(client, identifier=CALL, session=SESSION):
 
 
 def test_evidence_routes_preserve_exact_occurrences_and_values(client):
-    call = _call()
-    client.app.state.fact_store.store_inference_call(call)
+    store = client.app.state.fact_store
+    store.store_inference_call(_call())
+    [call] = store.read_inference_calls("testorg")
     inventory = _inventory(client)
     assert inventory.status_code == 200
     assert inventory.headers["cache-control"] == "no-store"
@@ -127,7 +129,7 @@ def test_evidence_routes_preserve_exact_occurrences_and_values(client):
     assert messages[0] == {
         "side": "input",
         "message_index": 0,
-        "role": "user\x00\ud800",
+        "role": "user\ufffd\ufffd",
         "finish_reason": None,
         "parts": [],
     }
@@ -223,10 +225,11 @@ def test_evidence_live_reads_observe_backdated_insert_then_quarantine(client):
     assert _fetch(client).status_code == 409
 
 
-def test_evidence_selected_nonfinite_refuses_complete_packet_only(client):
+def test_evidence_returns_null_for_a_number_json_cannot_represent(client):
     store = client.app.state.fact_store
     store.store_inference_call(
         _call(
+            input_messages=[],
             output_messages=[
                 InferenceMessage(
                     role="assistant",
@@ -237,16 +240,16 @@ def test_evidence_selected_nonfinite_refuses_complete_packet_only(client):
                         ),
                     ],
                 )
-            ]
+            ],
         )
     )
-    assert _manifest(client).status_code == 200
-    assert _fetch(client).status_code == 200
     result = _fetch(client, [_ref(), _ref(part=1)])
-    assert result.status_code == 409
-    assert result.json() == {"detail": {"reason": "non_finite_number"}}
-    assert b"safe" not in result.content
-    assert _inventory(client).status_code == 200
+    assert result.status_code == 200
+    assert result.json()["items"][1]["part"]["result"] == {"value": None}
+    [stored] = store.read_inference_calls("testorg")
+    assert [item.reason.value for item in stored.ingest_transformations] == [
+        "non_finite_number"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -451,7 +454,11 @@ def test_evidence_corrupt_source_returns_controlled_failure_and_releases_capacit
         connection.execute(
             update(inference_calls)
             .where(inference_calls.c.inference_call_id == CALL)
-            .values(output_messages="private-corrupt-message-content")
+            .values(
+                output_messages=[
+                    {"role": "assistant", "parts": [{"type": "private-corrupt"}]}
+                ]
+            )
         )
     response = _fetch(client)
     assert response.status_code == 500

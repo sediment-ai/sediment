@@ -1,6 +1,6 @@
 # ADR 0018 — Separate capture and operator credentials
 
-Status: accepted; [ADR 0022](0022-agent-requested-session-context.md) adds fixed Session retrieval authority; [ADR 0025](0025-authorized-session-candidate-discovery.md) extends it to an explicit Session set; [ADR 0026](0026-grant-scoped-factual-evidence.md) permits factual enumeration and exact reads within that set.
+Status: accepted; [ADR 0022](0022-agent-requested-session-context.md) adds fixed Session retrieval authority; [ADR 0025](0025-authorized-session-candidate-discovery.md) extends it to an explicit Session set; [ADR 0026](0026-grant-scoped-factual-evidence.md) permits factual enumeration and exact reads within that set; [ADR 0032](0032-fact-clocks-attestation-and-native-json.md) persists the verified source.
 
 ## Context
 
@@ -36,12 +36,12 @@ only `ingest:client`. Reserve `operator`, `retrieval` and `legacy`.
 | `ingest:compute` | `/ingest/compute` | `platform` |
 | GitHub HMAC for the configured host | `/ingest/github/*` | `forge_hmac` |
 
-The API passes a typed Verified source to storage. Storage refuses an API
+The API passes a typed `AttestationSource` to storage. Storage refuses an API
 write without one. Only direct offline writers can omit it. A Session commit
-observation stays self-asserted even when it references a known Push.
+observation stays self-asserted even when a known Push contains the commit.
 A provider name such as `github_actions` cannot turn a CI integration's
 claim into a signed delivery. Only the platform can assert a randomized
-Compute allocation. This change does not persist attestation (#598).
+Compute allocation. Storage persists the source as `attestation` (ADR 0032).
 
 One deployment pairs `SEDIMENT_GITHUB_WEBHOOK_SECRET` with
 `SEDIMENT_GITHUB_HOST` (default `github.com`). Verify the raw body before

@@ -10,6 +10,8 @@ from datetime import timedelta
 from uuid import NAMESPACE_URL, uuid5
 
 import zstandard as zstd
+import sqlalchemy
+from sediment_core.postgres_engine import _serialize_json
 from sediment_core import (
     CIOutcome,
     DeveloperDecision,
@@ -19,7 +21,6 @@ from sediment_core import (
     SessionCommitObservation,
 )
 from sediment_derive.mirror import MirrorManager
-from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 
 from scripts.release_rehearsal import scratch_database
@@ -42,6 +43,7 @@ def history(count):
             model_call_id=key,
             inference_call_id=str(uuid5(NAMESPACE_URL, key)),
             observed_at=instant(1, index % 50) - timedelta(days=29),
+            captured_at=instant(1, index % 50) - timedelta(days=29),
             input_messages=[],
             output_messages=[],
         )
@@ -65,6 +67,11 @@ def sizes(engine):
                 strict=True,
             )
         )
+
+
+def create_engine(url, **options):
+    """Open a plain engine that writes JSON exactly as the service does."""
+    return sqlalchemy.create_engine(url, json_serializer=_serialize_json, **options)
 
 
 class Codec:
@@ -122,7 +129,7 @@ def measure_session(conn, sid, report, group, calls):
         )
     ]
     rows = conn.exec_driver_sql(
-        "SELECT input_messages,output_messages,raw FROM inference_calls WHERE session_id=%s AND org_id=%s ORDER BY observed_at,inference_call_id",
+        "SELECT input_messages::text,output_messages::text,raw::text FROM inference_calls WHERE session_id=%s AND org_id=%s ORDER BY observed_at,inference_call_id",
         (sid, ORG),
     )
     count = 0
@@ -252,7 +259,7 @@ def training_fixture(store, first, root, groups):
         provider="github",
         clone_url=str(path),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
     )
     store.store_push(push)
@@ -262,7 +269,6 @@ def training_fixture(store, first, root, groups):
             observation_id="obs-520",
             commit_sha=head,
             session_id=first.session_id,
-            source_push_id=push.push_id,
         )
     )
     MirrorManager(str(root / "mirrors")).ensure(push)

@@ -27,10 +27,9 @@ from sediment_capture import (
     NativeEventsResult,
     validate_native_events,
 )
-from sediment_core import FactStore, RepositoryIdentityConflict
+from sediment_core import AttestationSource, FactStore, RepositoryIdentityConflict
 from starlette.concurrency import run_in_threadpool
 
-from sediment_core.store import VerifiedSource
 
 from ..config import settings
 from ..deps import get_store, require_ingest
@@ -81,7 +80,7 @@ def attach_events_openapi_schema(spec: dict[str, object]) -> None:
 
 
 def _store_native_facts(
-    store: FactStore, validated: NativeEventsResult, source: VerifiedSource
+    store: FactStore, validated: NativeEventsResult, source: AttestationSource
 ) -> tuple[list[tuple[str, int, int]], int]:
     commit_stored = 0
     commit_conflicts = 0
@@ -143,7 +142,7 @@ def _store_native_facts(
 )
 async def ingest_events(
     request: Request,
-    source: VerifiedSource = Depends(require_ingest("ingest:client")),
+    source: AttestationSource = Depends(require_ingest("ingest:client")),
     store: FactStore = Depends(get_store),
 ) -> EventsIngestResponse:
     raw_body = await request.body()

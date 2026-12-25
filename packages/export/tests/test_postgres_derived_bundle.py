@@ -43,6 +43,7 @@ def _call() -> InferenceCall:
         ],
         model_call_id="model-call-1",
         observed_at=T0,
+        captured_at=T0,
         raw={"large-provider-field": "x" * 100_000},
     )
 
@@ -141,11 +142,11 @@ def add_unrelated_history(engine, org_id, at):
         )
         connection.exec_driver_sql(
             """INSERT INTO inference_calls
-               (schema_version,inference_call_id,org_id,session_id,gateway_provider,
-                observed_at,call_alias_count,input_messages,output_messages,raw)
-               SELECT 1,'prior-'||i,%s,'prior','litellm',%s,0,'[]','[]','{}'
+               (inference_call_id,org_id,session_id,gateway_provider,
+                observed_at,captured_at,call_alias_count,input_messages,output_messages,raw)
+               SELECT 'prior-'||i,%s,'prior','litellm',%s,%s,0,'[]','[]','{}'
                FROM generate_series(1,50001) i""",
-            (org_id, at),
+            (org_id, at, at),
         )
 
 
@@ -161,6 +162,7 @@ def test_scoped_sessions_match_small_population(
         _call().model_copy(
             update=dict(
                 observed_at=T0 - timedelta(days=14),
+                captured_at=T0 - timedelta(days=14),
                 inference_call_id="early",
                 model_call_id="early",
             )
@@ -192,6 +194,7 @@ def test_disjoint_scoring_windows_include_endpoints_and_skip_history(
                     "inference_call_id": identity,
                     "model_call_id": identity,
                     "observed_at": when,
+                    "captured_at": when,
                 }
             )
         )
@@ -212,11 +215,11 @@ def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
             )
             connection.exec_driver_sql(
                 """INSERT INTO inference_calls
-                   (schema_version,inference_call_id,org_id,session_id,gateway_provider,
-                    observed_at,call_alias_count,input_messages,output_messages,raw)
-                   SELECT 1,'call-'||i,%s,'only','litellm',%s,0,'[]','[]','{}'
+                   (inference_call_id,org_id,session_id,gateway_provider,
+                    observed_at,captured_at,call_alias_count,input_messages,output_messages,raw)
+                   SELECT 'call-'||i,%s,'only','litellm',%s,%s,0,'[]','[]','{}'
                    FROM generate_series(1,%s) i""",
-                (org_id, at, count),
+                (org_id, at, at, count),
             )
             return
         connection.exec_driver_sql(
@@ -227,11 +230,11 @@ def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
         )
         connection.exec_driver_sql(
             """INSERT INTO inference_calls
-               (schema_version,inference_call_id,org_id,session_id,gateway_provider,
-                observed_at,call_alias_count,input_messages,output_messages,raw)
-               SELECT 1,'call-'||i,%s,'sess-'||i,'litellm',%s,0,'[]','[]','{}'
+               (inference_call_id,org_id,session_id,gateway_provider,
+                observed_at,captured_at,call_alias_count,input_messages,output_messages,raw)
+               SELECT 'call-'||i,%s,'sess-'||i,'litellm',%s,%s,0,'[]','[]','{}'
                FROM generate_series(1,%s) i""",
-            (org_id, at, count),
+            (org_id, at, at, count),
         )
 
 

@@ -72,12 +72,12 @@ def test_scoped_reports_ignore_unrelated_facts(
     with postgres_engine.begin() as conn:
         conn.exec_driver_sql(
             """
-        INSERT INTO inference_calls(schema_version,inference_call_id,org_id,session_id,gateway_provider,
-        input_messages,output_messages,call_alias_count,observed_at,raw)
-        SELECT 1,'old-'||i,%s,'prior-0','litellm','[]','[]',0,%s,'{}'
+        INSERT INTO inference_calls(inference_call_id,org_id,session_id,gateway_provider,
+        input_messages,output_messages,call_alias_count,observed_at,captured_at,raw)
+        SELECT 'old-'||i,%s,'prior-0','litellm','[]','[]',0,%s,%s,'{}'
         FROM generate_series(1,50001) i
         """,
-            (ORG, START - timedelta(days=60)),
+            (ORG, *[START - timedelta(days=60)] * 2),
         )
     for family in ("ci", "push", "notes", "decisions", "edits"):
         grow(postgres_engine, family, 50001)
@@ -366,6 +366,7 @@ def test_share_candidate_windows_are_inclusive_and_disjoint(postgres_store):
                 inference_call_id=str(i),
                 gateway_provider="litellm",
                 observed_at=at,
+                captured_at=at,
                 input_messages=[],
                 output_messages=[],
             )

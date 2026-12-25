@@ -19,6 +19,7 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    ConfigDict,
     Field,
     WithJsonSchema,
     field_validator,
@@ -34,6 +35,16 @@ def _now() -> datetime:
 
 def _uuid() -> str:
     return str(uuid.uuid4())
+
+
+# One definition for Python, PostgreSQL's btrim checks and the TypeScript client.
+# Unicode spaces are part of an identity, so trimming can't merge two of them.
+IDENTITY_TRIM_CHARACTERS = " \t\n\r"
+
+
+def trim_identity(value: str) -> str:
+    """Remove the canonical ASCII padding around an identity."""
+    return value.strip(IDENTITY_TRIM_CHARACTERS)
 
 
 def _scalar_identity(value: str) -> str:
@@ -59,7 +70,7 @@ ScalarIdentity = Annotated[
 
 
 def _non_empty_id(v: str) -> str:
-    v = v.strip()
+    v = trim_identity(v)
     if not v:
         raise ValueError("must be a non-empty id (ADR 0002)")
     return v
@@ -83,6 +94,9 @@ _PROVIDER_REPOSITORY_ID_RE = re.compile(r"[1-9][0-9]{0,19}")
 
 
 def _forge_host(value: str) -> str:
+    # str.lower() maps some non-ASCII letters to ASCII ones (U+212A becomes k).
+    if not value.isascii():
+        raise ValueError("forge host must be an ASCII DNS hostname without a port")
     value = value.lower()
     if len(value) > 253 or not _FORGE_HOST_RE.fullmatch(value):
         raise ValueError("forge host must be an ASCII DNS hostname without a port")
@@ -100,8 +114,8 @@ ProviderRepositoryId = Annotated[
     ScalarIdentity, AfterValidator(_provider_repository_id)
 ]
 
-# Descriptive values preserve exceptional content with the same logical trim
-# and nonempty rules that these fields used before ADR 0015.
+# Descriptive values share the identity trim and nonempty rules. The store
+# replaces code points that PostgreSQL can't hold and records it (ADR 0032).
 NonEmptyContent = Annotated[str, AfterValidator(_non_empty_id)]
 
 
@@ -109,8 +123,7 @@ CI_REASON_MAX_LENGTH = 4096
 
 
 def _ci_reason(value: str) -> str:
-    # Pydantic's native string max_length first requires UTF-8 encoding.
-    # Logical content length must also accept preserved surrogate code points.
+    # Pydantic's native max_length rejects surrogates, which the store replaces.
     if len(value) > CI_REASON_MAX_LENGTH:
         raise ValueError(
             f"CI reason must have at most {CI_REASON_MAX_LENGTH} characters"
@@ -132,7 +145,7 @@ def normalize_commit_sha(v: str) -> str:
     """Full-length commit sha, stripped and lowercased; raises ValueError
     otherwise. Public so the fail-soft capture parsers apply the same
     definition and skip-and-log instead of raising."""
-    v = v.strip().lower()
+    v = trim_identity(v).lower()
     if _COMMIT_SHA_RE.fullmatch(v) is None:
         raise ValueError("must be a full-length commit sha (40 or 64 hex chars)")
     return v
@@ -153,8 +166,11 @@ def normalize_repo_slug(v: str) -> str:
     """``owner/repo``, stripped and lowercased; raises ValueError otherwise.
     Public so the fail-soft webhook parsers can degrade to None instead of
     raising."""
-    v = v.strip().lower()
-    _scalar_identity(v)
+    v = trim_identity(v)
+    # Forge names are ASCII. Lowercasing first could merge two spellings.
+    if not v.isascii() or "\x00" in v:
+        raise ValueError('must be an ASCII "owner/repo"')
+    v = v.lower()
     owner, sep, name = v.partition("/")
     if not sep or not owner or not name or "/" in name:
         raise ValueError('must be "owner/repo"')
@@ -179,11 +195,11 @@ def _branch_name(v: str) -> str:
     # silently differs from its read-back. A branch literally named
     # "refs/heads/main" conflates with "main" — inherent: the wire form
     # cannot carry that distinction.
-    v = v.strip()
+    v = trim_identity(v)
     while v.startswith("refs/heads/"):
         # Re-strip after each removal: "refs/heads/ main" must reach the
         # same fixed point as " main", or stored and read-back diverge.
-        v = v.removeprefix("refs/heads/").strip()
+        v = trim_identity(v.removeprefix("refs/heads/"))
     return v
 
 
@@ -191,7 +207,7 @@ BranchName = Annotated[ScalarIdentity, AfterValidator(_branch_name)]
 
 
 def _model_name(v: str) -> str:
-    v = v.strip()
+    v = trim_identity(v)
     if not v:
         raise ValueError("model must be non-empty when present")
     return v
@@ -206,14 +222,10 @@ def _model_name(v: str) -> str:
 ModelName = Annotated[ScalarIdentity, AfterValidator(_model_name)]
 
 
-def _stripped(v: str) -> str:
-    return v.strip()
-
-
 # Workflow names are descriptive. A path identifies a workflow definition;
 # both preserve the existing stripped-empty sentinel where accepted.
-WorkflowName = Annotated[str, AfterValidator(_stripped)]
-WorkflowPath = Annotated[ScalarIdentity, AfterValidator(_stripped)]
+WorkflowName = Annotated[str, AfterValidator(trim_identity)]
+WorkflowPath = Annotated[ScalarIdentity, AfterValidator(trim_identity)]
 
 
 # A fact's join key is never an abbreviation: attribution, rollouts,
@@ -312,6 +324,14 @@ class FactTable(StrEnum):
     COMPUTE_ALLOCATIONS = "compute_allocations"
 
 
+class PushCommitCoverage(StrEnum):
+    """How much of a push its captured commit list names."""
+
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    UNKNOWN = "unknown"
+
+
 class ComputeAllocationSource(StrEnum):
     """Who chose a Compute allocation. Only ``randomized`` assignment supports
     a causal comparison between allocations; every other source is
@@ -330,6 +350,52 @@ class ComputeAllocationSource(StrEnum):
 class QuarantineAction(StrEnum):
     QUARANTINE = "quarantine"
     RELEASE = "release"
+
+
+class AttestationSource(StrEnum):
+    """Authority the receiving API verified, independent of payload metadata."""
+
+    CLIENT = "client_self_asserted"
+    GATEWAY = "gateway"
+    CI = "ci_integration"
+    PLATFORM = "platform"
+    FORGE = "forge_hmac"
+
+
+class TransformationOperation(StrEnum):
+    REDACTED = "redacted"
+    REPLACED = "replaced"
+    NULLED = "nulled"
+
+
+class TransformationReason(StrEnum):
+    """Closed vocabulary for changes to captured content before storage."""
+
+    STRUCTURED_CREDENTIAL = "structured_credential"
+    AUTHORIZATION_HEADER = "authorization_header"
+    API_KEY_ASSIGNMENT = "api_key_assignment"
+    BEARER_TOKEN = "bearer_token"
+    PROVIDER_KEY = "provider_key"
+    URL_CREDENTIALS = "url_credentials"
+    NUL_CODE_POINT = "nul_code_point"
+    UNPAIRED_SURROGATE = "unpaired_surrogate"
+    NON_FINITE_NUMBER = "non_finite_number"
+    NUMBER_OUT_OF_RANGE = "number_out_of_range"
+
+
+class IngestTransformation(BaseModel):
+    """One audited kind of change to one captured location (ADR 0032).
+
+    ``location`` names Fact fields and array positions. It stops at captured
+    objects, because their keys are content too. No field echoes the original.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    location: str = Field(pattern=r"^(/[a-z_]+|/[0-9]+)+$")
+    operation: TransformationOperation
+    reason: TransformationReason
+    count: int = Field(ge=1, le=2**63 - 1, strict=True)
 
 
 class TextPart(BaseModel):
@@ -401,8 +467,14 @@ class InferenceCall(BaseModel):
     output_tokens: int | None = Field(default=None, ge=0, le=2**63 - 1)
     duration_ms: int | None = Field(default=None, ge=0, le=2**63 - 1)
     model_call_id: NonEmptyId | None = None
+    # The gateway's clock when it observed the call. It orders calls and bounds
+    # cohorts; it never says when Sediment could first read the Fact.
     observed_at: UtcRepresentableDatetime = Field(default_factory=_now)
+    # Provider completion time. None when the source doesn't report one.
+    occurred_at: UtcRepresentableDatetime | None = None
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -454,6 +526,7 @@ class DeveloperDecision(BaseModel):
     occurred_at: UtcRepresentableDatetime
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
 
 class EditObservation(BaseModel):
@@ -517,6 +590,7 @@ class EditObservation(BaseModel):
     occurred_at: UtcRepresentableDatetime  # transcript timestamp; dedup key uses coalesce(edit_part_index, -1) — see uq_edit_observations_call
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
 
 class RejectedEdit(BaseModel):
@@ -554,6 +628,7 @@ class RejectedEdit(BaseModel):
     # (org, agent_harness, session, call_id) — see uq_rejected_edits_call)
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
 
 class RetryLinkage(BaseModel):
@@ -577,11 +652,12 @@ class RetryLinkage(BaseModel):
     occurred_at: UtcRepresentableDatetime
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
     @field_validator("file_path")
     @classmethod
     def _require_file_path(cls, value: str) -> str:
-        value = value.strip()
+        value = trim_identity(value)
         if not value:
             raise ValueError("retry linkage file path must be non-empty")
         return value
@@ -605,7 +681,8 @@ class ComputeAllocation(BaseModel):
     claim that the allocation changed completion time.
 
     ``occurred_at`` is the sender's clock. Derivations order a Session's
-    allocations by it and never compare it with gateway-observed times.
+    allocations by it, then by ``allocation_seq`` when resizes share an instant,
+    and never compare it with gateway-observed times.
     Units are lossless integers: millicores (1000 = one CPU) and bytes. An
     absent value is unknown, never zero; at least one is present.
     """
@@ -621,6 +698,11 @@ class ComputeAllocation(BaseModel):
     # Dedup-index component: aware like DeveloperDecision.occurred_at, and
     # UTC-representable so a stored allocation can always be read back.
     occurred_at: UtcRepresentableDatetime
+    # The sender's own resize counter. None when the platform has none.
+    allocation_seq: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
+    # The store replaces this with the source that the API verified. An offline
+    # writer that says nothing gets the weakest claim.
+    attestation: AttestationSource = AttestationSource.CLIENT
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
     @model_validator(mode="after")
@@ -672,8 +754,11 @@ class CIOutcome(_RepositoryFact):
     provider: CIProvider
     # Provider-issued pipeline-run identity. Every capture door must supply it;
     # URL is only a location and retries can reuse it. The value must be unique
-    # within the deployment organization and normalized provider namespace.
+    # within the deployment organization and one CI instance.
     run_id: NonEmptyId
+    # Host of the CI system, which can differ from the Git forge. None when the
+    # sender doesn't name it.
+    ci_instance_host: ForgeHost | None = None
     # None means the provider didn't report an attempt. The UNIQUE index treats
     # absent attempts of one run as equal.
     run_attempt: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
@@ -704,11 +789,18 @@ class CIOutcome(_RepositoryFact):
     source_event_type: NonEmptyContent | None = None
     source_spec_version: NonEmptyContent | None = None
     source_event_id: NonEmptyId | None = None
-    # Mirrors _extract_pr_number's guard (1..int64) so a future third
-    # door cannot overflow PostgreSQL BIGINT at INSERT.
-    pr_number: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
+    # Every pull request the provider associates with the run, in ascending
+    # order. Empty means that the provider named none.
+    pr_numbers: Annotated[
+        list[Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]],
+        AfterValidator(lambda numbers: sorted(set(numbers))),
+    ] = Field(default_factory=list)
+    attestation: AttestationSource = AttestationSource.CLIENT
+    # Source event time. None when the source doesn't document one.
+    occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
 
 class Push(_RepositoryFact):
@@ -725,21 +817,54 @@ class Push(_RepositoryFact):
     ref: NonEmptyId  # e.g. "refs/heads/main"
     # Push carries no `raw`, so normalizing case here discards the original
     # spelling — theoretical, GitHub always sends lowercase.
-    before_sha: CommitSha
+    before_sha: CommitSha | None  # None = the push created the branch
     after_sha: CommitSha
     forced: bool = False
+    # Commits that the forge listed, in its order. A list that isn't `complete`
+    # never proves that an unlisted commit is outside the push.
+    commit_shas: list[CommitSha] = Field(default_factory=list)
+    commit_coverage: PushCommitCoverage = PushCommitCoverage.UNKNOWN
+    declared_commit_count: int | None = Field(
+        default=None, ge=0, le=2**63 - 1, strict=True
+    )
+    # Source event time. None when the source doesn't document one.
+    occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
+
+    @field_validator("before_sha")
+    @classmethod
+    def _require_a_real_commit(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip("0"):
+            raise ValueError("branch creation has no before_sha; send None")
+        return value
+
+    @model_validator(mode="after")
+    def _require_consistent_coverage(self) -> Push:
+        listed, declared = len(self.commit_shas), self.declared_commit_count
+        if declared is not None and listed > declared:
+            raise ValueError("push lists more commits than it declares")
+        if self.commit_coverage is PushCommitCoverage.COMPLETE and declared not in (
+            None,
+            listed,
+        ):
+            raise ValueError("complete push coverage requires every declared commit")
+        if self.commit_coverage is PushCommitCoverage.PARTIAL and declared == listed:
+            raise ValueError("partial push coverage requires a missing commit")
+        return self
 
 
 class SessionCommitObservation(_RepositoryFact):
-    """The first time Sediment observes a Git-note Session-to-commit edge."""
+    """The first time one source reports a Session-to-commit edge."""
 
     observation_id: NonEmptyId = Field(default_factory=_uuid)
     org_id: OrgId
     repo: RequiredRepoSlug
     commit_sha: CommitSha
     session_id: NonEmptyId
-    source_push_id: NonEmptyId
+    attestation: AttestationSource = AttestationSource.CLIENT
+    # Source event time. None when the source doesn't document one.
+    occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
 
@@ -786,6 +911,8 @@ class PullRequestMerge(_PullRequestFact):
     merge_commit_sha: CommitSha
     merged_at: UtcRepresentableDatetime
     source_event_id: NonEmptyId | None = None
+    # Source event time. None when the source doesn't document one.
+    occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
 
@@ -808,6 +935,8 @@ class PullRequestRevision(_PullRequestFact):
     base_sha: CommitSha
     previous_head_sha: CommitSha | None = None
     source_event_id: NonEmptyId | None = None
+    # Source event time. None when the source doesn't document one.
+    occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
 
 
@@ -862,7 +991,8 @@ class QuarantineRecord(BaseModel):
     @field_validator("reason")
     @classmethod
     def _reason_required(cls, v: str) -> str:
-        # An exclusion without a recorded reason is how audit trails die.
+        # An exclusion without a recorded reason is how audit trails die. An
+        # operator can retype a reason, so nothing here is replaced silently.
         if not v.strip():
             raise ValueError("reason is required")
-        return v
+        return _scalar_identity(v)

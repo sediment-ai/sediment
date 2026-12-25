@@ -301,7 +301,7 @@ def _find_commit_owner(
                 resolved.key == key
                 and push.after_sha != commit_sha
                 and not push.forced
-                and bool(push.before_sha.strip("0"))
+                and push.before_sha is not None
                 and push.before_sha not in (commit_sha, push.after_sha)
             )
             candidates.append((push, resolved, needs_range))
@@ -597,10 +597,7 @@ def _derive_attribution_result(
         (call, tokens)
         for call, tokens in candidates
         if getattr(call, "org_id", org_id) == org_id
-        and (
-            as_of is None
-            or inference_observed_at(call).astimezone(UTC) <= as_of.astimezone(UTC)
-        )
+        and (as_of is None or call.captured_at.astimezone(UTC) <= as_of.astimezone(UTC))
     ]
     if not candidates:
         result.skipped["no_inference_call_candidates"] += len(pushes)

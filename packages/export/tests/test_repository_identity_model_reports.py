@@ -40,7 +40,7 @@ def _evidence(
         repo=repo,
         clone_url="/synthetic/remote.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=SHA,
         captured_at=AT,
         **identity,
@@ -51,7 +51,6 @@ def _evidence(
         repo=repo,
         commit_sha=SHA,
         session_id=f"session{suffix}",
-        source_push_id=push.push_id,
         captured_at=AT,
         **identity,
     )
@@ -75,6 +74,7 @@ def _evidence(
         gateway_provider="litellm",
         model=model,
         observed_at=AT,
+        captured_at=AT,
         input_messages=[],
         output_messages=[],
     )
@@ -159,15 +159,12 @@ def test_model_ci_trials_separate_reused_slug_lifetimes():
     assert [row.ci_linked for row in result.rows] == [2, 2]
 
 
-def test_identified_report_without_context_keeps_direct_population_and_counts_loss():
+def test_report_without_context_joins_ci_through_the_observed_identity():
     call, row, *_ = _evidence()
     report = build_model_report_result([call], [row], now=LATER)
     assert report.rows[0].completions == report.rows[0].attributed_inference_calls == 1
-    assert report.rows[0].ci_linked == 0
-    assert (
-        report.repository_skipped["attribution_edges"]["repository_identity_unresolved"]
-        == 1
-    )
+    assert report.rows[0].ci_linked == 1
+    assert "attribution_edges" not in report.repository_skipped
 
 
 def test_context_boundary_is_default_and_later_ci_stays_absent():

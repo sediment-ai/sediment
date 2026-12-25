@@ -62,7 +62,6 @@ def _observe(store: FactStore, push: Push, commit_sha: str, *session_ids: str) -
                 repository_id=push.repository_id,
                 commit_sha=commit_sha,
                 session_id=session_id,
-                source_push_id=push.push_id,
             )
         )
 
@@ -112,6 +111,7 @@ def _inference_call(
         output_tokens=20,
         duration_ms=50,
         observed_at=observed_at,
+        captured_at=observed_at,
     )
 
 
@@ -126,9 +126,7 @@ def test_grain_is_commit_not_file_notes_only_full_share(
     (work / "math_utils.py").write_text(MATH)
     (work / "cart.py").write_text(CART)
     head = commit_all(work, "add math and cart")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "sess-1")
     captured = push.captured_at - timedelta(minutes=5)
     store.store_inference_call(_inference_call("sess-1", MATH, observed_at=captured))
@@ -156,9 +154,7 @@ def test_supplied_note_snapshot_controls_attribution_and_plausibility(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(MATH)
     head = commit_all(work, "add math")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "later")
     store.store_inference_call(
         _inference_call(
@@ -188,9 +184,7 @@ def test_unnoted_jaccard_match_classified_jaccard(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(MATH)
     head = commit_all(work, "add math")  # no note
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(
         _inference_call(
             "sess-1", MATH, observed_at=push.captured_at - timedelta(minutes=5)
@@ -217,9 +211,7 @@ def test_agent_plausible_commit_without_any_match_is_unattributed(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(MATH)
     head = commit_all(work, "add math")  # no note
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(
         _inference_call(
             "sess-unrelated",
@@ -247,9 +239,7 @@ def test_zero_agent_activity_repo_excluded_entirely(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(MATH)
     head = commit_all(work, "add math")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(
         _inference_call(
             "sess-far", MATH, observed_at=push.captured_at - timedelta(days=10)
@@ -266,7 +256,7 @@ def test_determinism_shuffled_insertion_order(
     (work / "math_utils.py").write_text(MATH)
     head = commit_all(work, "add math")
     store_a, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
+        tmp_path, postgres_store, work, None, head
     )
     captured = push.captured_at - timedelta(minutes=5)
     first = _inference_call("sess-1", MATH, observed_at=captured).model_copy(
@@ -314,7 +304,7 @@ def test_read_attribution_candidates_called_once_across_repos(
             repository_id=str(100 + index),
             clone_url=str(remote),
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha=head,
         )
         mirrors.ensure(push)
@@ -641,7 +631,7 @@ def test_mirror_absent_explicit_boundary_enforces_limits_without_hydrating(
         repository_id=IDENTITY.repository_id,
         clone_url="https://github.com/acme-corp/backend-service.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=now - timedelta(hours=1),
     )
@@ -741,7 +731,7 @@ def test_mirror_absent_explicit_boundary_preserves_note_binding_skips(
         repository_id=IDENTITY.repository_id,
         clone_url="https://github.com/acme-corp/backend-service.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=now - timedelta(hours=1),
     )
@@ -763,7 +753,6 @@ def test_mirror_absent_explicit_boundary_preserves_note_binding_skips(
             repository_id=IDENTITY.repository_id,
             commit_sha="b" * 40,
             session_id="sess-orphan",
-            source_push_id=quarantined_push.push_id,
             captured_at=now - timedelta(minutes=30),
         )
     )
@@ -786,4 +775,5 @@ def test_mirror_absent_explicit_boundary_preserves_note_binding_skips(
         )
     assert res.rows == []
     assert res.skipped["mirror_absent"] == 1
-    assert res.skipped["repository_source_absent"] == 1
+    # The observation proves its own repository, so its Push can't decline it.
+    assert "repository_source_absent" not in res.skipped

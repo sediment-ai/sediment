@@ -265,6 +265,7 @@ def _seed_completion(store: FactStore, *, session_id: str = "sess-remote-1") -> 
             output_tokens=1,
             duration_ms=1,
             observed_at=datetime.now(UTC),
+            captured_at=datetime.now(UTC),
         )
     )
 
@@ -698,6 +699,7 @@ def seeded_attribution(tmp_path, client, monkeypatch) -> str:
             duration_ms=50,
             model_call_id="call-query",
             observed_at=datetime.now(UTC),
+            captured_at=datetime.now(UTC),
         )
     )
     store.store_decision(

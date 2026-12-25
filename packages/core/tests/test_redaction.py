@@ -22,7 +22,7 @@ from sediment_core import (
     Push,
     REDACTION_MARKER,
     RejectedEdit,
-    RedactionReason,
+    TransformationReason,
     ReasoningPart,
     TextPart,
     ToolCallPart,
@@ -85,9 +85,9 @@ def test_redacts_nested_structured_and_text_credentials() -> None:
     }
     assert counts == Counter(
         {
-            RedactionReason.STRUCTURED_CREDENTIAL: 2,
-            RedactionReason.BEARER_TOKEN: 1,
-            RedactionReason.PROVIDER_KEY: 1,
+            TransformationReason.STRUCTURED_CREDENTIAL: 2,
+            TransformationReason.BEARER_TOKEN: 1,
+            TransformationReason.PROVIDER_KEY: 1,
         }
     )
 
@@ -136,9 +136,9 @@ def test_redacts_inference_parts_without_changing_identity() -> None:
     assert redacted.output_messages[0].parts[1].id == identity
     assert counts == Counter(
         {
-            RedactionReason.API_KEY_ASSIGNMENT: 1,
-            RedactionReason.AUTHORIZATION_HEADER: 1,
-            RedactionReason.BEARER_TOKEN: 1,
+            TransformationReason.API_KEY_ASSIGNMENT: 1,
+            TransformationReason.AUTHORIZATION_HEADER: 1,
+            TransformationReason.BEARER_TOKEN: 1,
         }
     )
 
@@ -159,7 +159,7 @@ def test_redacts_readable_reasoning_without_dropping_the_part() -> None:
     assert redacted.output_messages[0].parts == [
         ReasoningPart(content=f"Authorization: Bearer {REDACTION_MARKER}")
     ]
-    assert counts == Counter({RedactionReason.AUTHORIZATION_HEADER: 1})
+    assert counts == Counter({TransformationReason.AUTHORIZATION_HEADER: 1})
 
 
 def test_cross_part_credential_propagation_is_recursive() -> None:
@@ -201,7 +201,7 @@ def test_cross_part_credential_propagation_is_recursive() -> None:
         "nested": [REDACTION_MARKER]
     }
     assert redacted.raw == {"echo": {"value": REDACTION_MARKER}}
-    assert counts == Counter({RedactionReason.STRUCTURED_CREDENTIAL: 4})
+    assert counts == Counter({TransformationReason.STRUCTURED_CREDENTIAL: 4})
 
 
 def test_redacts_applied_and_rejected_edit_text_without_changing_paths() -> None:
@@ -237,13 +237,13 @@ def test_redacts_applied_and_rejected_edit_text_without_changing_paths() -> None
     assert redacted_applied.file_path == path
     assert applied_counts == Counter(
         {
-            RedactionReason.API_KEY_ASSIGNMENT: 1,
-            RedactionReason.BEARER_TOKEN: 1,
+            TransformationReason.API_KEY_ASSIGNMENT: 1,
+            TransformationReason.BEARER_TOKEN: 1,
         }
     )
     assert redacted_rejected.proposed == REDACTION_MARKER
     assert redacted_rejected.file_path == path
-    assert rejected_counts == Counter({RedactionReason.PROVIDER_KEY: 1})
+    assert rejected_counts == Counter({TransformationReason.PROVIDER_KEY: 1})
 
 
 def test_redacts_ci_reason_without_changing_run_identity() -> None:
@@ -265,7 +265,7 @@ def test_redacts_ci_reason_without_changing_run_identity() -> None:
 
     assert redacted.reason == f"Authorization: Bearer {REDACTION_MARKER}"
     assert redacted.run_id == "sk-proj-runidentitymustnotchange"
-    assert counts == Counter({RedactionReason.AUTHORIZATION_HEADER: 1})
+    assert counts == Counter({TransformationReason.AUTHORIZATION_HEADER: 1})
 
 
 def test_clamps_ci_reason_grown_past_max_length_by_redaction() -> None:
@@ -290,7 +290,7 @@ def test_clamps_ci_reason_grown_past_max_length_by_redaction() -> None:
     assert len(redacted.reason) <= 4096
     assert redacted.reason.endswith(REDACTION_MARKER)
     assert '"x"' not in redacted.reason
-    assert counts == Counter({RedactionReason.STRUCTURED_CREDENTIAL: 1})
+    assert counts == Counter({TransformationReason.STRUCTURED_CREDENTIAL: 1})
     assert redacted.run_id == "run-clamp"
     CIOutcome.model_validate(redacted.model_dump(mode="python"))
     re_redacted, second_counts = redact_fact(redacted)
@@ -314,9 +314,9 @@ def test_redaction_is_idempotent() -> None:
     assert redacted_twice == redacted_once
     assert first_counts == Counter(
         {
-            RedactionReason.STRUCTURED_CREDENTIAL: 2,
-            RedactionReason.PROVIDER_KEY: 1,
-            RedactionReason.API_KEY_ASSIGNMENT: 1,
+            TransformationReason.STRUCTURED_CREDENTIAL: 2,
+            TransformationReason.PROVIDER_KEY: 1,
+            TransformationReason.API_KEY_ASSIGNMENT: 1,
         }
     )
     assert second_counts == Counter()
@@ -346,32 +346,32 @@ def test_redaction_ignores_low_confidence_text() -> None:
         (
             '{"api_key":"json-secret-1234567890"}',
             f'{{"api_key":"{REDACTION_MARKER}"}}',
-            RedactionReason.STRUCTURED_CREDENTIAL,
+            TransformationReason.STRUCTURED_CREDENTIAL,
         ),
         (
             '{"api_key":"short"}',
             f'{{"api_key":"{REDACTION_MARKER}"}}',
-            RedactionReason.STRUCTURED_CREDENTIAL,
+            TransformationReason.STRUCTURED_CREDENTIAL,
         ),
         (
             '"x-api-key": "header-secret-1234567890"',
             f'"x-api-key": "{REDACTION_MARKER}"',
-            RedactionReason.STRUCTURED_CREDENTIAL,
+            TransformationReason.STRUCTURED_CREDENTIAL,
         ),
         (
             "AZURE_OPENAI_API_KEY=azure-secret-1234567890",
             f"AZURE_OPENAI_API_KEY={REDACTION_MARKER}",
-            RedactionReason.API_KEY_ASSIGNMENT,
+            TransformationReason.API_KEY_ASSIGNMENT,
         ),
         (
             "GOOGLE_GENERATIVE_AI_API_KEY='google-secret-1234567890'",
             f"GOOGLE_GENERATIVE_AI_API_KEY='{REDACTION_MARKER}'",
-            RedactionReason.API_KEY_ASSIGNMENT,
+            TransformationReason.API_KEY_ASSIGNMENT,
         ),
     ],
 )
 def test_redacts_credential_assignments(
-    content: str, expected: str, reason: RedactionReason
+    content: str, expected: str, reason: TransformationReason
 ) -> None:
     redacted, counts = redact_fact(_inference_call(output_text=content))
 
@@ -394,7 +394,7 @@ def test_redacts_quoted_json_authorization_with_spaces() -> None:
         "arguments": f'{{"authorization":"{REDACTION_MARKER}",'
         f'"proxy-authorization":"{REDACTION_MARKER}"}}'
     }
-    assert counts == Counter({RedactionReason.STRUCTURED_CREDENTIAL: 2})
+    assert counts == Counter({TransformationReason.STRUCTURED_CREDENTIAL: 2})
 
 
 def test_redacts_unterminated_quoted_values() -> None:
@@ -412,8 +412,8 @@ def test_redacts_unterminated_quoted_values() -> None:
     assert redacted.raw == {"arguments": f'{{"authorization":"{REDACTION_MARKER}'}
     assert counts == Counter(
         {
-            RedactionReason.STRUCTURED_CREDENTIAL: 1,
-            RedactionReason.API_KEY_ASSIGNMENT: 1,
+            TransformationReason.STRUCTURED_CREDENTIAL: 1,
+            TransformationReason.API_KEY_ASSIGNMENT: 1,
         }
     )
     assert redacted_twice == redacted
@@ -431,7 +431,7 @@ def test_redacts_quoted_backslash_run_in_linear_time() -> None:
     assert redacted.output_messages[0].parts[0].content == (
         f"'api_key':'{REDACTION_MARKER}\nx"
     )
-    assert counts == Counter({RedactionReason.STRUCTURED_CREDENTIAL: 1})
+    assert counts == Counter({TransformationReason.STRUCTURED_CREDENTIAL: 1})
 
 
 @pytest.mark.parametrize(
@@ -454,7 +454,7 @@ def test_redacts_unbounded_api_key_labels(label: str, quote: str) -> None:
 
     assert time.perf_counter() - started < 0.5
     assert redacted.output_messages[0].parts[0].content == prefix + REDACTION_MARKER
-    assert counts == Counter({RedactionReason.API_KEY_ASSIGNMENT: 1})
+    assert counts == Counter({TransformationReason.API_KEY_ASSIGNMENT: 1})
 
 
 @pytest.mark.parametrize("quote", ["'", '"'])
@@ -470,7 +470,7 @@ def test_redacts_truncated_quoted_credentials(quote: str, ending: str) -> None:
     assert redacted.output_messages[0].parts[0].content == (
         prefix + REDACTION_MARKER + "\nnext line"
     )
-    assert counts == Counter({RedactionReason.STRUCTURED_CREDENTIAL: 1})
+    assert counts == Counter({TransformationReason.STRUCTURED_CREDENTIAL: 1})
     assert again == redacted
     assert again_counts == Counter()
 
@@ -511,8 +511,63 @@ def test_propagates_many_structured_credentials_in_linear_time() -> None:
     assert time.perf_counter() - started < 0.5
     assert redacted.raw == {"echoes": [REDACTION_MARKER] * len(credentials)}
     assert counts == Counter(
-        {RedactionReason.STRUCTURED_CREDENTIAL: 2 * len(credentials)}
+        {TransformationReason.STRUCTURED_CREDENTIAL: 2 * len(credentials)}
     )
+
+
+def test_known_credential_propagation_is_linear_in_fact_size() -> None:
+    credentials = [f"shared-prefix-{index:06d}" for index in range(20_000)]
+    # Lines that share every credential's prefix defeat a regex alternation.
+    echo = "\n".join(
+        f"shared-prefix-{index % 20_000:06d}-near-miss" for index in range(80_000)
+    )
+    nested: object = [{"api_key": credential} for credential in credentials]
+    fact = _inference_call(
+        output_messages=[
+            InferenceMessage(
+                role="assistant",
+                parts=[
+                    ToolCallPart(id="tool", name="fetch", arguments={"items": nested}),
+                    TextPart(content=f"{echo}\n{credentials[-1]}\nlast"),
+                ],
+            )
+        ],
+    )
+
+    started = time.perf_counter()
+    redacted, counts = redact_fact(fact)
+
+    assert time.perf_counter() - started < 1.5
+    assert redacted.output_messages[0].parts[1].content == (
+        f"{echo}\n{REDACTION_MARKER}\nlast"
+    )
+    assert counts == Counter(
+        {TransformationReason.STRUCTURED_CREDENTIAL: len(credentials) + 1}
+    )
+
+
+def test_credential_with_a_line_break_is_redacted_but_does_not_propagate() -> None:
+    credential = "first-line-secret\nsecond-line-secret"
+    redacted, counts = redact_fact(
+        _inference_call(
+            output_messages=[
+                InferenceMessage(
+                    role="assistant",
+                    parts=[
+                        ToolCallPart(
+                            id="tool", name="fetch", arguments={"api_key": credential}
+                        ),
+                        TextPart(content=credential),
+                    ],
+                )
+            ],
+        )
+    )
+
+    call, text = redacted.output_messages[0].parts
+    assert call.arguments == {"api_key": REDACTION_MARKER}
+    assert text.content == credential
+    assert counts == Counter({TransformationReason.STRUCTURED_CREDENTIAL: 1})
 
 
 def _push(clone_url: str) -> Push:
@@ -552,11 +607,17 @@ def test_redacts_push_clone_url_credentials(scheme: str, userinfo: str) -> None:
     marker = quote(REDACTION_MARKER, safe="")
     assert redacted.clone_url == f"{scheme}://{marker}@{suffix}"
     assert urlsplit(redacted.clone_url).hostname == "github.com"
-    assert redacted.model_dump(exclude={"clone_url"}) == push.model_dump(
-        exclude={"clone_url"}
-    )
+    changed = {"clone_url", "ingest_transformations"}
+    assert redacted.model_dump(exclude=changed) == push.model_dump(exclude=changed)
+    [audit] = redacted.ingest_transformations
+    assert audit.model_dump(mode="json") == {
+        "location": "/clone_url",
+        "operation": "redacted",
+        "reason": "url_credentials",
+        "count": 1,
+    }
     assert push.clone_url == f"{scheme}://{userinfo}@{suffix}"
-    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
+    assert counts == Counter({TransformationReason.URL_CREDENTIALS: 1})
     assert again == redacted
     assert again_counts == Counter()
 
@@ -570,7 +631,7 @@ def test_clone_url_redaction_preserves_ipv6_port_path_query_and_fragment() -> No
     assert redacted.clone_url == f"ssh://{quote(REDACTION_MARKER, safe='')}@{suffix}"
     parsed = urlsplit(redacted.clone_url)
     assert (parsed.hostname, parsed.port) == ("2001:db8::1", 2222)
-    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
+    assert counts == Counter({TransformationReason.URL_CREDENTIALS: 1})
 
 
 @pytest.mark.parametrize("prefix", ["\x1bhttps://", "\x01 \tssh://", "ht\ntps\t:/\r/"])
@@ -586,7 +647,7 @@ def test_redacts_clone_url_as_recognized_by_urlsplit(prefix: str) -> None:
     assert urlsplit(redacted.clone_url) == parsed._replace(
         netloc=f"{quote(REDACTION_MARKER, safe='')}@forge.example:2222"
     )
-    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 1})
+    assert counts == Counter({TransformationReason.URL_CREDENTIALS: 1})
     assert redact_fact(redacted) == (redacted, Counter())
 
 
@@ -606,7 +667,7 @@ def test_redacts_nested_clone_urls_without_redacting_unrelated_at_signs() -> Non
         f"&next=https://{marker}@other.example:443/repo"
         f"#fallback=ssh://{marker}@[2001:db8::1]/repo"
     )
-    assert counts == Counter({RedactionReason.URL_CREDENTIALS: 3})
+    assert counts == Counter({TransformationReason.URL_CREDENTIALS: 3})
     assert redact_fact(redacted) == (redacted, Counter())
 
 
@@ -622,7 +683,7 @@ def test_redacts_nested_clone_urls_without_redacting_unrelated_at_signs() -> Non
         "git@github.com:acme/repo.git",
         "/tmp/acme/repo@revision.git",
         "file:///tmp/acme/repo.git",
-        "not-a-url\x00\ud800",
+        "not-a-url",
     ],
 )
 def test_clone_url_without_userinfo_is_unchanged(clone_url: str) -> None:

@@ -71,6 +71,20 @@ def test_falsy_or_missing_after_returns_none() -> None:
     assert parse_push(payload, org_id="acme-corp") is None
 
 
+def test_branch_creation_has_no_before_sha() -> None:
+    for before in ("0" * 40, "0" * 64):
+        push = parse_push(_payload() | {"before": before}, org_id="acme-corp")
+        assert push is not None
+        assert push.before_sha is None
+
+
+def test_unparsed_commit_list_claims_no_coverage() -> None:
+    push = parse_push(_payload(), org_id="acme-corp")
+    assert push is not None
+    assert (push.commit_shas, push.commit_coverage) == ([], "unknown")
+    assert push.declared_commit_count is None
+
+
 def test_non_branch_ref_returns_none() -> None:
     # Tag/other-ref pushes re-point at commits already seen on a branch.
     for ref in ("refs/tags/v1.0.0", "refs/notes/sediment", None):

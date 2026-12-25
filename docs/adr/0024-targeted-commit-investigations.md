@@ -1,12 +1,13 @@
 # ADR 0024 — Commit investigations select work before loading content
 
 Status: accepted. [ADR 0031](0031-interned-repository-identities.md) replaces its
-repository metadata witnesses with scoped evidence reads.
+repository metadata witnesses with scoped evidence reads. [ADR 0032](0032-fact-clocks-attestation-and-native-json.md)
+lets an observation prove its own repository.
 
 Implementation tracker: [Issue #79](https://github.com/sediment-ai/sediment/issues/79).
 
 Preserves [ADR 0009](0009-canonical-attribution-contract.md),
-[ADR 0013](0013-git-note-observation-facts.md), and
+[ADR 0032](0032-fact-clocks-attestation-and-native-json.md), and
 [ADR 0020](0020-bounded-derivation-execution.md). Amends the operational
 repository evidence reads in [ADR 0019](0019-repository-identity-and-renames.md).
 

@@ -7,9 +7,10 @@ Session finish under, and how long did its agent work take? It reads two
 Facts and no clock:
 
 - ``ComputeAllocation`` — the limits and who chose them. The final allocation
-  is the one with the latest ``occurred_at``; it is the arm the compute report
-  groups by. Allocations order only against each other, on the sender's
-  clock, and never against gateway time.
+  is the one with the latest ``occurred_at``, then the highest
+  ``allocation_seq``; it is the arm the compute report groups by. Allocations
+  order only against each other, on the sender's clock, and never against
+  gateway time. Independent receipts of one allocation count once.
 - ``InferenceCall`` — ``observed_at`` approximates call completion and
   ``duration_ms`` is the gateway-measured latency, so each call spans
   ``[observed_at - duration_ms, observed_at]`` in one clock domain.
@@ -49,7 +50,7 @@ from .provenance import Provenance
 
 logger = logging.getLogger("sediment.derive.compute_timing")
 
-COMPUTE_TIMING_IMPLEMENTATION_VERSION = "1"
+COMPUTE_TIMING_IMPLEMENTATION_VERSION = "2"
 
 ComputeTimingSkipReason = Literal[
     "ambiguous_final_allocation",
@@ -103,7 +104,7 @@ def compute_arm_sort_key(arm: ComputeArm) -> tuple[str, int, int]:
 class SessionComputeTiming:
     """One Session's Compute allocations and the time its Inference calls span.
 
-    ``allocations`` keeps every visible allocation in ``occurred_at`` order, so
+    ``allocations`` keeps each distinct allocation in ``occurred_at`` order, so
     a reader sees each resize and who chose it. ``final_allocation`` is the
     latest one. ``allocation_changed`` is true when the allocations carry more
     than one arm; the timing then covers more than one allocation."""
@@ -165,6 +166,40 @@ def _busy(intervals: list[tuple[datetime, datetime]]) -> timedelta:
     return busy + (current_end - current_start)
 
 
+def _distinct_allocations(
+    allocations: list[ComputeAllocation],
+) -> tuple[ComputeAllocation, ...]:
+    """Keep one representative of each allocation that several sources report."""
+    distinct: dict[tuple[object, ...], ComputeAllocation] = {}
+    for item in sorted(allocations, key=lambda item: item.allocation_id):
+        distinct.setdefault(
+            (_utc(item.occurred_at), item.allocation_seq, compute_arm_of(item)), item
+        )
+    return tuple(
+        sorted(
+            distinct.values(),
+            key=lambda item: (
+                _utc(item.occurred_at),
+                -1 if item.allocation_seq is None else item.allocation_seq,
+                item.allocation_id,
+            ),
+        )
+    )
+
+
+def _final_arms(allocations: tuple[ComputeAllocation, ...]) -> set[ComputeArm]:
+    """Return the arms that could be last; more than one is ambiguous.
+
+    A sequence orders resizes that share an instant only when each has one.
+    """
+    final_at = _utc(allocations[-1].occurred_at)
+    tied = [item for item in allocations if _utc(item.occurred_at) == final_at]
+    if all(item.allocation_seq is not None for item in tied):
+        last = max(item.allocation_seq for item in tied)
+        tied = [item for item in tied if item.allocation_seq == last]
+    return {compute_arm_of(item) for item in tied}
+
+
 def derive_compute_timing_result(
     allocations: Iterable[ComputeAllocation],
     inference_calls: Iterable[InferenceCall | InferenceCallSummary],
@@ -197,21 +232,13 @@ def derive_compute_timing_result(
             calls_by_session[key].append(call)
 
     for org_id, session_id in sorted(allocations_by_session):
-        session_allocations = tuple(
-            sorted(
-                allocations_by_session[(org_id, session_id)],
-                key=lambda item: (_utc(item.occurred_at), item.allocation_id),
-            )
+        session_allocations = _distinct_allocations(
+            allocations_by_session[(org_id, session_id)]
         )
         # _intervals orders UTC instants inside its overflow guard. Sorting
         # timestamps here would raise before the counted skip can handle them.
         calls = calls_by_session[(org_id, session_id)]
-        final_at = _utc(session_allocations[-1].occurred_at)
-        final_arms = {
-            compute_arm_of(item)
-            for item in session_allocations
-            if _utc(item.occurred_at) == final_at
-        }
+        final_arms = _final_arms(session_allocations)
         if len(final_arms) > 1:
             reason: ComputeTimingSkipReason | None = "ambiguous_final_allocation"
         elif not calls:

@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from sediment_core import (
     CIOutcome,
     FactStore,
-    FactTable,
     OrgId,
     PullRequestMerge,
     PullRequestRevision,
@@ -117,7 +116,6 @@ class ScopedRepositoryReader:
             row.repository_host,
             row.repository_id,
             row.captured_at.astimezone(UTC),
-            row.source_push_id,
         )
         return source_key, signature
 
@@ -187,7 +185,6 @@ class ScopedRepositoryReader:
         """Resolve Facts that the caller loaded from the same snapshot."""
         before = len(self._rows)
         keys: set[RepositoryReadKey] = set()
-        anchors: set[RepositorySourceReadKey] = set()
         for facts in populations:
             for fact in facts:
                 if (
@@ -196,10 +193,6 @@ class ScopedRepositoryReader:
                     or fact.captured_at.astimezone(UTC) > self._boundary
                 ):
                     continue
-                if isinstance(
-                    fact, SessionCommitObservation
-                ) and not fact.source_push_id.startswith("local-post-commit:"):
-                    anchors.add((FactTable.PUSHES, fact.source_push_id, "repo"))
                 for role in ("repo", "head_repo"):
                     if role == "head_repo" and (
                         getattr(fact, "head_repository_id", None) is None
@@ -217,9 +210,8 @@ class ScopedRepositoryReader:
                         )
                     )
         keys -= self._loaded
-        anchors -= self._source_keys
-        if keys or anchors:
-            return self.read(repositories=keys, source_keys=anchors)
+        if keys:
+            return self.read(repositories=keys)
         if len(self._rows) != before:
             self.context = _resolve(
                 self._rows.values(), self._renames.values(), self.org_id, self.as_of

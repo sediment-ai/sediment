@@ -80,6 +80,7 @@ def _setup(tmp_path, store):
         output_tokens=2,
         duration_ms=1,
         observed_at=AT - timedelta(minutes=1),
+        captured_at=AT - timedelta(minutes=1),
     )
     first = Push(
         push_id="first",
@@ -91,7 +92,7 @@ def _setup(tmp_path, store):
         repository_id="101",
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=sha,
         captured_at=AT,
     )
@@ -109,7 +110,6 @@ def _setup(tmp_path, store):
         repo=A,
         commit_sha=sha,
         session_id="session",
-        source_push_id="first",
         captured_at=AT,
         repository_provider=ForgeProvider.GITHUB,
         repository_host="github.com",
@@ -182,6 +182,7 @@ def test_identified_rollout_retains_original_observation_and_renamed_ci(
                 "inference_call_id": "future-call",
                 "session_id": "future-session",
                 "observed_at": LATER + timedelta(seconds=1),
+                "captured_at": LATER + timedelta(seconds=1),
             }
         )
     )
@@ -242,7 +243,7 @@ def test_explicit_context_remains_exact_for_preloaded_push(tmp_path, postgres_st
         repository_id="101",
         clone_url="/synthetic/remote.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=AT,
     )
@@ -379,7 +380,11 @@ def test_implicit_repository_boundary_keeps_post_push_grace_calls(
     _, store = postgres_store_factory()
     store.store_push(first)
     call = call.model_copy(
-        update={"observed_at": AT + timedelta(minutes=1), "session_id": "unnoted"}
+        update={
+            "observed_at": AT + timedelta(minutes=1),
+            "captured_at": AT + timedelta(minutes=1),
+            "session_id": "unnoted",
+        }
     )
     store.store_inference_call(call)
     mirrors = MirrorManager(str(tmp_path / "grace-mirrors"))

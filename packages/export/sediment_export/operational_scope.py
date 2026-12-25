@@ -229,7 +229,7 @@ def load_operational_cohort(
                     for decision in decisions
                     if decision.call_id is not None
                 },
-                observed_through=as_of,
+                captured_through=as_of,
             )
             if any(decision.call_id is not None for decision in decisions)
             else []

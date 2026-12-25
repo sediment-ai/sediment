@@ -238,6 +238,7 @@ def _inference_call(
             InferenceMessage(role="assistant", parts=[TextPart(content="done")])
         ],
         observed_at=observed_at,
+        captured_at=observed_at,
     )
 
 
@@ -320,7 +321,6 @@ def _attributed_completion(
                 repo=repo,
                 commit_sha=commit_sha,
                 session_id=session_id,
-                source_push_id=f"local-post-commit:{commit_sha}",
                 captured_at=NOW,
                 **_repo_identity_kwargs(repo),
             ),
@@ -442,7 +442,11 @@ def test_direct_model_decision_attachment_preserves_scope_and_losses(
     builder, case, reason, caplog
 ):
     call = _inference_call("inside", "model-a").model_copy(
-        update={"model_call_id": "tool", "observed_at": NOW - timedelta(hours=1)}
+        update={
+            "model_call_id": "tool",
+            "observed_at": NOW - timedelta(hours=1),
+            "captured_at": NOW - timedelta(hours=1),
+        }
     )
     decision = _decision(accepted=True, explicit=True, call_id="tool").model_copy(
         update={"captured_at": NOW}

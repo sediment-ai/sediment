@@ -42,7 +42,7 @@ def push(source_id="push", repo=A, repository_id="101"):
         repo=repo,
         clone_url="https://github.com/acme-corp/alpha.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=SHA,
         captured_at=AT,
         **triple(repository_id),
@@ -56,7 +56,6 @@ def observation(source_id="observation", repo=A, repository_id="101", **changes)
         repo=repo,
         commit_sha=SHA,
         session_id="session",
-        source_push_id="push",
         captured_at=AT,
         **triple(repository_id),
     )
@@ -134,17 +133,30 @@ def test_qualified_binding_requires_exact_context_boundary_and_org():
             )
 
 
-def test_binding_counts_missing_source_push():
-    unidentified = observation("unproved", source_push_id="missing")
-    declared = context((unidentified,))
+def test_binding_needs_no_push():
+    captured = observation("local")
     result = session_commit.bind_session_commit_keys_result(
-        (unidentified,),
+        (captured,),
         ORG,
         as_of=BOUNDARY,
-        repository_context=declared,
+        repository_context=context((captured,)),
     )
-    assert result.bindings == {}
-    assert result.skipped == {"repository_source_absent": 1}
+    assert list(result.bindings.values()) == [(captured,)]
+    assert result.skipped == {}
+
+
+def test_independent_attestations_bind_one_edge_in_either_order():
+    local = observation("local")
+    platform = observation("platform", attestation="platform")
+    declared = context((local, platform))
+    results = [
+        session_commit.bind_session_commit_keys_result(
+            population, ORG, as_of=BOUNDARY, repository_context=declared
+        ).bindings
+        for population in ((local, platform), (platform, local))
+    ]
+    assert results[0] == results[1]
+    assert list(results[0].values()) == [(local, platform)]
 
 
 def test_shared_indexes_scope_before_lookup_and_count_declined_sources():

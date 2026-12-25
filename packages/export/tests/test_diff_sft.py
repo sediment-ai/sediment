@@ -144,7 +144,7 @@ def _mirror_manager(tmp_path: Path, work: Path, head: str, *, repo: str = REPO):
         repo=repo,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         repository_provider="github",
         repository_host="github.com",
@@ -330,7 +330,6 @@ def test_multi_file_group_becomes_one_sample_with_confidence_as_the_min(
         session_id="sess-1",
         repo=REPO,
         commit_sha=head,
-        source_push_id=f"local-post-commit:{head}",
         **REPO_IDENTITY,
     )
     unrelated = source.model_copy(

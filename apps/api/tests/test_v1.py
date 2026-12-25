@@ -60,6 +60,7 @@ def _seed_inference_call(
             duration_ms=1,
             model_call_id=f"model-{inference_call_id}",
             observed_at=datetime.now(UTC),
+            captured_at=datetime.now(UTC),
         )
     )
 

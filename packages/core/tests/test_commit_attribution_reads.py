@@ -35,6 +35,7 @@ def test_attribution_candidates_admit_only_notes_sessions_in_long_window(
                 gateway_provider=GatewayProvider.LITELLM,
                 input_messages=[],
                 observed_at=at,
+                captured_at=at,
                 output_messages=[
                     InferenceMessage(role="assistant", parts=[TextPart(content="code")])
                 ],
@@ -83,7 +84,7 @@ def test_attribution_push_iterator_filters_scope_and_preserves_python_id_order(
                 repository_id=repo_id,
                 clone_url="secret://unused",
                 ref=f"refs/heads/{identifier}",
-                before_sha="0" * 40,
+                before_sha=None,
                 after_sha="a" * 40,
                 captured_at=at,
             )
@@ -122,6 +123,7 @@ def test_candidate_union_has_inclusive_bounds_quarantine_and_one_copy(postgres_s
                 input_messages=[],
                 output_messages=[],
                 observed_at=at,
+                captured_at=at,
             )
         )
     postgres_store.quarantine_fact(
@@ -167,6 +169,7 @@ def test_candidate_budgets_apply_only_to_exact_population(postgres_store, monkey
                 gateway_provider=GatewayProvider.LITELLM,
                 input_messages=[],
                 observed_at=at,
+                captured_at=at,
                 output_messages=[
                     InferenceMessage(
                         role="assistant", parts=[TextPart(content="x" * size)]
@@ -222,7 +225,7 @@ def test_stored_push_stream_preserves_identity_and_live_visibility(postgres_stor
         provider=ForgeProvider.GITHUB,
         repo="target/renamed",
         clone_url="unused",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=T0,
         repository_provider=ForgeProvider.GITHUB,

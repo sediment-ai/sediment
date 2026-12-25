@@ -90,6 +90,7 @@ def _completion(**over) -> InferenceCall:
         duration_ms=200,
         model_call_id="call-1",
         observed_at=datetime(2026, 7, 1, tzinfo=UTC),
+        captured_at=datetime(2026, 7, 1, tzinfo=UTC),
     )
     base.update(over)
     return InferenceCall(**base)
@@ -819,7 +820,6 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
                 repo=repo,
                 commit_sha=commit_sha,
                 session_id=session_id,
-                source_push_id=push.push_id,
                 captured_at=recent,
                 **repo_identity,
             )

@@ -549,7 +549,8 @@ sort_keys=True, indent=2 and a final newline, then gzip with mtime=0.
   decoded records and zero payload TOAST reads or hits. Even a cold
   metadata request needs indexes and catalogs. A shared-buffer miss
   alone doesn't prove that a prompt was read.
-- **Targeted evidence.** `read_evidence_parts` requested message zero,
+- **Targeted evidence.** `read_evidence_parts`, which then loaded the whole
+  column, requested message zero,
   part zero on each side of the last selected call. The large input
   side used 2,174,845 bytes to return a 1,358-byte canonical response.
   The output side used 253 bytes for a 383-byte response. A and B

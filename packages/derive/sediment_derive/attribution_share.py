@@ -68,7 +68,7 @@ from .attribution import (
     derive_attribution_result,
 )
 from .mirror import MirrorManager
-from .inference_call import inference_observed_at, render_scoring_text
+from .inference_call import render_scoring_text
 from .stats import MIN_DRIFT_CASES, wilson_score_interval
 from .provenance import Provenance
 from .repository_context import read_repository_context
@@ -327,7 +327,7 @@ def _derive_attribution_share_result(
         # Repository capture can precede an eligible call in the grace window.
         # Extend only the implicit cutoff using the projections already scored.
         as_of = max(
-            (inference_observed_at(call).astimezone(UTC) for call, _ in candidates),
+            (call.captured_at.astimezone(UTC) for call, _ in candidates),
             default=repository_context.as_of,
         )
         as_of = max(as_of, repository_context.as_of)
@@ -337,7 +337,7 @@ def _derive_attribution_share_result(
         candidates = [
             (call, tokens)
             for call, tokens in candidates
-            if inference_observed_at(call).astimezone(UTC) <= as_of.astimezone(UTC)
+            if call.captured_at.astimezone(UTC) <= as_of.astimezone(UTC)
         ]
 
     notes = _resolve_note_bindings(

@@ -48,6 +48,14 @@ def receipt_id(payload, session, turn):
     )
 
 
+def same_calls(stored, calls):
+    """Compare everything but the receipt time, which the server assigns."""
+    return [
+        fact.model_copy(update={"captured_at": call.captured_at})
+        for fact, call in zip(stored, calls, strict=True)
+    ] == calls
+
+
 def expected(payload, session, turn):
     fact = ADAPTERS[GatewayProvider.LITELLM].normalize(
         payload,
@@ -57,6 +65,8 @@ def expected(payload, session, turn):
         capture_id=capture_id(payload),
         observed_at=instant(session, turn),
     )
+    # The synthetic history was received when it was observed.
+    fact = fact.model_copy(update={"captured_at": fact.observed_at})
     clean, _ = redact_fact(fact)
     if CANARY in clean.model_dump_json() or clean == fact:
         raise ValueError("redaction control failed")

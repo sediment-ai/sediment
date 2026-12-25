@@ -259,13 +259,7 @@ def test_db_upgrade_permission_failure_exits_nonzero_without_credentials(
 
 
 def _behind_database_url(postgres_database_factory) -> str:
-    """Create a database migrated to 0008 (before descriptive-text encoding).
-
-    The CLI one-shot quarantine verbs write ``fact_quarantine.reason`` through
-    ``_SerializedText``; against a pre-0009 database the 0009 migration would
-    later re-encode those rows. A behind database is the double-encoding
-    window the writer-side AT_HEAD gate closes.
-    """
+    """Create a database migrated to 0008, well below the head revision."""
     from alembic import command
 
     from sediment_core.postgres_migrations import _alembic_config
@@ -280,60 +274,6 @@ def _behind_database_url(postgres_database_factory) -> str:
     finally:
         engine.dispose()
     return database_url
-
-
-@pytest.mark.parametrize(
-    ("argv", "operation"),
-    [
-        (
-            ["quarantine", "inference_calls", "call-1", "--reason", "review"],
-            "quarantine",
-        ),
-        (
-            ["release", "inference_calls", "call-1", "--reason", "review"],
-            "release",
-        ),
-        (
-            [
-                "quarantine-inference-calls",
-                "--session-id",
-                "sess-1",
-                "--reason",
-                "review",
-                "--apply",
-            ],
-            "quarantine-inference-calls",
-        ),
-    ],
-)
-def test_store_write_verbs_refuse_behind_database_with_actionable_error(
-    postgres_database_factory, monkeypatch, capsys, argv: list[str], operation: str
-) -> None:
-    """The one-shot quarantine verbs exit 1 against a behind database.
-
-    Regression for the CLI write path: with no AT_HEAD gate, a
-    ``sediment quarantine`` run before ``sediment db upgrade`` would write a
-    ``fact_quarantine.reason`` value the 0009 migration later
-    double-encodes. The writer-side gate turns that into a clean
-    ``error: <verb> requires the database schema at head; run
-    `sediment db upgrade`` line and exit code 1, matching the API lifespan
-    gate on the same contract.
-    """
-    from pydantic import SecretStr
-
-    from sediment_api.config import settings
-
-    database_url = _behind_database_url(postgres_database_factory)
-    monkeypatch.setattr(settings, "database_url", SecretStr(database_url))
-    monkeypatch.setattr(settings, "org_id", "testorg")
-
-    assert main(argv) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        f"error: {operation} requires the database schema at head; "
-        "run `sediment db upgrade`\n"
-    )
 
 
 def test_store_read_verbs_still_work_against_behind_database(
@@ -396,7 +336,11 @@ def test_preupgrade_facts_preserve_real_counts_and_show_missing_tables(
                 values = call.model_dump(mode="python")
                 for name in ("input_messages", "output_messages", "raw"):
                     values[name] = json.dumps(values[name], ensure_ascii=True)
-                connection.execute(calls.insert().values(**values))
+                connection.execute(
+                    calls.insert().values(
+                        {k: v for k, v in values.items() if k in calls.c}
+                    )
+                )
             connection.execute(
                 sessions.insert().values(
                     org_id=call.org_id,
@@ -452,37 +396,3 @@ def test_preupgrade_facts_preserve_real_counts_and_show_missing_tables(
         assert counts()["repository_renames"] == ["unavailable", "unavailable"]
     finally:
         engine.dispose()
-
-
-def test_store_write_verb_succeeds_after_upgrade_recovers_the_gate(
-    postgres_database_factory, monkeypatch, capsys
-) -> None:
-    """The gate's error is actionable: ``db upgrade`` unblocks the verb.
-
-    The operator path the error message names (run ``sediment db upgrade``,
-    then retry) end-to-end: a behind database refuses the quarantine verb,
-    the upgrade brings the schema to head, and the same verb then succeeds
-    and the reason reads back unchanged.
-    """
-    from pydantic import SecretStr
-
-    from sediment_api.config import settings
-
-    database_url = _behind_database_url(postgres_database_factory)
-    monkeypatch.setattr(settings, "database_url", SecretStr(database_url))
-    monkeypatch.setattr(settings, "org_id", "testorg")
-
-    assert main(["quarantine", "inference_calls", "call-1", "--reason", "review"]) == 1
-    assert "run `sediment db upgrade`" in capsys.readouterr().err
-
-    assert main(["db", "upgrade", "--database-url", database_url]) == 0
-    assert capsys.readouterr().out == f"database schema upgraded to {HEAD_REVISION}\n"
-
-    assert main(["quarantine", "inference_calls", "call-1", "--reason", "review"]) == 0
-    quarantine_out = capsys.readouterr().out
-    assert "quarantined inference_calls/call-1" in quarantine_out
-
-    assert main(["quarantine-log"]) == 0
-    log_out = capsys.readouterr().out
-    assert "review" in log_out
-    assert '"review"' not in log_out

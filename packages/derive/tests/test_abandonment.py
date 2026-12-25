@@ -100,6 +100,7 @@ def _inference_call(
         output_tokens=20,
         duration_ms=50,
         observed_at=observed_at if observed_at is not None else _at(0),
+        captured_at=observed_at if observed_at is not None else _at(0),
     )
 
 
@@ -171,7 +172,7 @@ def _stamped_world(tmp_path: Path, store: FactStore, session_id: str) -> MirrorM
         repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         captured_at=_at(1),
     )
@@ -195,7 +196,6 @@ def _observation(
         repository_id=IDENTITY.repository_id,
         commit_sha="a" * 40,
         session_id=session_id,
-        source_push_id="local-post-commit:" + "a" * 40,
         captured_at=captured_at,
     )
 
@@ -390,7 +390,6 @@ def test_factual_session_status_requires_eligible_observation(
         repository_id=IDENTITY.repository_id,
         commit_sha="a" * 40,
         session_id="other" if case == "other_session" else "observed",
-        source_push_id="local-post-commit:" + "a" * 40,
         captured_at=_at(3 if case == "late" else 2),
     )
     store.store_session_commit_observation(observation)
@@ -465,7 +464,6 @@ def test_default_session_boundary_has_one_spelling_for_equal_instants(
             repository_id=IDENTITY.repository_id,
             commit_sha=sha * 40,
             session_id="session",
-            source_push_id=f"local-post-commit:{sha * 40}",
             captured_at=when,
         )
         for identifier, sha, when in (("local", "a", local), ("utc", "b", utc))

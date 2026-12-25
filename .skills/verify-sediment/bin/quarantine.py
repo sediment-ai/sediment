@@ -91,7 +91,7 @@ def training_inputs(home, client, credentials, keys, calls, log, org):
                 repository=dict(full_name=repo, id=101, clone_url=str(work)),
             )
         ).encode()
-        push = receipt(
+        receipt(
             client,
             "/ingest/github/push",
             body,
@@ -110,7 +110,6 @@ def training_inputs(home, client, credentials, keys, calls, log, org):
                     repo=repo,
                     session_id=name,
                     commit_sha=head,
-                    source_push_id=push,
                     repository_provider="github",
                     repository_host="github.com",
                     repository_id="101",

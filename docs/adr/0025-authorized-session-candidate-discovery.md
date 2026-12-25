@@ -90,9 +90,9 @@ Rewards, or training labels.
 
 An optional commit anchor requires complete provider/host/repository-ID/SHA
 identity. It prioritizes only direct identity-bearing Session-to-commit
-observations in the grant whose exact source Push remains visible and agrees
-on organization and identity. The join uses the source Push ID, not its final
-commit. It performs no name resolution, legacy qualification, Attribution, or
+observations in the grant. The match compares organization, repository identity
+and commit, and needs no Push ([ADR 0032](0032-fact-clocks-attestation-and-native-json.md)).
+It performs no name resolution, legacy qualification, Attribution, or
 mirror traversal. Text matches still discover uncommitted Session evidence.
 
 Discovery writes no Fact, index, summary, checkpoint, or cache. The selected

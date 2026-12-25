@@ -518,7 +518,7 @@ def test_fetch_succeeds_when_remote_has_no_notes_or_pr_refs(tmp_path: Path) -> N
     run_git(tmp_path, "init", "-q", "--bare", str(remote))
     run_git(work, "push", "-q", str(remote), "refs/heads/*:refs/heads/*")
 
-    push = _push(remote, "0" * 40, head)
+    push = _push(remote, None, head)
     mirror = MirrorManager(str(tmp_path / "mirrors")).ensure(push)
     assert run_git(mirror.path, "rev-parse", "refs/heads/main").strip() == head
 
@@ -583,7 +583,7 @@ def test_multi_commit_enumeration_and_cap(tmp_path: Path) -> None:
     forced = _push(remote, c0, c2, forced=True)
     assert mirror.list_push_commits(forced, max_commits=20) == [c2]
 
-    created = _push(remote, "0" * 40, c2)
+    created = _push(remote, None, c2)
     assert mirror.list_push_commits(created, max_commits=20) == [c2]
 
     unknown_before = _push(remote, "f" * 40, c2)
@@ -732,7 +732,7 @@ def test_ensure_heals_mirror_missing_origin(
     tmp_path: Path, fixture_remote: dict
 ) -> None:
     base = tmp_path / "mirrors"
-    push = _push(fixture_remote["remote"], "0" * 40, fixture_remote["head"])
+    push = _push(fixture_remote["remote"], None, fixture_remote["head"])
     manager = MirrorManager(str(base))
     half = manager._repository_path(
         RepositoryKey(push.org_id, repository_identity_of(push))
@@ -756,10 +756,10 @@ def test_lock_file_never_collides_with_a_mirror_dir(tmp_path: Path) -> None:
     manager = MirrorManager(str(tmp_path / "mirrors"))
 
     m1 = manager.ensure(
-        _push(remote, "0" * 40, head, repo="acme-corp/x", repository_id="101")
+        _push(remote, None, head, repo="acme-corp/x", repository_id="101")
     )
     m2 = manager.ensure(
-        _push(remote, "0" * 40, head, repo="acme-corp/x.lock", repository_id="202")
+        _push(remote, None, head, repo="acme-corp/x.lock", repository_id="202")
     )
     assert m1.path != m2.path
     assert (m1.path / "HEAD").exists()
@@ -777,7 +777,7 @@ def test_ext_transport_clone_url_is_blocked(tmp_path: Path) -> None:
         repository_id="101",
         clone_url=f"ext::sh -c 'touch {sentinel}'",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
     )
     with pytest.raises(MirrorError):
@@ -839,7 +839,7 @@ def test_enforced_policy_rejects_before_any_git_runs(
         repository_id="101",
         clone_url=clone_url,
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
     )
     with pytest.raises(MirrorError, match="clone_url rejected"):
@@ -889,7 +889,7 @@ def test_rejection_raises_mirror_policy_error(tmp_path: Path) -> None:
         repository_id="101",
         clone_url="http://2130706433/internal.git",  # decimal loopback
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
     )
     with pytest.raises(MirrorPolicyError):
@@ -916,7 +916,7 @@ def test_non_ascii_filename_diff_is_parseable(tmp_path: Path) -> None:
     head = commit_all(work, "add café")
     remote = make_remote(tmp_path, work)
 
-    push = _push(remote, "0" * 40, head)
+    push = _push(remote, None, head)
     mirror = MirrorManager(str(tmp_path / "mirrors")).ensure(push)
     parsed = parse_unified_diff(mirror.fetch_commit_diff(push.repo, head))
     assert [fd.file_path for fd in parsed] == ["café.py"]
@@ -937,7 +937,7 @@ def test_merge_commit_diffs_against_first_parent(tmp_path: Path) -> None:
     merge_sha = run_git(work, "rev-parse", "HEAD").strip()
     remote = make_remote(tmp_path, work)
 
-    push = _push(remote, "0" * 40, merge_sha)
+    push = _push(remote, None, merge_sha)
     mirror = MirrorManager(str(tmp_path / "mirrors")).ensure(push)
     parsed = parse_unified_diff(mirror.fetch_commit_diff(push.repo, merge_sha))
     assert [fd.file_path for fd in parsed] == ["feature.py"]
@@ -964,15 +964,15 @@ def test_list_mirrored_repositories_recovers_keys_from_directory_names(
     remote_a, head_a = _bare_remote_with_commit(tmp_path, "a")
     remote_b, head_b = _bare_remote_with_commit(tmp_path, "b")
     manager.ensure(
-        _push(remote_a, "0" * 40, head_a, repo="acme/svc-a", repository_id="101")
+        _push(remote_a, None, head_a, repo="acme/svc-a", repository_id="101")
     )
     manager.ensure(
-        _push(remote_b, "0" * 40, head_b, repo="acme/svc-b", repository_id="202")
+        _push(remote_b, None, head_b, repo="acme/svc-b", repository_id="202")
     )
     manager.ensure(
         _push(
             remote_b,
-            "0" * 40,
+            None,
             head_b,
             repo="acme/svc-b",
             org_id="other-org",
@@ -998,7 +998,7 @@ def test_list_mirrored_repositories_empty_when_base_missing(tmp_path: Path) -> N
 def test_remove_deletes_mirror_directory(tmp_path: Path) -> None:
     manager = MirrorManager(str(tmp_path / "mirrors"))
     remote, head = _bare_remote_with_commit(tmp_path, "a")
-    push = _push(remote, "0" * 40, head, repo="acme-corp/svc-a")
+    push = _push(remote, None, head, repo="acme-corp/svc-a")
     key = RepositoryKey(push.org_id, repository_identity_of(push))
     mirror = manager.ensure(push)
     assert mirror.path.exists()

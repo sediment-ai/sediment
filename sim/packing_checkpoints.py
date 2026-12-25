@@ -19,10 +19,9 @@ from itertools import islice
 from pathlib import Path
 
 from sediment_core import FactStore
-from sqlalchemy import create_engine
 
 from .capacity_capture import ORG
-from .capacity_storage import history, sizes
+from .capacity_storage import create_engine, history, sizes
 from .inference_storage import fixture, latency, inventory_engine
 from .packing import CUTOFF, drain, setup
 from .packing_recovery import check

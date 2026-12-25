@@ -98,6 +98,7 @@ def _inference_call(
         duration_ms=50,
         model_call_id=call_id,
         observed_at=captured_at if captured_at is not None else _at(0),
+        captured_at=captured_at if captured_at is not None else _at(0),
     )
 
 
@@ -523,15 +524,9 @@ def _observe(
     *session_ids: str,
     repo: str = REPO,
     repository_id: str = "101",
-    source_push_id: str | None = None,
 ) -> None:
     from sediment_core import SessionCommitObservation
 
-    push_id = (
-        source_push_id
-        if source_push_id is not None
-        else f"local-post-commit:{commit_sha}"
-    )
     for session_id in session_ids:
         store.store_session_commit_observation(
             SessionCommitObservation(
@@ -542,7 +537,6 @@ def _observe(
                 repository_id=repository_id,
                 commit_sha=commit_sha,
                 session_id=session_id,
-                source_push_id=push_id,
             )
         )
 
@@ -554,7 +548,7 @@ def test_observations_bind_commits_with_attribution_source_notes(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
@@ -577,7 +571,7 @@ def test_unstamped_repo_falls_back_to_jaccard_binding(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_inference_call(
         _inference_call(
             "sess-1", [_msg("user", "write fib")], FIB, captured_at=_recent()
@@ -599,7 +593,7 @@ def test_terminal_outcomes_carry_every_ci_result_for_bound_commits(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
@@ -636,7 +630,7 @@ def test_same_sha_in_a_different_repo_does_not_contaminate_the_reward(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
@@ -701,7 +695,7 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
             repository_id=repo_identity.repository_id,
             clone_url=str(remote),
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha=head,
         )
         mirrors.ensure(push)
@@ -712,7 +706,6 @@ def test_identical_shas_in_different_repos_remain_distinct_commits(
             "sess-noted",
             repo=repo,
             repository_id=repo_identity.repository_id,
-            source_push_id=push.push_id,
         )
     store.store_inference_call(
         _inference_call(
@@ -767,7 +760,7 @@ def test_determinism_same_facts_and_policy_yield_identical_rollouts(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     _observe(store, head, "sess-noted")
     c = _inference_call(
         "sess-noted",
@@ -834,7 +827,7 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
             repository_id=repo_identity.repository_id,
             clone_url=str(remote),
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha=head,
         )
         for repo, repo_identity in repos
@@ -887,7 +880,6 @@ def test_determinism_shuffled_ingest_order_yields_identical_rollouts(
             repository_id=repo_identity.repository_id,
             commit_sha=head,
             session_id="sess-noted",
-            source_push_id=push.push_id,
             captured_at=_recent(),
         )
         for (repo, repo_identity), push in zip(repos, pushes, strict=True)
@@ -972,7 +964,7 @@ def test_eval_fraction_flips_only_the_split_leaving_the_rollout_byte_identical(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     store = postgres_store
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     _observe(store, head, "sess-noted")
     store.store_inference_call(
         _inference_call(
@@ -1026,7 +1018,7 @@ def _only(rollouts: list, session_id: str):
         ("text", None),
         ("tool", None),
         ("reasoning", None),
-        ("non_finite", None),
+        ("non_finite", "transformed_content"),
         ("object_order", None),
         ("absent_output", "prior_output_absent"),
         ("empty_output_parts", "prior_output_absent"),
@@ -1044,7 +1036,7 @@ def _only(rollouts: list, session_id: str):
         ("literal_json_unchanged", None),
         ("boolean_vs_number", "prior_output_not_replayed"),
         ("semantic_cache_control", "prior_output_not_replayed"),
-        ("different_non_finite", "prior_output_not_replayed"),
+        ("different_non_finite", "transformed_content"),
     ],
 )
 def test_foundation_typed_continuity_retains_turns_and_counts_boundaries(
@@ -1144,19 +1136,12 @@ def test_foundation_typed_continuity_retains_turns_and_counts_boundaries(
         turn.inference_call_id for segment in rollout.segments for turn in segment
     ] == [first.inference_call_id, second.inference_call_id]
     expected_messages = after[len(before) :] if reason is None else after
-    # NaN isn't reflexive; compare the lossless categories without JSON-mode
-    # Pydantic serialization, which would convert them to null.
-    assert json.dumps(
-        [
-            message.model_dump(mode="python")
-            for message in rollout.segments[-1][-1].new_messages
-        ],
-        sort_keys=True,
-    ) == json.dumps(
-        [message.model_dump(mode="python") for message in expected_messages],
-        sort_keys=True,
-    )
-    assert rollout.provenance.policy_version == "4"
+    if "non_finite" in case:
+        # Both calls store the same nulls, so only the audit shows a difference.
+        expected_messages[1].parts[0].arguments = {"numbers": [None, None, None]}
+        assert rollout.segments[-1][-1].ingest_transformations
+    assert rollout.segments[-1][-1].new_messages == expected_messages
+    assert rollout.provenance.policy_version == "5"
 
 
 def test_foundation_fragmentation_determinism_and_default_policy(
@@ -1184,7 +1169,7 @@ def test_foundation_fragmentation_determinism_and_default_policy(
     assert expected.fragmented == {"prior_output_not_replayed": 1}
     assert derive_rollout_result(forward, mirrors, ORG) == expected
     assert derive_rollout_result(shuffled, mirrors, ORG) == expected
-    assert RolloutPolicy().policy_version == "4"
+    assert RolloutPolicy().policy_version == "5"
 
 
 def test_rollout_intentionally_checks_ambiguity_within_each_session(
@@ -1219,7 +1204,7 @@ def test_rollout_intentionally_checks_ambiguity_within_each_session(
     }
     assert decisions == {"s1": [decision], "s2": []}
     assert result.skipped == {}
-    assert all(row.provenance.policy_version == "4" for row in result.rollouts)
+    assert all(row.provenance.policy_version == "5" for row in result.rollouts)
 
 
 def test_public_rollout_observation_identity_boundary_and_permutation(
@@ -1249,7 +1234,6 @@ def test_public_rollout_observation_identity_boundary_and_permutation(
         repository_host=IDENTITY.host,
         repository_id=IDENTITY.repository_id,
         commit_sha=head,
-        source_push_id=f"local-post-commit:{head}",
         captured_at=boundary,
     )
     earlier = exact.model_copy(
@@ -1310,7 +1294,7 @@ def test_rollout_sink_receives_final_facts_and_preserves_materialized_output(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    mirrors = _push_and_mirror(tmp_path, postgres_store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, postgres_store, work, None, head)
     if binding == "notes":
         _observe(postgres_store, head, "session")
     call = _inference_call(

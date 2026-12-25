@@ -104,7 +104,7 @@ def _seed(store):
             provider="github",
             clone_url="https://example.com/repo.git",
             ref=f"refs/heads/{name}",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha=SHA,
         )
         observation = core.SessionCommitObservation(
@@ -112,7 +112,6 @@ def _seed(store):
             observation_id=f"observation-{name}",
             session_id=f"session-{name}",
             commit_sha=SHA,
-            source_push_id=push.push_id,
         )
         pr_fields = dict(
             **fields,

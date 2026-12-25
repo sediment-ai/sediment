@@ -114,6 +114,7 @@ def _session(
             output_messages=[],
             duration_ms=model_s * 1000,
             observed_at=T0 + timedelta(seconds=end),
+            captured_at=T0 + timedelta(seconds=end),
         )
         for index, end in enumerate((model_s, 2 * model_s + work_s))
     ]
@@ -251,7 +252,7 @@ def test_report_and_rows_serialize_as_plain_deterministic_json() -> None:
         "asked-0-alloc",
     ]
     assert body["started_at"] == "2026-10-01T12:00:00Z"
-    assert body["provenance"]["policy_version"] == "1"
+    assert body["provenance"]["policy_version"] == "2"
 
 
 def test_generated_report_reads_one_snapshot_and_honors_quarantine(
@@ -473,6 +474,7 @@ def test_generated_report_scope_excludes_calls_after_as_of(postgres_store) -> No
         update={
             "inference_call_id": "as-of-check-future",
             "observed_at": as_of + timedelta(minutes=5),
+            "captured_at": as_of + timedelta(minutes=5),
         }
     )
     assert postgres_store.store_inference_call(future_call)

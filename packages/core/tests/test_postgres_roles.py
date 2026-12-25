@@ -131,6 +131,9 @@ def seed_every_fact(engine):
     assert len(calls) == len(FactTable)
     for method, factory in calls:
         fact = getattr(samples, factory)()
+        if factory == "_push":
+            # The runtime role also writes the Push's commit list.
+            fact = fact.model_copy(update={"commit_shas": [fact.after_sha]})
         assert getattr(store, method)(fact)
         assert not getattr(store, method)(fact)
     assert all(store.count_facts("acme", table) == 1 for table in FactTable)
@@ -224,6 +227,9 @@ def mutation_statements(administrator, role):
         "UPDATE inference_call_aliases SET call_id=call_id",
         "DELETE FROM inference_call_aliases",
         "TRUNCATE inference_call_aliases",
+        "UPDATE push_commits SET ordinal=ordinal",
+        "DELETE FROM push_commits",
+        "TRUNCATE push_commits",
         "UPDATE repositories SET host=host",
         "DELETE FROM repositories",
         "TRUNCATE repositories CASCADE",
@@ -259,6 +265,7 @@ def mutation_statements(administrator, role):
                 *FactTable,
                 "sessions",
                 "inference_call_aliases",
+                "push_commits",
                 "repositories",
             ]
         ]
@@ -891,7 +898,7 @@ def test_check_on_a_behind_schema_names_only_the_revision(role_database):
     assert result.revision.value == "behind"
     assert [str(failure) for failure in result.failures] == [
         "database schema revision is behind; the supported head is "
-        "0018_repository_interning; "
+        "0019_fact_clocks_attestation; "
         "fix: run `sediment db upgrade` with the release that supports this schema"
     ]
 

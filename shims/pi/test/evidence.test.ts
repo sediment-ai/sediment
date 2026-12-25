@@ -98,7 +98,7 @@ test("exact reads normalize canonical identity whitespace and encode URL delimit
       const parsed = new URL(String(url)); assert.equal(parsed.pathname, "/query/context/evidence"); assert.equal(parsed.searchParams.get("session_id"), session);
       return new Response(exact({ ...inventoryBody(), session_id: session }), { headers: { "Content-Type": "application/json" } });
     };
-    await invoke(NAMES[1], { session_id: "\u0085" + session + "\u001c" });
+    await invoke(NAMES[1], { session_id: " \t" + session + "\r\n" });
   } finally { globalThis.fetch = previous; }
 });
 

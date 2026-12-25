@@ -12,11 +12,10 @@ from pathlib import Path
 
 from sediment_core import FactStore
 from sediment_core.postgres_migrations import upgrade_database
-from sqlalchemy import create_engine
 
 from scripts.release_rehearsal import scratch_database
 
-from .capacity_storage import FIELDS
+from .capacity_storage import create_engine, FIELDS
 from .inference_storage import fixture, latency, pack, unpack
 from .packing import Reader, drain, expression, setup
 

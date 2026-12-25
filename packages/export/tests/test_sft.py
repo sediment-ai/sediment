@@ -758,7 +758,6 @@ def test_sft_v1_selected_target_preserves_only_matching_observation_ids(recipe):
         session_id="sess-1",
         repo=REPO,
         commit_sha=SHA,
-        source_push_id=f"local-post-commit:{SHA}",
         **REPO_IDENTITY,
     )
     unrelated = fact.model_copy(

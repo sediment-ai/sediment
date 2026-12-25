@@ -40,7 +40,8 @@ def test_parse_workflow_run_populates_fact_and_check_identity() -> None:
     assert outcome.run_url == (
         "https://github.com/acme-corp/backend-service/actions/runs/12345678"
     )
-    assert outcome.pr_number is None
+    assert outcome.pr_numbers == []
+    assert outcome.ci_instance_host == "github.com"
     # Check identity: fields + the full workflow_run object on raw.
     assert outcome.workflow_name == "CI"
     assert outcome.workflow_path == ".github/workflows/ci.yml"
@@ -126,31 +127,25 @@ def test_missing_repo_skips_with_closed_reason(
     assert "repository_identity_declined" in caplog.text
 
 
-def test_pr_number_extracted_when_present() -> None:
+@pytest.mark.parametrize(
+    ("linked", "expected"),
+    [
+        ([{"number": 41}], [41]),
+        ([{"number": 43}, {"number": 41}, {"number": 43}], [41, 43]),
+        # A malformed entry costs only itself. True is an int subclass, and
+        # 2**70 overflows BIGINT.
+        (["not-a-dict", {"number": 7}], [7]),
+        ([{"number": n} for n in (True, False, 2**70, 0, -1, "9", None)], []),
+        ("not-a-list", []),
+        (None, []),
+    ],
+)
+def test_every_usable_pull_request_number_is_kept(linked, expected) -> None:
     payload = _payload()
-    payload["workflow_run"]["pull_requests"] = [{"number": 41}]
+    payload["workflow_run"]["pull_requests"] = linked
     outcome = parse_workflow_run(payload, org_id="acme-corp")
     assert outcome is not None
-    assert outcome.pr_number == 41
-
-
-def test_pr_number_malformed_entry_is_none() -> None:
-    payload = _payload()
-    payload["workflow_run"]["pull_requests"] = ["not-a-dict"]
-    outcome = parse_workflow_run(payload, org_id="acme-corp")
-    assert outcome is not None
-    assert outcome.pr_number is None
-
-
-def test_pr_number_bool_or_out_of_range_degrades_to_none() -> None:
-    # bool is an int subclass (True → pull request number 1); 2**70 overflows BIGINT
-    # at INSERT. Both must degrade, not crash or misattribute.
-    for number in (True, False, 2**70, 0, -1):
-        payload = _payload()
-        payload["workflow_run"]["pull_requests"] = [{"number": number}]
-        outcome = parse_workflow_run(payload, org_id="acme-corp")
-        assert outcome is not None
-        assert outcome.pr_number is None
+    assert outcome.pr_numbers == expected
 
 
 def test_non_dict_workflow_run_returns_none_not_raises() -> None:

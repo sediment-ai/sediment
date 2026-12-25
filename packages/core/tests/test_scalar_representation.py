@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""ADR 0015: every physical column and Fact field has a representation contract."""
+"""ADR 0032: every physical column and Fact field has a representation contract."""
 
 from datetime import UTC, datetime, timedelta
 import inspect
-import json
-import math
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -27,9 +25,13 @@ INVENTORY = {
         "Aware timestamp": ["first_observed_at", "last_observed_at"],
     },
     "inference_calls": {
-        "Physical integer": ["call_alias_count"],
+        "Physical integer": [
+            "call_alias_count",
+            "input_messages_bytes",
+            "output_messages_bytes",
+            "raw_bytes",
+        ],
         "Integer": [
-            "schema_version",
             "input_tokens?",
             "output_tokens?",
             "duration_ms?",
@@ -45,7 +47,8 @@ INVENTORY = {
         ],
         "Closed vocabulary": ["gateway_provider"],
         "Opaque content": ["input_messages", "output_messages", "raw"],
-        "Aware timestamp": ["observed_at"],
+        "Transformation audit": ["ingest_transformations"],
+        "Aware timestamp": ["observed_at", "occurred_at?", "captured_at"],
     },
     "inference_call_aliases": {
         "Identity": ["inference_call_id", "org_id", "call_id"],
@@ -67,6 +70,7 @@ INVENTORY = {
         "Integer": ["observation_delay_ms?"],
         "Aware timestamp": ["occurred_at", "captured_at"],
         "Opaque content": ["raw"],
+        "Transformation audit": ["ingest_transformations"],
     },
     "edit_observations": {
         "Identity": [
@@ -79,6 +83,7 @@ INVENTORY = {
         ],
         "Closed vocabulary": ["agent_harness"],
         "Opaque content": ["applied_text", "observed_file_text", "raw"],
+        "Transformation audit": ["ingest_transformations"],
         "Integer": [
             "edit_part_index?",
             "external_lines_added?",
@@ -97,6 +102,7 @@ INVENTORY = {
         ],
         "Closed vocabulary": ["agent_harness"],
         "Opaque content": ["proposed", "raw"],
+        "Transformation audit": ["ingest_transformations"],
         "Aware timestamp": ["occurred_at", "captured_at"],
     },
     "retry_linkages": {
@@ -112,16 +118,17 @@ INVENTORY = {
         "Closed vocabulary": ["agent_harness", "tool_name"],
         "Aware timestamp": ["occurred_at", "captured_at"],
         "Opaque content": ["raw"],
+        "Transformation audit": ["ingest_transformations"],
     },
     "compute_allocations": {
         "Identity": ["allocation_id", "org_id", "session_id"],
-        "Closed vocabulary": ["allocation_source"],
-        "Integer": ["cpu_millicores?", "memory_bytes?"],
+        "Closed vocabulary": ["allocation_source", "attestation"],
+        "Integer": ["cpu_millicores?", "memory_bytes?", "allocation_seq?"],
         "Aware timestamp": ["occurred_at", "captured_at"],
     },
     "ci_outcomes": {
         "Interned repository": ["repository_pk"],
-        "Integer": ["schema_version", "run_attempt?", "pr_number?"],
+        "Integer": ["run_attempt?"],
         "Identity": [
             "outcome_id",
             "org_id",
@@ -132,8 +139,10 @@ INVENTORY = {
             "workflow_id?",
             "workflow_path?",
             "source_event_id?",
+            "ci_instance_host?",
         ],
-        "Closed vocabulary": ["provider", "result"],
+        "Closed vocabulary": ["provider", "result", "attestation"],
+        "Integer list": ["pr_numbers"],
         "Descriptive content": [
             "workflow_name",
             "run_url?",
@@ -143,36 +152,43 @@ INVENTORY = {
             "source_event_type?",
             "source_spec_version?",
         ],
-        "Aware timestamp": ["captured_at"],
+        "Aware timestamp": ["occurred_at?", "captured_at"],
         "Opaque content": ["raw"],
+        "Transformation audit": ["ingest_transformations"],
     },
     "pushes": {
         "Interned repository": ["repository_pk"],
-        "Integer": ["schema_version"],
         "Identity": [
             "push_id",
             "org_id",
             "repo?",
             "ref",
-            "before_sha",
+            "before_sha?",
             "after_sha",
         ],
         "Descriptive content": ["clone_url"],
+        "Transformation audit": ["ingest_transformations"],
+        "Closed vocabulary": ["commit_coverage"],
+        "Integer": ["declared_commit_count?"],
         "Boolean": ["forced"],
-        "Aware timestamp": ["captured_at"],
+        "Aware timestamp": ["occurred_at?", "captured_at"],
+    },
+    "push_commits": {
+        "Interned repository": ["repository_pk"],
+        "Identity": ["org_id", "push_id", "commit_sha"],
+        "Integer": ["ordinal"],
     },
     "session_commit_observations": {
         "Interned repository": ["repository_pk"],
-        "Integer": ["schema_version"],
         "Identity": [
             "observation_id",
             "org_id",
             "repo",
             "commit_sha",
             "session_id",
-            "source_push_id",
         ],
-        "Aware timestamp": ["captured_at"],
+        "Closed vocabulary": ["attestation"],
+        "Aware timestamp": ["occurred_at?", "captured_at"],
     },
     "pull_request_merges": {
         "Interned repository": ["repository_pk", "head_repository_pk?"],
@@ -188,8 +204,8 @@ INVENTORY = {
             "merge_commit_sha",
             "source_event_id?",
         ],
-        "Integer": ["schema_version", "pr_number"],
-        "Aware timestamp": ["merged_at", "captured_at"],
+        "Integer": ["pr_number"],
+        "Aware timestamp": ["merged_at", "occurred_at?", "captured_at"],
     },
     "pull_request_revisions": {
         "Interned repository": ["repository_pk", "head_repository_pk?"],
@@ -205,12 +221,11 @@ INVENTORY = {
             "previous_head_sha?",
             "source_event_id?",
         ],
-        "Integer": ["schema_version", "pr_number"],
-        "Aware timestamp": ["captured_at"],
+        "Integer": ["pr_number"],
+        "Aware timestamp": ["occurred_at?", "captured_at"],
     },
     "repository_renames": {
         "Interned repository": ["repository_pk"],
-        "Integer": ["schema_version"],
         "Identity": [
             "rename_id",
             "org_id",
@@ -289,7 +304,6 @@ def fact(table, **changes):
         ref="refs/heads/main",
         before_sha="b" * 40,
         after_sha="a" * 40,
-        source_push_id="push-1",
         pr_number=1,
         head_repo="acme/service",
         head_ref="feature",
@@ -359,7 +373,11 @@ def test_representation_inventory_covers_every_column_and_fact_field():
         and value is not BaseModel
         and not name.startswith("_")
     }
-    assert canonical_models == set(FACT_MODELS.values()) | part_models
+    assert canonical_models == {
+        *FACT_MODELS.values(),
+        *part_models,
+        models.IngestTransformation,
+    }
     for table_name, treatments in INVENTORY.items():
         columns = [column for names in treatments.values() for column in names]
         assert len(columns) == len(set(columns))
@@ -370,6 +388,9 @@ def test_representation_inventory_covers_every_column_and_fact_field():
             assert set(declared) - {
                 "quarantine_revision",
                 "call_alias_count",
+                "input_messages_bytes",
+                "output_messages_bytes",
+                "raw_bytes",
             } == interned_columns(table_name, FACT_MODELS[table_name])
 
 
@@ -424,9 +445,7 @@ def test_bigint_bounds_match_canonical_validation(table, field):
         fact(table, **{field: 2**63})
 
 
-@pytest.mark.parametrize(
-    "value", ["", "nul\x00value", "surrogate\ud800value", "é" * 4096]
-)
+@pytest.mark.parametrize("value", ["", '"quoted"', "é\\u0000", "é" * 4096])
 def test_descriptive_content_roundtrips_full_and_projected_reads(
     postgres_store, postgres_engine, value
 ):
@@ -472,11 +491,10 @@ def test_descriptive_content_roundtrips_full_and_projected_reads(
     assert postgres_store.read_quarantine_log("acme")[0].reason == nonempty
     assert postgres_store.read_pushes("acme") == []
     with postgres_engine.connect() as connection:
-        encoded = connection.execute(
+        stored = connection.execute(
             text("SELECT workflow_name, reason FROM ci_outcomes")
         ).one()
-        assert all(item.isascii() for item in encoded)
-        assert [json.loads(item) for item in encoded] == [value, value]
+        assert stored == (value, value)
 
 
 def test_compatibility_projection_decodes_opaque_content_without_raw(
@@ -500,8 +518,9 @@ def test_compatibility_projection_decodes_opaque_content_without_raw(
     call = fact("inference_calls", output_messages=output, raw={"private": "unused"})
     assert postgres_store.store_inference_call(call)
     loaded = postgres_store.read_inference_calls("acme")[0]
-    assert loaded.output_messages[0].parts[0].content == "nul\x00and\ud800"
-    assert math.isnan(loaded.output_messages[0].parts[1].arguments["value"])
+    assert loaded.output_messages[0].parts[0].content == "nul\ufffdand\ufffd"
+    assert loaded.output_messages[0].parts[1].arguments == {"value": None}
+    assert loaded.output_messages[0].parts[2].arguments == {"value": 10**500}
     statements = []
 
     def track(_conn, _cursor, statement, _params, _context, _many):
@@ -524,142 +543,6 @@ def test_compatibility_projection_decodes_opaque_content_without_raw(
     )
     assert (
         postgres_store.read_compatibility_inference_evidence("acme", "session-1") == []
-    )
-
-
-def test_descriptive_encoding_migration_preserves_logical_facts(
-    postgres_database_factory,
-):
-    from alembic import command
-    from sqlalchemy import create_engine, MetaData, Table, select
-    from sediment_core import FactStore
-    from sediment_core.postgres_migrations import (
-        _alembic_config,
-        inspect_revision,
-        RevisionState,
-    )
-
-    url = postgres_database_factory(migrated=False)
-    engine = create_engine(url)
-    try:
-        with engine.connect() as connection:
-            config = _alembic_config()
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0008_session_commit_observations")
-        assert inspect_revision(url).state is RevisionState.BEHIND
-        old_tables = MetaData()
-        originals = []
-        # No codec is present in reflected pre-migration metadata. Empty, NULL,
-        # Unicode, escaped-looking content and maximum logical length stay distinct.
-        for index, value in enumerate([None, "", 'é\\u0000"\n', "é" * 4096]):
-            outcome = fact(
-                "ci_outcomes",
-                outcome_id=f"old-ci-{index}",
-                run_id=f"old-run-{index}",
-                workflow_name=value or "",
-                reason=value,
-                run_url=value or None,
-                provider_result=value or None,
-                error_type=value or None,
-                source_event_type=value or None,
-                source_spec_version=value or None,
-            )
-            push = fact(
-                "pushes",
-                push_id=f"old-push-{index}",
-                clone_url=value or "",
-                after_sha=str(index) * 40,
-            )
-            quarantine = fact(
-                "fact_quarantine",
-                quarantine_id=f"old-quarantine-{index}",
-                fact_id=push.push_id,
-                reason="  " + (value or "review") + "  ",
-            )
-            for table_name, record in [
-                ("ci_outcomes", outcome),
-                ("pushes", push),
-                ("fact_quarantine", quarantine),
-            ]:
-                table = old_tables.tables.get(table_name)
-                if table is None:
-                    table = Table(table_name, old_tables, autoload_with=engine)
-                values = {
-                    name: val
-                    for name, val in record.model_dump(mode="python").items()
-                    if name in table.c
-                }
-                if "schema_version" in table.c and table_name in {
-                    "ci_outcomes",
-                    "pushes",
-                }:
-                    values["schema_version"] = 1
-                if "raw" in values:
-                    values["raw"] = json.dumps(values["raw"], ensure_ascii=True)
-                with engine.begin() as connection:
-                    connection.execute(table.insert().values(**values))
-                if table_name == "fact_quarantine":
-                    originals.append(record)
-        before = {}
-        with engine.connect() as connection:
-            for table in old_tables.tables.values():
-                before[table.name] = [
-                    dict(row) for row in connection.execute(select(table)).mappings()
-                ]
-        with engine.connect() as connection:
-            config = _alembic_config()
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0015_api_lookup_indexes")
-        with engine.connect() as connection:
-            for table in old_tables.tables.values():
-                decoded = []
-                content_columns = INVENTORY[table.name]["Descriptive content"]
-                for row in connection.execute(select(table)).mappings():
-                    values = dict(row)
-                    for column in content_columns:
-                        name = column.rstrip("?")
-                        if values[name] is not None:
-                            assert values[name].isascii()
-                            values[name] = json.loads(values[name])
-                    decoded.append(values)
-                assert decoded == before[table.name]
-        with engine.begin() as connection:
-            for table_name in ("ci_outcomes", "pushes"):
-                connection.execute(
-                    text(
-                        f"UPDATE {table_name} SET schema_version = 2, "
-                        "repository_provider = 'github', "
-                        "repository_host = 'github.com', "
-                        "repository_id = '123'"
-                    )
-                )
-        # 0018 refuses a populated database, so this lineage ends at 0017.
-        with engine.connect() as connection:
-            config = _alembic_config()
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0017_session_commit_lookup")
-        log = FactStore(engine).read_quarantine_log("acme")
-        assert all(record in log for record in originals)
-        with engine.connect() as connection:
-            config = _alembic_config()
-            config.attributes["connection"] = connection
-            with pytest.raises(RuntimeError, match="forward-only"):
-                command.downgrade(config, "0008_session_commit_observations")
-        inspection = inspect_revision(url)
-        # The reversible lookup index is dropped before the forward-only barrier.
-        assert inspection.database_revision == "0016_require_repository_identity"
-        assert inspection.state is RevisionState.BEHIND
-    finally:
-        engine.dispose()
-
-
-def test_descriptive_codec_preserves_redaction_before_serialization(postgres_store):
-    from sediment_core import REDACTION_MARKER
-
-    outcome = fact("ci_outcomes", reason="prefix\x00\ud800 Bearer abcdefghijklmnop")
-    assert postgres_store.store_ci_outcome(outcome)
-    assert postgres_store.read_ci_outcomes("acme")[0].reason == (
-        "prefix\x00\ud800 Bearer " + REDACTION_MARKER
     )
 
 

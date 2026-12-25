@@ -37,6 +37,8 @@ _CURSOR = (*_CREDENTIALS, "OTEL_RESOURCE_ATTRIBUTES")
 _STAMP = (*_CREDENTIALS, "OTEL_EXPORTER_OTLP_HEADERS", "SEDIMENT_DELIVERY_DIR")
 _HOST = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _SCP = re.compile(r"(?ai)(?:[^/:]+@|(?![a-z]:))[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?:(.*)")
+# The hook archive is standard library only, so it restates trim_identity.
+_IDENTITY_TRIM = " \t\n\r"
 type Row = dict[str, str]
 type Event = dict[str, object]
 type Key = tuple[str, str]
@@ -79,7 +81,10 @@ def _post_commit_installed(hooks: Path | None) -> bool:
 
 
 def _normalize_repo_slug(value: str) -> str | None:
-    slug = value.strip().lower()
+    slug = value.strip(_IDENTITY_TRIM)
+    if not slug.isascii():
+        return None
+    slug = slug.lower()
     part = r"[^/\x00-\x20\x7f]+"
     return slug if re.fullmatch(f"{part}/{part}", slug) else None
 
@@ -102,7 +107,11 @@ def _resolve_repo_slug(cwd: Path) -> str | None:
 def _stamp_settings(cwd: Path) -> tuple[Row, Row]:
     def setting(key: str) -> str:
         local = _git(["config", "--get", f"sediment.repository{key}"], cwd)
-        return (local or env.get(f"SEDIMENT_REPOSITORY_{key}", "")).strip().lower()
+        return (
+            (local or env.get(f"SEDIMENT_REPOSITORY_{key}", ""))
+            .strip(_IDENTITY_TRIM)
+            .lower()
+        )
 
     env = dict(os.environ)
     with suppress(OSError, ValueError):
@@ -374,7 +383,6 @@ def cmd_stamp() -> int:
         _log_event("stamp-started", **fields)
         stage = "stamp_delivery_failed"
         identity.update(kind="session_commit_observation", repo=repo, commit_sha=sha)
-        identity["source_push_id"] = f"local-post-commit:{sha}"
         events: list[Event] = [dict(identity, session_id=sid) for sid in sessions]
         result = delivery.deliver(_request(endpoint, events), env=env)
         skipped = result.status == "pending" and result.reason == "events_skipped"

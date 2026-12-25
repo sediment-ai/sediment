@@ -144,7 +144,7 @@ class Ledger:
         require(
             obs.session_id == self.first.session_id
             and obs.commit_sha == head == self.pushes[0].after_sha
-            and obs.source_push_id == self.pushes[0].push_id == "push-520",
+            and self.pushes[0].push_id == "push-520",
             "incorrect attribution seed",
         )
 

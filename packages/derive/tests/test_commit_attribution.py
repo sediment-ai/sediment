@@ -46,6 +46,7 @@ def _call(identifier, text, at=T0, session="session"):
             InferenceMessage(role="assistant", parts=[TextPart(content=text)])
         ],
         observed_at=at,
+        captured_at=at,
     )
 
 
@@ -271,7 +272,7 @@ def test_capped_non_head_membership_and_fallbacks(
 ):
     mirrors, first, second, target = _history(tmp_path, postgres_store)
     postgres_store.quarantine_fact(ORG, FactTable.PUSHES, first.push_id, reason="test")
-    before = {"created": "0" * 40, "unknown": "f" * 40, "empty": second.after_sha}.get(
+    before = {"created": None, "unknown": "f" * 40, "empty": second.after_sha}.get(
         mode, first.before_sha
     )
     owner = first.model_copy(
@@ -299,7 +300,7 @@ def test_capped_non_head_membership_and_fallbacks(
 def test_head_fallback_ownership(tmp_path, postgres_store, mode):
     mirrors, first, second, target = _history(tmp_path, postgres_store)
     postgres_store.quarantine_fact(ORG, FactTable.PUSHES, first.push_id, reason="test")
-    before = {"created": "0" * 40, "unknown": "f" * 40, "empty": target}.get(
+    before = {"created": None, "unknown": "f" * 40, "empty": target}.get(
         mode, first.before_sha
     )
     owner = first.model_copy(

@@ -334,7 +334,7 @@ def test_ci_vendor_declines_unrepresentable_identity_before_storage(client, fiel
     )
 
 
-def test_ci_vendor_preserves_exceptional_descriptive_content(client):
+def test_ci_vendor_replaces_unstorable_code_points_and_audits_them(client):
     import json
 
     payload = _valid_payload(
@@ -349,15 +349,20 @@ def test_ci_vendor_preserves_exceptional_descriptive_content(client):
     )
     assert response.status_code == 200
     stored = app.state.fact_store.read_ci_outcomes(settings.org_id)[0]
-    assert stored.reason == payload["reason"]
-    assert stored.workflow_name == payload["workflow_name"]
-    assert stored.run_url == payload["run_url"]
+    assert stored.reason == "reason\ufffd\ufffd"
+    assert stored.workflow_name == "display\ufffd\ufffd"
+    assert stored.run_url == "url\ufffd\ufffd"
+    assert {item.location for item in stored.ingest_transformations} == {
+        "/reason",
+        "/workflow_name",
+        "/run_url",
+    }
 
 
 def test_ci_vendor_descriptive_content_survives_authenticated_outcome_read(client):
     import json
 
-    value = "CI descriptive\x00\ud800"
+    value = "CI descriptive é🙂"
     payload = _valid_payload(workflow_name=value, run_url=value, reason=value)
     ingest = client.post(
         "/ingest/ci",
@@ -379,7 +384,7 @@ def test_ci_failure_page_preserves_descriptive_content(client):
     import json
     from datetime import UTC, datetime, timedelta
 
-    value = "provider text\x00\ud800"
+    value = "provider text é🙂"
     payload = _valid_payload(result="failed", reason=value, workflow_name=value)
     assert (
         client.post(

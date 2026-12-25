@@ -15,11 +15,11 @@ from sediment_core.evidence import EvidenceReadError
 from sediment_core.postgres_schema import inference_calls
 from sediment_core.store import OperationalReportLimitExceeded
 from sediment_export.derived_bundle import canonical_json_bytes
-from sqlalchemy import Select, create_engine, event, func, select
+from sqlalchemy import Select, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql import visitors
 
-from sim.capacity_storage import training_fixture
+from sim.capacity_storage import create_engine, training_fixture
 from sim.inference_storage import (
     FIELDS,
     LAYOUTS,
@@ -148,7 +148,7 @@ def test_physical_receipts(postgres_database_factory, layout, monkeypatch):
             )
             assert (
                 digest(conn, layout)
-                == "4f1b3edf30f507363768fc7903973465a40eadda48239c1d17a98a44990126d0"
+                == "9b60a2d23f00ce178250872a2e7d10fc1363d9f1cab56dc732ae5405302cf537"
             )
             if layout == "split":
                 conn.exec_driver_sql("delete from bodies")
@@ -289,7 +289,7 @@ def test_probe_decoder_events(postgres_engine, tmp_path, monkeypatch, calls):
     assert FactStore(postgres_engine).store_inference_call(target)
     with postgres_engine.connect() as conn:
         codec, size = conn.exec_driver_sql(
-            "select pg_column_compression(input_messages), octet_length(input_messages) from inference_calls"
+            "select pg_column_compression(input_messages), octet_length(input_messages::text) from inference_calls"
         ).one()
     assert codec in ("pglz", "lz4")
     flags = {target.inference_call_id: {"input_messages": codec}}

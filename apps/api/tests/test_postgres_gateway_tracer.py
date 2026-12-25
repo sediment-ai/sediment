@@ -105,7 +105,7 @@ def test_authenticated_gateway_tracer_round_trips_through_postgres(
     }
     assert differences == {}
     assert stored.raw["metadata"]["requester_metadata"]["difficult_text"] == (
-        "lone=\ud800 null=\x00"
+        "lone=\ufffd null=\ufffd"
     )
     assert stored.raw["metadata"]["requester_metadata"]["authorization"] == (
         f"Bearer {REDACTION_MARKER}"
@@ -114,15 +114,14 @@ def test_authenticated_gateway_tracer_round_trips_through_postgres(
     with postgres_engine.connect() as connection:
         raw, raw_type, session_count = connection.execute(
             text(
-                "SELECT i.raw, pg_typeof(i.raw)::text, count(s.session_id) "
+                "SELECT i.raw::text, pg_typeof(i.raw)::text, count(s.session_id) "
                 "FROM inference_calls i "
                 "JOIN sessions s USING (org_id, session_id) "
-                "GROUP BY i.raw"
+                "GROUP BY i.inference_call_id"
             )
         ).one()
-    assert raw_type == "text"
-    assert "\\ud800" in raw
-    assert "\\u0000" in raw
+    assert raw_type == "json"
+    assert "\\u0000" not in raw and "\\ud800" not in raw
     assert credential not in raw
     assert REDACTION_MARKER in raw
     assert session_count == 1

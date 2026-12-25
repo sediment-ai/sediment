@@ -1,6 +1,6 @@
 # ADR 0012 — PostgreSQL is the sole fact store
 
-Status: accepted
+Status: accepted; [ADR 0032](0032-fact-clocks-attestation-and-native-json.md) replaces serialized `TEXT` with native `JSON`.
 
 Preserves [ADR 0003](0003-database-enforced-fact-identity.md)'s database-enforced identity and
 transaction contract and [ADR 0006](0006-open-core-boundary.md)'s open-core boundary.
@@ -41,9 +41,9 @@ never performs PostgreSQL network I/O on the asynchronous event-loop thread.
 
 The PostgreSQL schema preserves domain semantics:
 
-- Serialized `TEXT` stores content-bearing structures and Basic-redacted raw
-  payloads. Pydantic validates and decodes these fields at the storage seam.
-  PostgreSQL does not parse or query inside them.
+- Native `JSON` stores content-bearing structures and Basic-redacted raw
+  payloads. Pydantic validates these fields at the storage seam. Evidence reads
+  extract message parts; no query joins or filters on content.
 - `TIMESTAMPTZ` stores aware timestamps.
 - Partial and expression-based `UNIQUE` indexes enforce natural fact identity.
 - `INSERT ... ON CONFLICT DO NOTHING` makes a duplicate fact a successful
@@ -150,13 +150,9 @@ revision discovery, migration bookkeeping, and operational tooling.
 
 ### Store content-bearing fact fields as `JSONB`
 
-Rejected. PostgreSQL's [`jsonb` input
-rules](https://www.postgresql.org/docs/current/datatype-json.html) reject
-values that canonical facts can preserve, including `\u0000`, invalid Unicode
-surrogate pairs, non-finite numbers, and numbers outside PostgreSQL `numeric`.
-Rejecting the row would lose a fact. Replacing or coercing the value would
-change what happened. Sediment does not need database-side queries over these
-fields, so serialized `TEXT` preserves the stronger contract.
+Rejected. PostgreSQL's [`jsonb` type](https://www.postgresql.org/docs/current/datatype-json.html)
+reorders object keys and normalizes numbers, so `1e2` becomes `100`. That would
+change tool-argument training targets. `JSON` keeps the text as written.
 
 ### Introduce an ORM
 

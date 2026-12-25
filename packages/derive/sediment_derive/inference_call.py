@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from sediment_core import (
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
+    IngestTransformation,
     ReasoningPart,
     TextPart,
     ToolCallPart,
@@ -27,6 +29,27 @@ def inference_fact_id(call: InferenceCall | InferenceCallIdentity) -> str:
 def inference_observed_at(call: InferenceCall) -> datetime:
     """Return the source observation time."""
     return call.observed_at
+
+
+def message_transformations(call: InferenceCall) -> tuple[IngestTransformation, ...]:
+    """Return the changes that ingest made to message content, not to ``raw``."""
+    return tuple(
+        item
+        for item in call.ingest_transformations
+        if item.location.startswith(("/input_messages/", "/output_messages/"))
+    )
+
+
+def transformed_messages(
+    transformations: Iterable[IngestTransformation],
+    side: Literal["input", "output"],
+) -> frozenset[int]:
+    """Return the positions of the messages that ingest changed on one side."""
+    return frozenset(
+        int(parts[2])
+        for item in transformations
+        if (parts := item.location.split("/"))[1] == f"{side}_messages"
+    )
 
 
 def string_leaves(value: Any) -> list[str]:

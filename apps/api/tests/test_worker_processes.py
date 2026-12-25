@@ -22,7 +22,7 @@ def _push(index: int):
         repo="owner/repo",
         clone_url="https://github.com/owner/repo.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=f"{index + 1:040x}",
         repository_provider="github",
         repository_host="github.com",

@@ -73,6 +73,7 @@ def _population(
                 )
             ],
             observed_at=observed,
+            captured_at=observed,
         )
 
     inside = call(
@@ -273,7 +274,7 @@ def test_preloaded_identity_population_is_authoritative_for_public_builders(
     boundary = datetime.now(UTC)
     inside, _, decisions = _population(postgres_store, boundary)
     identities = postgres_store.read_inference_call_identities(
-        "acme", observed_through=boundary, limit=2
+        "acme", captured_through=boundary, limit=2
     )
     supplied = (
         None
@@ -300,7 +301,7 @@ def test_preloaded_identity_population_is_authoritative_for_public_builders(
             repo="acme/repo",
             clone_url="https://github.com/acme/repo.git",
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="a" * 40,
             captured_at=boundary,
             repository_provider="github",
@@ -538,13 +539,13 @@ def test_scoped_report_witnesses_match_complete_identity_oracle(
     def capture(connection, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    def witnesses(snapshot, org_id, *, call_ids, observed_through):
+    def witnesses(snapshot, org_id, *, call_ids, captured_through):
         assert call_ids == {decision.call_id for decision in decisions}
-        assert observed_through == boundary
+        assert captured_through == boundary
         event.listen(postgres_engine, "before_cursor_execute", capture)
         try:
             return indexed(
-                snapshot, org_id, call_ids=call_ids, observed_through=observed_through
+                snapshot, org_id, call_ids=call_ids, captured_through=captured_through
             )
         finally:
             event.remove(postgres_engine, "before_cursor_execute", capture)
@@ -573,8 +574,8 @@ def test_scoped_report_witnesses_match_complete_identity_oracle(
         for name in ("input_messages", "output_messages", ".raw")
     )
 
-    def oracle(snapshot, org_id, *, call_ids, observed_through):
-        return complete(snapshot, org_id, observed_through=observed_through, limit=10)
+    def oracle(snapshot, org_id, *, call_ids, captured_through):
+        return complete(snapshot, org_id, captured_through=captured_through, limit=10)
 
     with monkeypatch.context() as patch:
         patch.setattr(_FactSnapshot, "read_inference_call_identity_witnesses", oracle)
@@ -674,7 +675,7 @@ def test_operational_canonical_assembly_uses_complete_identity_witnesses(
         repo="acme/repo",
         clone_url=str(work),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         captured_at=inside.observed_at + timedelta(seconds=5),
         repository_provider="github",
@@ -690,7 +691,6 @@ def test_operational_canonical_assembly_uses_complete_identity_witnesses(
             session_id=inside.session_id,
             repo=push.repo,
             commit_sha=head,
-            source_push_id=push.push_id,
             captured_at=push.captured_at,
             repository_provider="github",
             repository_host="github.com",

@@ -15,10 +15,9 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sediment_capture import parse_otlp_logs
-from sediment_core import DeveloperDecision, FactStore
+from sediment_core import AttestationSource, DeveloperDecision, FactStore
 from starlette.concurrency import run_in_threadpool
 
-from sediment_core.store import VerifiedSource
 
 from ..config import settings
 from ..deps import get_store, require_ingest
@@ -51,7 +50,7 @@ router = APIRouter(tags=["otlp"])
 )
 async def ingest_otlp_logs(
     request: Request,
-    source: VerifiedSource = Depends(require_ingest("ingest:client")),
+    source: AttestationSource = Depends(require_ingest("ingest:client")),
     store: FactStore = Depends(get_store),
 ) -> OTLPExportLogsResponse:
     try:
@@ -115,7 +114,7 @@ async def ingest_otlp_logs(
 def _store_translated_decisions(
     store: FactStore,
     decisions: list[DeveloperDecision],
-    source: VerifiedSource,
+    source: AttestationSource,
 ) -> int:
     """Store one translated external OTLP decision batch outside the event loop."""
     return sum(store.store_decisions(decisions, source=source))

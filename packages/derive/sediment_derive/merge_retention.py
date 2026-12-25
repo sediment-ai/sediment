@@ -330,11 +330,12 @@ def _index_merge_population(
         if head_key is not None:
             all_keys.add(head_key)
     for outcome in ci_facts:
-        if not eligible(outcome) or outcome.pr_number is None:
+        if not eligible(outcome) or not outcome.pr_numbers:
             continue
         key = resolve(outcome)
         if key is not None:
-            ci_memberships.add((CommitKey(key, outcome.commit_sha), outcome.pr_number))
+            commit = CommitKey(key, outcome.commit_sha)
+            ci_memberships.update((commit, number) for number in outcome.pr_numbers)
         else:
             if outcome.repo is not None:
                 unresolved_names.add(outcome.repo)
@@ -411,7 +412,7 @@ def _derive_merge_retention_result(
             (
                 lambda ctx: max(
                     (
-                        row.observed_at.astimezone(UTC)
+                        row.captured_at.astimezone(UTC)
                         for row in store.read_inference_call_summaries(org_id)
                     ),
                     default=ctx.as_of,

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -113,6 +114,11 @@ def configure_libpq() -> None:
         pass
 
 
+def _serialize_json(value: object) -> str:
+    """Write compact RFC 8259 JSON. NaN reaching here is a store defect."""
+    return json.dumps(value, allow_nan=False, separators=(",", ":"))
+
+
 def create_postgres_engine(
     database_url: str,
     *,
@@ -160,6 +166,7 @@ def create_postgres_engine(
             pool_timeout=30,
             pool_pre_ping=True,
             connect_args=connect_args,
+            json_serializer=_serialize_json,
         )
     except ImportError:
         raise DatabaseOperationError(

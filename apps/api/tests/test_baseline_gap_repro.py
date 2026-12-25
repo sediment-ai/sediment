@@ -102,6 +102,7 @@ def _inference_call(
         output_tokens=20,
         duration_ms=50,
         observed_at=observed_at,
+        captured_at=observed_at,
     )
 
 
@@ -174,7 +175,6 @@ def _build_scenario(
                     repo=REPO,
                     commit_sha=sha,
                     session_id=spec["note_session"],
-                    source_push_id=push.push_id,
                     captured_at=spec["captured_at"],
                     repository_provider="github",
                     repository_host="github.com",

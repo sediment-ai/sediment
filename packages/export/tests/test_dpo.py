@@ -854,7 +854,6 @@ def test_dpo_v2_keeps_both_selected_members_source_metadata(recipe):
         session_id="sess-1",
         repo=REPO,
         commit_sha=SHA,
-        source_push_id=f"local-post-commit:{SHA}",
         **REPO_IDENTITY,
     )
     chosen = replace(

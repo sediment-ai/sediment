@@ -84,6 +84,7 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         output_tokens=1,
         duration_ms=1,
         observed_at=AT - timedelta(minutes=1),
+        captured_at=AT - timedelta(minutes=1),
     )
     observation = SessionCommitObservation(
         org_id=ORG,
@@ -91,7 +92,6 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         repo=A,
         session_id="session",
         commit_sha=source,
-        source_push_id="first",
         captured_at=AT,
         **IDENTITY,
     )
@@ -107,7 +107,7 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         workflow_id="tests",
         workflow_name="tests",
         captured_at=AT,
-        pr_number=7,
+        pr_numbers=[7],
         **IDENTITY,
     )
     green = CIOutcome(
@@ -122,7 +122,7 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         workflow_id="tests",
         workflow_name="tests",
         captured_at=END,
-        pr_number=7,
+        pr_numbers=[7],
         **IDENTITY,
     )
     merge = PullRequestMerge(
@@ -198,12 +198,14 @@ def test_abandonment_observation_keeps_committed_status_across_rename(
     assert result.sessions == []
 
 
-def test_abandonment_quarantined_source_remains_unknown(tmp_path, postgres_store):
+def test_abandonment_keeps_an_observation_when_its_push_is_quarantined(
+    tmp_path, postgres_store
+):
     mirrors, _, first, *_ = _setup(tmp_path, postgres_store)
     postgres_store.quarantine_fact(ORG, "pushes", first.push_id, reason="test")
     result = derive_abandonment(postgres_store, mirrors, ORG, as_of=END)
-    assert [row.status for row in result.outcomes] == ["attribution_unavailable"]
-    assert result.skipped["repository_source_absent"] == 1
+    assert [row.status for row in result.outcomes] == ["committed"]
+    assert "repository_source_absent" not in result.skipped
     assert result.sessions == []
 
 
@@ -345,15 +347,14 @@ def test_recovery_explicit_boundary_and_shuffled_snapshot_agree(
         )
 
 
-def test_recovery_counts_quarantined_observation_source_without_losing_pair(
+def test_recovery_keeps_an_observation_when_its_push_is_quarantined(
     tmp_path, postgres_store
 ):
     mirrors, _, first, *_ = _setup(tmp_path, postgres_store)
     postgres_store.quarantine_fact(ORG, "pushes", first.push_id, reason="test")
     result = derive_recovery_result(postgres_store, mirrors, ORG, as_of=END)
     assert len(result.pairs) == 1
-    assert result.skipped["repository_source_absent"] == 1
-    assert result.pairs[0].failed_attribution_evidence == ()
+    assert "repository_source_absent" not in result.skipped
 
 
 @pytest.mark.parametrize("consumer", ["recovery", "merge"])
@@ -367,6 +368,7 @@ def test_implicit_consumer_boundary_preserves_post_push_attribution_grace(
             "inference_call_id": "late",
             "session_id": "late-session",
             "observed_at": END + timedelta(minutes=1),
+            "captured_at": END + timedelta(minutes=1),
             "output_messages": [
                 {"role": "assistant", "parts": [{"type": "text", "content": "# fixed"}]}
             ],
@@ -381,7 +383,6 @@ def test_implicit_consumer_boundary_preserves_post_push_attribution_grace(
                 "session_id": "late-session",
                 "repo": B,
                 "commit_sha": fixed.after_sha,
-                "source_push_id": fixed.push_id,
                 "captured_at": END,
             }
         )
@@ -401,7 +402,7 @@ def test_implicit_consumer_boundary_preserves_post_push_attribution_grace(
     else:
         assert "late" in {row.inference_call_id for row in implicit.rows}
         assert "late" not in {row.inference_call_id for row in explicit.rows}
-        assert implicit.as_of == call.observed_at
+        assert implicit.as_of == call.captured_at
 
 
 def test_factual_consumers_reproduce_shuffled_store_and_supplied_populations(
@@ -417,9 +418,7 @@ def test_factual_consumers_reproduce_shuffled_store_and_supplied_populations(
         ("read_pull_request_merges", "store_pull_request_merge"),
         ("read_decisions", "store_decision"),
     ]
-    # The public writer requires each observation's Push to exist. Within that
-    # constraint, reverse Push order and every other family/row arrival order.
-    for reader, writer in [populations[0], *reversed(populations[1:])]:
+    for reader, writer in reversed(populations):
         for fact in reversed(getattr(postgres_store, reader)(ORG)):
             assert getattr(shuffled, writer)(fact)
     for derive in (

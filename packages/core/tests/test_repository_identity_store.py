@@ -26,7 +26,7 @@ def push(**overrides):
             "repo": "acme/old",
             "clone_url": "https://github.com/acme/old.git",
             "ref": "refs/heads/main",
-            "before_sha": "0" * 40,
+            "before_sha": None,
             "after_sha": "a" * 40,
             "captured_at": T0,
             **IDENTITY,
@@ -185,35 +185,30 @@ def test_pr_identity_keeps_independent_head_and_complete_population(postgres_sto
     assert len(rows) == 4
 
 
-def test_observation_source_identity_is_exact_and_never_crosses_lifetimes(
-    postgres_store,
-):
-    postgres_store.store_push(push(push_id="source"))
+def test_observations_collapse_retries_but_never_cross_lifetimes(postgres_store):
     values = dict(
         org_id="acme",
         repo="acme/old",
         commit_sha="a" * 40,
         session_id="session",
-        source_push_id="source",
         captured_at=T0,
         **IDENTITY,
     )
-    fact = core.SessionCommitObservation(**values)
-    assert postgres_store.store_session_commit_observation(fact)
-    assert not postgres_store.store_session_commit_observation(
-        core.SessionCommitObservation(**{**values, "repo": "acme/new"})
-    )
+    store = postgres_store.store_session_commit_observation
+    assert store(core.SessionCommitObservation(**values))
+    assert not store(core.SessionCommitObservation(**{**values, "repo": "acme/new"}))
     for change in (
-        {"source_push_id": "absent"},
         {"repository_id": "999"},
         {"org_id": "foreign"},
+        {"attestation": "platform"},
     ):
-        with pytest.raises(core.RepositoryIdentityConflict):
-            postgres_store.store_session_commit_observation(
-                core.SessionCommitObservation(**{**values, **change})
-            )
-    assert len(postgres_store.read_sessions("acme")) == 1
-    assert postgres_store.read_sessions("foreign") == []
+        assert store(core.SessionCommitObservation(**{**values, **change}))
+    rows = postgres_store.read_session_commit_observations("acme")
+    assert {(row.repository_id, row.attestation.value) for row in rows} == {
+        (IDENTITY["repository_id"], "client_self_asserted"),
+        (IDENTITY["repository_id"], "platform"),
+        ("999", "client_self_asserted"),
+    }
 
 
 def test_concurrent_receipts_return_database_retained_identity(postgres_store):

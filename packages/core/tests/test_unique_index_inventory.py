@@ -35,12 +35,13 @@ EXPECTED_FACT_NATURAL_KEY_INDEXES: frozenset[tuple[str, str]] = frozenset(
 )
 
 # Constraints, not Fact natural keys: the audit log's ID, the interned identity,
-# and the target of every tenant-scoped repository foreign key.
+# and the targets of the tenant-scoped repository and Push foreign keys.
 EXPECTED_UNIQUE_CONSTRAINTS = frozenset(
     {
         ("uq_quarantine_id", "fact_quarantine"),
         ("uq_repositories_identity", "repositories"),
         ("uq_repositories_org_pk", "repositories"),
+        ("uq_pushes_org_repository_push", "pushes"),
     }
 )
 

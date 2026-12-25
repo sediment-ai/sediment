@@ -43,6 +43,7 @@ def _training_bundle(prompts=("z", "a"), *, copies=1, source_bytes=0):
                     "model_call_id": f"call-{identifier}",
                     "session_id": session,
                     "observed_at": base.as_of - timedelta(seconds=len(calls)),
+                    "captured_at": base.as_of - timedelta(seconds=len(calls)),
                     "raw": {"ignored": "x" * source_bytes},
                     "input_messages": [message("user", prompt)]
                     if isinstance(prompt, str)
@@ -71,6 +72,7 @@ def _training_bundle(prompts=("z", "a"), *, copies=1, source_bytes=0):
             call.org_id,
             call.session_id,
             call.observed_at,
+            call.captured_at,
             tuple(sorted(model_call_ids(call))),
         )
         for call in calls
@@ -162,6 +164,7 @@ def test_dpo_representation_failure_remains_before_pair_cap(tmp_path):
             call.org_id,
             call.session_id,
             call.observed_at,
+            call.captured_at,
             tuple(sorted(model_call_ids(call))),
         )
         for call in calls

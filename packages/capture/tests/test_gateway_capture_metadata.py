@@ -37,7 +37,9 @@ def _normalize(**capture):
 def test_capture_metadata_preserves_source_ids_and_normalized_org_identity():
     first = _normalize(capture_id=CAPTURE_ID, observed_at=BOUNDARY)
     same = _normalize(capture_id=CAPTURE_ID, observed_at=BOUNDARY, org_id="ACME")
-    assert first == same
+    # Each delivery has its own receipt time.
+    assert first.captured_at < same.captured_at
+    assert first == same.model_copy(update={"captured_at": first.captured_at})
     # Published capture identity must survive implementation upgrades.
     assert first.inference_call_id == "4f97fcfd-d833-59e0-8b67-a4348771aa25"
     assert first.inference_call_id != str(CAPTURE_ID)
@@ -46,6 +48,21 @@ def test_capture_metadata_preserves_source_ids_and_normalized_org_identity():
     assert first.session_id == "session"
     assert first.model_call_id == "provider-call"
     assert first.output_messages[0].parts[0].id == "native-tool"
+
+
+@pytest.mark.parametrize(
+    ("end", "expected"),
+    [
+        (1_789_000_000, datetime.fromtimestamp(1_789_000_000, UTC)),
+        (1_789_000_000.5, datetime.fromtimestamp(1_789_000_000.5, UTC)),
+        *((bad, None) for bad in (None, True, "1789000000", float("nan"), 1e300)),
+    ],
+)
+def test_provider_completion_time_is_kept_or_absent(end, expected):
+    call = LiteLLMAdapter().normalize(
+        {"endTime": end}, session_id="session", user_id=None, org_id="acme"
+    )
+    assert call.occurred_at == expected
 
 
 def test_stamped_capture_preserves_response_id_fallback():

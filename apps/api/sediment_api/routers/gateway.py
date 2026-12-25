@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sediment_capture import ADAPTERS, resolve_identity
 from sediment_core import (
+    AttestationSource,
     FactStore,
     GatewayProvider,
     InferenceCallIdentityConflict,
@@ -18,7 +19,6 @@ from sediment_core import (
 )
 from sediment_core.models import AwareDatetime
 
-from sediment_core.store import VerifiedSource
 
 from ..config import settings
 from ..deps import get_store, require_ingest
@@ -80,7 +80,7 @@ class GatewayIngestRequest(BaseModel):
 )
 def ingest_gateway(
     body: GatewayIngestRequest,
-    source: VerifiedSource = Depends(require_ingest("ingest:gateway")),
+    source: AttestationSource = Depends(require_ingest("ingest:gateway")),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
     adapter = ADAPTERS.get(body.provider)

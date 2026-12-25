@@ -73,7 +73,7 @@ def _mirror_repo(tmp_path: Path, work: Path) -> MirrorManager:
         repository_id=IDENTITY.repository_id,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
     )
     mirrors.ensure(push)
@@ -127,6 +127,7 @@ def _inference_call(session_id: str, prompt: str, output: str) -> InferenceCall:
         output_tokens=20,
         duration_ms=50,
         observed_at=datetime.now(UTC) - timedelta(minutes=5),
+        captured_at=datetime.now(UTC) - timedelta(minutes=5),
     )
 
 
@@ -708,7 +709,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
         repository_id=IDENTITY.repository_id,
         clone_url="unused-local-mirror",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=failed_sha,
     )
     store.store_push(failed_push)
@@ -739,7 +740,6 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
         repository_id=IDENTITY.repository_id,
         commit_sha=failed_sha,
         session_id="sess-1",
-        source_push_id=failed_push.push_id,
     )
     store.store_session_commit_observation(fact)
     [enriched] = derive_recovery_pairs(store, mirrors, ORG)
@@ -779,7 +779,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_fixed_commit(
         repository_id=IDENTITY.repository_id,
         clone_url="unused-local-mirror",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=fixed_sha,
     )
     store.store_push(fixed_push)
@@ -810,7 +810,6 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_fixed_commit(
         repository_id=IDENTITY.repository_id,
         commit_sha=fixed_sha,
         session_id="sess-fix",
-        source_push_id=fixed_push.push_id,
     )
     store.store_session_commit_observation(fact)
     [enriched] = derive_recovery_pairs(store, mirrors, ORG)
@@ -848,7 +847,7 @@ def test_fixed_side_stamping_is_ingest_order_independent(
         repository_id=IDENTITY.repository_id,
         clone_url="unused-local-mirror",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=fixed_sha,
     )
     outcomes = [

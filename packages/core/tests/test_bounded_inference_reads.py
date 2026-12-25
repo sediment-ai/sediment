@@ -4,7 +4,6 @@
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import gc
-import math
 import weakref
 
 import pytest
@@ -47,6 +46,7 @@ def _call(identifier, *, session="session", observed_at=T0, org="acme"):
         ],
         raw={"nul": "\x00", "surrogate": "\ud800", "infinite": float("inf")},
         observed_at=observed_at,
+        captured_at=observed_at,
     )
 
 
@@ -62,10 +62,9 @@ def test_selected_call_iterator_preserves_snapshot_order_values_and_lifetime(
         iterator = method("acme", {"a", "b", "other", "late"})
         first = next(iterator)
         assert first.inference_call_id == "a"
-        assert first.raw["nul"] == "\x00"
-        assert first.raw["surrogate"] == "\ud800"
-        assert math.isinf(first.raw["infinite"])
-        assert math.isnan(first.output_messages[0].parts[0].arguments["value"])
+        assert first.raw == {"nul": "\ufffd", "surrogate": "\ufffd", "infinite": None}
+        assert first.output_messages[0].parts[0].arguments == {"value": None}
+        assert len(first.ingest_transformations) == 4
         first_reference = weakref.ref(first)
         del first
         postgres_store.store_inference_call(
@@ -121,14 +120,14 @@ def test_session_reader_keeps_complete_bounded_group_without_cache(postgres_stor
     with postgres_store.read_snapshot() as snapshot:
         method = getattr(snapshot, "read_session_inference_calls", None)
         assert callable(method), "complete Sessions need a bounded content read"
-        rows = method("acme", "session", observed_through=T0)
+        rows = method("acme", "session", captured_through=T0)
         assert [row.inference_call_id for row in rows] == ["earlier", "inside"]
         assert all(row.raw == {} for row in rows)
         reference = weakref.ref(rows[0])
         del rows
         gc.collect()
         assert reference() is None
-        assert method("acme", "absent", observed_through=T0) == []
+        assert method("acme", "absent", captured_through=T0) == []
 
 
 @pytest.mark.parametrize("reader", ["full", "session", "report", "attribution"])
@@ -192,7 +191,7 @@ def test_report_projection_selection_and_output_capacity(postgres_store, monkeyp
     for call in (_call("a"), _call("b"), _call("other", org="other")):
         postgres_store.store_inference_call(call)
     rows = postgres_store.read_report_inference_calls(
-        "acme", inference_call_ids={"a", "other"}, observed_through=T0, limit=1
+        "acme", inference_call_ids={"a", "other"}, captured_through=T0, limit=1
     )
     assert len(rows) == 1
     assert rows[0].inference_call_id == "a"
@@ -200,7 +199,7 @@ def test_report_projection_selection_and_output_capacity(postgres_store, monkeyp
     assert rows[0].gateway_provider is GatewayProvider.LITELLM
     assert not hasattr(rows[0], "input_messages")
     assert not hasattr(rows[0], "raw")
-    assert math.isnan(rows[0].output_messages[0].parts[0].arguments["value"])
+    assert rows[0].output_messages[0].parts[0].arguments == {"value": None}
     assert (
         postgres_store.read_report_inference_calls("acme", inference_call_ids=set())
         == []

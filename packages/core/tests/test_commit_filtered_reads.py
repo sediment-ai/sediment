@@ -57,7 +57,7 @@ def test_exact_commit_filter_precedes_limits_and_preserves_visibility(
                 repository_id=common["repository_id"],
                 clone_url="",
                 ref=f"refs/heads/{identifier}",
-                before_sha="0" * 40,
+                before_sha=None,
                 after_sha=common["commit_sha"],
                 captured_at=common["captured_at"],
             )
@@ -65,7 +65,6 @@ def test_exact_commit_filter_precedes_limits_and_preserves_visibility(
             fact = SessionCommitObservation(
                 observation_id=identifier,
                 session_id=identifier,
-                source_push_id=source_push.push_id,
                 **common,
             )
             postgres_store.store_session_commit_observation(fact)

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID, uuid5
 
 from sediment_core import (
@@ -31,6 +31,7 @@ from sediment_core import (
     ToolCallPart,
     ToolCallResponsePart,
     normalize_org_id,
+    trim_identity,
 )
 
 logger = logging.getLogger("sediment.capture.gateway")
@@ -117,14 +118,13 @@ def _tool_call_input(arguments: object) -> dict[str, object] | None:
 
 def _usable_id(value: object) -> bool:
     """A tool-call id that can join something: a non-blank string."""
-    return isinstance(value, str) and bool(value.strip())
+    return isinstance(value, str) and bool(trim_identity(value))
 
 
 def _optional_text(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    value = value.strip()
-    return value or None
+    return trim_identity(value) or None
 
 
 def _decoded_json(value: object) -> object:
@@ -512,9 +512,21 @@ class LiteLLMAdapter:
                 usage.get("completion_tokens"), payload.get("completion_tokens")
             ),
             duration_ms=self._latency_ms(payload),
+            occurred_at=self._completed_at(payload),
             raw=payload,
             **capture_fields,
         )
+
+    @staticmethod
+    def _completed_at(payload: dict[str, object]) -> datetime | None:
+        """LiteLLM's ``endTime``, the provider completion in Unix seconds."""
+        end = payload.get("endTime")
+        if isinstance(end, bool) or not isinstance(end, (int, float)):
+            return None
+        try:
+            return datetime.fromtimestamp(end, UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
 
     @staticmethod
     def _latency_ms(payload: dict[str, object]) -> int | None:

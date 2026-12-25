@@ -44,6 +44,7 @@ def call(identity, aliases=(), **changes):
             )
         ],
         observed_at=BOUNDARY,
+        captured_at=BOUNDARY,
         raw={},
     )
     values.update(changes)
@@ -57,7 +58,7 @@ def test_witnesses_keep_two_owners_per_alias_without_loading_content(
         postgres_store.store_inference_call(call(identity, ["shared", "shared"]))
     postgres_store.store_inference_call(call("unique", ["wanted", "unrequested"]))
     witnesses = postgres_store.read_inference_call_identity_witnesses(
-        "acme", call_ids={"shared", "wanted", "missing"}, observed_through=BOUNDARY
+        "acme", call_ids={"shared", "wanted", "missing"}, captured_through=BOUNDARY
     )
     assert {item.inference_call_id: item.call_ids for item in witnesses} == {
         "a": ("shared",),
@@ -108,16 +109,16 @@ def test_witnesses_equal_complete_alias_join_through_visibility_boundary(
 
     with postgres_store.read_snapshot() as snapshot:
         complete = snapshot.read_inference_call_identities(
-            "acme", observed_through=BOUNDARY, limit=20
+            "acme", captured_through=BOUNDARY, limit=20
         )
         event.listen(postgres_engine, "before_cursor_execute", capture)
         try:
             witnesses = snapshot.read_inference_call_identity_witnesses(
-                "acme", call_ids=requested, observed_through=BOUNDARY
+                "acme", call_ids=requested, captured_through=BOUNDARY
             )
             assert (
                 snapshot.read_inference_call_identity_witnesses(
-                    "acme", call_ids=requested, observed_through=BOUNDARY
+                    "acme", call_ids=requested, captured_through=BOUNDARY
                 )
                 == witnesses
             )
@@ -148,7 +149,7 @@ def test_witnesses_equal_complete_alias_join_through_visibility_boundary(
     assert (
         len(
             postgres_store.read_inference_call_identity_witnesses(
-                "acme", call_ids={"only-here"}, observed_through=BOUNDARY
+                "acme", call_ids={"only-here"}, captured_through=BOUNDARY
             )
         )
         == 2
@@ -167,13 +168,13 @@ def test_witness_snapshot_preserves_visibility_across_concurrent_changes(
             "acme", FactTable.INFERENCE_CALLS, "initial", reason="test"
         )
         witnesses = snapshot.read_inference_call_identity_witnesses(
-            "acme", call_ids={"shared"}, observed_through=BOUNDARY
+            "acme", call_ids={"shared"}, captured_through=BOUNDARY
         )
         assert [item.inference_call_id for item in witnesses] == ["initial"]
     assert [
         item.inference_call_id
         for item in postgres_store.read_inference_call_identity_witnesses(
-            "acme", call_ids={"shared"}, observed_through=BOUNDARY
+            "acme", call_ids={"shared"}, captured_through=BOUNDARY
         )
     ] == ["later"]
 
@@ -183,16 +184,16 @@ def test_witness_read_distinguishes_repeated_hour_instants(postgres_store):
     before = datetime(2025, 11, 2, 1, 30, tzinfo=zone, fold=0)
     after = before.replace(fold=1)
     postgres_store.store_inference_call(
-        call("between", ["tool"], observed_at=before + timedelta(minutes=15))
+        call("between", ["tool"], captured_at=before + timedelta(minutes=15))
     )
     with postgres_store.read_snapshot() as snapshot:
         assert not snapshot.read_inference_call_identity_witnesses(
-            "acme", call_ids={"tool"}, observed_through=before
+            "acme", call_ids={"tool"}, captured_through=before
         )
         assert [
             item.inference_call_id
             for item in snapshot.read_inference_call_identity_witnesses(
-                "acme", call_ids={"tool"}, observed_through=after
+                "acme", call_ids={"tool"}, captured_through=after
             )
         ] == ["between"]
 
@@ -215,7 +216,7 @@ def test_witnesses_ignore_input_ids_responses_and_unrequested_large_output(
     ]
     postgres_store.store_inference_call(unrelated)
     witnesses = postgres_store.read_inference_call_identity_witnesses(
-        "acme", call_ids={"output", "input", "response"}, observed_through=BOUNDARY
+        "acme", call_ids={"output", "input", "response"}, captured_through=BOUNDARY
     )
     assert [(item.inference_call_id, item.call_ids) for item in witnesses] == [
         ("selected", ("output",))
@@ -241,13 +242,13 @@ def test_witnesses_accept_long_identifiers_and_recheck_native_hash_collisions(
     assert [
         item.inference_call_id
         for item in postgres_store.read_inference_call_identity_witnesses(
-            "acme", call_ids={long_id}, observed_through=BOUNDARY
+            "acme", call_ids={long_id}, captured_through=BOUNDARY
         )
     ] == ["long"]
     assert [
         item.inference_call_id
         for item in postgres_store.read_inference_call_identity_witnesses(
-            "org-0", call_ids={"call-1220"}, observed_through=BOUNDARY
+            "org-0", call_ids={"call-1220"}, captured_through=BOUNDARY
         )
     ] == ["a"]
 
@@ -285,7 +286,7 @@ def test_redelivery_keeps_retained_aliases_and_concurrent_writers_are_atomic(
             select(inference_calls.c.call_alias_count)
         ).scalars().all() == [2, 2]
     assert not postgres_store.read_inference_call_identity_witnesses(
-        "acme", call_ids={"changed"}, observed_through=BOUNDARY
+        "acme", call_ids={"changed"}, captured_through=BOUNDARY
     )
 
 
@@ -329,7 +330,7 @@ def test_parent_deletion_cascades_physical_aliases(postgres_store, postgres_engi
 def test_identity_filters_validate_before_sql(postgres_store, postgres_engine, ids):
     for read in (
         lambda: postgres_store.read_inference_call_identity_witnesses(
-            "acme", call_ids=ids, observed_through=BOUNDARY
+            "acme", call_ids=ids, captured_through=BOUNDARY
         ),
         lambda: postgres_store.read_inference_call_summaries(
             "acme", inference_call_ids=ids
@@ -347,7 +348,7 @@ def test_witness_requests_and_summary_filter_are_bounded_and_distinct(
     with postgres_store.read_snapshot() as snapshot:
         assert (
             snapshot.read_inference_call_identity_witnesses(
-                "acme", call_ids=set(), observed_through=BOUNDARY
+                "acme", call_ids=set(), captured_through=BOUNDARY
             )
             == []
         )
@@ -377,7 +378,7 @@ def test_witness_requests_and_summary_filter_are_bounded_and_distinct(
     oversized = {str(i) for i in range(COMPOSITE_FILTER_KEY_LIMIT + 1)}
     with pytest.raises(OperationalReportLimitExceeded):
         postgres_store.read_inference_call_identity_witnesses(
-            "acme", call_ids=oversized, observed_through=BOUNDARY
+            "acme", call_ids=oversized, captured_through=BOUNDARY
         )
     with pytest.raises(OperationalReportLimitExceeded):
         postgres_store.read_inference_call_summaries(
@@ -385,11 +386,11 @@ def test_witness_requests_and_summary_filter_are_bounded_and_distinct(
         )
     with pytest.raises(ValueError, match="aware"):
         postgres_store.read_inference_call_identity_witnesses(
-            "acme", call_ids={"valid"}, observed_through=BOUNDARY.replace(tzinfo=None)
+            "acme", call_ids={"valid"}, captured_through=BOUNDARY.replace(tzinfo=None)
         )
     with pytest.raises(ValidationError):
         postgres_store.read_inference_call_identity_witnesses(
-            "invalid org", call_ids={"valid"}, observed_through=BOUNDARY
+            "invalid org", call_ids={"valid"}, captured_through=BOUNDARY
         )
 
 
@@ -432,7 +433,7 @@ def test_witness_query_uses_native_alias_index_on_unrelated_history(
         witnesses = postgres_store.read_inference_call_identity_witnesses(
             "acme",
             call_ids={"tool-2000", "provider-history-2001"},
-            observed_through=BOUNDARY,
+            captured_through=BOUNDARY,
         )
     finally:
         event.remove(postgres_engine, "before_cursor_execute", capture)
@@ -481,7 +482,7 @@ def test_alias_batches_preserve_exact_ids_and_global_ordinals(
         try:
             for identifiers in (expected[:1], expected):
                 [owner] = snapshot.read_inference_call_identity_witnesses(
-                    "acme", call_ids=set(identifiers), observed_through=BOUNDARY
+                    "acme", call_ids=set(identifiers), captured_through=BOUNDARY
                 )
                 assert owner.inference_call_id == "batch"
                 assert owner.call_ids == tuple(identifiers)

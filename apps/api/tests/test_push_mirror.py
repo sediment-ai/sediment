@@ -505,7 +505,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     """Synthetic capture survives storage and both artifacts.
 
     Git creates the patch and note; authenticated routes create every Fact.
-    One unsupported training string remains lossless in the canonical bundle.
+    One output that ingest changed stays in the bundle and never trains.
     Reversing stored Fact arrival preserves the exact artifact and row bytes.
     """
     from datetime import timedelta
@@ -530,7 +530,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     from sediment_export.sft import to_export_rows
     from sqlalchemy import create_engine
 
-    prompt = '[{"type":"text","text":"literal, not an encoded message"}]\nλ\x00'
+    prompt = '[{"type":"text","text":"literal, not an encoded message"}]\nλ'
     completion = 'counter = 1\n++counter\nlabel = "λ"\n'
     session_id = "foundation-corpus"
     remote, base = _make_remote(tmp_path)
@@ -608,7 +608,6 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                     "repository_id": "186853002",
                     "commit_sha": head,
                     "session_id": session_id,
-                    "source_push_id": push.json()["fact_id"],
                 }
             ],
         },
@@ -671,8 +670,8 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         observation.repo,
         observation.commit_sha,
         observation.session_id,
-        observation.source_push_id,
-    ) == (settings.org_id, REPO, head, session_id, push.json()["fact_id"])
+        observation.attestation.value,
+    ) == (settings.org_id, REPO, head, session_id, "client_self_asserted")
     captured = build_derived_bundle(store, mirrors, settings.org_id)
     assert [call.inference_call_id for call in captured.inference_calls] == call_ids
     assert [
@@ -691,7 +690,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     assert {
         row.provenance.policy_version for row in captured.attributed_completions
     } == {"5"}
-    assert captured.rollouts[0].provenance.policy_version == "4"
+    assert captured.rollouts[0].provenance.policy_version == "5"
 
     populations = [captured]
     engine = create_engine(postgres_database_factory())
@@ -721,7 +720,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         restored = read_derived_bundle(destination)
         assert restored == captured
         assert restored.inference_calls[-1].output_messages[0].parts[0].content == (
-            completion + "\ud800"
+            completion + "\ufffd"
         )
         bundle_bytes.append({p.name: p.read_bytes() for p in destination.iterdir()})
         calls = {call.inference_call_id: call for call in restored.inference_calls}
@@ -740,7 +739,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
             )
         rollouts = project_sediment_rollouts(restored.rollouts)
         assert len(rollouts.rows) == 2
-        assert rollouts.skipped == {"unrepresentable_unicode": 1}
+        assert rollouts.skipped == {"transformed_content": 1}
         tasks = project_sediment_tasks(
             restored.rollouts, mirrors, VerifierCommands.empty()
         )
@@ -766,7 +765,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     # factual consumers interpret CI or merge membership. All-history readers
     # have no historical cutoff; a late observation belongs only to the scoped
     # negative control. A different commit can still prove that the Session reached
-    # some commit. A repository contradicting its source Push proves no binding.
+    # some commit.
     from sediment_api.services.operational_reports import (
         generate_operational_model_report,
     )
@@ -778,12 +777,10 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         "late": {"captured_at": scope.as_of + timedelta(microseconds=1)},
         "wrong_org": {
             "org_id": "other",
-            "source_push_id": f"local-post-commit:{head}",
         },
         "wrong_repo": {
             "repo": "other/repo",
             "repository_id": "202",
-            "source_push_id": f"local-post-commit:{head}",
         },
         "wrong_commit": {"commit_sha": "b" * 40},
         "wrong_session": {"session_id": "other"},
@@ -919,7 +916,7 @@ def test_mirror_refresh_target_without_context_rejects_null_repo(
         repository_id="101",
         clone_url="https://github.com/acme/repo.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=datetime.now(UTC),
     )
