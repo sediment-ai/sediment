@@ -260,7 +260,7 @@ def resource_user_id(env: Env = os.environ) -> str | None:
 
 
 _ENDPOINT = {"events": "SEDIMENT_EVENTS_ENDPOINT", "gateway": "SEDIMENT_INGEST_URL"}
-_TOKEN = {"events": "SEDIMENT_INGEST_TOKEN", "gateway": "SEDIMENT_API_BEARER_TOKEN"}
+_TOKEN = {"events": "SEDIMENT_INGEST_TOKEN", "gateway": "SEDIMENT_GATEWAY_INGEST_TOKEN"}
 
 
 def configured_destination(channel: str, env: Env | None = None) -> str:

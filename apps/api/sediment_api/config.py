@@ -3,9 +3,17 @@
 
 import json
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sediment_core import ForgeHost, NonEmptyId, normalize_org_id
 from sediment_core.evidence import CONTEXT_DISCOVERY_SESSION_LIMIT
@@ -34,6 +42,24 @@ _RETRIEVAL_GRANT_BYTES_LIMIT = 16 * 1024
 _RETRIEVAL_SESSION_IDS_ADAPTER: TypeAdapter[list[NonEmptyId]] = TypeAdapter(
     list[NonEmptyId]
 )
+
+
+IngestScope = Literal["ingest:client", "ingest:gateway", "ingest:ci", "ingest:compute"]
+
+
+class IngestCredential(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    scope: IngestScope
+    token: SecretStr
+
+    @field_validator("token")
+    @classmethod
+    def _token(cls, token: SecretStr) -> SecretStr:
+        value = token.get_secret_value().strip()
+        if not value or any(not 33 <= ord(c) <= 126 for c in value):
+            raise ValueError("invalid ingest credential")
+        return SecretStr(value)
 
 
 class Settings(BaseSettings):
@@ -80,7 +106,7 @@ class Settings(BaseSettings):
     retrieval_token: SecretStr | None = None
     retrieval_session_id: NonEmptyId | None = None
     retrieval_session_ids: Annotated[list[NonEmptyId] | None, NoDecode] = None
-    ingest_tokens: Annotated[dict[str, SecretStr], NoDecode] = Field(
+    ingest_tokens: Annotated[dict[str, IngestCredential], NoDecode] = Field(
         default_factory=dict
     )
     github_webhook_secret: str = Field(default="changeme", repr=False)
@@ -204,12 +230,28 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ingest_tokens contains an invalid or reserved client identifier"
                 )
-            if isinstance(secret, SecretStr):
-                secret = secret.get_secret_value()
-            if not isinstance(secret, str):
-                raise ValueError("ingest_tokens must map client identifiers to secrets")
-            normalized[client_id] = SecretStr(secret.strip())
+            try:
+                normalized[client_id] = IngestCredential.model_validate(secret)
+            except ValueError:
+                raise ValueError(
+                    "each ingest credential requires exactly one scope and token"
+                ) from None
         return normalized
+
+    @model_validator(mode="after")
+    def _distinct_credentials(self) -> "Settings":
+        secrets = [
+            self.operator_token.get_secret_value(),
+            self.api_bearer_token,
+            self.github_webhook_secret,
+            *(entry.token.get_secret_value() for entry in self.ingest_tokens.values()),
+        ]
+        active = [secret for secret in secrets if secret]
+        if len(set(active)) != len(active):
+            raise ValueError(
+                "webhook, operator and ingest credentials must be distinct"
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_retrieval(self) -> "Settings":
@@ -237,7 +279,7 @@ class Settings(BaseSettings):
             self.operator_token.get_secret_value(),
             self.api_bearer_token,
             self.github_webhook_secret,
-            *(secret.get_secret_value() for secret in self.ingest_tokens.values()),
+            *(entry.token.get_secret_value() for entry in self.ingest_tokens.values()),
         }
         if token in other_secrets:
             raise ValueError(
@@ -257,7 +299,9 @@ class Settings(BaseSettings):
 
         problems: list[str] = []
         operator = self.operator_token.get_secret_value()
-        ingest = [secret.get_secret_value() for secret in self.ingest_tokens.values()]
+        ingest = [
+            entry.token.get_secret_value() for entry in self.ingest_tokens.values()
+        ]
         if self.api_bearer_token:
             ingest.append(self.api_bearer_token)
         if (
@@ -284,10 +328,6 @@ class Settings(BaseSettings):
                 "ingest_tokens or api_bearer_token contains an empty, invalid, or "
                 f"shorter-than-{_MIN_SECRET_LENGTH}-character secret; configure real "
                 "ingest credentials."
-            )
-        if len(ingest) != len(set(ingest)) or operator in ingest:
-            problems.append(
-                "operator and ingest credentials must be distinct; duplicate secrets are not allowed."
             )
         if (
             self.github_webhook_secret.lower() in _INSECURE_DEFAULTS

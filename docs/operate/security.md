@@ -28,14 +28,22 @@ protect `~/.sediment/server` and the service environment.
 
 | Credential | Holder | Access |
 | --- | --- | --- |
-| Capture token | One machine or gateway | Submit data and check identity at `/v1/me`. No evidence reads. |
-| Operator token | Operator | Read Facts, content and reports. Also permits ingest — broader than capture; never place in agent env. |
+| `ingest:client` | Developer machine | Write native events and OTLP logs |
+| `ingest:gateway` | Gateway callback | Write Inference calls |
+| `ingest:ci` | CI integration | Write CI outcomes |
+| `ingest:compute` | Execution platform | Write Compute allocations, including randomized assignments |
+| Operator token | Operator | Read Facts, content and reports |
 | Retrieval token | One agent environment | [Read evidence from granted Sessions](resume-with-evidence.md) |
 | Webhook secret | GitHub and API | Sign and verify forge deliveries |
 | Database administrator | Provisioning shell | Create and manage roles |
 | Migrator password | Startup and `sediment db upgrade` | Change schema and grants |
 | Runtime password | API | Read and append Facts. Can't change or delete a Fact. |
 | Operator password | Operator shell | Read Facts and append Quarantine actions. Can't change or delete a Fact. |
+
+Check a bearer credential at `/v1/me`. Its `authority` is the exact scope,
+`operator` or `retrieval`. Missing or revoked credentials return 401.
+The wrong scope returns 403. Ingest credentials grant no reads beyond this
+probe. See [ADR 0018](../adr/0018-static-credential-authorities.md).
 
 A capture token identifies the sending client. The client supplies developer
 and Session IDs. Enroll only trusted senders. The deployment fixes the

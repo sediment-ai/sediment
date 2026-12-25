@@ -303,7 +303,7 @@ sediment delivery status
 
 ## sediment demo
 
-Use an operator login to store and verify two synthetic Facts. Repeats reuse the same IDs. Agent settings stay unchanged.
+Use client and gateway tokens to send two synthetic Facts and an operator login to verify them. Repeats reuse the same IDs. Agent settings stay unchanged.
 
 ```text
 sediment demo [OPTIONS]
@@ -695,7 +695,7 @@ Options:
 | Name | Default | Description |
 |---|---|---|
 | `--server` | — | Server URL, in place of the URL argument. |
-| `--capture` | `false` | Save an ingest token and keep your operator login. |
+| `--capture` | `false` | Save an ingest:client token and keep your operator login. |
 | `--with-token` | `false` | Read one token from stdin for unattended login. |
 
 Examples

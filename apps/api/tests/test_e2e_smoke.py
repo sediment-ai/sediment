@@ -74,12 +74,20 @@ def test_litellm_payload_to_inference_call_fact(client: TestClient) -> None:
         "user_id": "dev@example.com",
         "payload": payload,
     }
-    resp = client.post("/ingest/gateway", json=body, headers=_auth())
+    resp = client.post(
+        "/ingest/gateway",
+        json=body,
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+    )
     assert resp.status_code == 200
     assert resp.json()["stored"] is True
 
     # Redelivery returns the first retained Fact identity, with no second row.
-    redelivery = client.post("/ingest/gateway", json=body, headers=_auth())
+    redelivery = client.post(
+        "/ingest/gateway",
+        json=body,
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+    )
     assert redelivery.status_code == 200
     assert redelivery.json()["stored"] is False
     assert redelivery.json()["fact_id"] == resp.json()["fact_id"]
@@ -117,7 +125,10 @@ def test_gateway_hostile_numerics_degrade_not_500(client: TestClient) -> None:
     resp = client.post(
         "/ingest/gateway",
         content=json.dumps(body).encode(),
-        headers={**_auth(), "Content-Type": "application/json"},
+        headers={
+            "Authorization": "Bearer test-gateway-credential-3a7e-9d21",
+            "Content-Type": "application/json",
+        },
     )
     assert resp.status_code == 200
     assert resp.json()["stored"] is True
@@ -132,7 +143,14 @@ def test_gateway_unsupported_provider_is_400(client: TestClient) -> None:
         "user_id": "u",
         "payload": {},
     }
-    assert client.post("/ingest/gateway", json=body, headers=_auth()).status_code == 400
+    assert (
+        client.post(
+            "/ingest/gateway",
+            json=body,
+            headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+        ).status_code
+        == 400
+    )
 
 
 def test_gateway_whitespace_ids_are_422_not_500(client: TestClient) -> None:
@@ -149,7 +167,11 @@ def test_gateway_whitespace_ids_are_422_not_500(client: TestClient) -> None:
     for field in ("session_id", "user_id"):
         for bad in ("", " ", "   ", "\t\n"):
             body = {**good, field: bad}
-            resp = client.post("/ingest/gateway", json=body, headers=_auth())
+            resp = client.post(
+                "/ingest/gateway",
+                json=body,
+                headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+            )
             assert resp.status_code == 422, (field, bad, resp.status_code)
     assert _store().read_inference_calls(settings.org_id) == []
 
@@ -724,14 +746,25 @@ def test_deeply_nested_body_never_500s_on_any_door(client: TestClient) -> None:
     nested = ("[" * 3000 + "]" * 3000).encode()
     headers = {**_auth(), "Content-Type": "application/json"}
 
-    resp = raw.post("/ingest/gateway", content=nested, headers=headers)
+    resp = raw.post(
+        "/ingest/gateway",
+        content=nested,
+        headers={
+            **headers,
+            "Authorization": "Bearer test-gateway-credential-3a7e-9d21",
+        },
+    )
     assert resp.status_code == 422
     # The 422 still names the failing location — without echoing the input.
     detail = resp.json()["detail"]
     assert detail and all("loc" in e and "msg" in e for e in detail)
     assert len(resp.content) < 4096
 
-    resp = raw.post("/ingest/ci", content=nested, headers=headers)
+    resp = raw.post(
+        "/ingest/ci",
+        content=nested,
+        headers={**headers, "Authorization": "Bearer test-ci-credential-3a7e-9d21"},
+    )
     assert resp.status_code == 422
 
     resp = raw.post("/v1/events", content=nested, headers=headers)
@@ -771,9 +804,24 @@ def test_every_door_bounds_body_size(client: TestClient, monkeypatch) -> None:
     big = json.dumps({"pad": "x" * 4096}).encode()
     headers = {**_auth(), "Content-Type": "application/json"}
     assert (
-        client.post("/ingest/gateway", content=big, headers=headers).status_code == 413
+        client.post(
+            "/ingest/gateway",
+            content=big,
+            headers={
+                **headers,
+                "Authorization": "Bearer test-gateway-credential-3a7e-9d21",
+            },
+        ).status_code
+        == 413
     )
-    assert client.post("/ingest/ci", content=big, headers=headers).status_code == 413
+    assert (
+        client.post(
+            "/ingest/ci",
+            content=big,
+            headers={**headers, "Authorization": "Bearer test-ci-credential-3a7e-9d21"},
+        ).status_code
+        == 413
+    )
     assert client.post("/v1/logs", content=big, headers=headers).status_code == 413
     assert client.post("/v1/events", content=big, headers=headers).status_code == 413
     assert _store().read_inference_calls(settings.org_id) == []
@@ -808,7 +856,14 @@ def test_client_supplied_org_is_rejected_on_gateway(client: TestClient) -> None:
         "org_id": "evil-org",  # extra="forbid" → 422, not silently honored
         "payload": {},
     }
-    assert client.post("/ingest/gateway", json=body, headers=_auth()).status_code == 422
+    assert (
+        client.post(
+            "/ingest/gateway",
+            json=body,
+            headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+        ).status_code
+        == 422
+    )
     assert _store().read_inference_calls(settings.org_id) == []
 
 

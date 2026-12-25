@@ -79,8 +79,16 @@ def evidence_remote(client, tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def captured_calls(client):
+def captured_calls(client, monkeypatch):
     """Capture exact source identities through the gateway's retained receipts."""
+    from sediment_api.config import IngestCredential, settings
+
+    token = "test-gateway-credential-3a7e-9d21"
+    monkeypatch.setitem(
+        settings.ingest_tokens,
+        "gateway",
+        IngestCredential(scope="ingest:gateway", token=token),
+    )
     messages = [
         {"role": "system", "content": CONSTRAINT},
         {"role": "user", "content": GOAL},
@@ -109,7 +117,7 @@ def captured_calls(client):
     for index, output in enumerate((FIB, "Inspect the preserved workspace next.")):
         response = client.post(
             "/ingest/gateway",
-            headers={"Authorization": "Bearer test-ingest-token-3a7e-9d21"},
+            headers={"Authorization": f"Bearer {token}"},
             json={
                 "provider": "litellm",
                 "session_id": SESSION,

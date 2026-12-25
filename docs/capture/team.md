@@ -7,7 +7,7 @@ Verify one machine before rolling out to the fleet.
 ## Create a capture token for each developer
 
 Use one `SEDIMENT_INGEST_TOKENS` entry per machine. For a new machine,
-generate a secret with `openssl rand -hex 32`. Add `"alice-laptop":"<secret>"`
+generate a secret with `openssl rand -hex 32`. Add `"alice-laptop":{"scope":"ingest:client","token":"<secret>"}`
 under a unique name in the existing JSON object. Preserve `gateway` and other
 entries. Reserve `operator`, `legacy` and `retrieval`.
 
@@ -44,7 +44,7 @@ Create four GitHub webhooks per repository. Use your API origin,
 Check **Recent Deliveries** for authentication failures.
 [Redeliver missed events](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)
 after outages. For other CI systems, send outcomes and verified repository IDs to
-[`/ingest/ci`](../reference/api.md#post-ingestci) with a dedicated capture token.
+[`/ingest/ci`](../reference/api.md#post-ingestci) with a dedicated `ingest:ci` token. A GitHub provider value alone cannot establish a signed delivery.
 
 ## Configure repository mirrors
 
@@ -56,7 +56,7 @@ repositories. Confirm a successful fetch in API logs after a test Push.
 
 [Enable LiteLLM](../operate/deploy.md#enable-the-litellm-gateway) or
 [add the callback](../operate/deploy.md#connect-an-existing-litellm-gateway)
-to your gateway. Keep provider keys there. Give the callback a capture
+to your gateway. Keep provider keys there. Give the callback an `ingest:gateway`
 token and API origin. Preserve each developer's model.
 
 ## Distribute gateway routing
@@ -112,7 +112,7 @@ as the `apiKey`. Copy the existing model ID, capabilities and limits into
 
 For [compute comparisons](../operate/measure-agent-work.md#measure-whether-more-compute-shortens-sessions),
 [send limits](../reference/api.md#post-ingestcompute) with the gateway Session ID
-at startup and each resize. Omit unknown limits and teardown resizes.
+at startup and each resize. Authenticate with the platform’s `ingest:compute` token. Omit unknown limits and teardown resizes.
 The report uses the final allocation. In randomized trials, mark both arms
 and every resize as randomized.
 

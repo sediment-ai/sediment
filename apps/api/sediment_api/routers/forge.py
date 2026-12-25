@@ -38,7 +38,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
-from ..deps import get_store, read_verified_webhook
+from ..deps import VerifiedWebhook, get_store, read_verified_webhook
 from ..ingest_envelopes import IngestReceipt, IngestSkipped
 from . import BODY_TOO_LARGE, INGEST_UNAVAILABLE, REPOSITORY_CONFLICT
 
@@ -132,7 +132,7 @@ def _refresh_mirror(
 
 async def _ingest_github_webhook(
     request: Request, signature: str | None, event: str, expected: str
-) -> dict[str, object] | IngestSkipped:
+) -> VerifiedWebhook | IngestSkipped:
     """Authenticate even skipped events, including GitHub setup pings."""
     payload = await read_verified_webhook(request, signature)
     if event != expected:
@@ -172,13 +172,14 @@ async def ingest_push(
     x_github_event: str = Header(...),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
-    payload = await _ingest_github_webhook(
+    verified = await _ingest_github_webhook(
         request, x_hub_signature_256, x_github_event, "push"
     )
-    if isinstance(payload, IngestSkipped):
-        return payload
+    if isinstance(verified, IngestSkipped):
+        return verified
+    payload = verified.payload
     push, skip_reason = parse_push_result(
-        payload, org_id=settings.org_id, github_host=settings.github_host
+        payload, org_id=settings.org_id, github_host=verified.host
     )
     if push is None:
         return IngestSkipped(
@@ -187,7 +188,9 @@ async def ingest_push(
             if skip_reason is not None
             else "not a storable push",
         )
-    receipt = await run_in_threadpool(store.store_push_receipt, push)
+    receipt = await run_in_threadpool(
+        store.store_push_receipt, push, source=verified.source
+    )
     fetch_repo, fetch_clone_url = push.repo, push.clone_url
     push = receipt.fact
     stored = receipt.stored
@@ -237,21 +240,24 @@ async def ingest_repository(
     x_github_delivery: str | None = Header(None),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
-    payload = await _ingest_github_webhook(
+    verified = await _ingest_github_webhook(
         request, x_hub_signature_256, x_github_event, "repository"
     )
-    if isinstance(payload, IngestSkipped):
-        return payload
+    if isinstance(verified, IngestSkipped):
+        return verified
+    payload = verified.payload
     rename, reason = parse_repository_rename(
         payload,
         org_id=settings.org_id,
-        github_host=settings.github_host,
+        github_host=verified.host,
         source_event_id=x_github_delivery,
     )
     if rename is None:
         assert reason is not None
         return IngestSkipped(skipped=True, reason=reason.value)
-    receipt = await run_in_threadpool(store.store_repository_rename_receipt, rename)
+    receipt = await run_in_threadpool(
+        store.store_repository_rename_receipt, rename, source=verified.source
+    )
     logger.info(
         "repository_rename_stored fact_id=%s stored=%s", receipt.fact_id, receipt.stored
     )
@@ -278,16 +284,17 @@ async def ingest_ci(
     x_github_delivery: str | None = Header(None),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
-    payload = await _ingest_github_webhook(
+    verified = await _ingest_github_webhook(
         request, x_hub_signature_256, x_github_event, "workflow_run"
     )
-    if isinstance(payload, IngestSkipped):
-        return payload
+    if isinstance(verified, IngestSkipped):
+        return verified
+    payload = verified.payload
     outcome, skip_reason = parse_workflow_run_result(
         payload,
         org_id=settings.org_id,
         source_event_id=x_github_delivery,
-        github_host=settings.github_host,
+        github_host=verified.host,
     )
     if outcome is None:
         return IngestSkipped(
@@ -296,7 +303,9 @@ async def ingest_ci(
             if skip_reason is not None
             else "not a completed workflow_run",
         )
-    receipt = await run_in_threadpool(store.store_ci_outcome_receipt, outcome)
+    receipt = await run_in_threadpool(
+        store.store_ci_outcome_receipt, outcome, source=verified.source
+    )
     outcome = receipt.fact
     stored = receipt.stored
     logger.info(
@@ -329,17 +338,18 @@ async def ingest_pull_request(
     x_github_delivery: str | None = Header(None),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
-    payload = await _ingest_github_webhook(
+    verified = await _ingest_github_webhook(
         request, x_hub_signature_256, x_github_event, "pull_request"
     )
-    if isinstance(payload, IngestSkipped):
-        return payload
+    if isinstance(verified, IngestSkipped):
+        return verified
+    payload = verified.payload
     if payload.get("action") == "closed":
         merge, skip_reason = parse_pull_request_merge_result(
             payload,
             org_id=settings.org_id,
             source_event_id=x_github_delivery,
-            github_host=settings.github_host,
+            github_host=verified.host,
         )
         if merge is None:
             return IngestSkipped(
@@ -348,7 +358,9 @@ async def ingest_pull_request(
                 if skip_reason is not None
                 else "not a merged pull_request",
             )
-        receipt = await run_in_threadpool(store.store_pull_request_merge_receipt, merge)
+        receipt = await run_in_threadpool(
+            store.store_pull_request_merge_receipt, merge, source=verified.source
+        )
         merge = receipt.fact
         stored = receipt.stored
         logger.info(
@@ -364,13 +376,13 @@ async def ingest_pull_request(
         payload,
         org_id=settings.org_id,
         source_event_id=x_github_delivery,
-        github_host=settings.github_host,
+        github_host=verified.host,
     )
     if revision is None:
         assert skip_reason is not None
         return IngestSkipped(skipped=True, reason=skip_reason.value)
     receipt = await run_in_threadpool(
-        store.store_pull_request_revision_receipt, revision
+        store.store_pull_request_revision_receipt, revision, source=verified.source
     )
     revision = receipt.fact
     stored = receipt.stored

@@ -16,7 +16,12 @@ def configured(**values):
         org_id="acme",
         database_url="postgresql://localhost/db",
         operator_token="operator-test-token-long-enough",
-        ingest_tokens={"capture": "capture-test-token-long-enough"},
+        ingest_tokens={
+            "capture": {
+                "scope": "ingest:client",
+                "token": "capture-test-token-long-enough",
+            }
+        },
         api_bearer_token="legacy-test-token-long-enough",
         github_webhook_secret="webhook-test-token-long-enough",
         retrieval_token=TOKEN,
@@ -43,6 +48,14 @@ def configured(**values):
         {"retrieval_token": "operator-test-token-long-enough"},
         {"retrieval_token": "capture-test-token-long-enough"},
         {"retrieval_token": "legacy-test-token-long-enough"},
+        *[
+            {
+                "ingest_tokens": {
+                    "integration": {"scope": f"ingest:{scope}", "token": TOKEN}
+                }
+            }
+            for scope in ("gateway", "ci", "compute")
+        ],
         {"retrieval_token": "webhook-test-token-long-enough"},
     ],
 )

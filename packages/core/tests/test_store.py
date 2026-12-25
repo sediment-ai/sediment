@@ -2930,3 +2930,13 @@ def test_session_dossier_timeline_coalesces_visible_tables(
     assert len(timeline_queries) == 1
     assert "rejected_edits" not in timeline_queries[0]
     assert "retry_linkages" not in timeline_queries[0]
+
+
+@pytest.mark.parametrize(
+    "method", [name for name in dir(FactStore) if name.startswith("store_")]
+)
+def test_view_requiring_a_source_refuses_every_unsourced_write(method: str) -> None:
+    offline = FactStore(create_engine("postgresql+psycopg://"))
+    with pytest.raises(ValueError, match="verified source"):
+        getattr(offline.requiring_source(), method)(object())
+    assert offline._source_required is False

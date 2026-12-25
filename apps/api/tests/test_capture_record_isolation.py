@@ -12,7 +12,7 @@ from sediment_capture import sign_payload
 from sediment_api.config import settings
 from sediment_api.main import app
 
-AUTH = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
+AUTH = {"Authorization": "Bearer test-ingest-token-3a7e-9d21"}
 
 
 def _record(call_id, *, tool_name="Edit"):
@@ -462,7 +462,7 @@ def test_gateway_malformed_part_keeps_typed_content_and_source(client, invalid):
     }
     response = client.post(
         "/ingest/gateway",
-        headers=AUTH,
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
         json={
             "provider": "litellm",
             "session_id": "session",

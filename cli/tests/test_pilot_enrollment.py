@@ -93,7 +93,7 @@ def login(home, url="https://capture.example.invalid", token="secret-enrollment"
                     url: {
                         "token": f"operator-{token}",
                         "capture_token": token,
-                        "capture_authority": "ingest",
+                        "capture_authority": "ingest:client",
                         "capture_client_id": "developer",
                     }
                 },

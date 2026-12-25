@@ -386,7 +386,7 @@ def _agents() -> tuple[Agent, ...]:
 
 class _Enrollment(BaseModel):
     capture_client_id: str = Field(min_length=1)
-    capture_authority: Literal["ingest"]
+    capture_authority: Literal["ingest:client"]
     capture_token: str = Field(pattern=r"^[^\x00-\x1f\x7f]+$")
     token: object = None
 
@@ -397,10 +397,10 @@ def _capture_credentials(verify: bool = True) -> tuple[str, str] | None:
         server = client.current_server()
     url, entry = server or ("", None)
     if url and (override := os.getenv(_INGEST)):
-        error = "capture override requires verified ingest authority"
+        error = "capture override requires verified ingest:client authority"
         with suppress(client.ClientError):
             role = verify and client.probe_me(url, override)["authority"]
-            _require(not verify or role == "ingest", error)
+            _require(not verify or role == "ingest:client", error)
             return url, override
         raise ValueError(error)
     if entry is None:
@@ -658,7 +658,7 @@ def _doctor_server() -> Finding:
         url, token = client.resolve_credentials()
         role, login = "operator", "sediment login"
     except client.ClientError:
-        role, login = "ingest", _LOGIN
+        role, login = "ingest:client", _LOGIN
         try:
             cfg = _capture_credentials(verify=False)
         except ValueError:

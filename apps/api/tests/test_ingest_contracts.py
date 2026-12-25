@@ -70,7 +70,7 @@ def test_gateway_malformed_body_is_422_not_500(client: TestClient) -> None:
     response = client.post(
         "/ingest/gateway",
         json={"provider": "litellm", "session_id": "sess", "payload": "not-an-object"},
-        headers=_bearer(),
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
     )
     assert response.status_code == 422
     assert response.status_code != 500
@@ -117,8 +117,16 @@ def test_gateway_duplicate_redelivery_reports_stored_false(client: TestClient) -
         "session_id": "sess-contract-dup",
         "payload": payload,
     }
-    first = client.post("/ingest/gateway", json=body, headers=_bearer())
-    again = client.post("/ingest/gateway", json=body, headers=_bearer())
+    first = client.post(
+        "/ingest/gateway",
+        json=body,
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+    )
+    again = client.post(
+        "/ingest/gateway",
+        json=body,
+        headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
+    )
     assert first.status_code == 200
     assert again.status_code == 200
     assert first.json()["stored"] is True

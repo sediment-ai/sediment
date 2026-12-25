@@ -18,8 +18,10 @@ from sediment_core import (
 )
 from sediment_core.models import AwareDatetime
 
+from sediment_core.store import VerifiedSource
+
 from ..config import settings
-from ..deps import get_store, verify_ingest_token
+from ..deps import get_store, require_ingest
 from ..ingest_envelopes import IngestReceipt, IngestSkipped
 from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
@@ -78,7 +80,7 @@ class GatewayIngestRequest(BaseModel):
 )
 def ingest_gateway(
     body: GatewayIngestRequest,
-    _: None = Depends(verify_ingest_token),
+    source: VerifiedSource = Depends(require_ingest("ingest:gateway")),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
     adapter = ADAPTERS.get(body.provider)
@@ -139,7 +141,7 @@ def ingest_gateway(
             detail="payload does not normalize to a valid inference call",
         ) from exc
     try:
-        receipt = store.store_inference_call_receipt(inference_call)
+        receipt = store.store_inference_call_receipt(inference_call, source=source)
     except InferenceCallIdentityConflict as exc:
         logger.warning(
             "gateway_ingest_identity_conflict",

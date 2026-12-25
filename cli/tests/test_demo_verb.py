@@ -21,6 +21,20 @@ from sediment_core import AgentHarness
 from sediment_cli import cli
 
 
+@pytest.fixture(autouse=True)
+def demo_credentials(monkeypatch):
+    from sediment_api.config import settings, IngestCredential
+
+    token = "gateway-demo-token-long-enough"
+    monkeypatch.setitem(
+        settings.ingest_tokens,
+        "gateway",
+        IngestCredential(scope="ingest:gateway", token=token),
+    )
+    monkeypatch.setenv("SEDIMENT_GATEWAY_INGEST_TOKEN", token)
+    monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", settings.api_bearer_token)
+
+
 def _count(out: str, table: str) -> int:
     """The row's ``total`` from a rendered facts table, read by field rather
     than by column offset — the assertion is about the count, not the
@@ -179,7 +193,7 @@ def test_demo_does_not_mistake_an_unrelated_decision_for_its_own(
     response = client.post(
         "/v1/events",
         json=unrelated,
-        headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
+        headers={"Authorization": "Bearer test-ingest-token-3a7e-9d21"},
     )
     assert response.status_code == 200
 
@@ -200,3 +214,44 @@ def test_demo_does_not_mistake_an_unrelated_decision_for_its_own(
     captured = capsys.readouterr()
     assert "developer_decisions" in captured.err
     assert "stored nothing" in captured.err
+
+
+@pytest.mark.parametrize(
+    "key", ["SEDIMENT_INGEST_TOKEN", "SEDIMENT_GATEWAY_INGEST_TOKEN"]
+)
+def test_demo_checks_both_scopes_before_writing(remote, monkeypatch, key, capsys):
+    from sediment_api.config import settings
+    from sediment_api.main import app
+
+    token = settings.operator_token.get_secret_value()
+    monkeypatch.setenv(key, token)
+    assert cli.main(["demo", "--force"]) == 1
+    output = capsys.readouterr()
+    assert token not in output.out + output.err
+    assert app.state.fact_store.read_inference_calls(settings.org_id) == []
+    assert app.state.fact_store.read_decisions(settings.org_id) == []
+
+
+@pytest.mark.parametrize("entries", [None, "{}"])
+def test_demo_explains_a_missing_local_gateway_credential(
+    tmp_path, monkeypatch, entries
+):
+    env_file = tmp_path / ".sediment/server/server.env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "SEDIMENT_OPERATOR_TOKEN=private-operator\n"
+        + (f"SEDIMENT_INGEST_TOKENS={entries}\n" if entries else "")
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("SEDIMENT_GATEWAY_INGEST_TOKEN")
+    monkeypatch.setattr(
+        cli,
+        "resolve_credentials",
+        lambda: ("http://127.0.0.1:8000", "private-operator"),
+    )
+    monkeypatch.setattr(
+        cli, "probe_me", lambda *_: {"authority": "operator", "org_id": "acme"}
+    )
+    with pytest.raises(ValueError, match="restart sediment server") as failure:
+        cli._demo_credentials("http://127.0.0.1:8000")
+    assert "private-operator" not in str(failure.value)

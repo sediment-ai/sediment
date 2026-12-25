@@ -41,14 +41,14 @@ from sediment_capture import resolve_identity  # noqa: E402
 
 def _fire(kwargs: dict, monkeypatch) -> list[tuple[str, dict, dict]]:
     calls = []
-    monkeypatch.setenv("SEDIMENT_API_BEARER_TOKEN", "synthetic-token")
+    monkeypatch.setenv("SEDIMENT_GATEWAY_INGEST_TOKEN", "synthetic-token")
 
     def deliver(request, *, env):
         calls.append(
             (
                 request.destination,
                 json.loads(request.body),
-                {"Authorization": "Bearer " + env["SEDIMENT_API_BEARER_TOKEN"]},
+                {"Authorization": "Bearer " + env["SEDIMENT_GATEWAY_INGEST_TOKEN"]},
             )
         )
         return sediment_callback.delivery.Disposition(
@@ -218,7 +218,7 @@ def test_prepared_callback_survives_sender_restart(monkeypatch, tmp_path) -> Non
     directory = tmp_path / "pending"
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(directory))
     monkeypatch.setenv("SEDIMENT_INGEST_URL", url)
-    monkeypatch.setenv("SEDIMENT_API_BEARER_TOKEN", "original-token")
+    monkeypatch.setenv("SEDIMENT_GATEWAY_INGEST_TOKEN", "original-token")
     monkeypatch.setattr(sediment_callback, "SEDIMENT_INGEST_URL", url)
     slo = {
         "litellm_call_id": "source-call",
@@ -248,7 +248,7 @@ def test_prepared_callback_survives_sender_restart(monkeypatch, tmp_path) -> Non
         time.sleep(2.1)  # permit the first persisted transport backoff to elapse
         result = subprocess.run(
             [sys.executable, str(copied), "replay"],
-            env={**os.environ, "SEDIMENT_API_BEARER_TOKEN": "active-token"},
+            env={**os.environ, "SEDIMENT_GATEWAY_INGEST_TOKEN": "active-token"},
             capture_output=True,
             text=True,
             timeout=10,
@@ -320,12 +320,12 @@ def test_running_worker_uses_rotated_credentials(monkeypatch, tmp_path):
     directory = tmp_path / "pending"
     monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(directory))
     monkeypatch.setenv("SEDIMENT_INGEST_URL", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setenv("SEDIMENT_API_BEARER_TOKEN", "original-token")
+    monkeypatch.setenv("SEDIMENT_GATEWAY_INGEST_TOKEN", "original-token")
     callback = sediment_callback.SedimentCallback()
     try:
         asyncio.run(callback.async_log_success_event({}, None, 0.0, 0.25))
         assert first.wait(5)
-        monkeypatch.setenv("SEDIMENT_API_BEARER_TOKEN", "rotated-token")
+        monkeypatch.setenv("SEDIMENT_GATEWAY_INGEST_TOKEN", "rotated-token")
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if sediment_callback.delivery.status(directory)["pending"] == 0:
@@ -345,10 +345,10 @@ def test_running_worker_uses_rotated_credentials(monkeypatch, tmp_path):
 
 
 def test_callback_does_not_keep_revoked_credential(monkeypatch):
-    monkeypatch.setenv("SEDIMENT_API_BEARER_TOKEN", "temporary-token")
+    monkeypatch.setenv("SEDIMENT_GATEWAY_INGEST_TOKEN", "temporary-token")
     environment = sediment_callback.handler._environment()
-    monkeypatch.delenv("SEDIMENT_API_BEARER_TOKEN")
-    assert not environment.get("SEDIMENT_API_BEARER_TOKEN")
+    monkeypatch.delenv("SEDIMENT_GATEWAY_INGEST_TOKEN")
+    assert not environment.get("SEDIMENT_GATEWAY_INGEST_TOKEN")
 
 
 def test_callback_ignores_checkout_command_shim_on_import_path(tmp_path):
@@ -375,7 +375,7 @@ sediment_callback.handler.close_delivery()
                 (str(root / "scripts"), str(root / "litellm"))
             ),
             "SEDIMENT_DELIVERY_DIR": "",
-            "SEDIMENT_API_BEARER_TOKEN": "synthetic-token",
+            "SEDIMENT_GATEWAY_INGEST_TOKEN": "synthetic-token",
         },
         capture_output=True,
         text=True,

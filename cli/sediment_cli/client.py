@@ -152,7 +152,10 @@ def resolve_credentials() -> tuple[str, str]:
             raise ClientError(
                 "SEDIMENT_SESSION_TOKEN is empty. Unset it to use the saved operator login."
             )
-        if isinstance(entry, dict) and entry.get("capture_authority") == "ingest":
+        if (
+            isinstance(entry, dict)
+            and entry.get("capture_authority") == "ingest:client"
+        ):
             raise ClientError(
                 "capture login cannot read Facts. Run sediment doctor . to check setup or ask an operator to verify the Session.",
                 diagnostic="operator access required. Ask an operator to verify the Session",
@@ -284,7 +287,14 @@ def _error_detail(resp: httpx.Response) -> str:
 
 
 class Identity(TypedDict):
-    authority: Literal["operator", "ingest", "retrieval"]
+    authority: Literal[
+        "operator",
+        "ingest:client",
+        "ingest:gateway",
+        "ingest:ci",
+        "ingest:compute",
+        "retrieval",
+    ]
     client_id: Annotated[str, Field(min_length=1)]
     org_id: Annotated[str, Field(min_length=1)]
     version: NotRequired[object]
@@ -297,7 +307,10 @@ def probe_me(base_url: str, token: str) -> Identity:
     resp = _request("/v1/me", login=(base_url, token), limit=8192)
 
     try:
-        return _IDENTITY.validate_python(resp.json(), strict=True)
+        identity = _IDENTITY.validate_python(resp.json(), strict=True)
+        if any(token in identity[field] for field in ("org_id", "client_id")):
+            raise ValueError
+        return identity
     except (ValueError, TypeError, RecursionError):
         raise ClientError(
             "server did not confirm credential authority; upgrade the API before login"
@@ -315,11 +328,11 @@ def get_json(path: str, *, limit: int | None = None) -> object:
     return _decode(_request(path, limit=limit))
 
 
-def post_json(path: str, body: object) -> object:
+def post_json(path: str, body: object, *, login: tuple[str, str]) -> object:
     data = json.dumps(
         body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
     ).encode()
-    return _decode(_request(path, content=data))
+    return _decode(_request(path, content=data, login=login))
 
 
 def read_evidence(

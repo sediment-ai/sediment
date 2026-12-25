@@ -51,7 +51,7 @@ def test_capture_login_preserves_operator_and_records_api_proof(
     assert entry["token"] == OPERATOR
     assert entry["note"] == "keep"
     assert entry["capture_token"] == INGEST
-    assert entry["capture_authority"] == "ingest"
+    assert entry["capture_authority"] == "ingest:client"
     assert entry["capture_client_id"] == "legacy"
     monkeypatch.setattr(sys, "stdin", io.StringIO(OPERATOR + "\n"))
     assert cli.main(["login", "https://testserver", "--with-token"]) == 0
@@ -117,7 +117,7 @@ def test_install_uses_only_proven_ingest_in_shell_fish_and_codex(tmp_path, monke
         {
             "token": OPERATOR,
             "capture_token": INGEST,
-            "capture_authority": "ingest",
+            "capture_authority": "ingest:client",
             "capture_client_id": "legacy",
         },
     )
@@ -138,7 +138,19 @@ def test_install_uses_only_proven_ingest_in_shell_fish_and_codex(tmp_path, monke
     assert "/v1/events" not in codex_content
 
 
-@pytest.mark.parametrize("authority", ["ingest", "operator", "retrieval", None])
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "ingest:client",
+        "ingest",
+        "ingest:gateway",
+        "ingest:ci",
+        "ingest:compute",
+        "operator",
+        "retrieval",
+        None,
+    ],
+)
 def test_explicit_capture_override_requires_live_ingest_authority(
     tmp_path, monkeypatch, authority
 ):
@@ -165,11 +177,11 @@ def test_explicit_capture_override_requires_live_ingest_authority(
     monkeypatch.setenv("SEDIMENT_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("SEDIMENT_INGEST_TOKEN", "explicit-ingest")
     try:
-        if authority == "ingest":
+        if authority == "ingest:client":
             enrollment.cmd_install_env(None)
             assert "explicit-ingest" in (tmp_path / ".sediment/env.sh").read_text()
         else:
-            with pytest.raises(ValueError, match="ingest authority"):
+            with pytest.raises(ValueError, match="ingest:client authority"):
                 enrollment.cmd_install_env(None)
             assert not (tmp_path / ".sediment/env.sh").exists()
     finally:
@@ -263,7 +275,7 @@ def test_doctor_requires_operator_authority_for_saved_read_credentials(
     _identity_response(
         monkeypatch,
         json.dumps(
-            {"org_id": "org", "authority": "ingest", "client_id": "legacy"}
+            {"org_id": "org", "authority": "ingest:client", "client_id": "legacy"}
         ).encode(),
     )
     finding = enrollment._doctor_server()
@@ -433,3 +445,28 @@ def test_login_never_replaces_unreadable_config(
     error = capsys.readouterr().err
     assert "config.json" in error
     assert "private" not in error and OPERATOR not in error
+
+
+@pytest.mark.parametrize(
+    "scope", ["ingest:gateway", "ingest:ci", "ingest:compute", "ingest"]
+)
+def test_login_refuses_integration_or_unclassified_tokens_before_profile_write(
+    tmp_path, monkeypatch, capsys, scope
+):
+    path = configured_home(tmp_path, monkeypatch, {"token": OPERATOR})
+    original = path.read_bytes()
+    _identity_response(
+        monkeypatch,
+        json.dumps(
+            {"org_id": "org", "authority": scope, "client_id": "sender"}
+        ).encode(),
+    )
+    token = "sensitive-integration-secret"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
+    assert (
+        cli.main(["login", "https://sediment.example", "--capture", "--with-token"])
+        == 1
+    )
+    assert path.read_bytes() == original
+    output = capsys.readouterr()
+    assert token not in output.out + output.err
