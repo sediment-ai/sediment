@@ -83,11 +83,26 @@ keys can exceed this budget even when the original source fits 8 MiB. This is
 an intentional capacity refusal. The budget bounds accounted selection state,
 not process memory; row decoding, tokenization, and encoding also allocate memory.
 
-A pure versioned selector ranks distinct query-token overlap, then applies
-explicit occurrence ordering, response-local repeated-content suppression,
-and whole-part byte packing. Completed answers retain policy version 1 and the
-original winning part's object-key order. It excludes reasoning and non-finite tool values
-with closed counts. Scores aren't probabilities, Rewards, or training labels.
+### Keyword policy 2 (#614)
+
+Discovery and retrieval use the same tokenizer, independent of Attribution.
+For both queries and candidates, match ASCII identifiers and decimal digit
+runs with `[A-Za-z_][A-Za-z_0-9]*|[0-9]+`, lowercase them and drop the English
+stopwords in `context_retrieval.py::_CONTEXT_STOPWORDS`. Reject a query with
+no remaining tokens. Score each part by the number of distinct query tokens
+it contains. Exclude reasoning and non-finite tool values with closed counts.
+
+Within each Session, group matches by role, finish reason and the complete
+canonical part, including tool IDs. Compare sorted-key strict JSON. Keep
+the highest score, then the newest observed instant, lowest Inference call
+ID, input before output, lowest message index and lowest part index.
+Preserve the winner's object-key order. Pack whole parts in that same order.
+Every occurrence counts toward the scan. Only the response suppresses repeats.
+
+The response keeps `schema_version=1` and reports `policy_version=2`.
+Update pi and the API together because pi validates the policy version.
+
+Scores aren't probabilities, Rewards, or training labels.
 The response carries at most eight exact parts, source references, the
 Quarantine revision, coverage, and unknown capture completeness. A shared bounded
 strict encoder preserves canonical scalars and the existing evidence bytes.

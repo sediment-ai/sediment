@@ -28,9 +28,7 @@ test("granted native tools accept streaming scan coverage and reject overflow", 
       const found = discoveryBody();
       found.coverage.visible_inference_calls = 100;
       found.coverage.scanned_parts = scanned;
-      found.coverage.matched_parts = scanned;
       found.skipped.unmatched_part = 0;
-      found.items[0]!.matched_parts = scanned;
       const chosen = selectedBody();
       chosen.coverage.visible_inference_calls = 100;
       chosen.coverage.scanned_parts = scanned;
@@ -142,10 +140,11 @@ test("whole discovery envelope, counts, unique Sessions, anchors, and preview in
   const previous = globalThis.fetch;
   try {
     const mutations: ((v: any) => void)[] = [
-      (v) => { v.extra = "secret"; }, (v) => { v.policy_version = 2; },
+      (v) => { v.extra = "secret"; }, (v) => { v.policy_version = 1; },
       (v) => { v.coverage.complete_visible_scan = false; }, (v) => { v.coverage.authorized_sessions = 33; },
       (v) => { v.coverage.found_sessions = 4; }, (v) => { v.coverage.visible_inference_calls = 1001; },
-      (v) => { v.coverage.scanned_parts = 2049; }, (v) => { v.coverage.matched_parts = 2; },
+      (v) => { v.coverage.scanned_parts = 1; }, (v) => { v.coverage.matched_parts = 2; },
+      (v) => { v.coverage.scanned_parts = 3; v.coverage.matched_parts = 2; },
       (v) => { v.skipped.unmatched_session = 0; }, (v) => { v.skipped.extra = 0; },
       (v) => { v.items.push(v.items[0]); v.skipped.unmatched_session = 0; },
       (v) => { v.items[0].score = 0; }, (v) => { v.items[0].matched_parts = 0; },
@@ -182,6 +181,11 @@ test("empty discovery outcomes preserve conservation and a full response bound",
       const text = exact(value);
       globalThis.fetch = async () => new Response(text, { headers: { "Content-Type": "application/json" } });
       assert.deepEqual((await discover()).content, [{ type: "text", text }]);
+      if (status === "no_match") {
+        value.coverage.scanned_parts++;
+        globalThis.fetch = async () => new Response(exact(value), { headers: { "Content-Type": "application/json" } });
+        await assert.rejects(discover(), /reason=invalid_response$/);
+      }
     }
     globalThis.fetch = async () => new Response(" ".repeat(4097), { headers: { "Content-Type": "application/json" } });
     await assert.rejects(discover({ query: "shipment", max_bytes: 4096 }), /reason=response_limit$/);

@@ -87,14 +87,16 @@ def wire(result, budget=65536):
     return encode_evidence_json(result, type(result), max_bytes=budget)
 
 
-def assert_parity(value, query="parser", budget=16384, *, order=None):
+def assert_parity(value, query="parser", budget=16384, *, order=None, repeats=0):
     result = streamed(value, query, budget, order=order)
     if order is not None:
         assert wire(result, budget) == wire(streamed(value, query, budget), budget)
     skipped, coverage = asdict(result.skipped), result.coverage
     if value[0].commit is not None:
+        assert coverage.scanned_parts == len(value[1])
         assert coverage.scanned_parts == (
-            coverage.matched_parts
+            repeats
+            + coverage.matched_parts
             + skipped["reasoning_part"]
             + skipped["non_finite_number"]
             + skipped["unmatched_part"]
@@ -124,7 +126,7 @@ def test_retrieval_stream_preserves_occurrences_under_every_permutation():
         assert result.items[0].evidence.reference.inference_call_id == "winner"
 
 
-def test_discovery_stream_counts_repeated_occurrences_and_commit_only_sessions():
+def test_discovery_stream_counts_distinct_matches_and_commit_only_sessions():
     witness = core.ContextCommitMatch("observation", "push", T0)
     value = discovery_source(
         session(
@@ -136,9 +138,9 @@ def test_discovery_stream_counts_repeated_occurrences_and_commit_only_sessions()
     )
     _, items = value
     for order in itertools.permutations(items):
-        result = assert_parity(value, "parser failure", order=order)
-        assert result.coverage.matched_parts == 3
-        assert result.items[-1].matched_parts == 2
+        result = assert_parity(value, "parser failure", order=order, repeats=1)
+        assert result.coverage.matched_parts == 2
+        assert result.items[-1].matched_parts == 1
         assert result.items[-1].preview.reference.inference_call_id == "a"
         assert result.items[1].preview is None
 
@@ -175,7 +177,7 @@ def test_stream_keeps_strict_scalar_bytes_and_full_key_equivalence(discovery):
     value = discovery_source(session("s", parts, None)) if discovery else source(*parts)
     _, occurrences = value
     for order in (occurrences, list(reversed(occurrences))):
-        result = assert_parity(value, budget=65536, order=order)
+        result = assert_parity(value, budget=65536, order=order, repeats=4)
         assert result.skipped.non_finite_number == 2
         assert result.skipped.reasoning_part == 1
         assert b'"z":' in wire(result)
@@ -246,6 +248,22 @@ def test_discovery_keeps_oversized_best_preview_even_with_smaller_match(commit):
     assert result.coverage.matched_parts == 2
 
 
+def group_bytes(part):
+    key = json.dumps(
+        {
+            "role": part.role,
+            "finish_reason": part.finish_reason,
+            "part": part.part.model_dump(mode="python"),
+        },
+        ensure_ascii=True,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    candidate = retrieval.ContextRetrievalItem(1, part)
+    return len(key) + len(encode_evidence_json(candidate, type(candidate))) + 512
+
+
 @pytest.mark.parametrize("discovery", [False, True])
 def test_state_reservation_is_exact_monotone_and_permutation_independent(
     monkeypatch, discovery
@@ -258,33 +276,10 @@ def test_state_reservation_is_exact_monotone_and_permutation_independent(
         else source(small, large)
     )
     _, occurrences = value
-    if discovery:
-        size = len(encode_evidence_json(large, core.EvidenceReadItem)) + 512
-    else:
-        key = json.dumps(
-            {
-                "role": large.role,
-                "finish_reason": large.finish_reason,
-                "part": large.part.model_dump(mode="python"),
-            },
-            ensure_ascii=True,
-            allow_nan=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        size = (
-            len(key)
-            + len(
-                encode_evidence_json(
-                    retrieval.ContextRetrievalItem(1, large),
-                    retrieval.ContextRetrievalItem,
-                )
-            )
-            + 512
-        )
+    size = group_bytes(large) + (512 if discovery else 0)
     for order in itertools.permutations(occurrences):
         monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size, raising=False)
-        assert_parity(value, order=order)
+        assert_parity(value, order=order, repeats=1)
         monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size - 1)
         with pytest.raises(EvidenceReadError) as caught:
             streamed(value, order=order)
@@ -368,35 +363,7 @@ def test_state_bounds_the_aggregate_of_distinct_groups_or_sessions(
         if discovery
         else source(*parts)
     )
-    if discovery:
-        size = sum(
-            len(encode_evidence_json(part, core.EvidenceReadItem)) + 512
-            for part in parts
-        )
-    else:
-        size = sum(
-            len(
-                json.dumps(
-                    {
-                        "role": part.role,
-                        "finish_reason": part.finish_reason,
-                        "part": part.part.model_dump(mode="python"),
-                    },
-                    ensure_ascii=True,
-                    allow_nan=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
-            )
-            + len(
-                encode_evidence_json(
-                    retrieval.ContextRetrievalItem(1, part),
-                    retrieval.ContextRetrievalItem,
-                )
-            )
-            + 512
-            for part in parts
-        )
+    size = sum(map(group_bytes, parts)) + (2 * 512 if discovery else 0)
     _, occurrences = value
     for order in itertools.permutations(occurrences):
         monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size)
@@ -483,20 +450,29 @@ def test_stream_reduces_all_10100_growing_history_occurrences(discovery):
     _, occurrences = value
     occurrences = occurrences.copy()
     random.Random(101).shuffle(occurrences)
-    result = assert_parity(value, budget=65536, order=occurrences)
+    result = assert_parity(value, budget=65536, order=occurrences, repeats=9801)
     assert result.coverage.scanned_parts == 10_100
     if discovery:
-        assert result.coverage.matched_parts == 10_100
-        assert result.items[0].matched_parts == 10_100
+        assert result.coverage.matched_parts == 299
+        assert result.items[0].matched_parts == 299
     else:
         assert result.skipped.repeated_content == 9801
         assert result.skipped.item_limit == 291
 
 
-def test_retrieval_stream_bounds_distinct_group_count(monkeypatch):
+@pytest.mark.parametrize("discovery", [False, True])
+def test_stream_bounds_distinct_group_count_across_sessions(monkeypatch, discovery):
     monkeypatch.setattr(retrieval, "CONTEXT_SCAN_PART_LIMIT", 1)
-    assert_parity(source(item("parser")))
-    value = source(item("parser one", "a"), item("parser two", "b"))
+    a, b = item("parser", "a"), item("parser", "b")
+    assert_parity(
+        discovery_source(session("s", (a, b), None)) if discovery else source(a, b),
+        repeats=1,
+    )
+    value = (
+        discovery_source(session("s", (a,), None), session("t", (b,), None))
+        if discovery
+        else source(a, item("parser two", "b"))
+    )
     _, occurrences = value
     for order in itertools.permutations(occurrences):
         with pytest.raises(EvidenceReadError) as caught:
@@ -525,3 +501,53 @@ def test_retrieval_stream_requires_exactly_one_found_session():
         retrieval.retrieve_context_stream(
             replace(metadata, sessions=()), iter(()), "parser"
         )
+
+
+@pytest.mark.parametrize("discovery", [False, True])
+def test_chunked_stream_matches_eager_text_selection_at_exact_limits(
+    monkeypatch, discovery
+):
+    text = "parser " + "x" * 2200
+    old = item(text, "old")
+    new = item(text, "new", observed_at=T0 + timedelta(seconds=1))
+    extra = item("parser alternative", "extra")
+    value = (
+        discovery_source(session("session", (old, extra, new), None))
+        if discovery
+        else source(old, extra, new)
+    )
+    _, occurrences = value
+    eager = {}
+    for _, part in sorted(
+        occurrences, key=lambda pair: pair[1].observed_at, reverse=True
+    ):
+        eager.setdefault(part.part.content, part)
+    representatives = tuple(
+        retrieval.ContextRetrievalItem(1, part) for part in eager.values()
+    )
+    expected = (
+        (retrieval.ContextDiscoveryItem("session", 1, len(eager), new, None),)
+        if discovery
+        else representatives
+    )
+    state = sum(map(group_bytes, eager.values())) + (512 if discovery else 0)
+    budget = 2048 + len(b",".join(encode_evidence_json(i, type(i)) for i in expected))
+    for order in itertools.permutations(occurrences):
+        for width in (1, 2, 3):
+
+            def chunks():
+                return itertools.chain.from_iterable(itertools.batched(order, width))
+
+            monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", state)
+            result = assert_parity(value, budget=budget, order=chunks(), repeats=1)
+            assert result.items == expected
+            short = streamed(value, budget=budget - 1, order=chunks())
+            assert short.items == expected[:-1]
+            assert short.skipped.response_budget == 1
+            monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", state - 1)
+            with pytest.raises(EvidenceReadError) as caught:
+                streamed(value, order=chunks())
+            assert caught.value.detail == {
+                "reason": "retrieval_state_limit",
+                "limit_bytes": state - 1,
+            }

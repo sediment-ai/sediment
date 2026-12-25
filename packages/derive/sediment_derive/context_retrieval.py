@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pure keyword selection of exact evidence from one bounded Session source."""
+"""Pure keyword selection of exact evidence from bounded Session sources."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import BeforeValidator, ConfigDict, Field
 from sediment_core import (
     ContextCommitAnchor,
     ContextCommitMatch,
@@ -26,8 +27,6 @@ from sediment_core.evidence import (
     encode_evidence_json,
     validate_evidence_numbers,
 )
-
-from .similarity import tokenize
 
 CONTEXT_QUERY_BYTES_LIMIT = 2_048
 CONTEXT_MIN_RESPONSE_BYTES = 4_096
@@ -53,7 +52,7 @@ CONTEXT_DISCOVERY_SKIP_REASONS = (
     "candidate_limit",
     "response_budget",
 )
-_QUERY_STOPWORDS = frozenset(
+_CONTEXT_STOPWORDS = frozenset(
     [
         "a",
         "an",
@@ -93,14 +92,23 @@ _QUERY_STOPWORDS = frozenset(
 )
 
 
+def _policy_version(value: object) -> object:
+    if type(value) is not int or value != 2:
+        raise ValueError("unsupported context policy version")
+    return value
+
+
+ContextPolicyVersion = Annotated[Literal[2], BeforeValidator(_policy_version)]
+
+
 @dataclass(frozen=True)
 class ContextRetrievalPolicy:
-    """Version 1 pins the token, ranking, exclusion, and packing rules."""
+    """Version 2 pins the token, ranking, exclusion, and packing rules."""
 
-    policy_version: EvidenceSchemaVersion = 1
+    policy_version: ContextPolicyVersion = 2
 
     def __post_init__(self) -> None:
-        if type(self.policy_version) is not int or self.policy_version != 1:
+        if type(self.policy_version) is not int or self.policy_version != 2:
             raise ValueError("unsupported context retrieval policy")
 
 
@@ -139,7 +147,7 @@ class ContextRetrievalResult:
     __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     schema_version: EvidenceSchemaVersion
-    policy_version: EvidenceSchemaVersion
+    policy_version: ContextPolicyVersion
     source_session_id: NonEmptyId
     quarantine_revision: EvidenceIndex
     status: Literal["matched", "no_match", "budget_exhausted"]
@@ -153,12 +161,12 @@ class ContextRetrievalResult:
 
 @dataclass(frozen=True)
 class ContextDiscoveryPolicy:
-    """Version 1 ranks direct commit witnesses and distinct keyword overlap."""
+    """Version 2 counts distinct matches within each authorized Session."""
 
-    policy_version: EvidenceSchemaVersion = 1
+    policy_version: ContextPolicyVersion = 2
 
     def __post_init__(self) -> None:
-        if type(self.policy_version) is not int or self.policy_version != 1:
+        if type(self.policy_version) is not int or self.policy_version != 2:
             raise ValueError("unsupported context discovery policy")
 
 
@@ -203,7 +211,7 @@ class ContextDiscoveryResult:
     __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     schema_version: EvidenceSchemaVersion
-    policy_version: EvidenceSchemaVersion
+    policy_version: ContextPolicyVersion
     quarantine_revision: EvidenceIndex
     capture_completeness: Literal["unknown"]
     commit: ContextCommitAnchor | None
@@ -213,6 +221,14 @@ class ContextDiscoveryResult:
     items: Annotated[
         tuple[ContextDiscoveryItem, ...], Field(max_length=CONTEXT_ITEM_LIMIT)
     ]
+
+
+def _context_tokens(text: str) -> set[str]:
+    """Lowercase ASCII identifiers and digit runs, dropping English stopwords."""
+    return {
+        match.group().lower()
+        for match in re.finditer(r"[A-Za-z_][A-Za-z_0-9]*|[0-9]+", text)
+    } - _CONTEXT_STOPWORDS
 
 
 def context_query_tokens(query: str) -> set[str]:
@@ -225,7 +241,7 @@ def context_query_tokens(query: str) -> set[str]:
         raise ValueError("invalid context query") from None
     if len(encoded) > CONTEXT_QUERY_BYTES_LIMIT:
         raise ValueError("invalid context query")
-    tokens = tokenize(query) - _QUERY_STOPWORDS
+    tokens = _context_tokens(query)
     if not tokens:
         raise ValueError("invalid context query")
     return tokens
@@ -290,7 +306,7 @@ def _candidate(
         skipped["reasoning_part"] += 1
         return None
     try:
-        score = len(query_tokens & tokenize(_search_text(item)))
+        score = len(query_tokens & _context_tokens(_search_text(item)))
     except EvidenceReadError:
         skipped["non_finite_number"] += 1
         return None
@@ -332,10 +348,12 @@ def _check_state_bytes(size: int) -> None:
         )
 
 
-def _state_encoding_size(value: object, contract: type) -> int:
+def _state_encoding_size(value: ContextRetrievalItem) -> int:
     try:
         return len(
-            encode_evidence_json(value, contract, max_bytes=CONTEXT_STATE_BYTES_LIMIT)
+            encode_evidence_json(
+                value, ContextRetrievalItem, max_bytes=CONTEXT_STATE_BYTES_LIMIT
+            )
         )
     except EvidenceReadError as exc:
         if exc.detail["reason"] != "evidence_response_limit":
@@ -353,6 +371,55 @@ def _validate_response_budget(max_bytes: int) -> None:
         raise ValueError("invalid context response budget")
 
 
+type _Groups = dict[str, tuple[ContextRetrievalItem, int]]
+
+
+def _distinct_matches(
+    metadata: ContextScanMetadata,
+    items: Iterable[tuple[NonEmptyId, EvidenceReadItem]],
+    query_tokens: set[str],
+    skipped: Counter[str],
+    *,
+    discovery: bool,
+) -> tuple[dict[NonEmptyId, _Groups], int]:
+    """Keep one representative per Session and content key across the entire scan."""
+    sessions: dict[NonEmptyId, _Groups] = {
+        session.session_id: {} for session in metadata.sessions
+    }
+    unmatched_reason = "unmatched_part" if discovery else "no_match"
+    state_bytes = len(sessions) * CONTEXT_STATE_ENTRY_BYTES if discovery else 0
+    _check_state_bytes(state_bytes)
+    scanned_parts = distinct = 0
+    for identifier, item in items:
+        if identifier not in sessions:
+            raise ValueError("context scan Session mismatch")
+        scanned_parts += 1
+        candidate = _candidate(item, query_tokens, skipped, unmatched_reason)
+        if candidate is None:
+            continue
+        groups = sessions[identifier]
+        key = _content_key(item)
+        size = _state_encoding_size(candidate)
+        previous = groups.get(key)
+        if previous is None:
+            distinct += 1
+            if distinct > CONTEXT_SCAN_PART_LIMIT:
+                raise EvidenceReadError(
+                    "retrieval_state_limit", limit_bytes=CONTEXT_STATE_BYTES_LIMIT
+                )
+            state_bytes += len(key) + size + CONTEXT_STATE_ENTRY_BYTES
+            _check_state_bytes(state_bytes)
+            groups[key] = candidate, size
+        else:
+            if not discovery:
+                skipped["repeated_content"] += 1
+            best, reserved = previous
+            state_bytes += max(0, size - reserved)
+            _check_state_bytes(state_bytes)
+            groups[key] = min(best, candidate, key=_rank_key), max(size, reserved)
+    return sessions, scanned_parts
+
+
 def retrieve_context_stream(
     metadata: ContextScanMetadata,
     items: Iterable[tuple[NonEmptyId, EvidenceReadItem]],
@@ -367,35 +434,10 @@ def retrieve_context_stream(
         raise ValueError("retrieval scan requires one found Session")
     session_id = metadata.sessions[0].session_id
     skipped = Counter(dict.fromkeys(CONTEXT_SKIP_REASONS, 0))
-    groups: dict[str, tuple[ContextRetrievalItem, int]] = {}
-    scanned_parts = state_bytes = 0
-    for identifier, item in items:
-        if identifier != session_id:
-            raise ValueError("retrieval scan Session mismatch")
-        scanned_parts += 1
-        candidate = _candidate(item, query_tokens, skipped, "no_match")
-        if candidate is None:
-            continue
-        key = _content_key(item)
-        size = _state_encoding_size(candidate, ContextRetrievalItem)
-        previous = groups.get(key)
-        if previous is None:
-            state_bytes += len(key) + size + CONTEXT_STATE_ENTRY_BYTES
-            if len(groups) == CONTEXT_SCAN_PART_LIMIT:
-                raise EvidenceReadError(
-                    "retrieval_state_limit", limit_bytes=CONTEXT_STATE_BYTES_LIMIT
-                )
-            _check_state_bytes(state_bytes)
-            groups[key] = candidate, size
-        else:
-            skipped["repeated_content"] += 1
-            best, reserved = previous
-            state_bytes += max(0, size - reserved)
-            _check_state_bytes(state_bytes)
-            if _rank_key(candidate) < _rank_key(best):
-                best = candidate
-            groups[key] = best, max(size, reserved)
-
+    sessions, scanned_parts = _distinct_matches(
+        metadata, items, query_tokens, skipped, discovery=False
+    )
+    groups = sessions[session_id]
     selected, skipped["item_limit"], skipped["response_budget"] = _pack_candidates(
         sorted((best for best, _ in groups.values()), key=_rank_key),
         ContextRetrievalItem,
@@ -433,35 +475,18 @@ def discover_context_stream(
     max_bytes: int = CONTEXT_DEFAULT_RESPONSE_BYTES,
     policy: ContextDiscoveryPolicy = ContextDiscoveryPolicy(),
 ) -> ContextDiscoveryResult:
-    """Keep exact match counts and one best preview per found Session."""
+    """Count distinct matches and one best preview per found Session."""
     query_tokens = context_query_tokens(query)
     _validate_response_budget(max_bytes)
     skipped = Counter(dict.fromkeys(CONTEXT_DISCOVERY_SKIP_REASONS, 0))
-    sessions: dict[NonEmptyId, tuple[int, ContextRetrievalItem | None, int]] = {
-        session.session_id: (0, None, 0) for session in metadata.sessions
-    }
-    state_bytes = len(sessions) * CONTEXT_STATE_ENTRY_BYTES
-    _check_state_bytes(state_bytes)
-    scanned_parts = matched_parts = 0
-    for identifier, item in items:
-        if identifier not in sessions:
-            raise ValueError("discovery scan Session mismatch")
-        scanned_parts += 1
-        candidate = _candidate(item, query_tokens, skipped, "unmatched_part")
-        if candidate is None:
-            continue
-        count, best, reserved = sessions[identifier]
-        matched_parts += 1
-        size = _state_encoding_size(item, EvidenceReadItem)
-        state_bytes += max(0, size - reserved)
-        _check_state_bytes(state_bytes)
-        if best is None or _rank_key(candidate) < _rank_key(best):
-            best = candidate
-        sessions[identifier] = count + 1, best, max(size, reserved)
-
+    sessions, scanned_parts = _distinct_matches(
+        metadata, items, query_tokens, skipped, discovery=True
+    )
+    matched_parts = sum(map(len, sessions.values()))
     candidates = []
     for session in metadata.sessions:
-        count, best, _ = sessions[session.session_id]
+        groups = sessions[session.session_id]
+        best = min((item for item, _ in groups.values()), key=_rank_key, default=None)
         if best is None and session.commit_match is None:
             skipped["unmatched_session"] += 1
             continue
@@ -469,7 +494,7 @@ def discover_context_stream(
             ContextDiscoveryItem(
                 session.session_id,
                 best.score if best else 0,
-                count,
+                len(groups),
                 best.evidence if best else None,
                 session.commit_match,
             )

@@ -43,6 +43,11 @@
 
 ### Fixed
 
+- Count distinct matching evidence per Session in discovery. Repeated
+  conversation history still counts toward scan limits. Keyword policy 2
+  separates retrieval tokenization from Attribution. Update the API and pi
+  together (#614).
+
 - Keep pull request merges and revisions from deleted forks, which GitHub sends
   with `head.repo: null` (#595).
 - Redact credentials in Push clone URLs, including SSH and Git URLs,

@@ -9,7 +9,7 @@ export function preview() {
 }
 export function discoveryBody() {
   return {
-    schema_version: 1, policy_version: 1, quarantine_revision: 0, capture_completeness: "unknown",
+    schema_version: 1, policy_version: 2, quarantine_revision: 0, capture_completeness: "unknown",
     commit: null as unknown, status: "matched",
     coverage: { authorized_sessions: 3, found_sessions: 2, visible_inference_calls: 2, quarantined_inference_calls: 0, scanned_parts: 2, matched_parts: 1, complete_visible_scan: true },
     skipped: { reasoning_part: 0, non_finite_number: 0, unmatched_part: 1, unmatched_session: 1, candidate_limit: 0, response_budget: 0 },
@@ -18,7 +18,7 @@ export function discoveryBody() {
 }
 export function selectedBody(session = "uncommitted-session") {
   return {
-    schema_version: 1, policy_version: 1, source_session_id: session, quarantine_revision: 0,
+    schema_version: 1, policy_version: 2, source_session_id: session, quarantine_revision: 0,
     status: "matched", capture_completeness: "unknown",
     coverage: { visible_inference_calls: 1, quarantined_inference_calls: 0, scanned_parts: 1, complete_visible_scan: true },
     skipped: { reasoning_part: 0, non_finite_number: 0, no_match: 0, repeated_content: 0, item_limit: 0, response_budget: 0 },
