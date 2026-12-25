@@ -11,6 +11,7 @@ only in CI.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,27 +79,19 @@ class OntologyHistory:
     head: str
 
 
-_AMBIENT_GIT_ENV_VARS = (
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-)
+def isolate_ontology_git(monkeypatch) -> None:
+    """Keep Git pinned to the fixture repositories through Mirror reads and writes."""
+    for name in list(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 def make_ontology_history(tmp_path: Path, monkeypatch) -> OntologyHistory:
     """Keep Git object IDs stable across fresh checkouts."""
+    isolate_ontology_git(monkeypatch)
     with monkeypatch.context() as env:
-        for variable in _AMBIENT_GIT_ENV_VARS:
-            env.delenv(variable, raising=False)
-        env.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-        env.setenv("GIT_CONFIG_NOSYSTEM", "1")
         work = make_work_repo(tmp_path)
 
         def commit(minute: int, message: str) -> str:

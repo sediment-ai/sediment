@@ -6,7 +6,7 @@ from datetime import timedelta
 from random import Random
 
 import pytest
-from sediment_core import CIOutcome, DeveloperDecision, FactTable
+from sediment_core import CIOutcome, DeveloperDecision, FactTable, Push
 from sediment_derive import MirrorManager
 from sediment_derive.attribution import AttributionSource
 from sediment_export import build_derived_bundle
@@ -14,7 +14,12 @@ from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import DerivationScope
 from sediment_export.jsonl import write_jsonl
 
-from packages.derive.tests.gitfixtures import make_ontology_history, make_work_repo
+from packages.derive.tests.gitfixtures import (
+    isolate_ontology_git,
+    make_ontology_history,
+    make_work_repo,
+    run_git,
+)
 from packages.export.tests.ontology_fixtures import BETA_AS_OF, CUTOFF, START, deliver
 
 
@@ -186,7 +191,7 @@ def test_ontology_history_is_isolated_from_tmp_path_and_git_env(
         env.setenv("GIT_COMMITTER_EMAIL", "committer@example.com")
         env.setenv("GIT_CONFIG_PARAMETERS", "'user.name=Override'")
         polluted = make_ontology_history(
-            tmp_path_factory.mktemp("polluted-history"), monkeypatch
+            tmp_path_factory.mktemp("polluted-history"), env
         )
 
     assert (polluted.base, polluted.source, polluted.head) == (
@@ -194,6 +199,26 @@ def test_ontology_history_is_isolated_from_tmp_path_and_git_env(
         ontology_history.source,
         ontology_history.head,
     )
+
+
+def test_ontology_mirror_leaves_inherited_repository_untouched(
+    tmp_path, monkeypatch, request
+):
+    isolate_ontology_git(monkeypatch)
+    unrelated = tmp_path / "unrelated.git"
+    run_git(tmp_path, "init", "--bare", str(unrelated))
+    run_git(unrelated, "remote", "add", "origin", str(tmp_path / "elsewhere.git"))
+    config = (unrelated / "config").read_bytes()
+
+    # Supply the inherited repository before pytest sets up the ontology fixtures.
+    monkeypatch.setenv("GIT_DIR", str(unrelated))
+    facts = request.getfixturevalue("ontology_facts")
+    push = next(f for f in facts if isinstance(f, Push) and f.org_id == "alpha")
+    mirror = MirrorManager(tmp_path / "mirrors").ensure(push)
+
+    assert (unrelated / "config").read_bytes() == config
+    assert run_git(unrelated, "for-each-ref") == ""
+    assert mirror.refs()["refs/heads/main"] == push.after_sha
 
 
 def test_replay_preserves_evidence_and_training(ontology_facts, replay, tmp_path):
