@@ -37,11 +37,14 @@
 ### Changed
 
 - Filter every `as_of` read by server receipt time, so a late delivery never
-  changes an earlier result
+  changes an earlier result or counts against its read limits
   ([ADR 0032](docs/adr/0032-fact-clocks-attestation-and-native-json.md)) (#598).
 - Store the verified source of CI outcomes, Compute allocations and
   Session-to-commit observations. Keep signed and integration receipts of one CI
-  attempt. When they disagree, supply no verdict (#598).
+  attempt. When they disagree, including on workflow identity, supply no verdict
+  (#598).
+- Redact credentials from gateway metadata when they recur as whole lines in
+  messages. Exclude affected messages from training (#598).
 - Store messages and raw payloads as PostgreSQL `JSON`, and extract evidence parts
   in the database. A small part no longer counts its whole column against the
   fetch limit (#598).

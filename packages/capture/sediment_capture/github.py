@@ -440,6 +440,7 @@ def parse_pull_request_merge_result(
                 **common,
                 merge_commit_sha=normalize_commit_sha(merge_commit_sha_value),
                 merged_at=merged_at,
+                occurred_at=merged_at,
             ),
             None,
         )

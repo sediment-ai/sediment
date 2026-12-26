@@ -199,6 +199,7 @@ def load_operational_cohort(
     summaries = snapshot.read_inference_call_summaries(
         org_id,
         observed_between=bounds,
+        captured_through=as_of,
         limit=scope.max_inference_calls if scope else INFERENCE_REPORT_ROW_LIMIT,
     )
     call_ids = {item.inference_call_id for item in summaries}

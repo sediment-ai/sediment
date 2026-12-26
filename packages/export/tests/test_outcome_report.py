@@ -159,6 +159,38 @@ def test_model_report_scope_excludes_abandonment_derived_after_as_of() -> None:
     assert attributed == []
 
 
+def test_late_call_neither_counts_nor_makes_a_visible_alias_ambiguous():
+    visible = _inference_call(
+        "visible", "model-a", observed_at=NOW - timedelta(hours=1)
+    ).model_copy(update={"model_call_id": "tool", "captured_at": NOW})
+    late = visible.model_copy(
+        update={"inference_call_id": "late", "captured_at": NOW + timedelta(seconds=1)}
+    )
+    decision = _decision(accepted=True, explicit=True, call_id="tool").model_copy(
+        update={"captured_at": NOW}
+    )
+    scope = OperationalReportScope.trailing_days(1, as_of=NOW)
+    assert scope_model_report_evidence([late, visible], [], scope) == ([visible], [])
+    for bounds in (dict(scope=scope), dict(now=NOW)):
+        [row] = build_model_report([late, visible], [], decisions=[decision], **bounds)
+        assert (row.completions, row.explicit_accepts) == (1, 1)
+
+
+def test_operational_cohort_excludes_late_calls_before_limit(postgres_store, tmp_path):
+    scope = OperationalReportScope.trailing_days(1, as_of=NOW, max_inference_calls=1)
+    for name, delay in (("visible", 0), ("late", 1)):
+        postgres_store.store_inference_call(
+            _inference_call(
+                name, "model-a", observed_at=NOW - timedelta(hours=1)
+            ).model_copy(update={"captured_at": NOW + timedelta(seconds=delay)})
+        )
+    report = generate_operational_model_report(
+        postgres_store, MirrorManager(tmp_path / "mirrors"), ORG, scope, now=NOW
+    )
+    assert [call.inference_call_id for call in report.completions] == ["visible"]
+    assert report.result.rows[0].completions == 1
+
+
 def test_model_report_result_uses_explicit_scope() -> None:
     calls = [
         _inference_call("inside", "model-a", observed_at=NOW),

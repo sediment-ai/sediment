@@ -225,6 +225,7 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
     assert "read_inference_calls" not in reads
     assert reads["read_inference_call_summaries"] == {
         "observed_between": (scope.cohort_start, scope.cohort_end),
+        "captured_through": scope.as_of,
         "limit": scope.max_inference_calls,
     }
     assert reads["read_decisions"]["captured_through"] == scope.as_of

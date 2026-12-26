@@ -31,7 +31,9 @@ Four gaps made stored evidence harder to trust than the evidence itself:
 ### Two clocks
 
 Every Fact has `captured_at`, the server's receipt time. It is the only clock
-that decides what an `as_of` read can see.
+that decides what an `as_of` read can see. Attribution and reports exclude Facts
+received after the cutoff before applying read limits, joining decisions or
+scoring candidates. A Fact received exactly at the cutoff is visible.
 
 Every Fact has `occurred_at`, the time that the source documents for the event.
 It is null when the source documents none, and capture never fills it from another
@@ -39,14 +41,14 @@ clock. Developer decisions, edits and Compute allocations still require it.
 
 An Inference call also keeps `observed_at`, the gateway's clock. It orders calls
 and bounds cohorts and lookback windows. LiteLLM's `endTime` supplies its
-`occurred_at`.
+`occurred_at`. GitHub's `merged_at` supplies the occurrence time of a merge.
 
 ### Persist the verified source
 
 `attestation` stores the `AttestationSource` that the API verified on CI outcomes,
 Compute allocations and Session-to-commit observations. The store stamps it over
-whatever the payload claims. An offline writer that names no source gets the
-weakest claim, `client_self_asserted`.
+whatever the payload claims. Without an explicit source from the writer, the
+store always stamps `client_self_asserted`, even for offline writes.
 
 The source is part of each natural key, so independent sources keep separate rows
 and a retry from one source collapses.
@@ -60,6 +62,9 @@ and a retry from one source collapses.
 | --- | --- |
 | They agree | One resolved verdict that cites every receipt. |
 | They disagree | `conflicting_run_identity`; no verdict. An exact lookup returns `contradictory_ci_receipts`. |
+
+An exact lookup rejects conflicting workflow IDs, names or paths. A missing
+value doesn't contradict a known one.
 
 A CI key includes `ci_instance_host`, the CI system's own host, which can differ
 from the forge. `pr_numbers` replaces `pr_number`, because one run can serve
@@ -126,8 +131,9 @@ gains another U+FFFD, so no sibling is lost.
 of each change. A location stops at a captured object, because its keys are
 content too. It never holds the original value.
 
-A credential found once is redacted wherever it repeats in the Fact, in time linear
-in the Fact's size. A credential that contains a line break is redacted where it
+Credential detection covers the raw gateway payload and tool values. A credential
+found in either is redacted wherever it repeats as a whole line in the Fact,
+in time linear in the Fact's size. A credential that contains a line break is redacted where it
 was found and doesn't propagate.
 
 ### Changed content doesn't train

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages/derive/te
 
 from gitfixtures import FIB, commit_all, make_remote, make_work_repo, run_git
 from sediment_core import (
+    AttestationSource,
     CIOutcome,
     CIProvider,
     CIResult,
@@ -363,6 +364,28 @@ def test_query_ci_outcome_by_exact_run_identity(client: TestClient) -> None:
     assert navigation.path == f"/query/commit/{'c' * 40}"
     assert parse_qs(navigation.query)["as_of"] == ["2026-09-05T12:00:00+00:00"]
     assert "raw" not in body["outcome"]
+
+
+@pytest.mark.parametrize("signed_first", [True, False])
+@pytest.mark.parametrize("field", ["workflow_id", "workflow_path", "workflow_name"])
+def test_exact_ci_lookup_rejects_conflicting_workflows(client, signed_first, field):
+    signed = _ci_outcome(workflow_path="ci.yml")
+    reported = signed.model_copy(update={"outcome_id": "other", field: "other.yml"})
+    receipts = [(signed, AttestationSource.FORGE), (reported, AttestationSource.CI)]
+    for fact, source in receipts if signed_first else reversed(receipts):
+        assert app.state.fact_store.store_ci_outcome_receipt(fact, source=source).stored
+
+    response = client.get(
+        "/query/ci/outcome",
+        params={
+            "provider": "github_actions",
+            "run_id": signed.run_id,
+            "run_attempt": 2,
+        },
+        headers=AUTH,
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"reason": "contradictory_ci_receipts"}
 
 
 def test_query_ci_outcome_supports_null_attempt_identity(client: TestClient) -> None:

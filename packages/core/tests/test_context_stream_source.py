@@ -658,14 +658,23 @@ def test_stream_commit_match_needs_a_visible_observation_and_no_push(postgres_st
     assert after.quarantine_revision > before.quarantine_revision
 
 
-def test_stream_commit_match_reports_one_witness_per_session(postgres_store):
+def test_stream_commit_match_reports_one_witness_per_session(
+    postgres_store, postgres_engine
+):
     observe(postgres_store)
-    observe(
-        postgres_store,
-        observation_id="later",
-        attestation="platform",
-        captured_at=T0 + timedelta(seconds=1),
-    )
+    # No shipped producer can attest a platform observation.
+    with postgres_engine.begin() as conn:
+        witness = conn.execute(select(session_commit_observations)).mappings().one()
+        conn.execute(
+            session_commit_observations.insert().values(
+                dict(
+                    witness,
+                    observation_id="later",
+                    attestation="platform",
+                    captured_at=T0 + timedelta(seconds=1),
+                )
+            )
+        )
     for changes in (
         {"observation_id": "foreign", "org_id": "other"},
         {"observation_id": "fork", "repository_id": "43"},

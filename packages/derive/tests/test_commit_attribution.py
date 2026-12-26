@@ -91,6 +91,18 @@ def _history(tmp_path, store, *, older_commit=False):
     return mirrors, first, second, target
 
 
+def test_late_call_cannot_displace_a_visible_match(tmp_path, postgres_store):
+    mirrors, _, _, target = _history(tmp_path, postgres_store)
+    received = T0 + timedelta(seconds=1)
+    postgres_store.store_inference_call(_call("visible", FIB + "\nextra_token"))
+    postgres_store.store_inference_call(
+        _call("late", FIB).model_copy(update={"captured_at": received})
+    )
+    for boundary, expected in ((T0, "visible"), (received, "late")):
+        rows = _target_and_oracle(postgres_store, mirrors, target, boundary=boundary)
+        assert [row.inference_call_id for row in rows] == [expected]
+
+
 @pytest.mark.parametrize("count", [255, 256, 257, 1000])
 def test_old_push_batches_preserve_owner_without_per_push_git(
     tmp_path, postgres_store, monkeypatch, count

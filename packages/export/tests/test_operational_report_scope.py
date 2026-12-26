@@ -357,6 +357,7 @@ def test_share_candidate_windows_are_inclusive_and_disjoint(postgres_store):
             ("named", START - timedelta(days=2)),
             ("other", START - timedelta(days=2)),
             ("named", later + timedelta(seconds=1)),
+            ("late", START),
         ]
     ):
         postgres_store.store_inference_call(
@@ -366,7 +367,7 @@ def test_share_candidate_windows_are_inclusive_and_disjoint(postgres_store):
                 inference_call_id=str(i),
                 gateway_provider="litellm",
                 observed_at=at,
-                captured_at=at,
+                captured_at=later + timedelta(seconds=1) if session == "late" else at,
                 input_messages=[],
                 output_messages=[],
             )
@@ -378,6 +379,7 @@ def test_share_candidate_windows_are_inclusive_and_disjoint(postgres_store):
             [(START - timedelta(days=2), START), (later, later)],
             {"named"},
             3,
+            captured_through=later,
         )
     assert {c.inference_call_id for c in calls} == {"0", "1", "3"}
 

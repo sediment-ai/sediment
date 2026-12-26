@@ -307,6 +307,7 @@ def _derive_attribution_share_result(
             windows(attribution_policy.git_notes.lookback_window_minutes),
             {sid for ids in note_session_ids_by_commit.values() for sid in ids},
             candidate_limit,
+            captured_through=as_of,
             check_only=check_only,
         )
         candidates = (
@@ -321,6 +322,7 @@ def _derive_attribution_share_result(
             pushes,
             attribution_policy,
             limit=candidate_limit,
+            captured_through=as_of,
             check_only=check_only,
         )
     if implicit_boundary:

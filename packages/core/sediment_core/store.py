@@ -1404,7 +1404,10 @@ class _FactReadMixin:
             if distinct(*_REPOSITORY_COMPONENTS, "ci_instance_host") > 1:
                 raise RepositoryReadAmbiguous("repository_selector_ambiguous")
             # Independent receipts of one attempt answer as one when they agree.
-            if distinct("commit_sha", "branch", "result") > 1:
+            if distinct("commit_sha", "branch", "result") > 1 or any(
+                len({row[field] for row in rows if row[field]}) > 1
+                for field in ("workflow_id", "workflow_name", "workflow_path")
+            ):
                 raise RepositoryReadAmbiguous("contradictory_ci_receipts")
             if not rows:
                 return None
@@ -2240,6 +2243,7 @@ class _FactReadMixin:
         org_id: str,
         *,
         observed_between: tuple[datetime, datetime],
+        captured_through: datetime | None = None,
         limit: int | None = None,
         note_session_ids: set[str] | None = None,
         notes_observed_between: tuple[datetime, datetime] | None = None,
@@ -2252,8 +2256,9 @@ class _FactReadMixin:
                 raise ValueError("observed_between bounds must be timezone-aware")
             if lower > upper:
                 raise ValueError("observed_between lower bound must not exceed upper")
-            if limit is not None and (type(limit) is not int or limit <= 0):
-                raise ValueError("Attribution candidate limit must be positive")
+            _validate_bounded_fact_read(
+                captured_through, limit, "Attribution candidate"
+            )
             population = and_(
                 inference_calls.c.observed_at >= lower,
                 inference_calls.c.observed_at <= upper,
@@ -2283,7 +2288,9 @@ class _FactReadMixin:
                         ),
                     )
             conditions = [
-                *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
+                *_inference_content_conditions(
+                    org_id, captured_through=captured_through
+                ),
                 population,
             ]
             return _read_report_calls(
@@ -2551,7 +2558,7 @@ _AttestedT = TypeVar(
 
 def _attested(fact: _AttestedT, source: AttestationSource | None) -> _AttestedT:
     """Stamp the verified source, whatever the submitted Fact claims."""
-    return fact if source is None else fact.model_copy(update={"attestation": source})
+    return fact.model_copy(update={"attestation": source or AttestationSource.CLIENT})
 
 
 # Order matches the forge's list; the parent Push supplies its own scope.
@@ -3359,9 +3366,11 @@ class _FactSnapshot(_FactReadMixin):
         sessions: set[str],
         limit: int | None,
         *,
+        captured_through: datetime,
         check_only: bool = False,
     ) -> list[ReportInferenceCall]:
         """Apply inclusive scoring windows and Session eligibility before byte and row limits."""
+        _validate_bounded_fact_read(captured_through, limit, "Attribution candidate")
         c = inference_calls.c
 
         def within(spans):
@@ -3391,7 +3400,12 @@ class _FactSnapshot(_FactReadMixin):
             )
         return _read_report_calls(
             self._connection,
-            (*_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False), population),
+            (
+                *_inference_content_conditions(
+                    org_id, captured_through=captured_through
+                ),
+                population,
+            ),
             limit,
             "Attribution candidate cohort",
             check_only=check_only,
@@ -3469,6 +3483,7 @@ class _FactSnapshot(_FactReadMixin):
         visible_call = select(literal(1)).where(
             *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
             c.session_id == matched.c.session_id,
+            c.captured_at <= as_of,
             c.observed_at.between(matched.c.lo, matched.c.hi),
             c.observed_at.between(
                 min(row[-2] for row in rows), max(row[-1] for row in rows)

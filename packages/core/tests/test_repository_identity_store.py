@@ -200,13 +200,12 @@ def test_observations_collapse_retries_but_never_cross_lifetimes(postgres_store)
     for change in (
         {"repository_id": "999"},
         {"org_id": "foreign"},
-        {"attestation": "platform"},
     ):
         assert store(core.SessionCommitObservation(**{**values, **change}))
+    assert not store(core.SessionCommitObservation(**values, attestation="platform"))
     rows = postgres_store.read_session_commit_observations("acme")
     assert {(row.repository_id, row.attestation.value) for row in rows} == {
         (IDENTITY["repository_id"], "client_self_asserted"),
-        (IDENTITY["repository_id"], "platform"),
         ("999", "client_self_asserted"),
     }
 

@@ -366,6 +366,16 @@ def test_contradictory_sources_are_kept_and_named(postgres_store, order):
         )
 
 
+def test_missing_workflow_metadata_does_not_contradict_a_known_value(postgres_store):
+    signed = ci("signed", workflow_id="42", workflow_path="ci.yml", workflow_name="CI")
+    postgres_store.store_ci_outcome_receipt(signed, source=FORGE)
+    postgres_store.store_ci_outcome_receipt(ci("other"), source=CI)
+    found = postgres_store.read_ci_outcome_by_run(
+        ORG, CIProvider.GITHUB_ACTIONS, "run", run_attempt=1
+    )
+    assert found.outcome_id == signed.outcome_id
+
+
 def test_one_source_cannot_change_its_own_receipt(postgres_store):
     receive = postgres_store.store_ci_outcome_receipt
     receive(ci(), source=CI)
@@ -376,11 +386,14 @@ def test_one_source_cannot_change_its_own_receipt(postgres_store):
     assert [item.outcome_id for item in postgres_store.read_ci_outcomes(ORG)] == ["ci"]
 
 
-def test_the_verified_source_replaces_every_claimed_one(postgres_store):
+@pytest.mark.parametrize("offline", [False, True])
+def test_the_verified_source_replaces_every_claimed_one(postgres_store, offline):
     claimed = dict(attestation=FORGE)
-    postgres_store.store_ci_outcome_receipt(ci(**claimed), source=CI)
+    postgres_store.store_ci_outcome_receipt(
+        ci(**claimed), source=None if offline else CI
+    )
     postgres_store.store_session_commit_observation(
-        observation(**claimed), source=AttestationSource.CLIENT
+        observation(**claimed), source=None if offline else AttestationSource.CLIENT
     )
     postgres_store.store_compute_allocation_receipt(
         ComputeAllocation(
@@ -391,8 +404,9 @@ def test_the_verified_source_replaces_every_claimed_one(postgres_store):
             occurred_at=T0,
             **claimed,
         ),
-        source=AttestationSource.PLATFORM,
+        source=None if offline else AttestationSource.PLATFORM,
     )
+    expected = [CI, AttestationSource.CLIENT, AttestationSource.PLATFORM]
     assert [
         fact.attestation
         for fact in (
@@ -400,7 +414,7 @@ def test_the_verified_source_replaces_every_claimed_one(postgres_store):
             *postgres_store.read_session_commit_observations(ORG),
             *postgres_store.read_compute_allocations(ORG),
         )
-    ] == [CI, AttestationSource.CLIENT, AttestationSource.PLATFORM]
+    ] == ([AttestationSource.CLIENT] * 3 if offline else expected)
 
 
 def test_pull_request_numbers_are_canonical_and_positive(

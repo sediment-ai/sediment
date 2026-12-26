@@ -12,6 +12,7 @@ import json
 import math
 import re
 from collections import Counter
+from itertools import chain
 from typing import TypeVar, cast
 from collections.abc import Callable, Iterable
 from urllib.parse import quote
@@ -420,12 +421,13 @@ def _redact_clone_url(value: str, counts: Counter[TransformationReason]) -> str:
 
 
 def _transform_inference_call(fact: InferenceCall, audit: _Audit) -> dict[str, object]:
-    known = _known_credentials(
+    tool_values = (
         part.arguments if isinstance(part, ToolCallPart) else part.result
         for message in (*fact.input_messages, *fact.output_messages)
         for part in message.parts
         if isinstance(part, (ToolCallPart, ToolCallResponsePart))
     )
+    known = _known_credentials(chain((fact.raw,), tool_values))
     return {
         "raw": audit.json("/raw", fact.raw, known),
         **{

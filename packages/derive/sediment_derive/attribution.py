@@ -352,6 +352,7 @@ def _attribute_owned_commit(
     )
     calls = store.read_attribution_candidates(
         push.org_id,
+        captured_through=as_of,
         observed_between=(
             push.captured_at
             - timedelta(minutes=policy.jaccard.lookback_window_minutes),
@@ -592,7 +593,9 @@ def _derive_attribution_result(
     # scope then falls through to the per-commit no_match skip. Output stays
     # identical to deriving with a scope-local candidate set.
     if candidates is None:
-        candidates = _scope_candidates(store, org_id, pushes, policy)
+        candidates = _scope_candidates(
+            store, org_id, pushes, policy, captured_through=as_of
+        )
     candidates = [
         (call, tokens)
         for call, tokens in candidates
@@ -737,6 +740,7 @@ def _scope_candidates(
     pushes: list[Push],
     policy: AttributionPolicy,
     *,
+    captured_through: datetime | None = None,
     limit: int | None = None,
     check_only: bool = False,
 ) -> list[_Candidate]:
@@ -755,12 +759,13 @@ def _scope_candidates(
     hi = max(p.captured_at for p in pushes) + timedelta(
         minutes=policy.post_push_grace_period_minutes
     )
-    read_kwargs: dict[str, object] = {"observed_between": (lo, hi)}
-    if limit is not None:
-        read_kwargs["limit"] = limit
-    if check_only:
-        read_kwargs["check_only"] = True
-    calls = store.read_attribution_candidates(org_id, **read_kwargs)
+    calls = store.read_attribution_candidates(
+        org_id,
+        observed_between=(lo, hi),
+        captured_through=captured_through,
+        limit=limit,
+        check_only=check_only,
+    )
     if check_only:
         return []
     return [(call, tokenize(render_scoring_text(call))) for call in calls]

@@ -33,6 +33,7 @@ def test_parse_pull_request_merge_preserves_the_merge_boundary() -> None:
     assert merge.base_sha == "b" * 40
     assert merge.merge_commit_sha == "c" * 40
     assert merge.merged_at == datetime(2026, 9, 3, 12, 34, 56, tzinfo=UTC)
+    assert merge.occurred_at == merge.merged_at
     assert merge.source_event_id == "delivery-1"
 
 
