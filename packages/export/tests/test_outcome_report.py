@@ -162,11 +162,11 @@ def test_model_report_scope_excludes_abandonment_derived_after_as_of() -> None:
 def test_late_call_neither_counts_nor_makes_a_visible_alias_ambiguous():
     visible = _inference_call(
         "visible", "model-a", observed_at=NOW - timedelta(hours=1)
-    ).model_copy(update={"model_call_id": "tool", "captured_at": NOW})
+    ).model_copy(update={"model_call_id": "model-1", "captured_at": NOW})
     late = visible.model_copy(
         update={"inference_call_id": "late", "captured_at": NOW + timedelta(seconds=1)}
     )
-    decision = _decision(accepted=True, explicit=True, call_id="tool").model_copy(
+    decision = _decision(accepted=True, explicit=True, call_id="model-1").model_copy(
         update={"captured_at": NOW}
     )
     scope = OperationalReportScope.trailing_days(1, as_of=NOW)
@@ -288,10 +288,14 @@ def _decision(
         user_id="dev",
         agent_harness=agent_harness,
         file_path="a.py",
-        accepted=accepted,
-        explicit=explicit,
+        verdict_kind=(
+            ("explicit_accept" if accepted else "explicit_reject")
+            if explicit
+            else ("implicit_apply" if accepted else "policy_deny")
+        ),
         interaction_mode=InteractionMode.AGENT,
-        call_id=call_id,
+        call_ref_kind=call_id and ("tool_call" if call_id == "tool" else "model_call"),
+        call_ref_id=call_id,
         occurred_at=NOW,
     )
 
@@ -401,7 +405,8 @@ def _fate(
         org_id=ORG,
         agent_harness=AgentHarness.CLAUDE_CODE,
         session_id="sess-1",
-        call_id=call_id,
+        call_ref_kind=call_id and ("tool_call" if call_id == "tool" else "model_call"),
+        call_ref_id=call_id,
         score={
             EditFate.DELETED: 0.0,
             EditFate.PARTIALLY_MODIFIED: 0.5,
@@ -462,11 +467,11 @@ def test_direct_model_decisions_and_fates_need_no_attribution(builder, explicit)
 @pytest.mark.parametrize(
     "case,reason",
     [
-        ("ambiguous", "ambiguous_decision_call_id"),
-        ("wrong-org", "decision_org_mismatch"),
-        ("wrong-session", "decision_session_mismatch"),
-        ("unmatched", "unmatched_decision_call_id"),
-        ("keyless", "missing_decision_call_id"),
+        ("ambiguous", "ambiguous_decision_call_ref"),
+        ("wrong-org", "unmatched_decision_call_ref"),
+        ("wrong-session", "unmatched_decision_call_ref"),
+        ("unmatched", "unmatched_decision_call_ref"),
+        ("keyless", "missing_decision_call_ref"),
         ("late", None),
     ],
 )
@@ -475,31 +480,30 @@ def test_direct_model_decision_attachment_preserves_scope_and_losses(
 ):
     call = _inference_call("inside", "model-a").model_copy(
         update={
-            "model_call_id": "tool",
+            "model_call_id": "gateway",
             "observed_at": NOW - timedelta(hours=1),
             "captured_at": NOW - timedelta(hours=1),
         }
     )
-    decision = _decision(accepted=True, explicit=True, call_id="tool").model_copy(
+    decision = _decision(accepted=True, explicit=True, call_id="gateway").model_copy(
         update={"captured_at": NOW}
     )
     calls = [call]
     if case == "ambiguous":
-        # Uniqueness precedes report cohort and Session filtering.
+        # Uniqueness precedes the report cohort.
         calls.append(
             _inference_call(
                 "outside",
                 "model-b",
                 observed_at=NOW - timedelta(days=40),
-                session_id="other-session",
-            ).model_copy(update={"model_call_id": "tool"})
+            ).model_copy(update={"model_call_id": "gateway"})
         )
     else:
         update = {
             "wrong-org": {"org_id": "other-org"},
             "wrong-session": {"session_id": "other-session"},
-            "unmatched": {"call_id": "other-tool"},
-            "keyless": {"call_id": None},
+            "unmatched": {"call_ref_id": "other"},
+            "keyless": {"call_ref_kind": None, "call_ref_id": None},
             "late": {"captured_at": NOW + timedelta(microseconds=1)},
         }[case]
         decision = decision.model_copy(update=update)
@@ -515,12 +519,12 @@ def test_direct_model_decision_attachment_preserves_scope_and_losses(
 
 def test_direct_model_decisions_are_authoritative_over_artifact_fanout():
     call = _inference_call("call", "model-a").model_copy(
-        update={"model_call_id": "tool"}
+        update={"model_call_id": "model-1"}
     )
-    accept = _decision(accepted=True, explicit=True, call_id="tool").model_copy(
+    accept = _decision(accepted=True, explicit=True, call_id="model-1").model_copy(
         update={"captured_at": NOW}
     )
-    reject = _decision(accepted=False, explicit=True, call_id="tool")
+    reject = _decision(accepted=False, explicit=True, call_id="model-1")
     artifacts = [
         _attributed_completion("call", decisions=[accept, reject]),
         replace(
@@ -538,8 +542,8 @@ def test_direct_model_decisions_are_authoritative_over_artifact_fanout():
 def test_direct_model_decision_as_of_does_not_move_the_call_cohort(builder):
     call = _inference_call(
         "call", "model-a", observed_at=NOW - timedelta(days=25)
-    ).model_copy(update={"model_call_id": "tool"})
-    decision = _decision(accepted=True, explicit=True, call_id="tool").model_copy(
+    ).model_copy(update={"model_call_id": "model-1"})
+    decision = _decision(accepted=True, explicit=True, call_id="model-1").model_copy(
         update={"captured_at": NOW}
     )
     scope = OperationalReportScope(

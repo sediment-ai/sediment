@@ -350,7 +350,7 @@ def _session_capacity_bundle(*, prompt_bytes=0, raw_bytes=0):
         replace(
             bundle.inference_call_identities[0],
             inference_call_id=call.inference_call_id,
-            call_ids=(call.model_call_id,),
+            model_call_id=call.model_call_id,
         )
         for call in calls
     )

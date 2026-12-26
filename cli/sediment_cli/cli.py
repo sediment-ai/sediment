@@ -512,10 +512,10 @@ def _demo_decision() -> dict[str, object]:
         "user_id": DEMO_SESSION_ID,
         "agent_harness": "claude-code",
         "file_path": "/sediment-demo/greet.py",
-        "accepted": True,
-        "explicit": True,
+        "verdict_kind": "explicit_accept",
         "interaction_mode": "agent",
-        "call_id": DEMO_CALL_ID,
+        "call_ref_kind": "model_call",
+        "call_ref_id": DEMO_CALL_ID,
         "tool_name": "Edit",
         "occurred_at": DEMO_EVENT_TIME,
     }

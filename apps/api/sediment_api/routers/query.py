@@ -69,7 +69,7 @@ from sediment_core.store import (
     SessionFactCoverage,
 )
 from sediment_derive import Attribution, MirrorManager, derive_commit_attributions
-from sediment_derive.attachment import join_decisions_by_call_id
+from sediment_derive.attachment import join_decisions_by_call_ref
 from sediment_derive.inference_call import (
     inference_gateway_provider,
     inference_model,
@@ -828,6 +828,7 @@ class SessionCoverageResponse:
     edit_observations: SessionFactCoverageResponse
     rejected_edits: SessionFactCoverageResponse
     retry_linkages: SessionFactCoverageResponse
+    vendor_retention_observations: SessionFactCoverageResponse
     compute_allocations: SessionFactCoverageResponse
     session_commit_observations: SessionFactCoverageResponse
 
@@ -838,6 +839,7 @@ SessionEventType = Literal[
     "edit_observation",
     "rejected_edit",
     "retry_linkage",
+    "vendor_retention_observation",
     "compute_allocation",
 ]
 SessionGap = Literal[
@@ -1726,16 +1728,16 @@ def _run_query(
                 captured_through=boundary,
                 session_ids={item.session_id for item in by_inference_call_id.values()},
             )
-            call_ids = {item.call_id for item in decisions if item.call_id is not None}
-            if call_ids:
-                # Witnesses establish uniqueness across eligible organization
-                # history, including collisions outside the selected Sessions.
-                identities = snapshot.read_inference_call_identity_witnesses(
-                    settings.org_id,
-                    call_ids=call_ids,
-                    captured_through=boundary,
-                )
-                joined = join_decisions_by_call_id(identities, decisions)
+            # The witnesses cover each Session's visible calls, including the
+            # calls that this commit doesn't select.
+            identities = snapshot.read_inference_call_identity_witnesses(
+                settings.org_id,
+                call_refs={
+                    item.call_ref for item in decisions if item.call_ref is not None
+                },
+                captured_through=boundary,
+            )
+            joined = join_decisions_by_call_ref(identities, decisions)
         repository_keys = (
             set(matching)
             | set(commit_ci)

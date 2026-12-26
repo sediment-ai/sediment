@@ -62,10 +62,14 @@ def _decision(
         user_id=user_id,
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="math_utils.py",
-        accepted=accepted,
-        explicit=explicit,
+        verdict_kind=(
+            ("explicit_accept" if accepted else "explicit_reject")
+            if explicit
+            else ("implicit_apply" if accepted else "policy_deny")
+        ),
         interaction_mode=InteractionMode.AGENT,
-        call_id=call_id,
+        call_ref_kind=call_id and "model_call",
+        call_ref_id=call_id,
         occurred_at=occurred_at if occurred_at is not None else _at(0),
         captured_at=occurred_at if occurred_at is not None else _at(0),
     )
@@ -252,7 +256,7 @@ def test_observed_session_needs_neither_call_nor_mirror(tmp_path, postgres_store
         outcome.accepted_decisions,
         outcome.explicit_accepted_decisions,
     ) == ("committed", 2, 1)
-    assert outcome.provenance.policy_version == "6"
+    assert outcome.provenance.policy_version == "7"
     assert result.skipped == {"reached_a_commit": 1, "no_accepted_decision": 1}
     assert result.sessions == []
 

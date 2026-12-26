@@ -33,12 +33,10 @@ def test_developer_side_fact_models_use_canonical_provenance_names() -> None:
         user_id=None,
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="app.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id="tool-1",
-        edit_retention_score=0.75,
-        observation_delay_ms=5_000,
+        call_ref_kind="tool_call",
+        call_ref_id="tool-1",
         occurred_at=OBSERVED,
         captured_at=OBSERVED,
     )
@@ -48,7 +46,9 @@ def test_developer_side_fact_models_use_canonical_provenance_names() -> None:
         user_id=None,
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="app.py",
-        call_id="tool-1",
+        call_ref_kind="tool_call",
+        call_ref_id="tool-1",
+        operation="replace",
         applied_text="before",
         observed_file_text="after",
         occurred_at=OBSERVED,
@@ -60,14 +60,19 @@ def test_developer_side_fact_models_use_canonical_provenance_names() -> None:
         user_id=None,
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="app.py",
-        call_id="tool-2",
+        call_ref_kind="tool_call",
+        call_ref_id="tool-2",
+        operation="replace",
         proposed="candidate",
         occurred_at=OBSERVED,
         captured_at=OBSERVED,
     )
 
-    assert decision.edit_retention_score == 0.75
-    assert decision.observation_delay_ms == 5_000
+    # A vendor's score and a verdict are separate Facts.
+    assert decision.verdict_kind == "explicit_accept"
+    assert not {"edit_retention_score", "observation_delay_ms"} & set(
+        DeveloperDecision.model_fields
+    )
     assert observation.applied_text == "before"
     assert observation.observed_file_text == "after"
     assert rejection.user_id is None
@@ -161,10 +166,10 @@ def _session_facts() -> list[tuple[str, object]]:
                 user_id="dev-1",
                 agent_harness=AgentHarness.CLAUDE_CODE,
                 file_path="app.py",
-                accepted=True,
-                explicit=True,
+                verdict_kind="explicit_accept",
                 interaction_mode=InteractionMode.AGENT,
-                call_id="tool-1",
+                call_ref_kind="tool_call",
+                call_ref_id="tool-1",
                 occurred_at=OBSERVED - timedelta(days=10),
                 captured_at=OBSERVED + timedelta(minutes=20),
             ),
@@ -177,7 +182,9 @@ def _session_facts() -> list[tuple[str, object]]:
                 user_id="dev-2",
                 agent_harness=AgentHarness.CLAUDE_CODE,
                 file_path="app.py",
-                call_id="tool-2",
+                call_ref_kind="tool_call",
+                call_ref_id="tool-2",
+                operation="replace",
                 applied_text="before",
                 observed_file_text="after",
                 occurred_at=OBSERVED + timedelta(days=10),
@@ -192,7 +199,9 @@ def _session_facts() -> list[tuple[str, object]]:
                 user_id=None,
                 agent_harness=AgentHarness.CLAUDE_CODE,
                 file_path="app.py",
-                call_id="tool-3",
+                call_ref_kind="tool_call",
+                call_ref_id="tool-3",
+                operation="replace",
                 proposed="candidate",
                 occurred_at=OBSERVED - timedelta(days=20),
                 captured_at=OBSERVED + timedelta(minutes=30),

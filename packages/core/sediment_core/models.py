@@ -13,7 +13,7 @@ import uuid
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import (
     AfterValidator,
@@ -84,6 +84,17 @@ def _non_empty_id(v: str) -> str:
 # join. Whitespace padding is transport noise, not identity; the wire-faithful
 # original stays in `raw`.
 NonEmptyId = Annotated[ScalarIdentity, AfterValidator(_non_empty_id)]
+
+
+def _non_empty_scalar(value: str) -> str:
+    if not value:
+        raise ValueError("must be absent instead of empty")
+    return value
+
+
+# Paths and tool names keep their padding, because it can name another file.
+# An unknown one is None, never "".
+NonEmptyScalar = Annotated[ScalarIdentity, AfterValidator(_non_empty_scalar)]
 
 
 _FORGE_HOST_RE = re.compile(
@@ -255,13 +266,9 @@ UtcRepresentableDatetime = Annotated[AwareDatetime, AfterValidator(_utc_represen
 
 
 class GatewayProvider(StrEnum):
+    """Gateways with a capture adapter. Add a member with its adapter."""
+
     LITELLM = "litellm"
-    # Envelope-valid but unregistered in capture's ADAPTERS: the ingest
-    # route 400s these until an adapter lands. UNKNOWN included — it is
-    # part of the ingest contract (a clean 400, not a 422 schema error).
-    PORTKEY = "portkey"
-    HELICONE = "helicone"
-    UNKNOWN = "unknown"
 
 
 class CIProvider(StrEnum):
@@ -306,6 +313,82 @@ class InteractionMode(StrEnum):
     INLINE = "inline"
 
 
+class DecisionVerdictKind(StrEnum):
+    """What happened to one proposed change, and who or what decided it."""
+
+    # A person accepted or refused the change.
+    EXPLICIT_ACCEPT = "explicit_accept"
+    EXPLICIT_REJECT = "explicit_reject"
+    # The harness applied the change without asking anyone.
+    IMPLICIT_APPLY = "implicit_apply"
+    # A configured rule, or an automated classifier, refused it.
+    POLICY_DENY = "policy_deny"
+    AUTO_CLASSIFIER_DENY = "auto_classifier_deny"
+
+    @property
+    def applied(self) -> bool:
+        """Whether the change went ahead, whoever decided."""
+        return self in (
+            DecisionVerdictKind.EXPLICIT_ACCEPT,
+            DecisionVerdictKind.IMPLICIT_APPLY,
+        )
+
+    @property
+    def explicit(self) -> bool:
+        """Whether a person decided. Only these verdicts are human labels."""
+        return self in (
+            DecisionVerdictKind.EXPLICIT_ACCEPT,
+            DecisionVerdictKind.EXPLICIT_REJECT,
+        )
+
+
+class EditOperation(StrEnum):
+    """What one edit does to the text it names: a file, a cell or a span."""
+
+    # The source says that the file or cell didn't exist before.
+    CREATE = "create"
+    # Writes text in place of a span or a whole file. A write whose source
+    # doesn't say whether the file existed is a replace.
+    REPLACE = "replace"
+    # Removes a file, cell or span and writes nothing in its place.
+    DELETE = "delete"
+    # Moves the file, with or without content changes.
+    RENAME = "rename"
+
+
+class EditContextCoverage(StrEnum):
+    """How much of the file around a removed span was captured."""
+
+    # Both sides reach the file's boundary, so an empty side is a real edge.
+    COMPLETE = "complete"
+    # Some context, cut at a bound or missing one side.
+    PARTIAL = "partial"
+    # None captured. It says nothing about the file.
+    UNKNOWN = "unknown"
+
+
+class VendorRetentionMetric(StrEnum):
+    """A retention score that a vendor computed. Sediment can't recompute it."""
+
+    # Symmetric four-gram overlap of the applied and the later text.
+    FOUR_GRAM_SYMMETRIC = "four_gram_symmetric"
+    # The share of the edit that nobody reverted.
+    NO_REVERT = "no_revert"
+
+
+# The two namespaces that a call reference can name. Equal text in both names
+# two different things.
+CallRefKind = Literal["model_call", "tool_call"]
+
+
+class CallRef(NamedTuple):
+    """The complete key that one typed call reference resolves by."""
+
+    session_id: str
+    call_ref_kind: CallRefKind
+    call_ref_id: str
+
+
 class FactTable(StrEnum):
     """Quarantinable Fact tables. Session identity rows carry no evidence."""
 
@@ -318,6 +401,7 @@ class FactTable(StrEnum):
     EDIT_OBSERVATIONS = "edit_observations"
     REJECTED_EDITS = "rejected_edits"
     RETRY_LINKAGES = "retry_linkages"
+    VENDOR_RETENTION_OBSERVATIONS = "vendor_retention_observations"
     SESSION_COMMIT_OBSERVATIONS = "session_commit_observations"
     REPOSITORY_RENAMES = "repository_renames"
     COMPUTE_ALLOCATIONS = "compute_allocations"
@@ -484,12 +568,12 @@ class InferenceCall(BaseModel):
 
 
 class DeveloperDecision(BaseModel):
-    """A developer's accept/reject of an AI-generated change. Session-scoped.
+    """One verdict on a change that the agent proposed. Session-scoped.
 
-    ``occurred_at`` is required client-observed time, mapped from the OTLP
-    record's timeUnixNano. No backfilling from server ingest time. Most decision
-    dedup keys include it; native Cursor Write identity uses a deterministic
-    ``decision_id`` while ``occurred_at`` preserves hook receipt time.
+    ``verdict_kind`` keeps a person's gesture, an automatic apply and a policy
+    refusal apart. Every other optional field is None when the source doesn't
+    say, and capture never fills one from the receipt. ADR 0003 defines which
+    combinations identify one decision and which stay keyless.
     """
 
     decision_id: NonEmptyId = Field(default_factory=_uuid)
@@ -497,134 +581,149 @@ class DeveloperDecision(BaseModel):
     session_id: NonEmptyId
     user_id: NonEmptyId | None = None
     agent_harness: AgentHarness
-    file_path: ScalarIdentity  # "" when the client emits no path (e.g. rejects)
-    accepted: bool
-    explicit: bool  # True = real human gesture; False = auto-applied/inferred
+    # The producer's own ID for this event, when it has a reliable one.
+    source_event_id: NonEmptyId | None = None
+    verdict_kind: DecisionVerdictKind
     interaction_mode: InteractionMode
+    file_path: NonEmptyScalar | None = None
+    tool_name: NonEmptyScalar | None = None
     commit_sha: CommitSha | None = None
-    # Per-call id joining back to the completion — NonEmptyId when present,
-    # matching EditObservation.call_id (both read the same wire attribute; a
-    # padded value must not strip on one fact and not the other, or the
-    # edit-retention join silently never fires).
-    call_id: NonEmptyId | None = None
-    # Graded preference strength, currently Copilot-only: the four-gram
-    # overlap between applied edit text and a later file observation, in
-    # [0, 1] — enforced at the schema (nan/inf fail the bounds too), since
-    # this value feeds reward policy as preference strength. Nullable —
-    # every other harness (and older Copilot events without this data)
-    # leaves it None; `accepted` remains the boolean flattening.
-    edit_retention_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    # The delay bucket (ms) the vendor rate was measured at (Copilot buckets:
-    # 0/5s/30s/2m/5m). The Copilot translator only sets it alongside a
-    # edit_retention_score (the model does not enforce that pairing).
-    observation_delay_ms: int | None = Field(default=None, ge=0, le=2**63 - 1)
-    # AwareDatetime: occurred_at is a dedup-index component and _iso would
-    # reinterpret a naive value in the host's local zone — a naive and an
-    # aware spelling of one instant must not fail to collapse (store.py
-    # already rejects naive read bounds for the same reason).
-    occurred_at: UtcRepresentableDatetime
+    # The model call or tool call that this verdict is about, within the Session.
+    call_ref_kind: CallRefKind | None = None
+    call_ref_id: NonEmptyId | None = None
+    # Source event time. None when the source doesn't document one.
+    occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
     ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _require_a_complete_reference(self) -> DeveloperDecision:
+        if (self.call_ref_kind is None) != (self.call_ref_id is None):
+            raise ValueError("a call reference needs both its kind and its ID")
+        return self
 
-class EditObservation(BaseModel):
-    """The applied text and later observed file text for one AI edit, observed at
-    session end by the client-side transcript extractor (ADR 0007).
-    Session-scoped.
+    @property
+    def call_ref(self) -> CallRef | None:
+        if self.call_ref_kind is None or self.call_ref_id is None:
+            return None
+        return CallRef(self.session_id, self.call_ref_kind, self.call_ref_id)
 
-    The pair is the fact; the edit retention score is a derivation over it (the
-    scorer seam in ``sediment_derive.survival``) —
-    never computed client-side, so the metric stays a re-derivable policy
-    choice. ``call_id`` is the tool-call id (Claude Code ``tool_use_id``,
-    Codex ``call_id``) joining this pair to its ``DeveloperDecision``. A
-    multi-file Codex patch keeps that parent id on every member and
-    distinguishes files by ``file_path`` — the same fan-out shape decisions
-    already use. A Claude Code MultiEdit keeps that parent id on every
-    ``edits[]`` member under one ``file_path`` and distinguishes members by
-    ``edit_part_index``. NotebookEdit keeps the parent id with
-    ``file_path`` set to ``notebook_path`` (one cell per call).
-    ``applied_text`` is the tool's written snippet: Edit/MultiEdit
-    ``new_string``, Write ``content``, or NotebookEdit cell ``new_source``.
-    ``observed_file_text`` is the file's content at session end, or the
-    addressed notebook cell's source for NotebookEdit; ``""`` means the
-    file or cell was gone.
-    """
 
-    observation_id: NonEmptyId = Field(default_factory=_uuid)
+class _EditFact(BaseModel):
+    """A Fact about one edit that a call made or proposed. Session-scoped."""
+
     org_id: OrgId
     session_id: NonEmptyId
     user_id: NonEmptyId | None = None
     agent_harness: AgentHarness
-    file_path: (
-        ScalarIdentity  # non-empty in practice: the translator skips path-less records
-    )
-    call_id: NonEmptyId
-    applied_text: str  # the edit tool's new_string / Write content, as applied
-    observed_file_text: str  # file content at session end ("" = file deleted)
-    # Zero-based index into a MultiEdit ``edits[]`` list. Null for every
-    # other edit tool (Edit, Write, NotebookEdit, Codex, pi). Same-file
-    # MultiEdit parts share ``call_id`` and ``file_path``, so the index is
-    # the remaining discriminator in the natural key — never a synthetic
-    # child call id.
+    # The producer's own ID for this event, when it has a reliable one.
+    source_event_id: NonEmptyId | None = None
+    call_ref_kind: CallRefKind
+    call_ref_id: NonEmptyId
+
+    @property
+    def call_ref(self) -> CallRef:
+        return CallRef(self.session_id, self.call_ref_kind, self.call_ref_id)
+
+
+class EditObservation(_EditFact):
+    """The text that one edit applied, and the file at one later moment (ADR 0007).
+
+    The pair is the Fact. The edit retention score is a Derivation over it, so
+    a metric change can score all history again. One edit can have several
+    observations. Each has its own ``observed_at``.
+
+    A multi-file patch shares one call reference and separates its members by
+    ``file_path``. A multi-part edit shares the path too, and separates its
+    members by ``edit_part_index``.
+
+    ``applied_text`` is what the tool wrote: a snippet for an edit, a whole
+    file for a write, or a notebook cell's source. ``observed_file_text`` is
+    the whole file, or the addressed cell. ``""`` means that it was gone.
+    """
+
+    observation_id: NonEmptyId = Field(default_factory=_uuid)
+    tool_name: NonEmptyScalar | None = None
+    operation: EditOperation
+    file_path: NonEmptyScalar
+    # Zero-based position in a multi-part edit. None when the call has one part.
     edit_part_index: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
-    # Lines changed by something other than the agent between this edit and
-    # the next observation of the file. "External", not "human": a
-    # formatter, a linter, a file watcher, or a rebase moves lines too, and
-    # calling that a human correction at capture time would freeze a
-    # judgment into a fact. Whether it graded as a correction is a policy
-    # question for the derivation. Both are None when no window covered the
-    # call — absent, never a zero that reads as "nobody touched it".
-    # Bounded 0..int64 like CIOutcome.pr_number: an unbounded count
-    # from a buggy or hostile sender passes Pydantic and then raises
-    # OverflowError at INSERT, turning one bad attribute into a 500 on an
-    # authenticated ingest route. strict=True for the same reason it is there
-    # — a float or a bool must not coerce into a line count.
+    applied_text: str
+    # What the edit removed. None when the source didn't report it.
+    removed_text: str | None = None
+    # Text next to the removed span. ``context_coverage`` separates "nothing
+    # was there" from "nobody captured it".
+    context_before: str | None = None
+    context_after: str | None = None
+    context_coverage: EditContextCoverage = EditContextCoverage.UNKNOWN
+    observed_file_text: str
+    # Lines that something other than the agent changed between this edit and
+    # the next observation of the file: a person, a formatter or a rebase.
+    # None when no window covered the call, never zero.
     external_lines_added: int | None = Field(
         default=None, ge=0, le=2**63 - 1, strict=True
     )
     external_lines_removed: int | None = Field(
         default=None, ge=0, le=2**63 - 1, strict=True
     )
-    occurred_at: UtcRepresentableDatetime  # transcript timestamp; dedup key uses coalesce(edit_part_index, -1) — see uq_edit_observations_call
+    # When the edit happened.
+    occurred_at: UtcRepresentableDatetime
+    # When ``observed_file_text`` was read. None when the source doesn't say.
+    observed_at: UtcRepresentableDatetime | None = None
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
+    raw: dict[str, Any] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _require_consistent_context(self) -> EditObservation:
+        captured = (self.context_before is not None) + (self.context_after is not None)
+        needed = {
+            EditContextCoverage.COMPLETE: (2,),
+            EditContextCoverage.PARTIAL: (1, 2),
+            EditContextCoverage.UNKNOWN: (0,),
+        }
+        if captured not in needed[self.context_coverage]:
+            raise ValueError("context coverage contradicts the captured context")
+        return self
+
+
+class RejectedEdit(_EditFact):
+    """The text that a developer refused, for one part of one edit (ADR 0007).
+
+    Refusals only. Nobody judged a call that the tool failed on. A refused edit
+    never reached the file, so there is no file state to observe.
+    """
+
+    rejection_id: NonEmptyId = Field(default_factory=_uuid)
+    tool_name: NonEmptyScalar | None = None
+    operation: EditOperation
+    file_path: NonEmptyScalar
+    edit_part_index: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
+    proposed: str  # the denied text, as the model wrote it
+    occurred_at: UtcRepresentableDatetime
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
     ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
 
-class RejectedEdit(BaseModel):
-    """The text a developer refused, for one rejected AI edit (ADR 0007).
-    Session-scoped.
+class VendorRetentionObservation(_EditFact):
+    """One retention score that a vendor measured and reported. Session-scoped.
 
-    A DPO pair needs the rejected sample's text, and for a non-gateway
-    harness it exists nowhere else: the ``DeveloperDecision`` for a reject
-    carries ``file_path=""`` and no content, and the gateway stores an
-    empty completion for exactly the tool-call turns proposed edits live
-    in. The client recovers the proposal from the transcript.
-
-    Refusals only. A call the *tool* failed on is not captured: nobody
-    judged that text, so it carries no preference signal. ``call_id`` (the
-    tool-call id) joins this to the rejecting ``DeveloperDecision``, which
-    is what makes it usable as a rejected side.
-
-    There is deliberately no ``observed_file_text``: a refused edit never
-    reached the file, so there is no file state to observe.
+    It says how much of an edit was left after ``observation_delay_ms``. It
+    isn't a verdict: no score establishes that a person accepted the change.
     """
 
-    rejection_id: NonEmptyId = Field(default_factory=_uuid)
-    org_id: OrgId
-    session_id: NonEmptyId
-    user_id: NonEmptyId | None = None
-    agent_harness: AgentHarness
-    file_path: (
-        ScalarIdentity  # non-empty in practice: the translator skips path-less records
+    retention_observation_id: NonEmptyId = Field(default_factory=_uuid)
+    file_path: NonEmptyScalar
+    # The window that the vendor measured. None when it doesn't say.
+    observation_delay_ms: int | None = Field(
+        default=None, ge=0, le=2**63 - 1, strict=True
     )
-    call_id: NonEmptyId
-    proposed: str  # the denied new_string / Write content, as the model wrote it
-    occurred_at: (
-        UtcRepresentableDatetime  # the call's transcript timestamp (dedup key is
-    )
-    # (org, agent_harness, session, call_id) — see uq_rejected_edits_call)
+    metric_kind: VendorRetentionMetric
+    # The bounds also reject NaN and infinity.
+    score: float = Field(ge=0.0, le=1.0)
+    occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
     ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
@@ -632,6 +731,8 @@ class RejectedEdit(BaseModel):
 
 class RetryLinkage(BaseModel):
     """One rejected edit call and the accepted retry that followed it.
+
+    Both identifiers name tool calls, so neither needs a reference kind.
 
     The SessionEnd extractor emits this session-scoped fact only when a
     developer correction separates same-tool calls on the same file. The fact
@@ -645,7 +746,7 @@ class RetryLinkage(BaseModel):
     user_id: NonEmptyId | None = None
     agent_harness: AgentHarness
     file_path: ScalarIdentity
-    tool_name: Literal["Edit", "Write"]
+    tool_name: NonEmptyId
     rejected_call_id: NonEmptyId
     accepted_call_id: NonEmptyId
     occurred_at: UtcRepresentableDatetime

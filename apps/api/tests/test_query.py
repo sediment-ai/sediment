@@ -38,6 +38,7 @@ from sediment_core import (
     RepositoryRename,
     RetryLinkage,
     TextPart,
+    ToolCallPart,
 )
 from sediment_api.main import app
 
@@ -154,7 +155,13 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
             )
         ],
         output_messages=[
-            InferenceMessage(role="assistant", parts=[TextPart(content=FIB)])
+            InferenceMessage(
+                role="assistant",
+                parts=[
+                    TextPart(content=FIB),
+                    ToolCallPart(id="call-query", name="Edit", arguments={}),
+                ],
+            )
         ],
         input_tokens=10,
         output_tokens=20,
@@ -165,9 +172,8 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
     )
     store.store_inference_call(completion)
 
-    # Regression seed for the decision count: decisions carry a call_id,
-    # not a inference_call_id, and a fixture without one let an AttributeError
-    # on the count path survive CI.
+    # The decision names the call's tool. The equal model call ID is another
+    # reference.
     store.store_decision(
         DeveloperDecision(
             org_id=ORG,
@@ -175,10 +181,10 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
             user_id="agent:derive",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="app/math_utils.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="call-query",
+            call_ref_kind="tool_call",
+            call_ref_id="call-query",
             occurred_at=datetime.now(UTC),
         )
     )
@@ -655,7 +661,9 @@ def test_query_session_dossier_assembles_metadata_evidence(
             user_id="developer-sensitive",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="/Users/developer/private.py",
-            call_id="edit-dossier",
+            call_ref_kind="tool_call",
+            call_ref_id="edit-dossier",
+            operation="replace",
             applied_text="secret applied text",
             observed_file_text="secret observed text",
             external_lines_added=3,
@@ -672,7 +680,9 @@ def test_query_session_dossier_assembles_metadata_evidence(
             user_id="developer-sensitive",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="/Users/developer/private.py",
-            call_id="reject-dossier",
+            call_ref_kind="tool_call",
+            call_ref_id="reject-dossier",
+            operation="replace",
             proposed="secret proposed text",
             occurred_at=occurred_at,
             raw={"secret": "raw rejection"},
@@ -1182,14 +1192,14 @@ def test_commit_query_decision_count_preserves_org_population_and_session_identi
             session_id="other-session",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="app/math_utils.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id=original.model_call_id,
+            call_ref_kind="tool_call",
+            call_ref_id=original.model_call_id,
             occurred_at=datetime.now(UTC),
         )
     )
-    # Query population remains org-wide: foreign Facts don't introduce ambiguity.
+    # Another organization or Session can't make the reference ambiguous.
     store.store_inference_call(
         InferenceCall(
             org_id="foreign-org",
@@ -1206,22 +1216,26 @@ def test_commit_query_decision_count_preserves_org_population_and_session_identi
             session_id=original.session_id,
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="keyless.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id=None,
             occurred_at=datetime.now(UTC),
         )
     )
-    if ambiguous:
+    for session in ("other-session", *([original.session_id] if ambiguous else [])):
         store.store_inference_call(
             InferenceCall(
                 org_id=ORG,
-                session_id="other-session",
-                gateway_provider=GatewayProvider.PORTKEY,
+                session_id=session,
+                gateway_provider=GatewayProvider.LITELLM,
                 input_messages=[],
-                output_messages=[],
-                model_call_id=original.model_call_id,
+                output_messages=[
+                    InferenceMessage(
+                        role="assistant",
+                        parts=[
+                            ToolCallPart(id="call-query", name="Edit", arguments={})
+                        ],
+                    )
+                ],
             )
         )
     for _ in range(2):
@@ -1467,10 +1481,10 @@ def test_commit_query_omits_inference_histories_and_unrelated_decisions(
             session_id="unrelated-session",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="unrelated.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="unrelated-call",
+            call_ref_kind="tool_call",
+            call_ref_id="unrelated-call",
             occurred_at=datetime.now(UTC),
         )
     )
@@ -1541,7 +1555,16 @@ def test_commit_query_without_inferred_calls_avoids_call_and_decision_reads(
 
 @pytest.mark.parametrize(
     "witness",
-    ["old", "boundary", "future", "quarantined", "released", "foreign", "three_owners"],
+    [
+        "old",
+        "boundary",
+        "future",
+        "quarantined",
+        "released",
+        "foreign",
+        "other_session",
+        "three_owners",
+    ],
 )
 def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
     client: TestClient, seeded_attribution: str, postgres_database_factory, witness
@@ -1549,7 +1572,7 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
     from contextlib import contextmanager
 
     from sqlalchemy import create_engine
-    from sediment_core import FactStore, ToolCallPart
+    from sediment_core import FactStore
     from sediment_api.routers.query import _run_query
 
     store = app.state.fact_store
@@ -1558,8 +1581,8 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
     collision = InferenceCall(
         inference_call_id="alias-witness",
         org_id="foreign" if witness == "foreign" else ORG,
-        session_id="unrelated-session",
-        gateway_provider=GatewayProvider.PORTKEY,
+        session_id="unrelated" if witness == "other_session" else original.session_id,
+        gateway_provider=GatewayProvider.LITELLM,
         input_messages=[],
         output_messages=[
             InferenceMessage(
@@ -1589,11 +1612,10 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
             InferenceCall(
                 inference_call_id="third-alias-owner",
                 org_id=ORG,
-                session_id="third-session",
-                gateway_provider=GatewayProvider.PORTKEY,
+                session_id=original.session_id,
+                gateway_provider=GatewayProvider.LITELLM,
                 input_messages=[],
-                output_messages=[],
-                model_call_id=original.model_call_id,
+                output_messages=collision.output_messages,
                 observed_at=boundary,
                 captured_at=boundary,
             )
@@ -1628,7 +1650,7 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
             return self.snapshot.read_inference_calls(org_id)
 
         def read_inference_call_identity_witnesses(
-            self, org_id, *, call_ids, captured_through
+            self, org_id, *, call_refs, captured_through
         ):
             return [
                 call
@@ -1747,10 +1769,10 @@ def test_commit_query_refuses_excess_requested_aliases_without_partial_attachmen
             session_id="sess-query",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="missing-call.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="absent-call",
+            call_ref_kind="tool_call",
+            call_ref_id="absent-call",
             occurred_at=datetime.now(UTC),
         )
     )

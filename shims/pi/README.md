@@ -34,7 +34,7 @@ before relying on capture. To remove the registration, see
 | Trigger | Result |
 | --- | --- |
 | `before_provider_headers` | Sends the current Session ID to the configured provider and API. [Gateway routing](../../docs/capture/team.md#pi) captures Inference calls. |
-| Successful `edit` or `write` | Posts a `developer_decision` to `/v1/events`. Success is an implicit accept (`explicit=false`). |
+| Successful `edit` or `write` | Posts a `developer_decision` to `/v1/events`. Success sends `verdict_kind: "implicit_apply"`. |
 | Successful or failed `edit` or `write` | Runs `sediment mark --tool pi` with `session_id` and `cwd` for the next commit. |
 | Session shutdown, except reload | With consent, runs `sediment transcript --agent pi` with `session_id` and `transcript_path`. |
 

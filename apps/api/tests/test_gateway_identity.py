@@ -274,35 +274,6 @@ def test_empty_string_ids_still_422_when_present(client: TestClient) -> None:
     assert _store().read_inference_calls(settings.org_id) == []
 
 
-def test_non_litellm_provider_never_runs_litellm_heuristics(
-    client: TestClient, monkeypatch
-) -> None:
-    # The heuristics are LiteLLM-SLO-specific: a future portkey/helicone
-    # adapter must not inherit them. Register a stub adapter so the request
-    # reaches identity handling, and make any call into resolve_identity
-    # explode.
-    from sediment_api.routers import gateway as gateway_module
-
-    class _StubAdapter:
-        def normalize(self, payload, **kw):  # pragma: no cover - never reached
-            raise AssertionError("normalize must not run for a skipped request")
-
-    def _boom(payload):  # pragma: no cover - the assertion is the test
-        raise AssertionError("litellm heuristics ran for a non-litellm provider")
-
-    monkeypatch.setitem(gateway_module.ADAPTERS, "portkey", _StubAdapter())
-    monkeypatch.setattr(gateway_module, "resolve_identity", _boom)
-
-    body = {
-        "provider": "portkey",
-        "payload": _payload("portkey-1", metadata=_IDENTITY_META),
-    }
-    resp = client.post("/ingest/gateway", json=body, headers=_auth())
-    assert resp.status_code == 200
-    assert resp.json() == {"skipped": True, "reason": "no_session"}
-    assert _store().read_inference_calls(settings.org_id) == []
-
-
 def test_whitespace_payload_identity_never_500s(client: TestClient) -> None:
     """A whitespace-only session or user inside the forwarded payload used
     to surface from resolve_identity and raise at InferenceCall construction —

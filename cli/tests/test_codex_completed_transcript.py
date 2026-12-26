@@ -32,7 +32,7 @@ def test_codex_completed_recorded_add_preserves_call_identity_and_text(tmp_path)
     assert not validated.skips
     [fact] = validated.edit_observations
 
-    assert fact.call_id == "exec-41bf137a-c5d5-4b57-b892-b392267d654b"
+    assert fact.call_ref_id == "exec-41bf137a-c5d5-4b57-b892-b392267d654b"
     assert fact.session_id == "sess-codex"
     assert pair["tool_name"] == "apply_patch"
     assert fact.file_path == str(target)

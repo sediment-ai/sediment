@@ -8,16 +8,23 @@ import { dirname } from "node:path";
 // The contract scopes decisions to edit tools; reads stay out.
 export const EDIT_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 
+export type VerdictKind =
+  | "explicit_accept"
+  | "explicit_reject"
+  | "implicit_apply"
+  | "policy_deny"
+  | "auto_classifier_deny";
+
 export interface DeveloperDecisionEvent {
   kind: "developer_decision";
   session_id: string;
   user_id?: string;
   agent_harness: string;
-  file_path: string;
-  accepted: boolean;
-  explicit: boolean;
+  file_path?: string;
+  verdict_kind: VerdictKind;
   interaction_mode: "agent" | "inline";
-  call_id: string;
+  call_ref_kind: "tool_call";
+  call_ref_id: string;
   tool_name: string;
   occurred_at: string;
 }
@@ -32,8 +39,7 @@ export interface DecisionInput {
   sessionId: string;
   callId: string;
   toolName: string;
-  decision: "accept" | "reject";
-  explicit: boolean;
+  verdictKind: VerdictKind;
   filePath: string;
   occurredAt: string;
   userId?: string | null;
@@ -46,14 +52,15 @@ export function buildDecisionEvent(
     kind: "developer_decision",
     session_id: input.sessionId,
     agent_harness: input.agent,
-    file_path: input.filePath,
-    accepted: input.decision === "accept",
-    explicit: input.explicit,
+    verdict_kind: input.verdictKind,
     interaction_mode: "agent",
-    call_id: input.callId,
+    call_ref_kind: "tool_call",
+    call_ref_id: input.callId,
     tool_name: input.toolName,
     occurred_at: input.occurredAt,
   };
+  // An unknown path is absent, never "".
+  if (input.filePath) event.file_path = input.filePath;
   if (input.userId) event.user_id = input.userId;
   return event;
 }
@@ -164,20 +171,20 @@ export function resourceUserId(env: Env): string | null {
 }
 
 /**
- * The decision a tool_execution_end carries, or null when there is none to
+ * The verdict a tool_execution_end carries, or null when there is none to
  * emit. Stock pi has no human approval gesture, so an applied edit is an
- * implicit accept; an errored execution never touched the file and emits
+ * implicit apply; an errored execution never touched the file and emits
  * nothing (absent, never guessed at).
  */
-export function decisionFromToolEnd(
+export function verdictFromToolEnd(
   toolName: string,
   isError: boolean,
-): { decision: "accept"; explicit: false } | null {
+): "implicit_apply" | null {
   if (!EDIT_TOOLS.has(toolName) || isError) return null;
-  return { decision: "accept", explicit: false };
+  return "implicit_apply";
 }
 
-/** file_path from tool args; "" when unobservable (the reject convention). */
+/** The path in the tool args, or "" when the caller can't observe one. */
 export function filePathFromArgs(args: unknown): string {
   if (typeof args !== "object" || args === null) return "";
   const path = (args as Record<string, unknown>).path;

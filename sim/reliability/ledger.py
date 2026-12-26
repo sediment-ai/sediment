@@ -181,38 +181,34 @@ class Ledger:
             "edit mismatch",
         )
         aliases = set()
-        counts = {}
         for k, f in wanted.items():
             ids = {
-                part.id
+                ("tool_call", part.id)
                 for m in f.output_messages
                 for part in m.parts
                 if isinstance(part, ToolCallPart)
             }
             if f.model_call_id:
-                ids.add(f.model_call_id)
-            counts[k] = len(ids)
-            aliases.update((ORG, k, n, i) for n, i in enumerate(sorted(ids)))
+                ids.add(("model_call", f.model_call_id))
+            aliases.update(
+                (ORG, f.session_id, k, n, *ref) for n, ref in enumerate(sorted(ids))
+            )
         with engine.connect() as c:
             sql = c.exec_driver_sql
             require(
-                dict(
-                    sql(
-                        "select inference_call_id,call_alias_count from inference_calls"
-                    ).all()
-                )
-                == counts,
+                {k for (k,) in sql("select inference_call_id from inference_calls")}
+                == wanted.keys(),
                 "unexpected calls",
             )
             require(
-                set(sql("select org_id,session_id,user_id from sessions"))
-                == {(ORG, f.session_id, f.user_id) for f in wanted.values()},
+                set(sql("select org_id,session_id from sessions"))
+                == {(ORG, f.session_id) for f in wanted.values()},
                 "Session mismatch",
             )
             require(
                 Counter(
                     sql(
-                        "select org_id,inference_call_id,ordinal,call_id from inference_call_aliases"
+                        "select org_id,session_id,inference_call_id,ordinal,alias_kind,call_ref_id from inference_call_aliases"
                     )
                 )
                 == Counter(aliases),

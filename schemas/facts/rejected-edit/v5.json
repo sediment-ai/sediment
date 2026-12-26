@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/facts/rejected-edit/v5.json",
+  "title": "RejectedEdit",
+  "description": "One refused AI edit.",
+  "type": "object",
+  "properties": {
+    "org_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The deployment's tenant id, normalized. Bound to the server."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The coding-agent session this belongs to (ADR 0002)."
+    },
+    "user_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The developer identity when known. Null when capture omitted it."
+    },
+    "agent_harness": {
+      "enum": [
+        "claude-code",
+        "copilot",
+        "codex",
+        "cursor",
+        "pi"
+      ],
+      "type": "string",
+      "description": "Which coding agent harness produced this fact."
+    },
+    "source_event_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The producer's own ID for this event. Null when it has no reliable one."
+    },
+    "call_ref_kind": {
+      "enum": [
+        "model_call",
+        "tool_call"
+      ],
+      "type": "string",
+      "description": "The namespace of `call_ref_id`: `model_call` or `tool_call`. Equal text in both names two different calls."
+    },
+    "call_ref_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The model call or tool call that this record is about. It resolves only inside the record's Session."
+    },
+    "rejection_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Stable id for this rejected edit."
+    },
+    "tool_name": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The tool that proposed the edit. Null when the source doesn't say."
+    },
+    "operation": {
+      "enum": [
+        "create",
+        "replace",
+        "delete",
+        "rename"
+      ],
+      "type": "string",
+      "description": "What the edit did to the text it names. A write whose source doesn't say whether the file existed is a `replace`."
+    },
+    "file_path": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Repo-relative path of the file the record concerns."
+    },
+    "edit_part_index": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 0,
+      "maximum": 9223372036854775807,
+      "description": "Zero-based position in a multi-part edit. Null when the call has one part."
+    },
+    "proposed": {
+      "type": "string",
+      "description": "The edit the model wrote and the developer declined, as the model wrote it. There is no `observed_file_text` counterpart: a refused edit never reached the file, so there is no file state to observe."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it."
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When Sediment stored the fact, stamped server-side. Windows and ordering anchor on this, never on a client clock."
+    },
+    "raw": {
+      "type": "object",
+      "additionalProperties": {},
+      "description": "The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it."
+    },
+    "ingest_transformations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IngestTransformation"
+      },
+      "description": "Every credential redaction and representability change that ingest made to this Fact, without original values."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "org_id",
+    "session_id",
+    "user_id",
+    "agent_harness",
+    "source_event_id",
+    "call_ref_kind",
+    "call_ref_id",
+    "rejection_id",
+    "tool_name",
+    "operation",
+    "file_path",
+    "edit_part_index",
+    "proposed",
+    "occurred_at",
+    "captured_at",
+    "raw",
+    "ingest_transformations"
+  ],
+  "$defs": {
+    "IngestTransformation": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "string",
+          "pattern": "^(/[a-z_]+|/[0-9]+)+$",
+          "description": "JSON-pointer-like path to the changed value. It stops at captured objects because their keys are content."
+        },
+        "operation": {
+          "enum": [
+            "redacted",
+            "replaced",
+            "nulled"
+          ],
+          "type": "string",
+          "description": "What ingest did to the value."
+        },
+        "reason": {
+          "enum": [
+            "structured_credential",
+            "authorization_header",
+            "api_key_assignment",
+            "bearer_token",
+            "provider_key",
+            "url_credentials",
+            "nul_code_point",
+            "unpaired_surrogate",
+            "non_finite_number",
+            "number_out_of_range"
+          ],
+          "type": "string",
+          "description": "Closed reason code; never the original value."
+        },
+        "count": {
+          "type": "integer",
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "description": "Number of changes with this operation and reason at this location."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "operation",
+        "reason",
+        "count"
+      ]
+    }
+  }
+}

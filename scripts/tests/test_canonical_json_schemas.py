@@ -152,7 +152,7 @@ def test_cursor_agent_harness_contracts_publish_v2_successors() -> None:
         (REPO_ROOT / "schemas" / family / slug / "v2.json").is_file()
         for family, slug in _CURSOR_V2_CONTRACTS
     )
-    assert contracts[("training-rows", "nemo-gym-metadata")].version == 7
+    assert contracts[("training-rows", "nemo-gym-metadata")].version == 8
     assert contracts[("training-rows", "sediment-rlvr-task")].version == 6
     assert contracts[("training-rows", "swe-bench-task")].version == 6
 
@@ -173,13 +173,13 @@ def test_observation_successors_embed_exact_training_row_identities() -> None:
     sediment_fields = SedimentRolloutRow.__dataclass_fields__
     nemo_fields = NemoGymMetadata.__dataclass_fields__
 
-    assert sediment_fields["schema_version"].default == 7
+    assert sediment_fields["schema_version"].default == 8
     assert sediment_fields["schema_id"].default.endswith(
-        "/training-rows/sediment-rlvr-rollout/v7.json"
+        "/training-rows/sediment-rlvr-rollout/v8.json"
     )
-    assert nemo_fields["schema_version"].default == 7
+    assert nemo_fields["schema_version"].default == 8
     assert nemo_fields["schema_id"].default.endswith(
-        "/training-rows/nemo-gym-rollout/v7.json"
+        "/training-rows/nemo-gym-rollout/v8.json"
     )
     assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 6
     assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 6
@@ -366,11 +366,10 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 7,
+        "bundle_schema_version": 8,
         "repository_population": "scoped-repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
-        "unique_alias_owners": [],
-        "identity_population": "session-and-alias-witnesses-v1",
+        "identity_population": "complete-sessions-v1",
         "fragmented": {},
         "org_id": "acme",
         "scope": {"since": None, "until": None, "users": None},
@@ -480,16 +479,16 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
 
     owners = {
         AttributionPolicy: "3",
-        AttributedCompletionPolicy: "5",
-        RolloutPolicy: "5",
+        AttributedCompletionPolicy: "6",
+        RolloutPolicy: "6",
         RecoveryPolicy: "5",
-        AbandonmentPolicy: "6",
+        AbandonmentPolicy: "7",
         MergeRetentionPolicy: "3",
         LifecycleReportPolicy: "3",
         OutcomeReportPolicy: "5",
         CIResolutionPolicy: "3",
-        LabelConfidencePolicy: "4",
-        FatePolicy: "1",
+        LabelConfidencePolicy: "5",
+        FatePolicy: "2",
         AttributionSharePolicy: "2",
     }
     for owner, expected in owners.items():
@@ -509,10 +508,10 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
         name: get_args(value)
         for name, value in get_type_hints(BundleImplementationVersions).items()
     } == {
-        "abandonment": ("6",),
+        "abandonment": ("7",),
         "attribution": ("3",),
-        "attributed_completion": ("5",),
-        "rollout": ("5",),
+        "attributed_completion": ("6",),
+        "rollout": ("6",),
         "repository_identity": ("3",),
     }
     for contract in CONTRACTS:

@@ -5,6 +5,7 @@ from .events import (
     DeveloperDecisionEvent,
     EditObservationEvent,
     EventSkipReason,
+    MAX_CONTEXT_BYTES,
     MAX_EVENTS_PER_BATCH,
     MAX_TEXT_BYTES,
     NativeEvent,
@@ -39,6 +40,7 @@ from .session_identity import SessionIdentity, resolve_identity
 
 __all__ = [
     "ADAPTERS",
+    "MAX_CONTEXT_BYTES",
     "MAX_EVENTS_PER_BATCH",
     "MAX_TEXT_BYTES",
     "DeveloperDecisionEvent",

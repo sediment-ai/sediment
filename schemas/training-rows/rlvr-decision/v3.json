@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/training-rows/rlvr-decision/v3.json",
+  "title": "RLVRDecisionRow",
+  "description": "One decision attached to an RLVR turn.",
+  "type": "object",
+  "properties": {
+    "verdict_kind": {
+      "enum": [
+        "explicit_accept",
+        "explicit_reject",
+        "implicit_apply",
+        "policy_deny",
+        "auto_classifier_deny"
+      ],
+      "type": "string",
+      "description": "What happened to the proposed change, and who or what decided it. Only `explicit_accept` and `explicit_reject` come from a person."
+    },
+    "agent_harness": {
+      "enum": [
+        "claude-code",
+        "copilot",
+        "codex",
+        "cursor",
+        "pi"
+      ],
+      "type": "string",
+      "description": "Which coding agent harness produced this fact."
+    },
+    "interaction_mode": {
+      "enum": [
+        "agent",
+        "inline"
+      ],
+      "type": "string",
+      "description": "Whether the edit interaction was `agent` or `inline`."
+    },
+    "file_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The file that the verdict is about. Null when the source names none."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "verdict_kind",
+    "agent_harness",
+    "interaction_mode",
+    "file_path"
+  ]
+}

@@ -7,7 +7,7 @@ import test from "node:test";
 import {
   buildDecisionEvent,
   buildEventsPayload,
-  decisionFromToolEnd,
+  verdictFromToolEnd,
   filePathFromArgs,
   resolveEndpoint,
   resolveOrigin,
@@ -21,8 +21,7 @@ test("buildDecisionEvent emits the native POST /v1/events shape", () => {
     sessionId: "sess-1",
     callId: "call-1",
     toolName: "write",
-    decision: "accept",
-    explicit: false,
+    verdictKind: "implicit_apply",
     filePath: "/repo/app/main.py",
     occurredAt: "2026-06-27T17:21:50.649Z",
     userId: "developer-1",
@@ -33,30 +32,29 @@ test("buildDecisionEvent emits the native POST /v1/events shape", () => {
     user_id: "developer-1",
     agent_harness: "pi",
     file_path: "/repo/app/main.py",
-    accepted: true,
-    explicit: false,
+    verdict_kind: "implicit_apply",
     interaction_mode: "agent",
-    call_id: "call-1",
+    call_ref_kind: "tool_call",
+    call_ref_id: "call-1",
     tool_name: "write",
     occurred_at: "2026-06-27T17:21:50.649Z",
   });
 });
 
-test("buildEventsPayload wraps events and omits absent user_id", () => {
+test("buildEventsPayload wraps events and omits absent fields", () => {
   const event = buildDecisionEvent({
     agent: "pi",
     sessionId: "sess-1",
     callId: "call-1",
     toolName: "edit",
-    decision: "reject",
-    explicit: true,
+    verdictKind: "explicit_reject",
     filePath: "",
     occurredAt: "2026-06-27T17:21:50.649Z",
     userId: null,
   });
   assert.equal("user_id" in event, false);
-  assert.equal(event.accepted, false);
-  assert.equal(event.explicit, true);
+  assert.equal("file_path" in event, false);
+  assert.equal(event.verdict_kind, "explicit_reject");
   assert.deepEqual(buildEventsPayload([event]), {
     schema_version: 1,
     events: [event],
@@ -200,18 +198,12 @@ test("resourceUserId reads user.id from OTEL_RESOURCE_ATTRIBUTES", () => {
   );
 });
 
-test("decisionFromToolEnd: applied edit tools accept implicitly", () => {
-  assert.deepEqual(decisionFromToolEnd("write", false), {
-    decision: "accept",
-    explicit: false,
-  });
-  assert.deepEqual(decisionFromToolEnd("edit", false), {
-    decision: "accept",
-    explicit: false,
-  });
-  assert.equal(decisionFromToolEnd("edit", true), null);
-  assert.equal(decisionFromToolEnd("read", false), null);
-  assert.equal(decisionFromToolEnd("bash", false), null);
+test("verdictFromToolEnd: applied edit tools are implicit applies", () => {
+  assert.equal(verdictFromToolEnd("write", false), "implicit_apply");
+  assert.equal(verdictFromToolEnd("edit", false), "implicit_apply");
+  assert.equal(verdictFromToolEnd("edit", true), null);
+  assert.equal(verdictFromToolEnd("read", false), null);
+  assert.equal(verdictFromToolEnd("bash", false), null);
 });
 
 test("filePathFromArgs extracts path, degrades to empty string", () => {

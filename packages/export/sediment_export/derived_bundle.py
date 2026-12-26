@@ -51,7 +51,6 @@ from sediment_core import (
 )
 from sediment_core.models import ScalarIdentity
 from sediment_core.store import (
-    COMPOSITE_FILTER_KEY_LIMIT,
     InferenceCallIdentity,
     InferenceCallSummary,
     ReportInferenceCall,
@@ -72,11 +71,11 @@ from sediment_derive import (
     derive_rollout_result,
     split_of,
 )
-from sediment_derive.attachment import join_decisions_by_call_id_result
+from sediment_derive.attachment import join_decisions_by_call_ref_result
 from sediment_derive.inference_call import (
     inference_fact_id,
     inference_observed_at,
-    model_call_ids,
+    inference_call_identity,
 )
 from sediment_derive.repository_context import ScopedRepositoryReader
 from sediment_derive.repository_identity import (
@@ -113,8 +112,8 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 7
-_IDENTITY_POPULATION = "session-and-alias-witnesses-v1"
+_BUNDLE_SCHEMA_VERSION = 8
+_IDENTITY_POPULATION = "complete-sessions-v1"
 _IDENTITY_LIMIT = 50_000
 # An untrusted bundle may not make a reader build an unbounded context.
 _REPOSITORY_ROW_LIMIT = 50_000
@@ -300,12 +299,9 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[7]
+    bundle_schema_version: Literal[8]
     record_encoding: Literal["sediment-record-json-v1"]
-    unique_alias_owners: Annotated[
-        tuple[Sha256, ...], Field(max_length=COMPOSITE_FILTER_KEY_LIMIT)
-    ]
-    identity_population: Literal["session-and-alias-witnesses-v1"]
+    identity_population: Literal["complete-sessions-v1"]
     repository_population: Literal["scoped-repository-witnesses-v1"]
     org_id: Annotated[OrgId, Field(min_length=1)]
     scope: BundleScope
@@ -468,7 +464,6 @@ class DerivedBundle:
     rollouts: Sequence[Rollout]
     inference_calls: Sequence[InferenceCall]
     inference_call_identities: tuple[InferenceCallIdentity, ...]
-    unique_alias_owners: tuple[str, ...]
     skipped: Mapping[str, int]
     excluded: Mapping[str, int]
     fragmented: Mapping[RolloutFragmentReason, int] = field(default_factory=dict)
@@ -578,51 +573,27 @@ def build_derived_bundle_context(
         yield _build_derived_bundle(store, mirrors, org_id, policy, scope, stage)
 
 
-def _unique_alias_owners(witnesses: Sequence[InferenceCallIdentity]) -> tuple[str, ...]:
-    """Commit only to aliases actually checked by the organization-wide lookup."""
-    owners: dict[str, str | None] = {}
-    for witness in witnesses:
-        for alias in witness.call_ids:
-            owners[alias] = None if alias in owners else witness.inference_call_id
-    return tuple(
-        sorted(
-            _canonical_digest((alias, owner)).hex()
-            for alias, owner in owners.items()
-            if owner is not None
-        )
-    )
-
-
 def _training_identities(
     snapshot: _FactSnapshot,
     org_id: str,
     boundary: datetime,
     calls: list[InferenceCallSummary],
-    decisions: list[DeveloperDecision],
-) -> tuple[tuple[InferenceCallIdentity, ...], tuple[str, ...]]:
-    """Expand partial ambiguity witnesses to complete offline identity records."""
+) -> tuple[InferenceCallIdentity, ...]:
+    """Read the identity of every visible call in the selected Sessions.
+
+    A reference resolves inside its Session, so an offline reader can check
+    each attachment against this population without another witness.
+    """
     if not calls:
-        return (), ()
-    witnesses = snapshot.read_inference_call_identity_witnesses(
-        org_id,
-        call_ids={d.call_id for d in decisions if d.call_id is not None},
-        captured_through=boundary,
-    )
-    ids = {call.inference_call_id for call in calls}
-    ids.update(item.inference_call_id for item in witnesses)
-    if len(ids) > _IDENTITY_LIMIT:
-        raise OperationalReportLimitExceeded(
-            f"Inference call identity population exceeds {_IDENTITY_LIMIT}"
-        )
-    identities = tuple(
+        return ()
+    return tuple(
         snapshot.read_inference_call_identities(
             org_id,
             captured_through=boundary,
-            inference_call_ids=ids,
+            inference_call_ids={call.inference_call_id for call in calls},
             limit=_IDENTITY_LIMIT,
         )
     )
-    return identities, _unique_alias_owners(witnesses)
 
 
 def _merged_windows(
@@ -703,8 +674,11 @@ def _build_derived_bundle(
         edit_observations = snapshot.read_edit_observations(
             org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
         )
-        identity_evidence, unique_alias_owners = _training_identities(
-            snapshot, org_id, boundary, inference_calls, decisions
+        vendor_observations = snapshot.read_vendor_retention_observations(
+            org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
+        )
+        identity_evidence = _training_identities(
+            snapshot, org_id, boundary, inference_calls
         )
 
         pushes, scoring_push_ids, candidates = _training_attribution_inputs(
@@ -800,6 +774,7 @@ def _build_derived_bundle(
                 decision_identities=list(identity_evidence),
                 decisions=decisions,
                 edit_observations=edit_observations,
+                vendor_retention_observations=vendor_observations,
                 ci_population=ci_outcomes,
                 ci_population_includes_raw=False,
                 abandonment=abandonment,
@@ -809,7 +784,7 @@ def _build_derived_bundle(
                 repository_context=context,
             )
             attributed_result.skipped.update(attribution.skipped)
-            del abandonment, edit_observations
+            del abandonment, edit_observations, vendor_observations
             by_id = {inference_fact_id(call): call for call in inference_calls}
             excluded: Counter[str] = Counter()
             skipped: Counter[str] = Counter()
@@ -946,7 +921,6 @@ def _build_derived_bundle(
                 rollouts=cast(Sequence[Rollout], selected_rollouts),
                 inference_calls=cast(Sequence[InferenceCall], referenced),
                 inference_call_identities=identity_evidence,
-                unique_alias_owners=unique_alias_owners,
                 repository_identities=repository_identities,
                 repository_renames=repository_renames,
                 skipped=dict(sorted(skipped.items())),
@@ -1119,7 +1093,6 @@ def write_bundle_with_digests(
             bundle_schema_version=_BUNDLE_SCHEMA_VERSION,
             record_encoding=_RECORD_ENCODING,
             identity_population=_IDENTITY_POPULATION,
-            unique_alias_owners=bundle.unique_alias_owners,
             repository_population="scoped-repository-witnesses-v1",
             org_id=bundle.org_id,
             scope=_bundle_scope(bundle.scope),
@@ -1269,7 +1242,6 @@ def _read_derived_bundle(source: Path, stage: BundleRecordStore) -> DerivedBundl
         raise BundleValidationError("manifest counts do not match artifact rows")
     bundle = DerivedBundle(
         org_id=manifest.org_id,
-        unique_alias_owners=manifest.unique_alias_owners,
         policy=policy,
         scope=scope,
         as_of=manifest.as_of,
@@ -1482,21 +1454,28 @@ def _decode_envelope(data: bytes, name: str) -> dict[str, object]:
 
 def _check_artifact_fields(row: object) -> None:
     if isinstance(row, InferenceCallIdentity):
-        if tuple(sorted(set(row.call_ids))) != row.call_ids:
-            raise ValueError("aliases must be sorted and distinct")
+        if tuple(sorted(set(row.tool_call_ids))) != row.tool_call_ids:
+            raise ValueError("tool call IDs must be sorted and distinct")
     elif isinstance(row, AttributedCompletion):
         _ARTIFACT_KEYS.validate_python(
             (row.org_id, row.session_id, row.inference_call_id)
         )
+        for retention in row.edit_retentions:
+            if not 0.0 <= retention.edit_retention_score <= 1.0:
+                raise ValueError("edit retention score is outside its bounds")
+            ids = retention.observation_ids
+            if not ids or tuple(sorted(set(ids))) != ids:
+                raise ValueError(
+                    "edit retention requires sorted, distinct observation IDs"
+                )
         if row.abandonment is None:
             _ATTRIBUTION_FIELDS.validate_python(
                 (row.repo, row.commit_sha, row.file_path, row.similarity_score)
             )
         else:
             ab = row.abandonment
-            if (
-                not 1 <= ab.explicit_accepted_decisions <= ab.accepted_decisions
-                or ab.as_of < ab.last_decision_at
+            if not 1 <= ab.explicit_accepted_decisions <= ab.accepted_decisions or (
+                ab.last_decision_at is not None and ab.as_of < ab.last_decision_at
             ):
                 raise ValueError("abandonment is invalid")
     elif isinstance(row, Rollout):
@@ -1716,46 +1695,9 @@ class _BundleConsistencyState:
     carried_outcomes: dict[str, CIOutcome] = field(default_factory=dict)
     attempts_by_commit: dict[CommitKey, set[str]] = field(default_factory=dict)
     artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
-    decision_views: dict[tuple[bool, str], DeveloperDecision] = field(
-        default_factory=dict
-    )
-    decision_digests: dict[tuple[bool, str], tuple[bytes, bytes]] = field(
-        default_factory=dict
-    )
+    retention_claims: dict[str, bytes | None] = field(default_factory=dict)
+    attributed_decisions: dict[str, DeveloperDecision] = field(default_factory=dict)
     referenced: set[str] = field(default_factory=set)
-
-    def remember_decision(
-        self, decision: DeveloperDecision, *, attributed: bool, identity: str
-    ) -> None:
-        key = (attributed, decision.decision_id)
-        payload = _canonical_digest(decision)
-        captured_fields = _canonical_digest(
-            {
-                name: getattr(decision, name)
-                for name in type(decision).model_fields
-                if name != "edit_retention_score"
-            }
-        )
-        other = self.decision_digests.get(key)
-        if other is not None and other[0] != payload:
-            raise BundleValidationError(
-                f"{identity}: conflicting decision_id {decision.decision_id!r} within artifact view"
-            )
-        opposite_key = (not attributed, decision.decision_id)
-        opposite = self.decision_views.get(opposite_key)
-        if opposite is not None:
-            derived, captured = (
-                (decision, opposite) if attributed else (opposite, decision)
-            )
-            if self.decision_digests[opposite_key][1] != captured_fields or (
-                captured.edit_retention_score is not None
-                and derived.edit_retention_score != captured.edit_retention_score
-            ):
-                raise BundleValidationError(
-                    f"{identity}: conflicting captured fields for decision_id {decision.decision_id!r}"
-                )
-        self.decision_views[key] = decision.model_copy(update={"raw": {}})
-        self.decision_digests[key] = payload, captured_fields
 
     def remember(self, fact: BaseModel, field_name: str, identity: str) -> None:
         key = (type(fact), getattr(fact, field_name))
@@ -1835,7 +1777,11 @@ class _BundleConsistencyState:
                 raise BundleValidationError(
                     f"{identity}: Decision captured_at exceeds as_of"
                 )
-            self.remember_decision(decision, attributed=attributed, identity=identity)
+            self.remember(decision, "decision_id", identity)
+            if attributed:
+                self.attributed_decisions[decision.decision_id] = decision.model_copy(
+                    update={"raw": {}}
+                )
         attempts: dict[CommitKey, set[str]] = {key: set() for key in commits}
         for outcome in outcomes:
             repo_key = self.context.resolve_fact(outcome).key
@@ -1899,6 +1845,17 @@ class _BundleConsistencyState:
             self.check_common_artifact(
                 row, attributed=True, identity=identity, row_key=row_key
             )
+            claims = {
+                item.decision_id: _canonical_digest(item)
+                for item in row.edit_retentions
+            }
+            for decision in row.decisions:
+                key = decision.decision_id
+                claim = claims.get(key)
+                if self.retention_claims.setdefault(key, claim) != claim:
+                    raise BundleValidationError(
+                        f"{identity}: conflicting edit retention for decision_id {key!r}"
+                    )
             commits: set[CommitKey] = set()
             if row.abandonment is None:
                 commit = self.context.commit_key(
@@ -1988,27 +1945,16 @@ class _BundleConsistencyState:
             raise BundleValidationError(
                 f"bundle contains an unreferenced inference call: {sorted(self.calls.keys() - self.referenced)!r}"
             )
-        attributed_decisions = [
-            decision
-            for (attributed, _), decision in self.decision_views.items()
-            if attributed
-        ]
-        attached = join_decisions_by_call_id_result(
-            self.identities.values(), attributed_decisions
+        attached = join_decisions_by_call_ref_result(
+            self.identities.values(), self.attributed_decisions.values()
         ).decisions_by_completion
-        checked_owners = set(self.bundle.unique_alias_owners)
         attached_ids = {
             call_id: {d.decision_id for d in decs} for call_id, decs in attached.items()
         }
         for row in self.bundle.attributed_completions:
             for decision in row.decisions:
-                if (
-                    decision.decision_id
-                    not in attached_ids.get(row.inference_call_id, ())
-                    or _canonical_digest(
-                        (decision.call_id, row.inference_call_id)
-                    ).hex()
-                    not in checked_owners
+                if decision.decision_id not in attached_ids.get(
+                    row.inference_call_id, ()
                 ):
                     raise BundleValidationError(
                         f"Attributed completion {row.inference_call_id!r}: Decision {decision.decision_id!r} attachment does not match"
@@ -2063,17 +2009,6 @@ def _validate_bundle_identities(
     *,
     decoded: bool,
 ) -> tuple[dict[str, InferenceCallIdentity], dict[str, list[InferenceCallIdentity]]]:
-    owners = bundle.unique_alias_owners
-    if (
-        not isinstance(owners, tuple)
-        or len(owners) > COMPOSITE_FILTER_KEY_LIMIT
-        or any(
-            not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
-            for value in owners
-        )
-        or tuple(sorted(set(owners))) != owners
-    ):
-        raise BundleValidationError("invalid unique alias owner declaration")
     if not isinstance(bundle.inference_call_identities, tuple):
         raise BundleValidationError("identity population must be an explicit tuple")
     if len(bundle.inference_call_identities) > _IDENTITY_LIMIT:
@@ -2120,14 +2055,7 @@ def _validate_bundle_calls(
             raise BundleValidationError(f"{identity}: org_id does not match manifest")
         if bundle.scope.users is not None and call.user_id not in allowed_users:
             raise BundleValidationError(f"{identity}: call outside user scope")
-        projected = InferenceCallIdentity(
-            inference_call_id=call.inference_call_id,
-            org_id=call.org_id,
-            session_id=call.session_id,
-            observed_at=call.observed_at.astimezone(UTC),
-            captured_at=call.captured_at.astimezone(UTC),
-            call_ids=tuple(sorted(model_call_ids(call))),
-        )
+        projected = inference_call_identity(call)
         witness = identities.get(call.inference_call_id)
         if (
             witness is None

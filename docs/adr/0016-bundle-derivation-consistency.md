@@ -49,6 +49,9 @@ v3 schema; identity records use the v1 `inference-call-identity` schema.
 Unchanged artifact shapes, implementation versions and recipe versions retain
 their versions.
 
+Amendment, 2026-12-26: bundle v8 replaces `call_ids` with `model_call_id` and
+`tool_call_ids` ([ADR 0023](0023-indexed-call-identifiers.md)).
+
 The identity record reuses the frozen `InferenceCallIdentity` projection from
 the FactStore. Its fields are `inference_call_id`, `org_id`, `session_id`,
 `observed_at`, and `call_ids`. `call_ids` is the sorted, distinct union of the
@@ -88,10 +91,11 @@ The existing finite-number replay semantics remain unchanged.
 Partial artifact bundles may omit Attributed completions or whole Rollouts;
 they retain the full identity population. A cut-down Rollout is invalid.
 
-ADR 0015's retention-score exception remains exact: within each artifact view,
-Decision copies agree. Across views, only a captured Rollout null score may
-become one consistent non-null Attributed completion score. Validation never
-fills the Rollout score or repairs any Fact. All other captured fields agree.
+In v8, copies of a Developer decision agree across Rollouts and Attributed
+completions. Only Attributed completions carry derived edit retention. Every
+appearance of a decision in those completions must agree on the score, source
+and observation IDs, or all must omit retention for that decision. Each score
+cites at least one observation, with distinct IDs in sorted order.
 
 ### Public boundaries
 

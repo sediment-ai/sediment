@@ -709,10 +709,10 @@ def seeded_attribution(tmp_path, client, monkeypatch) -> str:
             user_id="agent:api",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="app/math_utils.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="call-query",
+            call_ref_kind="model_call",
+            call_ref_id="call-query",
             occurred_at=datetime.now(UTC),
         )
     )

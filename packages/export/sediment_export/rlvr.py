@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 from sediment_core import (
     CIOutcome,
     CIResult,
+    DecisionVerdictKind,
     AgentHarness,
     CommitSha,
     FactStore,
@@ -186,11 +187,10 @@ class Verification:
 class RLVRDecisionRow:
     """One developer decision attached to an RLVR turn."""
 
-    accepted: bool
-    explicit: bool
+    verdict_kind: DecisionVerdictKind
     agent_harness: AgentHarness
     interaction_mode: InteractionMode
-    file_path: str
+    file_path: str | None
 
 
 @dataclass(frozen=True)
@@ -258,7 +258,7 @@ class SedimentRolloutRow:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SEDIMENT_ROLLOUT_ROW_SCHEMA_ID] = SEDIMENT_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[7] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[8] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -312,7 +312,7 @@ class NemoGymMetadata:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[7] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[8] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -708,8 +708,7 @@ def _turn_row(turn: Turn) -> RLVRTurnRow:
         tool_calls=list(turn.tool_calls),
         decisions=[
             RLVRDecisionRow(
-                accepted=decision.accepted,
-                explicit=decision.explicit,
+                verdict_kind=decision.verdict_kind,
                 agent_harness=decision.agent_harness,
                 interaction_mode=decision.interaction_mode,
                 file_path=decision.file_path,

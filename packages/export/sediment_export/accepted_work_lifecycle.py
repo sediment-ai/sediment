@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from sediment_derive.abandonment import AbandonmentSkipReason
-from sediment_derive.survival import FateSkipReason
+from sediment_derive.survival import FateSkipReason, latest_snapshots
 from sediment_derive.merge_retention import (
     MergeFileSkipReason,
     MergeMembershipReason,
@@ -41,6 +41,7 @@ from sediment_core import (
     AgentHarness,
     CIOutcome,
     CIResult,
+    DecisionVerdictKind,
     DeveloperDecision,
     EditObservation,
     FactStore,
@@ -74,7 +75,7 @@ from sediment_derive.abandonment import AbandonmentResult
 from sediment_derive.attachment import (
     DecisionAttachmentResult,
     DecisionAttachmentSkipReason,
-    join_decisions_by_call_id_result,
+    join_decisions_by_call_ref_result,
 )
 from sediment_derive.ci_resolution import CIResolution, CIResolutionPolicy
 from sediment_derive.diff import DiffSkipReason
@@ -149,11 +150,10 @@ ExamplePopulation = Literal[
 CoverageMissingReason = Literal[
     RepositoryIdentitySkipReason,
     DiffSkipReason,
-    "decision_org_mismatch",
-    "decision_session_mismatch",
     "session_commit_unobserved",
-    "missing_decision_call_id",
-    "unmatched_decision_call_id",
+    "missing_decision_call_ref",
+    "unsupported_decision_call_ref",
+    "unmatched_decision_call_ref",
     "fate_unavailable",
     "attribution_unavailable",
     MergeFileSkipReason,
@@ -163,7 +163,7 @@ CoverageUnsupportedReason = Literal[
     "cursor_edit_observations",
 ]
 CoverageAmbiguousReason = Literal[
-    "ambiguous_decision_call_id",
+    "ambiguous_decision_call_ref",
     "ambiguous_ci_verdict",
     "ambiguous_pr_membership",
 ]
@@ -431,6 +431,7 @@ def _retention_summary(summary: object) -> LifecycleRetentionScoreSummary:
 class _LifecycleCohort:
     calls: list[ReportInferenceCall]
     decisions: list[DeveloperDecision]
+    # The latest observation of each edit part.
     observations: list[EditObservation]
     retries: list[RetryLinkage]
     pushes: list[Push]
@@ -466,8 +467,8 @@ def _load_lifecycle_cohort(
         return _LifecycleCohort(
             calls=calls,
             decisions=snapshot.read_decisions(org_id, captured_through=boundary),
-            observations=snapshot.read_edit_observations(
-                org_id, captured_through=boundary
+            observations=latest_snapshots(
+                snapshot.read_edit_observations(org_id, captured_through=boundary)
             ),
             retries=snapshot.read_retry_linkages(org_id, captured_through=boundary),
             pushes=snapshot.read_pushes(org_id, captured_through=boundary),
@@ -495,7 +496,7 @@ def _load_lifecycle_cohort(
     return _LifecycleCohort(
         calls=shared.calls,
         decisions=shared.decisions,
-        observations=shared.observations,
+        observations=latest_snapshots(shared.observations),
         retries=snapshot.read_retry_linkages(
             org_id,
             captured_through=scope.as_of,
@@ -920,7 +921,7 @@ def generate_accepted_work_lifecycle_report(
                 repository_context=repository_context,
             )
         )
-        attachments = join_decisions_by_call_id_result(
+        attachments = join_decisions_by_call_ref_result(
             cohort.decision_identities, cohort.decisions
         )
         merges, revisions, ci_outcomes = (
@@ -1090,7 +1091,10 @@ def generate_accepted_work_lifecycle_report(
         call_id
         for call_id, attached in attachments.decisions_by_completion.items()
         if call_id in call_by_id
-        and any(item.accepted and item.explicit for item in attached)
+        and any(
+            item.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
+            for item in attached
+        )
     }
     attrs_by_call: dict[str, list[Attribution]] = defaultdict(list)
     for item in attribution.attributions:
@@ -1144,7 +1148,9 @@ def generate_accepted_work_lifecycle_report(
         abandonment, policy.example_session_limit
     )
     explicit_rejects = sum(
-        1 for item in cohort.decisions if not item.accepted and item.explicit
+        1
+        for item in cohort.decisions
+        if item.verdict_kind is DecisionVerdictKind.EXPLICIT_REJECT
     )
     external_changes = sum(
         1

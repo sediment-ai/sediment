@@ -202,8 +202,9 @@ printf '{"session_id":"%s","transcript_path":"%s"}' "$SID" "$FILE" \
   | sediment transcript --agent claude-code
 ```
 
-Reruns deduplicate Facts. The extractor reads current files, so later edits
-can lower retention.
+Reruns deduplicate refusals and retry linkages. Each rerun adds a dated reading of
+the current files. Scores use the latest reading, so later edits can lower
+retention.
 
 ### Preserve prepared payloads through outages
 

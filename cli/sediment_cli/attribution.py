@@ -319,7 +319,6 @@ def cmd_mark(tool: str, cursor: Event | None = None) -> int:
 def cmd_cursor_hook(env_file: str | None = None) -> int:
     stage = "invalid JSON; skipping"
     try:
-        now = datetime.now(UTC).isoformat()
         data = json.load(sys.stdin)
         session = data.get("conversation_id")
         event = data.get("hook_event_name")
@@ -341,13 +340,12 @@ def cmd_cursor_hook(env_file: str | None = None) -> int:
             kind="developer_decision",
             session_id=session,
             agent_harness="cursor",
-            file_path="",
-            accepted=True,
-            explicit=False,
+            # Cursor supplies no path and no event time, so send neither.
+            verdict_kind="implicit_apply",
             interaction_mode="agent",
-            call_id=call,
+            call_ref_kind="tool_call",
+            call_ref_id=call,
             tool_name="Write",
-            occurred_at=now,
         )
         if user := delivery.resource_user_id(env):
             decision["user_id"] = user

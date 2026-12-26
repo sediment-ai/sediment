@@ -754,10 +754,16 @@ def _codex_shell_file_sections(
     return sections or None
 
 
-def _codex_shell_file_text(
-    kind: str, path: str, body: list[str]
-) -> tuple[str, str, str] | None:
-    """Return ``(identity_path, read_path, applied_text)`` for one V4A section.
+# (identity path, path to read afterwards, authored text, operation)
+type _CodexFile = tuple[str, str, str, str]
+
+
+def _update_operation(path: str, read_path: str) -> str:
+    return "replace" if read_path == path else "rename"
+
+
+def _codex_shell_file_text(kind: str, path: str, body: list[str]) -> _CodexFile | None:
+    """Read one V4A section into its paths, authored text and operation.
 
     ``identity_path`` is the Add/Update marker path (what Developer decisions
     carry). ``read_path`` is where the file lands after the patch — the Move
@@ -785,11 +791,12 @@ def _codex_shell_file_text(
         else:
             _trail("malformed_patch: unsupported patch body")
             return None
-    return path, read_path, "\n".join(additions)
+    operation = "create" if kind == "Add" else _update_operation(path, read_path)
+    return path, read_path, "\n".join(additions), operation
 
 
-def _codex_shell_patch(command: str) -> list[tuple[str, str, str]] | None:
-    """Read one apply_patch heredoc into ``(identity, read, applied_text)`` triples."""
+def _codex_shell_patch(command: str) -> list[_CodexFile] | None:
+    """Read one apply_patch heredoc into its authored files."""
     lines = command.lstrip().split("\n")
     while lines[-1:] == [""]:
         lines.pop()
@@ -817,7 +824,7 @@ def _codex_shell_patch(command: str) -> list[tuple[str, str, str]] | None:
     if sections is None:
         _trail("malformed_patch: missing file markers")
         return None
-    files: list[tuple[str, str, str]] = []
+    files: list[_CodexFile] = []
     for kind, path, body in sections:
         parsed = _codex_shell_file_text(kind, path, list(body))
         if parsed is not None:
@@ -887,14 +894,14 @@ def _codex_edit_path(
         return None
 
 
-def _codex_native_file_edits(call_id: str, changes: dict) -> list[tuple[str, str, str]]:
-    """Return ``(identity_path, read_path, applied_text)`` per authored change.
+def _codex_native_file_edits(call_id: str, changes: dict) -> list[_CodexFile]:
+    """Return the paths, authored text and operation of each authored change.
 
     ``identity_path`` is the change-map key (the V4A Add/Update source path
     Developer decisions carry). ``read_path`` is the Move destination when
     present, otherwise the same key — used only to read session-end content.
     """
-    files: list[tuple[str, str, str]] = []
+    files: list[_CodexFile] = []
     for file_path, change in changes.items():
         if (
             not isinstance(file_path, str)
@@ -928,7 +935,10 @@ def _codex_native_file_edits(call_id: str, changes: dict) -> list[tuple[str, str
         if not isinstance(applied_text, str):
             _trail(f"malformed_patch: patch {call_id}")
             continue
-        files.append((identity_path, read_path, applied_text))
+        operation = (
+            "create" if kind == "add" else _update_operation(identity_path, read_path)
+        )
+        files.append((identity_path, read_path, applied_text, operation))
     return files
 
 
@@ -963,7 +973,7 @@ def _codex_entry_edits(
     entry: dict,
     transcript_session: object,
     outputs: dict[str, list[object]],
-) -> tuple[str, str, int, dict | None, list[tuple[str, str, str]]] | None:
+) -> tuple[str, str, int, dict | None, list[_CodexFile]] | None:
     """Parse one Codex transcript entry into ``(call_id, tool_name, nanos, arguments, file_edits)``."""
     payload = entry.get("payload")
     if not isinstance(payload, dict):
@@ -1076,7 +1086,7 @@ def extract_edits_codex(
         if parsed is None:
             continue
         call_id, tool_name, nanos, arguments, file_edits = parsed
-        for identity_path, read_path, applied_text in file_edits:
+        for identity_path, read_path, applied_text, operation in file_edits:
             resolved = _codex_edit_path(read_path, cwd, arguments)
             if resolved is None:
                 continue
@@ -1089,6 +1099,7 @@ def extract_edits_codex(
                     # resolved session-end file location.
                     "file_path": identity_path,
                     "read_path": resolved,
+                    "operation": operation,
                     "applied_text": applied_text,
                     "time_unix_nano": nanos,
                 }
@@ -1478,6 +1489,8 @@ def build_pairs(
 
 
 def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
+    # Taken before the first read. A later extraction is another observation.
+    observed_at = datetime.now(UTC).isoformat()
     observed_file_states = _observed_file_states(edits)
     file_edit_ids = {
         edit["tool_use_id"] for edit in edits if edit["tool_name"] in _FILE_EDIT_TOOLS
@@ -1516,7 +1529,11 @@ def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
             holed.add(edit["file_path"])
     pairs = []
     for edit, observed_file_text in shippable:
-        pair = {**edit, "observed_file_text": observed_file_text}
+        pair = {
+            **edit,
+            "observed_file_text": observed_file_text,
+            "observed_at": observed_at,
+        }
         pair.pop("read_path", None)
         if (
             edit["tool_name"] in _FILE_EDIT_TOOLS
@@ -1537,6 +1554,12 @@ def _iso_from_ns(time_unix_nano: int) -> str:
         .replace(microsecond=nanos // 1000)
         .isoformat()
     )
+
+
+def _operation(edit: dict) -> str:
+    """The change that the transcript documents. A plain write is a replacement."""
+    cell = {"insert": "create", "delete": "delete"}.get(edit.get("edit_mode", ""))
+    return edit.get("operation") or cell or "replace"
 
 
 def build_payload(
@@ -1563,11 +1586,14 @@ def build_payload(
             **user_field,
             "agent_harness": agent,
             "file_path": p["file_path"],
-            "call_id": p["tool_use_id"],
+            "call_ref_kind": "tool_call",
+            "call_ref_id": p["tool_use_id"],
             "tool_name": p["tool_name"],
+            "operation": _operation(p),
             "applied_text": p["applied_text"],
             "observed_file_text": p["observed_file_text"],
             "occurred_at": _iso_from_ns(p["time_unix_nano"]),
+            "observed_at": p["observed_at"],
             # Omitted, never zeroed, when no window covered the call.
             **{
                 k: p[k]
@@ -1588,8 +1614,10 @@ def build_payload(
             **user_field,
             "agent_harness": agent,
             "file_path": r["file_path"],
-            "call_id": r["tool_use_id"],
+            "call_ref_kind": "tool_call",
+            "call_ref_id": r["tool_use_id"],
             "tool_name": r["tool_name"],
+            "operation": _operation(r),
             # A refused edit never reached the file, so there is no
             # observed file state to ship.
             "proposed": r["proposed"],

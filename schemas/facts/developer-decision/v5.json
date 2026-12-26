@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/facts/developer-decision/v5.json",
+  "title": "DeveloperDecision",
+  "description": "One developer accept or reject decision.",
+  "type": "object",
+  "properties": {
+    "decision_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Stable id for this decision."
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The deployment's tenant id, normalized. Bound to the server."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The coding-agent session this belongs to (ADR 0002)."
+    },
+    "user_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The developer identity when known. Null when capture omitted it."
+    },
+    "agent_harness": {
+      "enum": [
+        "claude-code",
+        "copilot",
+        "codex",
+        "cursor",
+        "pi"
+      ],
+      "type": "string",
+      "description": "Which coding agent harness produced this fact."
+    },
+    "source_event_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The producer's own ID for this event. Null when it has no reliable one."
+    },
+    "verdict_kind": {
+      "enum": [
+        "explicit_accept",
+        "explicit_reject",
+        "implicit_apply",
+        "policy_deny",
+        "auto_classifier_deny"
+      ],
+      "type": "string",
+      "description": "What happened to the proposed change, and who or what decided it. Only `explicit_accept` and `explicit_reject` come from a person."
+    },
+    "interaction_mode": {
+      "enum": [
+        "agent",
+        "inline"
+      ],
+      "type": "string",
+      "description": "Whether the edit interaction was `agent` or `inline`."
+    },
+    "file_path": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The file that the verdict is about. Null when the source names none, which is common for a refusal."
+    },
+    "tool_name": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The tool whose change this verdict is about. Null when the source doesn't say."
+    },
+    "commit_sha": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The commit the client attributed, when it knew one."
+    },
+    "call_ref_kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "model_call",
+            "tool_call"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The namespace of `call_ref_id`. Null exactly when `call_ref_id` is null."
+    },
+    "call_ref_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The model call or tool call that this record is about. It resolves only inside the record's Session."
+    },
+    "occurred_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "When the verdict happened, by the source's clock. Null when the source doesn't document a time."
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When Sediment stored the fact, stamped server-side. Windows and ordering anchor on this, never on a client clock."
+    },
+    "raw": {
+      "type": "object",
+      "additionalProperties": {},
+      "description": "The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it."
+    },
+    "ingest_transformations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IngestTransformation"
+      },
+      "description": "Every credential redaction and representability change that ingest made to this Fact, without original values."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "decision_id",
+    "org_id",
+    "session_id",
+    "user_id",
+    "agent_harness",
+    "source_event_id",
+    "verdict_kind",
+    "interaction_mode",
+    "file_path",
+    "tool_name",
+    "commit_sha",
+    "call_ref_kind",
+    "call_ref_id",
+    "occurred_at",
+    "captured_at",
+    "raw",
+    "ingest_transformations"
+  ],
+  "$defs": {
+    "IngestTransformation": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "string",
+          "pattern": "^(/[a-z_]+|/[0-9]+)+$",
+          "description": "JSON-pointer-like path to the changed value. It stops at captured objects because their keys are content."
+        },
+        "operation": {
+          "enum": [
+            "redacted",
+            "replaced",
+            "nulled"
+          ],
+          "type": "string",
+          "description": "What ingest did to the value."
+        },
+        "reason": {
+          "enum": [
+            "structured_credential",
+            "authorization_header",
+            "api_key_assignment",
+            "bearer_token",
+            "provider_key",
+            "url_credentials",
+            "nul_code_point",
+            "unpaired_surrogate",
+            "non_finite_number",
+            "number_out_of_range"
+          ],
+          "type": "string",
+          "description": "Closed reason code; never the original value."
+        },
+        "count": {
+          "type": "integer",
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "description": "Number of changes with this operation and reason at this location."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "operation",
+        "reason",
+        "count"
+      ]
+    }
+  }
+}

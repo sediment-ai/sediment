@@ -210,10 +210,10 @@ def decisions(first, groups):
             user_id=first.user_id,
             agent_harness="claude-code",
             file_path=f"task_{turn}.py",
-            accepted=bool(turn % 2),
-            explicit=True,
+            verdict_kind="explicit_accept" if turn % 2 else "explicit_reject",
             interaction_mode="agent",
-            call_id=f"capacity/history/call-0-{turn}",
+            call_ref_kind="tool_call",
+            call_ref_id=f"tool-capacity/history/call-0-{turn}",
             occurred_at=instant(0, turn),
             captured_at=instant(0, turn),
         )

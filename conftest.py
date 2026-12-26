@@ -297,7 +297,8 @@ def _reset_postgres(engine: Engine) -> None:
         connection.exec_driver_sql(
             "TRUNCATE TABLE fact_quarantine, inference_calls, "
             "developer_decisions, edit_observations, rejected_edits, "
-            "retry_linkages, ci_outcomes, pushes, pull_request_merges, "
+            "retry_linkages, vendor_retention_observations, "
+            "ci_outcomes, pushes, pull_request_merges, "
             "pull_request_revisions, session_commit_observations, repository_renames, "
             "compute_allocations, sessions, repositories "
             "RESTART IDENTITY CASCADE"

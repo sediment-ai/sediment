@@ -16,6 +16,7 @@ from sediment_core import (
     EditObservation,
     Push,
     SessionCommitObservation,
+    VendorRetentionObservation,
 )
 from sediment_core.store import (
     INFERENCE_REPORT_ROW_LIMIT,
@@ -133,6 +134,7 @@ class OperationalCohort:
     decisions: list[DeveloperDecision]
     decision_identities: list[InferenceCallIdentity] | None
     observations: list[EditObservation]
+    vendor_observations: list[VendorRetentionObservation]
     ci_population: list[CIOutcome]
     pushes: list[Push]
     share_pushes: list[Push]
@@ -219,21 +221,21 @@ def load_operational_cohort(
         session_ids=session_ids,
         limit=supporting_fact_limit,
     )
-    # History already includes all visible calls that can witness an alias.
+    vendor_observations = snapshot.read_vendor_retention_observations(
+        org_id,
+        include_raw=False,
+        captured_through=as_of,
+        session_ids=session_ids,
+        limit=supporting_fact_limit,
+    )
+    # History already includes every visible call. A bounded cohort can omit a
+    # call of its own Sessions, which would hide a second owner.
     decision_identities = None
     if scope is not None:
-        decision_identities = (
-            snapshot.read_inference_call_identity_witnesses(
-                org_id,
-                call_ids={
-                    decision.call_id
-                    for decision in decisions
-                    if decision.call_id is not None
-                },
-                captured_through=as_of,
-            )
-            if any(decision.call_id is not None for decision in decisions)
-            else []
+        decision_identities = snapshot.read_inference_call_identity_witnesses(
+            org_id,
+            call_refs={d.call_ref for d in decisions if d.call_ref is not None},
+            captured_through=as_of,
         )
     push_lower = (
         bounds[0] - timedelta(minutes=attribution_policy.post_push_grace_period_minutes)
@@ -328,6 +330,7 @@ def load_operational_cohort(
         decisions=decisions,
         decision_identities=decision_identities,
         observations=observations,
+        vendor_observations=vendor_observations,
         ci_population=ci_population,
         pushes=pushes,
         share_pushes=share_pushes,

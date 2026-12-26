@@ -555,10 +555,9 @@ class LiteLLMAdapter:
         return None
 
 
-# Only fully-implemented adapters are registered: an enum provider with no
-# entry here (portkey, helicone, unknown) gets a clean 400 from the ingest
-# route. A new provider is one adapter class + an entry; the contract is the
-# route's call shape — normalize(payload, *, session_id, user_id, org_id).
+# Every enum provider has an adapter. A new provider is one enum value, one
+# adapter class and one entry; the contract is the route's call shape —
+# normalize(payload, *, session_id, user_id, org_id).
 ADAPTERS = {
     GatewayProvider.LITELLM: LiteLLMAdapter(),
 }

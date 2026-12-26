@@ -756,7 +756,7 @@ Hide one Fact from derivations. This immediately appends an audit entry for SEDI
 
 Set FACT_ID and REASON before running the example.
 
-Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, session_commit_observations, repository_renames, compute_allocations
+Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, vendor_retention_observations, session_commit_observations, repository_renames, compute_allocations
 
 ```text
 sediment quarantine [OPTIONS] [TABLE] [FACT_ID]
@@ -773,7 +773,7 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--table` | — | Fact table. (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
+| `--table` | — | Fact table. (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `vendor_retention_observations`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
 | `--fact-id` | — | Fact identifier. |
 | `--reason` | — | Audit reason. Omit secrets. **(required)** |
 
@@ -835,7 +835,7 @@ Restore one quarantined Fact. This immediately appends an audit entry for SEDIME
 
 Set FACT_ID and REASON before running the example.
 
-Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, session_commit_observations, repository_renames, compute_allocations
+Tables: inference_calls, developer_decisions, ci_outcomes, pushes, pull_request_merges, pull_request_revisions, edit_observations, rejected_edits, retry_linkages, vendor_retention_observations, session_commit_observations, repository_renames, compute_allocations
 
 ```text
 sediment release [OPTIONS] [TABLE] [FACT_ID]
@@ -852,7 +852,7 @@ Options:
 
 | Name | Default | Description |
 |---|---|---|
-| `--table` | — | Fact table. (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
+| `--table` | — | Fact table. (choices: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `vendor_retention_observations`, `session_commit_observations`, `repository_renames`, `compute_allocations`) |
 | `--fact-id` | — | Fact identifier. |
 | `--reason` | — | Audit reason. Omit secrets. **(required)** |
 

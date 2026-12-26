@@ -16,17 +16,19 @@ all other tools. For each edit-tool call, send a native JSON batch to
 | `kind` | string | yes | literal `"developer_decision"` |
 | `agent_harness` | string | yes | the harness's registered `AgentHarness` enum value (for example, `pi`). The server skips unregistered values under `invalid_event` |
 | `session_id` | string | yes | the harness Session id |
-| `call_id` | string | no | the per-call id; joins the decision to inference calls and Edit observations |
-| `accepted` | bool | yes | strict boolean: `true` for accept, `false` for reject |
-| `explicit` | bool | yes | strict boolean: `true` = a human explicitly approved or rejected the edit; `false` = the decision was automatic or inferred. A harness with no approval gesture always emits `false` |
+| `source_event_id` | string | no | the harness's stable ID for this event. Send it when one exists, because it is the strongest dedup key. Never derive one from a time or the payload |
+| `call_ref_kind`, `call_ref_id` | string | no | the call that the decision names. The kind is `"tool_call"` or `"model_call"`. Send both or neither. The server skips an incomplete or unknown kind as `unsupported_call_ref` |
+| `verdict_kind` | string | yes | `"explicit_accept"` or `"explicit_reject"` for a person's choice, `"implicit_apply"` for an edit applied without asking, `"policy_deny"` for a configured rule, or `"auto_classifier_deny"` for an automated classifier. A harness with no approval gesture always emits `"implicit_apply"` |
 | `interaction_mode` | string | no | `"agent"` (default) or `"inline"` |
-| `tool_name` | string | no | the harness's tool name (audit provenance) |
-| `file_path` | string | no | the edited path; `""` (default) is the reject convention (a rejected edit was never observed on disk) |
+| `tool_name` | string | no | the harness's tool name |
+| `file_path` | string | no | the edited path. Omit an unknown path. Don't send `""` |
 | `user_id` | string | no | forwarded from `OTEL_RESOURCE_ATTRIBUTES` (`user.id`) when present. A blank or non-string value is absent |
-| `occurred_at` | string | yes | timezone-aware ISO-8601 source event time. Native Cursor has no execution timestamp; its adapter records hook receipt time instead |
+| `occurred_at` | string | no | timezone-aware ISO-8601 source event time. Omit it when the harness gives none, as native Cursor does. Never send the hook's receipt time |
 
-For Cursor, preserve the deterministic event identity across receipt times.
-See [decision units](../capture/local.md#compare-integrations).
+The [identity matrix](../adr/0003-database-enforced-fact-identity.md#identity-matrix)
+says which fields collapse a retry. A decision without enough of them is keyless,
+so a retry stores another row. See
+[decision units](../capture/local.md#compare-integrations).
 
 ## 2. Attribution — `sediment mark`
 
@@ -52,8 +54,15 @@ refresh survives. If delivery is interrupted, [compare HEAD before retrying](../
 Use `sediment transcript --agent <name>`. Register parsers in `cli/sediment_cli/transcript.py`.
 Split JSON Lines on LF to preserve Unicode separators.
 
-- Preserve Session, Agent harness, call ID, file path, and `edit_part_index`.
-  Multiple edits can share a call. A missing file supplies empty observed text.
+- Preserve Session, Agent harness, typed call reference, `tool_name`, file path,
+  and `edit_part_index`. Multiple edits can share a call.
+- Send `operation`: `create`, `replace`, `delete` or `rename`. Send `replace`
+  when the source doesn't say whether a written file was new.
+- Send `observed_at`, the time that you read the file. Each reading is another
+  Fact. Reuse the prepared payload on a retry.
+- Send `removed_text`, `context_before` and `context_after` only when the source
+  has them. Cap each context side at 4 KiB and set `context_coverage`.
+- A missing file supplies empty observed text.
 - Cap each text side at 256 KiB. Recheck on ingest and count `oversized_text`.
   Invalid external counts leave the text pair intact. Never send external text.
 - Close each external edit window at the next applied edit or Session end.
@@ -69,8 +78,9 @@ Split JSON Lines on LF to preserve Unicode separators.
 ### Refused edits — `rejected_edit`
 
 Send `proposed` text only for a developer refusal. Apply the 256 KiB cap
-on both sides of the connection. Join the rejecting decision by `call_id`.
-Omit observed text. pi cannot distinguish refusal from failure.
+on both sides of the connection. Send the same call reference as the rejecting
+decision, plus `operation`. Send `edit_part_index` when one call proposed several
+parts. Omit observed text. pi cannot distinguish refusal from failure.
 
 ### Correction retries — `retry_linkage`
 

@@ -79,12 +79,12 @@ def test_otlp_discriminator_preserves_valid_sibling(source, field, value, caplog
 
     decisions = parse_otlp_decisions(payload, org_id="acme")
 
-    by_call = {decision.call_id: decision for decision in decisions}
-    assert by_call["good"].accepted is True
-    assert by_call["good"].explicit is True
+    by_call = {decision.call_ref_id: decision for decision in decisions}
+    assert by_call["good"].verdict_kind.applied is True
+    assert by_call["good"].verdict_kind.explicit is True
     if field == "source":
         assert set(by_call) == {"bad", "good"}
-        assert by_call["bad"].explicit is False
+        assert by_call["bad"].verdict_kind.explicit is False
     else:
         assert set(by_call) == {"good"}
     expected = (

@@ -17,8 +17,10 @@ from enum import StrEnum
 from math import ceil
 
 from sediment_core import (
+    CallRef,
     CIOutcome,
     CIResult,
+    DecisionVerdictKind,
     DeveloperDecision,
     FactStore,
     FactTable,
@@ -46,7 +48,7 @@ from sediment_derive import (
 from sediment_derive.abandonment import session_skip_reason
 from sediment_derive.attachment import (
     index_ci_outcomes_by_commit_key_result,
-    join_decisions_by_call_id_result,
+    join_decisions_by_call_ref_result,
 )
 from sediment_derive.attribution_share import (
     AttributionShareAlert,
@@ -225,7 +227,8 @@ def scope_model_report_evidence(
         if row.abandonment is not None and (
             row.abandonment.as_of.astimezone(UTC) > as_of
             or not any(
-                decision.accepted and decision.explicit for decision in decisions
+                decision.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
+                for decision in decisions
             )
         ):
             continue
@@ -596,8 +599,8 @@ def _model_rows(
     fates_by_call = defaultdict(list)
     if fate_result is not None:
         for fate in fate_result.fates:
-            key = (fate.org_id, fate.agent_harness, fate.session_id, fate.call_id)
-            fates_by_call[key].append(fate)
+            ref = CallRef(fate.session_id, fate.call_ref_kind, fate.call_ref_id)
+            fates_by_call[fate.org_id, fate.agent_harness, ref].append(fate)
 
     rows: list[ModelOutcomeReport] = []
     for model in sorted(completions_by_model):
@@ -662,22 +665,27 @@ def _model_rows(
                 for decision in item.decisions
             ]
         )
-        explicit = {d.decision_id: d for d in model_decisions if d.explicit}
-        explicit_accepts = sum(1 for d in explicit.values() if d.accepted)
-        explicit_rejects = sum(1 for d in explicit.values() if not d.accepted)
+        explicit = {
+            d.decision_id: d for d in model_decisions if d.verdict_kind.explicit
+        }
+        explicit_accepts = sum(1 for d in explicit.values() if d.verdict_kind.applied)
+        explicit_rejects = len(explicit) - explicit_accepts
         explicit_rejects_by_agent_harness = Counter(
-            str(d.agent_harness) for d in explicit.values() if not d.accepted
+            str(d.agent_harness)
+            for d in explicit.values()
+            if not d.verdict_kind.applied
         )
 
         decision_keys = {
-            (d.org_id, d.agent_harness, d.session_id, d.call_id)
+            (d.org_id, d.agent_harness, d.call_ref)
             for d in model_decisions
-            if d.call_id is not None
+            if d.call_ref is not None
         }
         explicit_accept_keys = {
-            (d.org_id, d.agent_harness, d.session_id, d.call_id)
+            (d.org_id, d.agent_harness, d.call_ref)
             for d in model_decisions
-            if d.call_id is not None and d.explicit and d.accepted
+            if d.call_ref is not None
+            and d.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
         }
         model_fates: Counter[str] = Counter()
         model_explicit_accept_fates: Counter[str] = Counter()
@@ -791,7 +799,7 @@ def build_model_report_result(
 
     witnesses = completions_list if decision_identities is None else decision_identities
     decisions_by_completion = (
-        join_decisions_by_call_id_result(
+        join_decisions_by_call_ref_result(
             (
                 witness
                 for witness in witnesses
@@ -1427,6 +1435,7 @@ def _assemble_model_report(
             decisions=cohort.decisions,
             decision_identities=cohort.decision_identities,
             edit_observations=cohort.observations,
+            vendor_retention_observations=cohort.vendor_observations,
             # Assembly resolves the entire cohort and hydrates only emitted CI Facts.
             ci_population=cohort.ci_population,
             ci_population_includes_raw=False,

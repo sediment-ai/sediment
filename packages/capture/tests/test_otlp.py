@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from sediment_capture import parse_otlp_decisions
-from sediment_core import AgentHarness, InteractionMode
+from sediment_capture import parse_otlp_decisions, parse_otlp_logs
+from sediment_core import AgentHarness, DecisionVerdictKind, InteractionMode
 
 FIXTURES = Path(__file__).parent / "fixtures" / "otlp"
 ORG = "acme-corp"
@@ -336,13 +336,13 @@ def test_translate_edit_feedback_reject() -> None:
     [d] = _translate(_fixture("copilot", "edit_feedback_reject_agent.json"))
     assert d.agent_harness is AgentHarness.COPILOT
     assert d.org_id == ORG  # the parameter — payload org attrs are not tenancy
-    assert d.accepted is False
-    assert d.explicit is True
+    assert d.verdict_kind.applied is False
+    assert d.verdict_kind.explicit is True
     assert d.interaction_mode is InteractionMode.AGENT
     assert d.file_path == "example.md"
     assert d.session_id == "00000000-0000-0000-0000-000000000000"  # resource
     assert d.commit_sha == "0" * 40
-    assert d.call_id == "11111111-1111-1111-1111-111111111111"
+    assert d.call_ref_id == "11111111-1111-1111-1111-111111111111"
     assert d.occurred_at.year >= 2026  # mapped from timeUnixNano, not ingest
 
 
@@ -350,118 +350,103 @@ def test_translate_inline_done_accept() -> None:
     decisions = _translate(_fixture("copilot", "inline_done_accept.json"))
     done = [d for d in decisions if d.interaction_mode is InteractionMode.INLINE]
     assert len(done) == 1
-    assert done[0].accepted is True
-    assert done[0].explicit is True
-    assert done[0].call_id is None  # inline.done carries no call_id
+    assert done[0].verdict_kind.applied is True
+    assert done[0].verdict_kind.explicit is True
+    assert done[0].call_ref_id is None  # inline.done carries no call_id
 
 
 def test_translate_edit_survival_implicit_accept() -> None:
     decisions = _translate(_fixture("copilot", "edit_survival.json"))
-    surv = [d for d in decisions if not d.explicit]
+    surv = [d for d in decisions if not d.verdict_kind.explicit]
     assert surv
-    assert all(d.accepted is True for d in surv)  # no_revert > 0
+    assert all(d.verdict_kind.applied is True for d in surv)  # no_revert > 0
     assert all(d.interaction_mode is InteractionMode.AGENT for d in surv)
 
 
-def test_translate_edit_survival_populates_graded_fields() -> None:
-    # The graded survival_rate_four_gram / time_delay_ms fields ride
-    # alongside the existing accepted=rate>0 boolean, not replacing it.
-    [d] = _translate(_fixture("copilot", "edit_survival.json"))
-    assert d.accepted is True
-    assert d.edit_retention_score == 1.0  # fixture's survival_rate_four_gram=1
-    assert d.observation_delay_ms == 0  # fixture's time_delay_ms=0
-    assert d.call_id == "11111111-1111-1111-1111-111111111111"  # request_id
-    assert d.commit_sha == "0" * 40
+def _retention(payload: dict) -> dict[str, tuple[float, int | None]]:
+    """Score and window per metric, beside one unchanged implicit apply."""
+    capture = parse_otlp_logs(payload, org_id=ORG)
+    [decision] = capture.decisions
+    assert decision.verdict_kind is DecisionVerdictKind.IMPLICIT_APPLY
+    rows = capture.vendor_retention_observations
+    for row in rows:
+        assert row.call_ref == decision.call_ref
+        assert (row.file_path, row.occurred_at) == (
+            decision.file_path,
+            decision.occurred_at,
+        )
+    assert capture.records_translated == 1
+    return {
+        row.metric_kind.value: (row.score, row.observation_delay_ms) for row in rows
+    }
 
 
-def test_translate_edit_survival_zero_rate_is_not_none() -> None:
-    # rate=0 is a present, meaningful value (implicit reject) — must be
-    # stored as 0.0, never coerced to None (which means "no survival data").
-    payload = _logs_typed(
-        **{
-            "event.name": "copilot_chat.edit.survival",
-            "edit_source": "apply_patch",
-            "survival_rate_no_revert": 0,
-            "survival_rate_four_gram": 0,
-            "time_delay_ms": 5000,
-            "copilot_chat.file.relative_path": "a.py",
-        }
-    )
-    [d] = _translate(payload)
-    assert d.accepted is False
-    assert d.edit_retention_score == 0.0
-    assert d.observation_delay_ms == 5000
-
-
-def test_translate_non_survival_events_leave_graded_fields_none() -> None:
-    # Events other than copilot_chat.edit.survival never populate the graded
-    # fields, even if a same-named attribute were somehow present.
-    [d] = _translate(_fixture("copilot", "edit_feedback_reject_agent.json"))
-    assert d.edit_retention_score is None
-    assert d.observation_delay_ms is None
-
-
-def test_translate_survival_malformed_four_gram_rate_skipped() -> None:
-    # A non-numeric survival_rate_four_gram must degrade both graded fields
-    # to None rather than raising or guessing; the flattened accepted
-    # boolean (from survival_rate_no_revert) is unaffected.
-    payload = _logs_typed(
+def _survival(**changes) -> dict:
+    return _logs_typed(
         **{
             "event.name": "copilot_chat.edit.survival",
             "edit_source": "apply_patch",
             "survival_rate_no_revert": 1,
-            "survival_rate_four_gram": "not-a-number",
+            "survival_rate_four_gram": 1,
             "time_delay_ms": 5000,
+            "request_id": "request-1",
             "copilot_chat.file.relative_path": "a.py",
+            **changes,
         }
     )
-    [d] = _translate(payload)
-    assert d.accepted is True
-    assert d.edit_retention_score is None
-    assert d.observation_delay_ms is None
 
 
-def test_translate_survival_hostile_rate_degrades_both_fields() -> None:
-    # json.loads accepts NaN/Infinity literals, and [0, 1] is the rate's
-    # documented domain: every hostile rate must degrade to (None, None) —
-    # never raise out of the translator (one bad record must not sink the
-    # batch) and never reach the model/bind as a nonsense preference.
-    for rate in [float("nan"), float("inf"), float("-inf"), 1.5, -0.1, 10**400]:
-        payload = _logs_typed(
-            **{
-                "event.name": "copilot_chat.edit.survival",
-                "edit_source": "apply_patch",
-                "survival_rate_no_revert": 1,
-                "survival_rate_four_gram": rate,
-                "time_delay_ms": 5000,
-                "copilot_chat.file.relative_path": "a.py",
-            }
-        )
-        [d] = _translate(payload)
-        assert d.accepted is True
-        assert d.edit_retention_score is None
-        assert d.observation_delay_ms is None
+def test_translate_edit_survival_reports_vendor_retention() -> None:
+    payload = _fixture("copilot", "edit_survival.json")
+    assert _retention(payload) == {
+        "four_gram_symmetric": (1.0, 0),
+        "no_revert": (1.0, 0),
+    }
+    [row, _] = parse_otlp_logs(payload, org_id=ORG).vendor_retention_observations
+    assert (row.call_ref_kind, row.call_ref_id) == (
+        "model_call",
+        "11111111-1111-1111-1111-111111111111",
+    )
 
 
-def test_translate_survival_hostile_window_keeps_rate_drops_window() -> None:
-    # A malformed window drops only the window (documented behavior) — and
-    # "malformed" includes non-finite floats and ints that would overflow
-    # PostgreSQL BIGINT at bind time (a 500 after the response path
-    # already committed earlier decisions in the batch).
-    for window in [float("nan"), float("inf"), -1, 2**63, 10**25, 10**400]:
-        payload = _logs_typed(
-            **{
-                "event.name": "copilot_chat.edit.survival",
-                "edit_source": "apply_patch",
-                "survival_rate_no_revert": 1,
-                "survival_rate_four_gram": 1,
-                "time_delay_ms": window,
-                "copilot_chat.file.relative_path": "a.py",
-            }
-        )
-        [d] = _translate(payload)
-        assert d.edit_retention_score == 1.0
-        assert d.observation_delay_ms is None
+def test_translate_a_full_revert_as_a_score_not_a_verdict() -> None:
+    # Zero is a measurement. It never becomes a refusal or a missing value.
+    payload = _survival(survival_rate_no_revert=0, survival_rate_four_gram=0)
+    assert _retention(payload) == {
+        "four_gram_symmetric": (0.0, 5000),
+        "no_revert": (0.0, 5000),
+    }
+
+
+def test_translate_non_survival_events_report_no_retention() -> None:
+    payload = _fixture("copilot", "edit_feedback_reject_agent.json")
+    capture = parse_otlp_logs(payload, org_id=ORG)
+    assert not capture.vendor_retention_observations
+
+
+@pytest.mark.parametrize(
+    "rate",
+    ["not-a-number", float("nan"), float("inf"), float("-inf"), 1.5, -0.1, 10**400],
+)
+def test_translate_survival_drops_only_a_hostile_score(rate) -> None:
+    payload = _survival(survival_rate_four_gram=rate)
+    assert _retention(payload) == {"no_revert": (1.0, 5000)}
+
+
+@pytest.mark.parametrize(
+    "window", [float("nan"), float("inf"), -1, 2**63, float(2**63), 10**25, 10**400]
+)
+def test_translate_survival_drops_only_a_hostile_window(window) -> None:
+    # An oversized BIGINT would otherwise fail the whole batch at bind time.
+    assert _retention(_survival(time_delay_ms=window)) == {
+        "four_gram_symmetric": (1.0, None),
+        "no_revert": (1.0, None),
+    }
+
+
+def test_translate_survival_without_a_request_keeps_the_apply(caplog) -> None:
+    assert _retention(_survival(request_id="")) == {}
+    assert "otlp_retention_missing_call_ref" in caplog.text
 
 
 def test_translate_ignores_unknown_events() -> None:
@@ -654,7 +639,7 @@ def test_translate_out_of_range_intvalue_does_not_sink_batch() -> None:
     record = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
     record["attributes"].append({"key": "junk", "value": {"intValue": float("inf")}})
     [d] = _translate(payload)
-    assert d.accepted is True
+    assert d.verdict_kind.applied is True
 
 
 def test_translate_non_string_user_id_degrades_to_absent() -> None:
@@ -673,7 +658,7 @@ def test_translate_non_string_user_id_degrades_to_absent() -> None:
     )
     [d] = _translate(payload)
     assert d.user_id is None
-    assert d.accepted is True
+    assert d.verdict_kind.applied is True
 
 
 def test_whitespace_user_id_degrades_to_absent() -> None:
@@ -689,7 +674,7 @@ def test_whitespace_user_id_degrades_to_absent() -> None:
     )
     [d] = _translate(payload)
     assert d.user_id is None
-    assert d.accepted is True
+    assert d.verdict_kind.applied is True
 
 
 def test_cc_accept_config_auto_applied() -> None:
@@ -699,12 +684,12 @@ def test_cc_accept_config_auto_applied() -> None:
     assert d.agent_harness is AgentHarness.CLAUDE_CODE
     assert d.interaction_mode is InteractionMode.AGENT
     assert d.org_id == ORG
-    assert d.accepted is True
-    assert d.explicit is False  # source=config
+    assert d.verdict_kind.applied is True
+    assert d.verdict_kind.explicit is False  # source=config
     assert d.file_path == "/home/dev/project/hello.txt"
     assert d.session_id == "11111111-1111-1111-1111-111111111111"
     assert d.user_id == "spike-dev"  # resource user.id beats the install hash
-    assert d.call_id == "toolu_0000000000000001"
+    assert d.call_ref_id == "toolu_0000000000000001"
     assert d.commit_sha is None
     assert d.occurred_at.year >= 2026
     assert d.raw["decision"] is not None and d.raw["result"] is not None
@@ -764,14 +749,14 @@ def test_cc_whitespace_user_id_degrades_to_absent() -> None:
             if attr["key"] == "user.id":
                 attr["value"]["stringValue"] = "   "
     [d] = _translate(payload)
-    assert d.accepted is True
+    assert d.verdict_kind.applied is True
     assert d.user_id is None
 
 
 def test_cc_accept_user_explicit() -> None:
     [d] = _translate(_fixture("claude_code", "tool_decision_accept_user.json"))
-    assert d.accepted is True
-    assert d.explicit is True  # source=user_temporary
+    assert d.verdict_kind.applied is True
+    assert d.verdict_kind.explicit is True  # source=user_temporary
     assert d.file_path == "/home/dev/project/approved.txt"
 
 
@@ -779,10 +764,10 @@ def test_cc_reject_has_no_file_path() -> None:
     # A rejected tool call emits NO tool_result (wire-verified), so the reject
     # is stored call-level with file_path="" — never dropped, never fanned out.
     [d] = _translate(_fixture("claude_code", "tool_decision_reject_user.json"))
-    assert d.accepted is False
-    assert d.explicit is True  # source=user_reject
-    assert d.file_path == ""
-    assert d.call_id == "toolu_0000000000000001"  # keeps the dedup key precise
+    assert d.verdict_kind.applied is False
+    assert d.verdict_kind.explicit is True  # source=user_reject
+    assert d.file_path is None
+    assert d.call_ref_id == "toolu_0000000000000001"  # keeps the dedup key precise
     assert d.raw["result"] is None
 
 
@@ -800,8 +785,8 @@ def test_cc_unknown_source_is_implicit_and_logged(
                     attr["value"] = {"stringValue": "auto"}
     with caplog.at_level(logging.WARNING):
         [d] = _translate(payload)
-    assert d.accepted is True
-    assert d.explicit is False
+    assert d.verdict_kind.applied is True
+    assert d.verdict_kind.explicit is False
     [warning] = [r for r in caplog.records if r.message == "otlp_record_unknown_source"]
     assert warning.decision_source == "auto"
 
@@ -845,8 +830,8 @@ def test_cc_edit_tool_filter() -> None:
     [d] = _translate(_fixture("claude_code", "tool_decision_acceptedits_edit.json"))
     assert d.raw["decision"] is not None
     assert d.file_path == "/home/dev/project/target.txt"
-    assert d.accepted is True
-    assert d.explicit is False  # acceptEdits auto-apply → source=config
+    assert d.verdict_kind.applied is True
+    assert d.verdict_kind.explicit is False  # acceptEdits auto-apply → source=config
 
 
 def test_cc_truncated_tool_input_still_yields_path() -> None:
@@ -854,7 +839,7 @@ def test_cc_truncated_tool_input_still_yields_path() -> None:
     # the serialized tool_input stays valid JSON and file_path survives.
     [d] = _translate(_fixture("claude_code", "tool_result_truncated_input.json"))
     assert d.file_path == "/home/dev/project/big.txt"
-    assert d.accepted is True
+    assert d.verdict_kind.applied is True
 
 
 def test_cc_decision_without_in_batch_result() -> None:
@@ -866,8 +851,8 @@ def test_cc_decision_without_in_batch_result() -> None:
         r for r in records if r["body"]["stringValue"] != "claude_code.tool_result"
     ]
     [d] = _translate(payload)
-    assert d.accepted is True
-    assert d.file_path == ""
+    assert d.verdict_kind.applied is True
+    assert d.file_path is None
 
 
 def test_cc_missing_session_skipped() -> None:
@@ -912,13 +897,13 @@ def test_cx_accept_real_capture() -> None:
     [d] = _translate(_fixture("codex", "accept_apply_patch.json"))
     assert d.agent_harness is AgentHarness.CODEX
     assert d.interaction_mode is InteractionMode.AGENT
-    assert d.accepted is True
-    assert d.explicit is False  # source=Config (capitalized on the wire)
+    assert d.verdict_kind.applied is True
+    assert d.verdict_kind.explicit is False  # source=Config (capitalized on the wire)
     assert d.file_path == "calc.py"
     assert d.session_id == "01900000-0000-7000-8000-000000000001"  # conversation.id
     assert d.user_id == "developer-1"  # resource user.id (OTEL_RESOURCE_ATTRIBUTES)
     assert d.org_id == ORG  # the parameter, NOT the resource org.id attribute
-    assert d.call_id is not None and d.call_id.startswith("call_")
+    assert d.call_ref_id is not None and d.call_ref_id.startswith("call_")
     assert d.commit_sha is None
     # timeUnixNano is "0" on the wire; occurred_at must come from
     # observedTimeUnixNano, NOT collapse to the 1970 epoch.
@@ -931,7 +916,7 @@ def test_cx_whitespace_user_id_degrades_to_absent() -> None:
         if attr["key"] == "user.id":
             attr["value"]["stringValue"] = "   "
     [d] = _translate(payload)
-    assert d.accepted is True
+    assert d.verdict_kind.applied is True
     assert d.user_id is None
 
 
@@ -954,8 +939,10 @@ def test_cx_explicit_when_source_user() -> None:
     # human accept. (Wire-capitalized "User"; the translator compares case-folded.)
     [d] = _translate(_fixture("codex", "accept_user_explicit.json"))
     assert d.agent_harness is AgentHarness.CODEX
-    assert d.accepted is True
-    assert d.explicit is True  # source=User, unlike the source=Config auto-apply
+    assert d.verdict_kind.applied is True
+    assert (
+        d.verdict_kind.explicit is True
+    )  # source=User, unlike the source=Config auto-apply
     assert d.file_path == "calc.py"
 
 
@@ -1009,7 +996,9 @@ def test_cx_one_decision_per_patched_file() -> None:
     )
     decisions = _translate(batch)
     assert {d.file_path for d in decisions} == {"calc.py", "util.py"}
-    assert all(d.accepted and d.call_id == "call_multi" for d in decisions)
+    assert all(
+        d.verdict_kind.applied and d.call_ref_id == "call_multi" for d in decisions
+    )
 
 
 def test_cx_shell_wrapped_apply_patch_is_an_edit_decision() -> None:
@@ -1047,10 +1036,10 @@ def test_cx_shell_wrapped_apply_patch_is_an_edit_decision() -> None:
     )
 
     [decision] = _translate(batch)
-    assert decision.accepted is True
-    assert decision.explicit is True
+    assert decision.verdict_kind.applied is True
+    assert decision.verdict_kind.explicit is True
     assert decision.file_path == "calc.py"
-    assert decision.call_id == "call_shell_patch"
+    assert decision.call_ref_id == "call_shell_patch"
 
 
 def test_cx_v4a_context_line_is_not_a_file_marker() -> None:
@@ -1112,10 +1101,10 @@ def test_cx_reject_degrades_to_empty_path() -> None:
         )
     )
     [d] = _translate(batch)
-    assert d.accepted is False
-    assert d.explicit is True  # source=User
-    assert d.file_path == ""
-    assert d.call_id == "call_deny"  # keeps the dedup key precise
+    assert d.verdict_kind.applied is False
+    assert d.verdict_kind.explicit is True  # source=User
+    assert d.file_path is None
+    assert d.call_ref_id == "call_deny"  # keeps the dedup key precise
     assert d.session_id == "conv-2"
     # _cx_batch's resource carries org.id="resource-org": tenancy must be the
     # parameter, never the payload attribute (the real-capture fixture can't
@@ -1162,8 +1151,8 @@ def test_cx_decision_without_in_batch_result() -> None:
         )
     )
     [d] = _translate(batch)
-    assert d.accepted is True
-    assert d.file_path == ""
+    assert d.verdict_kind.applied is True
+    assert d.file_path is None
 
 
 def test_cx_zero_time_without_observed_skipped() -> None:
@@ -1244,8 +1233,8 @@ def test_whitespace_request_id_degrades_to_keyless_decision() -> None:
         }
     )
     [d] = _translate(payload)
-    assert d.accepted is True
-    assert d.call_id is None
+    assert d.verdict_kind.applied is True
+    assert d.call_ref_id is None
 
 
 def test_first_party_sediment_otlp_records_stay_untranslated() -> None:

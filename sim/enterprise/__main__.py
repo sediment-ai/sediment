@@ -169,17 +169,17 @@ def verify(book, engine, events, records, body, a, replayed=()):
             aliases = []
             for key, fact in wanted.items():
                 keys = {
-                    part.id
+                    ("tool_call", part.id)
                     for m in fact.output_messages
                     for part in m.parts
                     if isinstance(part, ToolCallPart)
                 }
                 if fact.model_call_id:
-                    keys.add(fact.model_call_id)
-                aliases.extend((key, j, v) for j, v in enumerate(sorted(keys)))
+                    keys.add(("model_call", fact.model_call_id))
+                aliases.extend((key, j, *ref) for j, ref in enumerate(sorted(keys)))
             with engine.connect() as conn:
                 actual = conn.exec_driver_sql(
-                    "select inference_call_id,ordinal,call_id from inference_call_aliases where org_id=%s and inference_call_id=any(%s)",
+                    "select inference_call_id,ordinal,alias_kind,call_ref_id from inference_call_aliases where org_id=%s and inference_call_id=any(%s)",
                     (ORG, list(wanted)),
                 )
                 require(sorted(actual) == sorted(aliases), "alias mismatch")

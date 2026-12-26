@@ -38,6 +38,7 @@ from sediment_core import (
     TextPart,
     ToolCallPart,
     FactStore,
+    VendorRetentionObservation,
 )
 from sediment_core.postgres_schema import developer_decisions
 from sediment_core.redaction import REDACTION_MARKER
@@ -233,19 +234,22 @@ def test_postgres_supporting_fact_reads_apply_scope_boundary_and_exact_keys(
     included_decision = _decision(
         decision_id="decision-included",
         session_id="session-included",
-        call_id="call-included",
+        call_ref_kind="tool_call",
+        call_ref_id="call-included",
         captured_at=T0,
     )
     later_decision = _decision(
         decision_id="decision-later",
         session_id="session-included",
-        call_id="call-later",
+        call_ref_kind="tool_call",
+        call_ref_id="call-later",
         captured_at=T0 + timedelta(seconds=1),
     )
     other_decision = _decision(
         decision_id="decision-other",
         session_id="session-other",
-        call_id="call-included",
+        call_ref_kind="tool_call",
+        call_ref_id="call-included",
         captured_at=T0,
     )
     for decision in (later_decision, other_decision, included_decision):
@@ -254,13 +258,15 @@ def test_postgres_supporting_fact_reads_apply_scope_boundary_and_exact_keys(
     included_observation = _observation(
         observation_id="observation-included",
         session_id="session-included",
-        call_id="call-included",
+        call_ref_kind="tool_call",
+        call_ref_id="call-included",
         captured_at=T0,
     )
     later_observation = _observation(
         observation_id="observation-later",
         session_id="session-included",
-        call_id="call-later",
+        call_ref_kind="tool_call",
+        call_ref_id="call-later",
         captured_at=T0 + timedelta(seconds=1),
     )
     for observation in (later_observation, included_observation):
@@ -309,14 +315,12 @@ def test_postgres_supporting_fact_reads_apply_scope_boundary_and_exact_keys(
             "acme",
             captured_through=T0,
             session_ids={"session-included"},
-            call_ids={"call-included"},
             limit=1,
         ) == [included_decision]
         assert snapshot.read_edit_observations(
             "acme",
             captured_through=T0,
             session_ids={"session-included"},
-            call_ids={"call-included"},
             limit=1,
         ) == [included_observation]
         assert snapshot.read_retry_linkages(
@@ -342,10 +346,18 @@ def test_postgres_supporting_fact_reads_reject_overflow_and_naive_boundary(
     postgres_store,
 ) -> None:
     postgres_store.store_decision(_decision(decision_id="decision-1"))
-    postgres_store.store_decision(_decision(decision_id="decision-2", call_id="call-2"))
+    postgres_store.store_decision(
+        _decision(
+            decision_id="decision-2", call_ref_kind="tool_call", call_ref_id="call-2"
+        )
+    )
     postgres_store.store_edit_observation(_observation(observation_id="edit-1"))
     postgres_store.store_edit_observation(
-        _observation(observation_id="edit-2", call_id="edit-call-2")
+        _observation(
+            observation_id="edit-2",
+            call_ref_kind="tool_call",
+            call_ref_id="edit-call-2",
+        )
     )
     postgres_store.store_retry_linkage(_retry_linkage(retry_linkage_id="retry-1"))
     postgres_store.store_retry_linkage(
@@ -434,11 +446,11 @@ def _decision(**overrides) -> DeveloperDecision:
         "user_id": "developer-1",
         "agent_harness": AgentHarness.CLAUDE_CODE,
         "file_path": "src/store.py",
-        "accepted": True,
-        "explicit": True,
+        "verdict_kind": "explicit_accept",
         "interaction_mode": InteractionMode.AGENT,
         "commit_sha": "a" * 40,
-        "call_id": "tool-call-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "tool-call-1",
         "edit_retention_score": 0.75,
         "observation_delay_ms": 5000,
         "occurred_at": T0,
@@ -457,7 +469,9 @@ def _observation(**overrides) -> EditObservation:
         "user_id": None,
         "agent_harness": AgentHarness.CODEX,
         "file_path": "src/store.py",
-        "call_id": "edit-call-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "edit-call-1",
+        "operation": "replace",
         "applied_text": "café 🙂",
         "observed_file_text": "café 🙂\nkept=True",
         "external_lines_added": None,
@@ -478,7 +492,9 @@ def _rejected_edit(**overrides) -> RejectedEdit:
         "user_id": "developer-1",
         "agent_harness": AgentHarness.PI,
         "file_path": "src/store.py",
-        "call_id": "reject-call-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "reject-call-1",
+        "operation": "replace",
         "proposed": "café 🙂",
         "occurred_at": T0,
         "captured_at": T0,
@@ -659,13 +675,33 @@ def test_postgres_batched_edit_rejected_and_retry_stores(
     postgres_store: FactStore,
 ) -> None:
     observations = [
-        _observation(observation_id="batch-edit-1", call_id="batch-edit-1"),
-        _observation(observation_id="batch-edit-2", call_id="batch-edit-2"),
-        _observation(observation_id="batch-edit-1", call_id="batch-edit-1"),
+        _observation(
+            observation_id="batch-edit-1",
+            call_ref_kind="tool_call",
+            call_ref_id="batch-edit-1",
+        ),
+        _observation(
+            observation_id="batch-edit-2",
+            call_ref_kind="tool_call",
+            call_ref_id="batch-edit-2",
+        ),
+        _observation(
+            observation_id="batch-edit-1",
+            call_ref_kind="tool_call",
+            call_ref_id="batch-edit-1",
+        ),
     ]
     rejected = [
-        _rejected_edit(rejection_id="batch-rej-1", call_id="batch-rej-1"),
-        _rejected_edit(rejection_id="batch-rej-2", call_id="batch-rej-2"),
+        _rejected_edit(
+            rejection_id="batch-rej-1",
+            call_ref_kind="tool_call",
+            call_ref_id="batch-rej-1",
+        ),
+        _rejected_edit(
+            rejection_id="batch-rej-2",
+            call_ref_kind="tool_call",
+            call_ref_id="batch-rej-2",
+        ),
     ]
     retries = [
         _retry_linkage(
@@ -746,21 +782,24 @@ def test_postgres_edit_observation_allows_same_call_parts(
 ) -> None:
     first = _observation(
         observation_id="edit-part-0",
-        call_id="toolu-multi",
+        call_ref_kind="tool_call",
+        call_ref_id="toolu-multi",
         file_path="app.py",
         edit_part_index=0,
         applied_text="A",
     )
     second = _observation(
         observation_id="edit-part-1",
-        call_id="toolu-multi",
+        call_ref_kind="tool_call",
+        call_ref_id="toolu-multi",
         file_path="app.py",
         edit_part_index=1,
         applied_text="B",
     )
     duplicate = _observation(
         observation_id="edit-part-dup",
-        call_id="toolu-multi",
+        call_ref_kind="tool_call",
+        call_ref_id="toolu-multi",
         file_path="app.py",
         edit_part_index=0,
         applied_text="A2",
@@ -771,7 +810,7 @@ def test_postgres_edit_observation_allows_same_call_parts(
     stored = {
         (o.edit_part_index, o.applied_text)
         for o in postgres_store.read_edit_observations("acme")
-        if o.call_id == "toolu-multi"
+        if o.call_ref_id == "toolu-multi"
     }
     assert stored == {(0, "A"), (1, "B")}
 
@@ -830,6 +869,26 @@ def test_postgres_retry_linkage_quarantine_hides_fact_but_keeps_dedup(
             linkage.model_copy(update={"retry_linkage_id": "retry-linkage-redelivery"})
         )
         is False
+    )
+
+
+def _vendor_retention(**changes) -> VendorRetentionObservation:
+    return VendorRetentionObservation(
+        **{
+            "retention_observation_id": "retention-1",
+            "org_id": "acme",
+            "session_id": "session-retention",
+            "agent_harness": AgentHarness.COPILOT,
+            "call_ref_kind": "model_call",
+            "call_ref_id": "request-1",
+            "file_path": "app.py",
+            "observation_delay_ms": 5_000,
+            "metric_kind": "four_gram_symmetric",
+            "score": 0.5,
+            "occurred_at": T0,
+            "captured_at": T0,
+            **changes,
+        }
     )
 
 
@@ -1373,6 +1432,7 @@ def test_available_fact_tables_tracks_physical_schema_without_mutation(
         expected = set(FactTable) - {
             FactTable.REPOSITORY_RENAMES,
             FactTable.COMPUTE_ALLOCATIONS,
+            FactTable.VENDOR_RETENTION_OBSERVATIONS,
         }
         assert set(store.available_fact_tables()) == expected
         assert inspect(engine).get_table_names() == before
@@ -1402,7 +1462,8 @@ def test_postgres_decision_batch_is_atomic_and_preserves_input_flags(
     second = _decision(
         decision_id="decision-b",
         session_id="session-2",
-        call_id="tool-call-2",
+        call_ref_kind="tool_call",
+        call_ref_id="tool-call-2",
         occurred_at=T0.replace(minute=1),
         captured_at=T0.replace(minute=2),
     )
@@ -1417,7 +1478,11 @@ def test_postgres_decision_batch_is_atomic_and_preserves_input_flags(
 
 def _large_decision_batch(size: int) -> list[DeveloperDecision]:
     return [
-        _decision(decision_id=f"batch-{index}", call_id=f"call-{index}")
+        _decision(
+            decision_id=f"batch-{index}",
+            call_ref_kind="tool_call",
+            call_ref_id=f"call-{index}",
+        )
         for index in range(size)
     ]
 
@@ -1461,13 +1526,21 @@ def test_postgres_chunked_decisions_preserve_conflict_winners_and_order(
 ) -> None:
     row_budget = 60_000 // len(developer_decisions.columns)
     existing = _decision(
-        decision_id="existing", call_id="existing-call", agent_harness=harness
+        decision_id="existing",
+        call_ref_kind="tool_call",
+        call_ref_id="existing-call",
+        agent_harness=harness,
     )
     assert postgres_store.store_decision(existing)
-    first = _decision(decision_id="first", call_id="first", agent_harness=harness)
+    first = _decision(
+        decision_id="first",
+        call_ref_kind="tool_call",
+        call_ref_id="first",
+        agent_harness=harness,
+    )
     natural_duplicate = first.model_copy(update={"decision_id": "natural-duplicate"})
     primary_duplicate = first.model_copy(
-        update={"session_id": "never-inserted", "call_id": "primary-duplicate"}
+        update={"session_id": "never-inserted", "call_ref_id": "primary-duplicate"}
     )
     filler = _large_decision_batch(row_budget - 4)
     # The last input in the first chunk loses its natural key. Its primary key
@@ -1476,7 +1549,8 @@ def test_postgres_chunked_decisions_preserve_conflict_winners_and_order(
     winner = _decision(
         decision_id="shared-id",
         session_id="winner-session",
-        call_id="winner-call",
+        call_ref_kind="tool_call",
+        call_ref_id="winner-call",
         agent_harness=harness,
     )
     candidates = [
@@ -1520,7 +1594,8 @@ def test_postgres_chunked_session_metadata_uses_all_inserted_utc_instants(
     local = datetime(2026, 10, 25, 1, 30, tzinfo=ZoneInfo("Europe/London"))
     early = _decision(
         decision_id="early",
-        call_id="early",
+        call_ref_kind="tool_call",
+        call_ref_id="early",
         user_id="first-user",
         occurred_at=local,
         captured_at=local,
@@ -1534,7 +1609,8 @@ def test_postgres_chunked_session_metadata_uses_all_inserted_utc_instants(
     )
     late = _decision(
         decision_id="late",
-        call_id="late",
+        call_ref_kind="tool_call",
+        call_ref_id="late",
         user_id="second-user",
         occurred_at=local.replace(fold=1),
         captured_at=local.replace(fold=1),
@@ -1553,7 +1629,7 @@ def test_postgres_chunked_session_metadata_uses_all_inserted_utc_instants(
         early.model_copy(
             update={
                 "decision_id": "later-call",
-                "call_id": "later-call",
+                "call_ref_id": "later-call",
             }
         )
     )
@@ -1565,7 +1641,12 @@ def test_postgres_chunked_decision_failure_rolls_back_and_retries_once(
     postgres_engine, caplog, failure
 ) -> None:
     store = FactStore(postgres_engine)
-    seed = _decision(decision_id="seed", session_id="a-existing", call_id="seed")
+    seed = _decision(
+        decision_id="seed",
+        session_id="a-existing",
+        call_ref_kind="tool_call",
+        call_ref_id="seed",
+    )
     assert store.store_decision(seed)
     before_sessions = store.read_sessions("acme")
     row_budget = 60_000 // len(developer_decisions.columns)
@@ -1583,12 +1664,13 @@ def test_postgres_chunked_decision_failure_rolls_back_and_retries_once(
     candidates.append(
         _decision(
             decision_id="last",
-            call_id="fail-chunk",
+            call_ref_kind="tool_call",
+            call_ref_id="fail-chunk",
             session_id="z-failure",
         )
     )
     table, condition = (
-        ("developer_decisions", "call_id <> 'fail-chunk'")
+        ("developer_decisions", "call_ref_id <> 'fail-chunk'")
         if failure == "later_chunk"
         else ("sessions", "session_id <> 'z-failure'")
     )
@@ -1639,9 +1721,7 @@ def test_postgres_decision_batch_matches_returned_row_to_its_input(
 ) -> None:
     store = FactStore(postgres_engine)
     existing = _decision(decision_id="decision-existing")
-    loser = existing.model_copy(
-        update={"decision_id": "decision-shared", "file_path": "other.py"}
-    )
+    loser = existing.model_copy(update={"decision_id": "decision-shared"})
     winner_time = (
         T0 + timedelta(minutes=1)
         if fold is None
@@ -1650,7 +1730,8 @@ def test_postgres_decision_batch_matches_returned_row_to_its_input(
     winner = _decision(
         decision_id="decision-shared",
         session_id="session-winner",
-        call_id="tool-call-winner",
+        call_ref_kind="tool_call",
+        call_ref_id="tool-call-winner",
         occurred_at=winner_time,
         captured_at=winner_time,
     )
@@ -1707,14 +1788,16 @@ def test_postgres_decision_natural_redelivery_matches_same_instant(
     capture_time = first_time.replace(fold=1)
     first = _decision(
         agent_harness=AgentHarness.CODEX,
-        call_id=None,
+        call_ref_kind=None,
+        call_ref_id=None,
         occurred_at=first_time,
         captured_at=capture_time,
     )
     duplicate = _decision(
         decision_id="redelivered",
         agent_harness=AgentHarness.CODEX,
-        call_id=None,
+        call_ref_kind=None,
+        call_ref_id=None,
         occurred_at=first_time.astimezone(UTC),
         captured_at=capture_time.astimezone(UTC) + timedelta(hours=1),
     )
@@ -1734,7 +1817,8 @@ def test_postgres_decision_batch_preserves_both_fold_instants(
         _decision(
             decision_id=f"decision-fold-{fold}",
             agent_harness=AgentHarness.CODEX,
-            call_id=None,
+            call_ref_kind=None,
+            call_ref_id=None,
             occurred_at=datetime(
                 2026, 10, 25, 1, 30, tzinfo=ZoneInfo("Europe/London"), fold=fold
             ),
@@ -1964,16 +2048,23 @@ def test_postgres_compatibility_evidence_projects_join_fields_for_one_session(
     postgres_engine,
 ) -> None:
     store = FactStore(postgres_engine)
-    store.store_decision(_decision(session_id="session-target", call_id="tool-1"))
+    store.store_decision(
+        _decision(
+            session_id="session-target", call_ref_kind="tool_call", call_ref_id="tool-1"
+        )
+    )
     store.store_decision(
         _decision(
             decision_id="decision-other",
             session_id="session-other",
-            call_id="tool-other",
+            call_ref_kind="tool_call",
+            call_ref_id="tool-other",
         )
     )
     store.store_edit_observation(
-        _observation(session_id="session-target", call_id="tool-1")
+        _observation(
+            session_id="session-target", call_ref_kind="tool_call", call_ref_id="tool-1"
+        )
     )
 
     decisions, observations = store.read_compatibility_evidence(
@@ -1981,11 +2072,10 @@ def test_postgres_compatibility_evidence_projects_join_fields_for_one_session(
     )
 
     assert len(decisions) == 1
-    assert decisions[0].call_id == "tool-1"
-    assert decisions[0].accepted is True
-    assert decisions[0].explicit is True
+    assert decisions[0].call_ref_id == "tool-1"
+    assert decisions[0].verdict_kind == "explicit_accept"
     assert len(observations) == 1
-    assert observations[0].call_id == "tool-1"
+    assert observations[0].call_ref_id == "tool-1"
     with pytest.raises(ValueError, match="exceeds the compatibility limit"):
         store.read_compatibility_evidence("acme", "session-target", limit=0)
 
@@ -2405,11 +2495,13 @@ def test_postgres_null_dedup_keys_follow_each_fact_types_contract(
     assert store.store_inference_call(replay) is True
     assert store.read_inference_calls("acme") == [keyless, replay]
 
-    # Decisions coalesce a null call_id into the dedup key, so an otherwise
-    # identical keyless redelivery with its own decision_id still collapses.
-    assert store.store_decision(_decision(call_id=None)) is True
+    # A dated decision on a named file has a key without a call reference.
+    assert store.store_decision(_decision(call_ref_kind=None, call_ref_id=None)) is True
     assert (
-        store.store_decision(_decision(decision_id="decision-2", call_id=None)) is False
+        store.store_decision(
+            _decision(decision_id="decision-2", call_ref_kind=None, call_ref_id=None)
+        )
+        is False
     )
 
 
@@ -2616,6 +2708,10 @@ def _session_examples(postgres_store):
             postgres_store.store_retry_linkage,
             _retry_linkage(),
         ),
+        FactTable.VENDOR_RETENTION_OBSERVATIONS: (
+            postgres_store.store_vendor_retention_observation,
+            _vendor_retention(),
+        ),
         FactTable.COMPUTE_ALLOCATIONS: (
             postgres_store.store_compute_allocation,
             _compute_allocation(),
@@ -2762,7 +2858,8 @@ def test_discovery_stops_at_the_first_visible_fact(postgres_store, postgres_engi
     table = store_module._STORED_TABLES[FactTable.DEVELOPER_DECISIONS]
     names = [column.name for column in table.c if column.computed is None]
     values = [
-        f"{name} || i" if name in ("decision_id", "call_id") else name for name in names
+        f"{name} || i" if name in ("decision_id", "call_ref_id") else name
+        for name in names
     ]
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(

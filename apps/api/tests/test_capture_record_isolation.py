@@ -54,10 +54,13 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
     assert response.json() == {}
     retained = store.read_decisions(settings.org_id)
     assert len(retained) == 5_000
-    assert {decision.call_id for decision in retained} == {
+    assert {decision.call_ref_id for decision in retained} == {
         f"large-{index}" for index in range(5_000)
     }
-    assert all(decision.accepted and decision.explicit for decision in retained)
+    assert all(
+        decision.verdict_kind.applied and decision.verdict_kind.explicit
+        for decision in retained
+    )
     [receipt] = [
         record
         for record in caplog.records
@@ -73,6 +76,7 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
         "candidates": 5_000,
         "stored": 5_000,
         "duplicates": 0,
+        "conflicts": 0,
     }
     sessions = store.read_sessions(settings.org_id)
     assert len(sessions) == 5_000
@@ -95,6 +99,7 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
         "candidates": 5_000,
         "stored": 0,
         "duplicates": 5_000,
+        "conflicts": 0,
     }
     assert store.read_decisions(settings.org_id) == retained
     assert store.read_sessions(settings.org_id) == sessions
@@ -109,12 +114,11 @@ def test_cursor_redelivery_preserves_first_fact_and_accounts_for_duplicate(
         "session_id": "session-cursor-write",
         "agent_harness": "cursor",
         "file_path": "a.py",
-        "accepted": True,
-        "explicit": False,
+        "verdict_kind": "implicit_apply",
         "interaction_mode": "agent",
-        "call_id": "cursor-write",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "cursor-write",
         "tool_name": "Write",
-        "occurred_at": "2026-07-08T21:55:25.478460+00:00",
     }
     store = app.state.fact_store
     response = client.post(
@@ -130,10 +134,9 @@ def test_cursor_redelivery_preserves_first_fact_and_accounts_for_duplicate(
         "duplicates": 0,
     }
 
-    replay = {**event, "occurred_at": "2026-07-08T21:55:26.478460+00:00"}
     caplog.clear()
     response = client.post(
-        "/v1/events", json={"schema_version": 1, "events": [replay]}, headers=AUTH
+        "/v1/events", json={"schema_version": 1, "events": [event]}, headers=AUTH
     )
     assert response.status_code == 200
     assert response.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
@@ -211,6 +214,13 @@ def test_otlp_completed_receipt_partitions_records_and_all_fact_types(
             "candidates": 3 + extra_decisions,
             "stored": 3 + extra_decisions,
             "duplicates": 0,
+            "conflicts": 0,
+        },
+        "vendor_retention_observations": {
+            "candidates": 0,
+            "stored": 0,
+            "duplicates": 0,
+            "conflicts": 0,
         },
     }
     store = app.state.fact_store
@@ -240,7 +250,14 @@ def test_otlp_completed_receipt_partitions_records_and_all_fact_types(
             "candidates": 3 + extra_decisions,
             "stored": 0,
             "duplicates": 3 + extra_decisions,
-        }
+            "conflicts": 0,
+        },
+        "vendor_retention_observations": {
+            "candidates": 0,
+            "stored": 0,
+            "duplicates": 0,
+            "conflicts": 0,
+        },
     }
     assert store.read_decisions(settings.org_id) == before
 
@@ -275,7 +292,8 @@ def test_otlp_empty_receipt_keeps_record_and_container_units(
     assert receipt.record_counts == records
     assert receipt.malformed_containers == containers
     assert receipt.fact_counts == {
-        "developer_decisions": {"candidates": 0, "stored": 0, "duplicates": 0}
+        kind: {"candidates": 0, "stored": 0, "duplicates": 0, "conflicts": 0}
+        for kind in ("developer_decisions", "vendor_retention_observations")
     }
 
 
@@ -288,9 +306,9 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
         "session_id": "accounting-session",
         "agent_harness": "claude-code",
         "file_path": "a.py",
-        "accepted": True,
-        "explicit": True,
-        "call_id": "first",
+        "verdict_kind": "explicit_accept",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "first",
         "occurred_at": "2026-07-08T21:55:25.478460+00:00",
     }
     good_obs = {
@@ -298,18 +316,20 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
         "session_id": "accounting-session",
         "agent_harness": "claude-code",
         "file_path": "a.py",
-        "call_id": "edit",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "edit",
         "tool_name": "Edit",
+        "operation": "replace",
         "applied_text": "one",
         "observed_file_text": "one",
         "occurred_at": "2026-07-08T21:55:25.478460+00:00",
     }
-    bad_obs = {**good_obs, "call_id": "blocked-observation"}
+    bad_obs = {**good_obs, "call_ref_id": "blocked-observation"}
     payload = {"schema_version": 1, "events": [decision_event, good_obs, bad_obs]}
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER TABLE edit_observations ADD CONSTRAINT reject_later_observation "
-            "CHECK (call_id <> 'blocked-observation')"
+            "CHECK (call_ref_id <> 'blocked-observation')"
         )
     response = client.post("/v1/events", json=payload, headers=AUTH)
     assert response.status_code == 500
@@ -317,7 +337,7 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     assert not any(r.message.startswith("events_received") for r in caplog.records)
     store = app.state.fact_store
     [decision] = store.read_decisions(settings.org_id)
-    assert decision.call_id == "first"
+    assert decision.call_ref_id == "first"
     assert store.read_edit_observations(settings.org_id) == []
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
@@ -328,7 +348,7 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     assert replay.status_code == 200
     assert replay.json() == {"stored": 2, "duplicates": 1, "skipped": {}}
     assert store.read_decisions(settings.org_id) == [decision]
-    assert {o.call_id for o in store.read_edit_observations(settings.org_id)} == {
+    assert {o.call_ref_id for o in store.read_edit_observations(settings.org_id)} == {
         "edit",
         "blocked-observation",
     }
@@ -344,7 +364,7 @@ def test_otlp_malformed_record_keeps_valid_sibling_and_receipt(client, invalid, 
     assert response.json() == {}
     store = app.state.fact_store
     decisions = store.read_decisions(settings.org_id)
-    assert [decision.call_id for decision in decisions] == ["good"]
+    assert [decision.call_ref_id for decision in decisions] == ["good"]
     assert [session.session_id for session in store.read_sessions(settings.org_id)] == [
         "session-good"
     ]
@@ -365,7 +385,7 @@ def test_otlp_database_failure_rolls_back_valid_decisions_and_sessions(
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER TABLE developer_decisions ADD CONSTRAINT reject_second_call "
-            "CHECK (call_id <> 'second')"
+            "CHECK (call_ref_id <> 'second')"
         )
 
     response = client.post(
@@ -386,7 +406,9 @@ def test_otlp_database_failure_rolls_back_valid_decisions_and_sessions(
         "/v1/logs", json=_payload(_record("first"), _record("second")), headers=AUTH
     )
     assert retry.status_code == 200
-    assert {decision.call_id for decision in store.read_decisions(settings.org_id)} == {
+    assert {
+        decision.call_ref_id for decision in store.read_decisions(settings.org_id)
+    } == {
         "first",
         "second",
     }
@@ -428,14 +450,21 @@ def test_otlp_oversized_retention_integer_preserves_facts_and_raw(client, field)
     assert response.status_code == 200
     assert response.json() == {}
     decisions = app.state.fact_store.read_decisions(settings.org_id)
-    by_call = {decision.call_id: decision for decision in decisions}
+    by_call = {decision.call_ref_id: decision for decision in decisions}
     assert set(by_call) == {"copilot-call", "good"}
     copilot = by_call["copilot-call"]
-    assert copilot.accepted is True
-    assert copilot.edit_retention_score == (
-        None if field == "survival_rate_four_gram" else 1.0
+    assert copilot.verdict_kind.applied is True
+    scores = {
+        row.metric_kind.value: (row.score, row.observation_delay_ms)
+        for row in app.state.fact_store.read_vendor_retention_observations(
+            settings.org_id
+        )
+    }
+    assert scores == (
+        {"no_revert": (1.0, 0)}
+        if field == "survival_rate_four_gram"
+        else {"four_gram_symmetric": (1.0, None), "no_revert": (1.0, None)}
     )
-    assert copilot.observation_delay_ms is None
     assert copilot.raw == record
     assert client.post("/v1/logs", json=payload, headers=AUTH).status_code == 200
     assert app.state.fact_store.read_decisions(settings.org_id) == decisions
@@ -527,3 +556,38 @@ def test_github_invalid_identity_declines_whole_fact(
     store = app.state.fact_store
     assert store.read_pushes(settings.org_id) == []
     assert store.read_ci_outcomes(settings.org_id) == []
+
+
+def test_otlp_vendor_write_failure_rolls_back_whole_batch(client, postgres_engine):
+    fixtures = Path(__file__).resolve().parents[3] / "packages/capture/tests/fixtures"
+    payload = json.loads((fixtures / "otlp/copilot/edit_survival.json").read_text())
+    payload["resourceLogs"].extend(_payload(_record("sibling"))["resourceLogs"])
+    store = app.state.fact_store
+    org = settings.org_id
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "ALTER TABLE vendor_retention_observations ADD CONSTRAINT reject_score "
+            "CHECK (metric_kind <> 'no_revert')"
+        )
+    try:
+        response = client.post("/v1/logs", json=payload, headers=AUTH)
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE vendor_retention_observations DROP CONSTRAINT reject_score"
+            )
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "database_operation_failed"
+    assert store.read_decisions(org) == []
+    assert store.read_vendor_retention_observations(org) == []
+    assert store.read_sessions(org) == []
+    with postgres_engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql("SELECT count(*) FROM sessions").scalar_one()
+            == 0
+        )
+    for _ in range(2):
+        assert client.post("/v1/logs", json=payload, headers=AUTH).status_code == 200
+        assert len(store.read_decisions(org)) == 2
+        assert len(store.read_vendor_retention_observations(org)) == 2
+        assert len(store.read_sessions(org)) == 2

@@ -16,10 +16,10 @@ def _decision(**overrides: object) -> dict[str, object]:
         "session_id": "sess",
         "agent_harness": "pi",
         "file_path": "a.py",
-        "accepted": True,
-        "explicit": False,
+        "verdict_kind": "implicit_apply",
         "occurred_at": OCCURRED,
-        "call_id": "call-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "call-1",
     }
     event.update(overrides)
     return event
@@ -31,7 +31,9 @@ def _observation(**overrides: object) -> dict[str, object]:
         "session_id": "sess",
         "agent_harness": "claude-code",
         "file_path": "a.py",
-        "call_id": "call-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "call-1",
+        "operation": "replace",
         "applied_text": "x = 1",
         "observed_file_text": "x = 1",
         "occurred_at": OCCURRED,
@@ -42,7 +44,10 @@ def _observation(**overrides: object) -> dict[str, object]:
 
 def test_blank_or_non_string_user_id_is_absent() -> None:
     result = validate_native_events(
-        [_decision(user_id="   "), _decision(call_id="call-2", user_id=1)],
+        [
+            _decision(user_id="   "),
+            _decision(call_ref_kind="tool_call", call_ref_id="call-2", user_id=1),
+        ],
         org_id=ORG,
     )
     assert not result.skips
