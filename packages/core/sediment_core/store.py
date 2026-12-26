@@ -1668,9 +1668,11 @@ class _FactReadMixin:
             if session is None:
                 return None
             coverage = _session_dossier_coverage(connection, org_id, session_id, as_of)
+            # Commit observations stay out of the timeline and its limit.
             admitted = sum(
                 row.total if include_quarantined else row.visible
-                for row in coverage.values()
+                for kind, row in coverage.items()
+                if kind != FactTable.SESSION_COMMIT_OBSERVATIONS
             )
             if admitted > limit:
                 raise ValueError("Session exceeds the dossier limit")

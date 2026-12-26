@@ -1432,7 +1432,9 @@ def _run_session_query(
             }
         ),
         omitted_events=sum(
-            coverage.quarantined for coverage in dossier.coverage.values()
+            counts.quarantined
+            for kind, counts in dossier.coverage.items()
+            if kind != FactTable.SESSION_COMMIT_OBSERVATIONS
         ),
         gaps=gaps,
         timeline=[SessionTimelineEvent(**vars(event)) for event in dossier.timeline],
