@@ -24,11 +24,12 @@ with the administrator connection. Save the three role passwords privately.
 Replace `SEDIMENT_BOOTSTRAP_DATABASE_URL` in the service environment with
 the migrator and runtime URLs.
 
-### Start fresh for migrations 0018 and 0019
+### Start fresh for migrations 0018 through 0020
 
 Migration 0018 changes how Sediment stores Repository identities. Migration 0019
-adds receipt times and verified sources that earlier Facts never recorded. Neither
-moves data. `sediment db upgrade` refuses a database that holds Facts, Sessions or
+adds receipt times and verified sources that earlier Facts never recorded.
+Migration 0020 retains only Session identities and removes runtime update grants.
+All three migrations require an empty database. `sediment db upgrade` refuses a database that holds Facts, Sessions or
 Quarantine records, and changes nothing.
 
 1. [Back up](#back-up-and-restore) the database. Keep the earlier release to

@@ -758,3 +758,78 @@ def test_changed_content_trains_no_objective(ontology_facts, replay, tmp_path, s
         # The commit supplies this target, so a changed output is never emitted.
         assert json.loads(raw)["metadata"]["eligibility_source"] == "explicit_accept"
         assert "transformed_content" not in skipped
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_session_replay_tracks_receipts_and_quarantine(
+    ontology_facts, postgres_store_factory, tmp_path, reverse
+):
+    _, store = postgres_store_factory()
+    early = START + timedelta(seconds=1)
+    late = CUTOFF + timedelta(microseconds=1)
+    call = next(f for f in ontology_facts if isinstance(f, InferenceCall))
+    decision = next(f for f in ontology_facts if isinstance(f, DeveloperDecision))
+    note = next(f for f in ontology_facts if isinstance(f, SessionCommitObservation))
+    facts = [
+        call.model_copy(update={"user_id": "dev", "captured_at": early}),
+        note.model_copy(update={"captured_at": CUTOFF}),
+        decision.model_copy(update={"user_id": "other", "captured_at": late}),
+    ]
+    deliver(
+        store, MirrorManager(tmp_path / "mirrors"), facts[::-1] if reverse else facts
+    )
+    expected = (early, CUTOFF, "dev", False)
+    conflict = (early, late, None, True)
+
+    def check(revision, cutoff, values):
+        for _ in range(2):
+            with store.read_snapshot() as snapshot:
+                assert snapshot.quarantine_revision("alpha") == revision
+                records = snapshot.read_sessions("alpha", as_of=cutoff)
+                dossier = snapshot.read_session_dossier("alpha", "one", as_of=cutoff)
+                if values is None:
+                    assert records == [] and dossier is None
+                    continue
+                [record] = records
+                assert (
+                    record.first_observed_at,
+                    record.last_observed_at,
+                    record.user_id,
+                    record.user_id_conflict,
+                ) == values
+                assert (dossier.first_observed_at, dossier.last_observed_at) == values[
+                    :2
+                ]
+                assert dossier.coverage["developer_decisions"].total == int(
+                    cutoff >= late
+                )
+                assert dossier.coverage["developer_decisions"].visible == int(
+                    values == conflict
+                )
+                assert [event.fact_id for event in dossier.timeline] == [
+                    call.inference_call_id,
+                    *([decision.decision_id] if values == conflict else []),
+                ]
+
+    check(0, CUTOFF, expected)
+    check(0, late, conflict)
+    keys = [
+        (FactTable.DEVELOPER_DECISIONS, decision.decision_id),
+        (FactTable.SESSION_COMMIT_OBSERVATIONS, note.observation_id),
+        (FactTable.INFERENCE_CALLS, call.inference_call_id),
+    ]
+    for revision, key in enumerate(keys, 1):
+        store.quarantine_fact("alpha", *key, reason="review")
+        if revision == 1:
+            check(revision, late, expected)
+    check(3, late, None)
+    assert not store.read_evidence_inventory("alpha", "one").found
+    [audit] = store.read_sessions("alpha", as_of=late, include_quarantined=True)
+    assert audit.user_id_conflict and audit.last_observed_at == late
+    for revision, key in enumerate(reversed(keys), 4):
+        store.release_fact("alpha", *key, reason="reviewed")
+        if revision == 5:
+            check(revision, late, expected)
+    check(6, late, conflict)
+    check(6, CUTOFF, expected)
+    assert store.read_evidence_inventory("alpha", "one").found

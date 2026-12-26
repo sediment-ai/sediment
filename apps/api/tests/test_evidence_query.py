@@ -522,19 +522,16 @@ def test_evidence_inventory_known_empty_and_quarantined_only(client):
             sessions.insert().values(
                 org_id="testorg",
                 session_id=SESSION,
-                first_observed_at=T0,
-                last_observed_at=T0,
-                user_id_conflict=False,
             )
         )
     result = _inventory(client).json()
-    assert result["found"] is True
+    assert result["found"] is False
     assert result["calls"] == []
     store = client.app.state.fact_store
     store.store_inference_call(_call())
     store.quarantine_fact("testorg", FactTable.INFERENCE_CALLS, CALL, reason="test")
     result = _inventory(client).json()
-    assert result["found"] is True
+    assert result["found"] is False
     assert result["visible_inference_calls"] == 0
-    assert result["quarantined_inference_calls"] == 1
+    assert result["quarantined_inference_calls"] == 0
     assert result["calls"] == []

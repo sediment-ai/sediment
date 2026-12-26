@@ -89,10 +89,6 @@ def test_postgres_metadata_defines_complete_fact_and_session_schema() -> None:
     assert set(metadata.tables["sessions"].columns.keys()) == {
         "org_id",
         "session_id",
-        "user_id",
-        "user_id_conflict",
-        "first_observed_at",
-        "last_observed_at",
     }
 
 
@@ -103,8 +99,6 @@ def test_postgres_metadata_uses_native_timestamps_booleans_and_identity() -> Non
                 assert isinstance(column.type, DateTime)
                 assert column.type.timezone is True
 
-    sessions = metadata.tables["sessions"]
-    assert isinstance(sessions.c.user_id_conflict.type, Boolean)
     assert isinstance(metadata.tables["pushes"].c.forced.type, Boolean)
 
     revision = metadata.tables["fact_quarantine"].c.quarantine_revision
@@ -210,7 +204,6 @@ def test_postgres_metadata_names_domain_check_constraints() -> None:
         if constraint.name is not None
     }
     assert {
-        "ck_sessions_observation_bounds",
         "ck_inference_calls_usage",
         "ck_decisions_edit_retention_score",
         "ck_edit_observations_external_counts",

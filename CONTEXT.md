@@ -17,7 +17,7 @@ When the server received a Fact. It alone decides what an `as_of` read can see. 
 When the source says the event happened, or null when it doesn't say. _Avoid:_ filling it from the receipt time or the gateway's `observed_at`.
 
 ### Session (`sessions` table)
-The aggregate root for developer Facts. Conflicting known identities clear `user_id` permanently. Observation times bound the Session. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
+The aggregate root for developer Facts. The table holds only the organization and Session ID. Visible Facts determine whether a Session exists, its earliest and latest receipt times and its user. Multiple known users clear `user_id` and set `user_id_conflict` until the conflict leaves the visible evidence. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 
 ### Training bundle
 A frozen Derivation run for offline export. [Bundle v7](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities, historical alias witnesses and evidence for the repositories it names.

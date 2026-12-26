@@ -1253,6 +1253,31 @@ def test_session_dossier_uses_stored_observation_without_a_mirror(client, monkey
     body = response.json()
     assert body["found"] is True
     assert len(body["attributed_commits"]) == 1
+    assert body["coverage"]["session_commit_observations"] == {
+        "total": 1,
+        "visible": 1,
+        "quarantined": 0,
+    }
+    assert (
+        body["first_observed_at"] == body["last_observed_at"] == "2026-09-05T00:00:00Z"
+    )
+    path = "/query/session/observed-without-mirror"
+    assert client.get(
+        path, params={"as_of": "2026-09-04T23:59:59Z"}, headers=AUTH
+    ).json() == {"found": False}
+    assert (
+        client.get(
+            path, params={"as_of": body["first_observed_at"]}, headers=AUTH
+        ).json()
+        == body
+    )
+    app.state.fact_store.quarantine_fact(
+        ORG,
+        FactTable.SESSION_COMMIT_OBSERVATIONS,
+        observation.observation_id,
+        reason="review",
+    )
+    assert client.get(path, headers=AUTH).json() == {"found": False}
     assert {
         "attribution_sources",
         "minimum_similarity",
@@ -1262,6 +1287,52 @@ def test_session_dossier_uses_stored_observation_without_a_mirror(client, monkey
     assert body["attributed_commits"][0]["session_commit_observation_ids"] == [
         "dossier-edge"
     ]
+
+
+def test_session_dossier_keeps_commit_observations_out_of_event_accounting(
+    client, monkeypatch
+):
+    """They have their own bounded read and never appear in the timeline."""
+    from sediment_api.routers import query
+    from sediment_cli.capture import _SESSION
+    from sediment_core import SessionCommitObservation
+
+    monkeypatch.setattr(query, "_SESSION_DOSSIER_LIMIT", 1)
+    store = app.state.fact_store
+    store.store_inference_call(
+        InferenceCall(
+            org_id=ORG,
+            session_id="edges",
+            gateway_provider=GatewayProvider.LITELLM,
+            input_messages=[],
+            output_messages=[],
+        )
+    )
+    for name in ("a", "b"):
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                observation_id=name,
+                org_id=ORG,
+                repo=REPO,
+                commit_sha=name * 40,
+                session_id="edges",
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id="101",
+            )
+        )
+    # Two visible observations exceed their own limit of one.
+    assert client.get("/query/session/edges", headers=AUTH).status_code == 409
+    store.quarantine_fact(
+        ORG, FactTable.SESSION_COMMIT_OBSERVATIONS, "b", reason="review"
+    )
+    response = client.get("/query/session/edges", headers=AUTH)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["coverage"]["session_commit_observations"]["quarantined"] == 1
+    assert body["omitted_events"] == 0
+    # `sediment doctor` rejects a dossier that omits events.
+    assert _SESSION.validate_python(body).found
 
 
 def test_commit_query_retains_exact_ci_when_session_observation_is_missing(

@@ -163,9 +163,6 @@ def test_inventory_distinguishes_absence_empty_quarantine_and_orders(
             sessions.insert().values(
                 org_id="acme",
                 session_id="empty",
-                first_observed_at=T0,
-                last_observed_at=T0,
-                user_id_conflict=False,
             )
         )
     for call in (
@@ -181,9 +178,9 @@ def test_inventory_distinguishes_absence_empty_quarantine_and_orders(
     assert postgres_store.read_evidence_inventory("acme", "missing").found is False
     assert postgres_store.read_evidence_inventory("acme", "foreign").found is False
     empty = postgres_store.read_evidence_inventory("acme", "empty")
-    assert empty.found and empty.calls == ()
+    assert not empty.found and empty.calls == ()
     quarantined = postgres_store.read_evidence_inventory("acme", "quarantined")
-    assert quarantined.found and quarantined.quarantined_inference_calls == 1
+    assert not quarantined.found and quarantined.quarantined_inference_calls == 0
     result = postgres_store.read_evidence_inventory("acme", "session")
     assert isinstance(result, evidence.EvidenceInventory)
     assert [call.inference_call_id for call in result.calls] == ["a", "b"]

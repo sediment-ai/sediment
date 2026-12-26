@@ -307,8 +307,7 @@ class InteractionMode(StrEnum):
 
 
 class FactTable(StrEnum):
-    """The quarantinable fact tables. Sessions are upserted metadata, not
-    quarantinable facts, so they are deliberately absent."""
+    """Quarantinable Fact tables. Session identity rows carry no evidence."""
 
     INFERENCE_CALLS = "inference_calls"
     DEVELOPER_DECISIONS = "developer_decisions"

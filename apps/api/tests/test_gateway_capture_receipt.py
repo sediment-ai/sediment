@@ -78,8 +78,8 @@ def test_gateway_capture_replay_retains_call_and_rollout_chronology(
         [f"provider-{index}" for index in range(3)] if keyed else [None] * 3
     )
     [session] = store.read_sessions(settings.org_id)
-    assert session.first_observed_at == BOUNDARY
-    assert session.last_observed_at == BOUNDARY + timedelta(minutes=2)
+    assert session.first_observed_at == min(call.captured_at for call in calls)
+    assert session.last_observed_at == max(call.captured_at for call in calls)
     mirrors = MirrorManager(tmp_path / "mirrors")
     [rollout] = derive_rollouts(store, mirrors, settings.org_id)
     assert len(rollout.segments) == 1

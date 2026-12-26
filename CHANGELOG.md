@@ -4,9 +4,16 @@
 
 ### Breaking changes
 
+- Migration `0020_session_identity` requires an empty PostgreSQL 17 database.
+  It removes stored Session summaries and runtime update grants. Session reads
+  now derive user conflicts and receipt bounds from visible Facts, including
+  Session-to-commit observations. Sessions without visible Facts disappear
+  from inventory, dossiers and context. Use `as_of` to bound a dossier by
+  receipt time. See [Start fresh](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)
+  (#596).
 - Migration `0019_fact_clocks_attestation` needs a fresh PostgreSQL 17 database.
   It refuses a database that holds Facts and changes nothing. See
-  [Start fresh for migrations 0018 and 0019](docs/operate/maintain.md#start-fresh-for-migrations-0018-and-0019)
+  [Start fresh for migrations 0018 through 0020](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)
   (#598).
 - Decline content that capture redacted or repaired from SFT, DPO, diff-SFT and
   RLVR as `transformed_content`. Such a message also starts a new Rollout segment
@@ -24,7 +31,7 @@
   from identities (#598).
 - Migration `0018_repository_interning` needs a fresh PostgreSQL 17 database. It
   refuses a database that holds Facts and changes nothing. See
-  [Start fresh for migrations 0018 and 0019](docs/operate/maintain.md#start-fresh-for-migrations-0018-and-0019)
+  [Start fresh for migrations 0018 through 0020](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)
   (#595).
 - `Push.repo` and `CIOutcome.repo` are `null` when the source sent no name,
   instead of `""`. `POST /ingest/ci` and the Python models reject an empty name
@@ -322,7 +329,7 @@ See the [v5 bundle contract](docs/exports/training-data.md) for details.
     `schema_version <> 2` or NULL-identity row exists before enforcing
     `NOT NULL` and `schema_version = 2` and collapsing paired partial UNIQUE
     indexes into single canonical UNIQUE indexes. See
-    [Start fresh for migrations 0018 and 0019](docs/operate/maintain.md#start-fresh-for-migrations-0018-and-0019).
+    [Start fresh for migrations 0018 through 0020](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020).
   - Bump 23 canonical JSON Schema contract versions (`schemas/`) so published
     Fact, derived-artifact, bundle-evidence, and training-row schemas enforce
     required repository identity on the wire while keeping all earlier

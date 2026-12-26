@@ -42,8 +42,9 @@ PostgreSQL UNIQUE indexes deduplicate keyed Facts. Keyless Facts can repeat.
 Quarantine appends an exclusion or release. The latest action controls
 visibility without rewriting the Fact.
 
-- **Session** — Developer Facts require a real Session ID. Observation times
-  bound the Session. Conflicting known users permanently clear its user ID.
+- **Session** — Developer Facts require a real Session ID. Visible Facts
+  bound the Session by receipt time. Conflicting known users clear its user ID
+  while the conflict remains visible.
 - **Repository** — The organization, provider, host and immutable repository ID
   identify one repository across renames. A name or commit alone cannot.
 

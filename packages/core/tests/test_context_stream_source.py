@@ -407,9 +407,6 @@ def test_stream_distinguishes_missing_empty_and_hidden_sessions(
             sessions.insert().values(
                 org_id="acme",
                 session_id="empty",
-                first_observed_at=T0,
-                last_observed_at=T0,
-                user_id_conflict=False,
             )
         )
     postgres_store.store_inference_call(call(session="hidden"))
@@ -417,7 +414,7 @@ def test_stream_distinguishes_missing_empty_and_hidden_sessions(
         "acme", FactTable.INFERENCE_CALLS, "call", reason="hide"
     )
     postgres_store.store_inference_call(call("foreign", org="other", session="foreign"))
-    for session in ("missing", "foreign"):
+    for session in ("missing", "foreign", "empty", "hidden"):
         with postgres_store.read_snapshot() as snapshot:
             with pytest.raises(evidence.EvidenceReadError) as caught:
                 with snapshot.stream_context_source("acme", session):
@@ -428,10 +425,10 @@ def test_stream_distinguishes_missing_empty_and_hidden_sessions(
             "acme", ["missing", "foreign", "hidden", "empty"]
         ) as (meta, items):
             assert list(items) == []
-    assert [s.session_id for s in meta.sessions] == ["empty", "hidden"]
+    assert meta.sessions == ()
     assert meta.authorized_sessions == 4
     assert meta.visible_inference_calls == 0
-    assert meta.quarantined_inference_calls == 1
+    assert meta.quarantined_inference_calls == 0
 
 
 @pytest.mark.parametrize("discovery", [False, True])
@@ -446,17 +443,7 @@ def test_stream_empty_headers_have_exact_metadata_boundary(
             postgres_store.quarantine_fact(
                 "acme", FactTable.INFERENCE_CALLS, identifier, reason="hide"
             )
-        else:
-            with postgres_engine.begin() as connection:
-                connection.execute(
-                    sessions.insert().values(
-                        org_id="acme",
-                        session_id=identifier,
-                        first_observed_at=T0,
-                        last_observed_at=T0,
-                        user_id_conflict=False,
-                    )
-                )
+        observe(postgres_store, session_id=identifier, observation_id=identifier)
     exact = sum(len(identifier.encode("utf-8")) for identifier in scope)
     monkeypatch.setattr(evidence, "CONTEXT_SCAN_METADATA_BYTES_LIMIT", exact)
     if not discovery:
@@ -472,7 +459,8 @@ def test_stream_empty_headers_have_exact_metadata_boundary(
     assert meta.quarantined_inference_calls == (len(scope) if quarantined else 0)
     if not discovery:
         assert not any(
-            sql.startswith("SELECT sessions.session_id") for sql, _, _ in recorded
+            sql.startswith("SELECT session_headers.session_id")
+            for sql, _, _ in recorded
         )
     monkeypatch.setattr(evidence, "CONTEXT_SCAN_METADATA_BYTES_LIMIT", exact - 1)
     with queries(postgres_engine) as recorded:
@@ -487,7 +475,7 @@ def test_stream_empty_headers_have_exact_metadata_boundary(
     }
     assert not content_queries(recorded)
     assert not any(
-        sql.startswith("SELECT sessions.session_id") for sql, _, _ in recorded
+        sql.startswith("SELECT session_headers.session_id") for sql, _, _ in recorded
     )
 
 
@@ -505,17 +493,7 @@ def test_stream_discovery_preflights_header_source_before_transfer(
             postgres_store.quarantine_fact(
                 "acme", FactTable.INFERENCE_CALLS, identifier, reason="hide"
             )
-        else:
-            with postgres_engine.begin() as connection:
-                connection.execute(
-                    sessions.insert().values(
-                        org_id="acme",
-                        session_id=identifier,
-                        first_observed_at=T0,
-                        last_observed_at=T0,
-                        user_id_conflict=False,
-                    )
-                )
+        observe(postgres_store, session_id=identifier, observation_id=identifier)
     header_sizes = [len(identifier.encode("utf-8")) for identifier in scope]
     exact = (
         sum(header_sizes)
@@ -539,7 +517,7 @@ def test_stream_discovery_preflights_header_source_before_transfer(
     }
     assert not content_queries(recorded)
     assert not any(
-        sql.startswith("SELECT sessions.session_id") for sql, _, _ in recorded
+        sql.startswith("SELECT session_headers.session_id") for sql, _, _ in recorded
     )
 
 
@@ -654,7 +632,7 @@ def test_stream_commit_match_needs_a_visible_observation_and_no_push(postgres_st
     with postgres_store.read_snapshot() as snapshot:
         with snapshot.stream_context_discovery_source(*anchored) as (after, items):
             assert list(items) == []
-    assert after.sessions[0].commit_match is None
+    assert after.sessions == ()
     assert after.quarantine_revision > before.quarantine_revision
 
 

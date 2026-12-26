@@ -168,6 +168,7 @@ def test_facts_quarantine_visibility(client: TestClient) -> None:
     after = client.get("/v1/facts", headers=AUTH).json()
     assert after["tables"]["inference_calls"] == {"total": 1, "visible": 0}
     assert after["quarantine_revision"] == 1
+    assert after["sessions"] == 0
 
 
 def test_session_facts_counts_only_the_named_session(client: TestClient) -> None:
@@ -186,6 +187,7 @@ def test_session_facts_counts_only_the_named_session(client: TestClient) -> None
             "rejected_edits": {"total": 0, "visible": 0},
             "retry_linkages": {"total": 0, "visible": 0},
             "compute_allocations": {"total": 0, "visible": 0},
+            "session_commit_observations": {"total": 0, "visible": 0},
         },
     }
 

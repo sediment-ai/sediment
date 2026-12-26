@@ -111,7 +111,7 @@ These rules keep their meaning:
 Migration `0018_repository_interning` recreates the six tables and moves no
 data. It refuses a database that holds any Fact, Session or Quarantine record,
 before any pending migration changes the schema. See
-[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migrations-0018-and-0019).
+[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migrations-0018-through-0020).
 
 ## Consequences
 

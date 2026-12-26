@@ -155,7 +155,7 @@ def training_inputs(home, client, credentials, keys, calls, log, org):
     )
 
 
-def observe(run, operator, ids, actual, history):
+def observe(run, operator, ids, actual, history, *, sft):
     counts = [
         line.split()[1:]
         for line in run("facts").splitlines()
@@ -184,7 +184,9 @@ def observe(run, operator, ids, actual, history):
     for name, fact_id in ids.items():
         inventory = decode(run("evidence", "inventory", name))
         found = [row["inference_call_id"] for row in inventory["calls"]]
-        require(inventory["found"] is True and inventory["session_id"] == name)
+        require(
+            inventory["found"] is bool(found or sft) and inventory["session_id"] == name
+        )
         for field in (
             "quarantine_revision",
             "visible_inference_calls",
@@ -195,7 +197,8 @@ def observe(run, operator, ids, actual, history):
         require(found in ([], [fact_id]))
         require(
             inventory["visible_inference_calls"] == len(found)
-            and inventory["quarantined_inference_calls"] == 1 - len(found)
+            and inventory["quarantined_inference_calls"]
+            == int(inventory["found"]) - len(found)
         )
         if found:
             members.append(name)
@@ -321,7 +324,7 @@ def verify(home, bootstrap, evidence, manifest, comparison, log, fixture):
             hashes.update(original=[], bundles=[], exports=[], rows={})
 
         def snapshot():
-            members = observe(run, operator, ids, actual, history)
+            members = observe(run, operator, ids, actual, history, sft=sft)
             if sft:
                 exported = export(
                     home,

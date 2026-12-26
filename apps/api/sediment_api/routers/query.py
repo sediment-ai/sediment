@@ -346,9 +346,9 @@ async def _evidence_worker_response(
 _INVENTORY_DESCRIPTION = (
     "Returns schema_version 1, the Session ID, Quarantine revision, found, "
     "capture_completeness=unknown, visible and quarantined Inference call "
-    "counts, and calls sorted by observation time and Fact ID. Unknown or "
-    "foreign Sessions return found=false with zero counts. Known empty "
-    "Sessions return found=true. The inventory excludes message content, raw "
+    "counts, and calls sorted by observation time and Fact ID. Sessions without "
+    "visible Facts return found=false with zero counts. A visible Fact of any "
+    "kind establishes the Session. The inventory excludes message content, raw "
     "payloads, and user identifiers. Each request checks live visibility in "
     "one read snapshot. The response has Cache-Control: no-store. Limits: "
     "1,000 visible calls, 8 MiB of selected source metadata, and a 1 MiB "
@@ -829,6 +829,7 @@ class SessionCoverageResponse:
     rejected_edits: SessionFactCoverageResponse
     retry_linkages: SessionFactCoverageResponse
     compute_allocations: SessionFactCoverageResponse
+    session_commit_observations: SessionFactCoverageResponse
 
 
 SessionEventType = Literal[
@@ -1288,8 +1289,9 @@ def query_ci_failures(
         "one complete repository context. Repository identity accompanies each "
         "delivery summary; `repository_skipped` counts declined observation "
         "sources. Captured content, user identity, file paths, and the free-form "
-        'CI reason remain absent. An unknown Session returns 200 `{"found": '
-        "false}`."
+        "CI reason remain absent. Bounds use receipt times through the inclusive "
+        "`as_of` cutoff. A Session without visible Facts returns 200 "
+        '`{"found": false}`.'
         "\n\n"
         "Observation-backed commit edges keep `attribution_sources` empty. "
         "Similarity extrema and `attributed_files` are unavailable and omitted "
@@ -1314,12 +1316,13 @@ def query_ci_failures(
 async def query_session_dossier(
     session_id: NonEmptyId,
     request: Request,
+    as_of: AwareDatetime | None = None,
     _: None = Depends(verify_operator_token),
 ) -> Response:
 
     def work(store: FactStore) -> Response:
         try:
-            dossier = _run_session_query(session_id, store)
+            dossier = _run_session_query(session_id, store, as_of)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return _query_response(
@@ -1332,23 +1335,26 @@ async def query_session_dossier(
 
 
 def _run_session_query(
-    session_id: str, store: FactStore
+    session_id: str, store: FactStore, as_of: datetime | None = None
 ) -> SessionDossierFound | SessionDossierNotFound:
+    boundary = as_of if as_of is not None else datetime.now(UTC)
     with store.read_snapshot() as snapshot:
         dossier = snapshot.read_session_dossier(
-            settings.org_id, session_id, limit=_SESSION_DOSSIER_LIMIT
+            settings.org_id, session_id, limit=_SESSION_DOSSIER_LIMIT, as_of=boundary
         )
         if dossier is None:
             return SessionDossierNotFound(found=False)
 
         allocations = (
             snapshot.read_compute_allocations(
-                settings.org_id, session_ids={session_id}, limit=_SESSION_DOSSIER_LIMIT
+                settings.org_id,
+                session_ids={session_id},
+                limit=_SESSION_DOSSIER_LIMIT,
+                captured_through=boundary,
             )
             if dossier.coverage["compute_allocations"].visible > 0
             else []
         )
-        boundary = datetime.now(UTC)
         observations = snapshot.read_session_commit_observations(
             settings.org_id,
             session_ids={session_id},
@@ -1426,7 +1432,9 @@ def _run_session_query(
             }
         ),
         omitted_events=sum(
-            coverage.quarantined for coverage in dossier.coverage.values()
+            counts.quarantined
+            for kind, counts in dossier.coverage.items()
+            if kind != FactTable.SESSION_COMMIT_OBSERVATIONS
         ),
         gaps=gaps,
         timeline=[SessionTimelineEvent(**vars(event)) for event in dossier.timeline],

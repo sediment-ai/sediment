@@ -645,6 +645,7 @@ _SESSION_FACT_TABLE_ORDER = (
     FactTable.REJECTED_EDITS,
     FactTable.RETRY_LINKAGES,
     FactTable.COMPUTE_ALLOCATIONS,
+    FactTable.SESSION_COMMIT_OBSERVATIONS,
 )
 _SESSION_FACT_TABLES = frozenset(_SESSION_FACT_TABLE_ORDER)
 _FACT_PRIMARY_KEYS = {
@@ -701,7 +702,7 @@ def _log_redaction(
 
 @dataclass(frozen=True)
 class SessionRecord:
-    """One immutable Session row read from PostgreSQL."""
+    """Metadata derived from Session Facts in one snapshot."""
 
     org_id: str
     session_id: str
@@ -1623,21 +1624,42 @@ class _FactReadMixin:
                 label="Session commit observation",
             )
 
+    def read_sessions(
+        self,
+        org_id: str,
+        *,
+        as_of: datetime | None = None,
+        include_quarantined: bool = False,
+    ) -> list[SessionRecord]:
+        summary = _session_summary(org_id, as_of, include_quarantined)
+        with self._conn() as connection:
+            rows = connection.execute(
+                summary.order_by("first_observed_at", "session_id")
+            ).mappings()
+            return [SessionRecord(**row) for row in rows]
+
     def read_session_dossier(
-        self, org_id: str, session_id: str, *, limit: int = 500
+        self,
+        org_id: str,
+        session_id: str,
+        *,
+        limit: int = 500,
+        as_of: datetime | None = None,
+        include_quarantined: bool = False,
     ) -> SessionDossierProjection | None:
         with self._snap() as snapshot:
             if not 1 <= limit <= 1000:
                 raise ValueError("Session dossier limit must be between 1 and 1000")
+            connection = snapshot._connection
+            summary = _session_summary(
+                org_id, as_of, include_quarantined, session_id
+            ).subquery()
             session = (
-                snapshot._connection.execute(
+                connection.execute(
                     select(
-                        sessions.c.session_id,
-                        sessions.c.first_observed_at,
-                        sessions.c.last_observed_at,
-                    ).where(
-                        sessions.c.org_id == org_id,
-                        sessions.c.session_id == session_id,
+                        summary.c.session_id,
+                        summary.c.first_observed_at,
+                        summary.c.last_observed_at,
                     )
                 )
                 .mappings()
@@ -1645,18 +1667,17 @@ class _FactReadMixin:
             )
             if session is None:
                 return None
-            coverage = _session_dossier_coverage(
-                snapshot._connection, org_id, session_id
+            coverage = _session_dossier_coverage(connection, org_id, session_id, as_of)
+            # Commit observations stay out of the timeline and its limit.
+            admitted = sum(
+                row.total if include_quarantined else row.visible
+                for kind, row in coverage.items()
+                if kind != FactTable.SESSION_COMMIT_OBSERVATIONS
             )
-            visible = sum(row.visible for row in coverage.values())
-            if visible > limit:
+            if admitted > limit:
                 raise ValueError("Session exceeds the dossier limit")
-            timeline = (
-                _session_dossier_timeline(
-                    snapshot._connection, org_id, session_id, coverage
-                )
-                if visible > 0
-                else []
+            timeline = _session_dossier_timeline(
+                connection, org_id, session_id, coverage, as_of, include_quarantined
             )
             return SessionDossierProjection(
                 **session,
@@ -2665,7 +2686,7 @@ class FactStore(_FactReadMixin):
         with self._engine.begin() as connection:
             stored = connection.execute(statement).scalar_one_or_none() is not None
             if stored:
-                connection.execute(_session_upsert(call, call.observed_at))
+                connection.execute(_session_insert(call.org_id, call.session_id))
                 for start in range(0, len(aliases), 1000):
                     connection.execute(
                         _INSERT_CALL_ALIASES,
@@ -2769,12 +2790,13 @@ class FactStore(_FactReadMixin):
                     stored.append(did_store)
                     if did_store:
                         returned[key] -= 1
-            for metadata in _session_metadata(
-                fact
+            identities = {
+                (fact.org_id, fact.session_id)
                 for (fact, _), did_store in zip(redacted, stored, strict=True)
                 if did_store
-            ):
-                connection.execute(_session_upsert_values(metadata))
+            }
+            for org_id, session_id in sorted(identities):
+                connection.execute(_session_insert(org_id, session_id))
         for (fact, counts), did_store in zip(redacted, stored, strict=True):
             _log_redaction(
                 table=fact_table,
@@ -2885,7 +2907,9 @@ class FactStore(_FactReadMixin):
                 is not None
             )
             if stored:
-                connection.execute(_session_upsert(allocation, allocation.captured_at))
+                connection.execute(
+                    _session_insert(allocation.org_id, allocation.session_id)
+                )
                 return ComputeAllocationReceipt(allocation.allocation_id, True)
             retained = connection.execute(
                 select(compute_allocations.c.allocation_id).where(
@@ -2961,7 +2985,7 @@ class FactStore(_FactReadMixin):
             )
             if receipt.stored:
                 connection.execute(
-                    _session_upsert(observation, observation.captured_at)
+                    _session_insert(observation.org_id, observation.session_id)
                 )
             return receipt.stored
 
@@ -2993,16 +3017,6 @@ class FactStore(_FactReadMixin):
     ) -> RepositoryFactReceipt:
         self._check_source(source, AttestationSource.FORGE)
         return self._store_repository_receipt(rename, FactTable.REPOSITORY_RENAMES)
-
-    def read_sessions(self, org_id: str) -> list[SessionRecord]:
-        statement = (
-            select(sessions)
-            .where(sessions.c.org_id == org_id)
-            .order_by(sessions.c.first_observed_at, sessions.c.session_id)
-        )
-        with self._engine.connect() as connection:
-            rows = connection.execute(statement).mappings().all()
-        return [SessionRecord(**row) for row in rows]
 
     def available_fact_tables(self) -> tuple[FactTable, ...]:
         """Known physical Fact tables, for inspection before a schema upgrade."""
@@ -3046,7 +3060,7 @@ class FactStore(_FactReadMixin):
                     if tables
                     else {}
                 )
-                session_count = _count_sessions(connection, org_id)
+                session_count = _count_sessions(connection, org_id, tables)
                 revision = _quarantine_revision(connection, org_id)
             inventory = {
                 table.value: {"total": total, "visible": visible}
@@ -3682,10 +3696,10 @@ class _FactSnapshot(_FactReadMixin):
 
     @contextmanager
     def _stream_context_scan(self, org_id, session_ids, commit, *, singleton_id=None):
-        session_conditions = (
-            sessions.c.org_id == org_id,
-            sessions.c.session_id.in_(session_ids),
-        )
+        if singleton_id is None:
+            headers = _visible_sessions(org_id, session_ids).subquery("session_headers")
+            # A fully hidden Session contributes no call counts to discovery.
+            scope = select(headers.c.session_id).cte("visible_sessions")
         conditions = [
             *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
             inference_calls.c.session_id.in_(session_ids),
@@ -3739,7 +3753,11 @@ class _FactSnapshot(_FactReadMixin):
             .select_from(inference_calls)
             .where(
                 inference_calls.c.org_id == org_id,
-                inference_calls.c.session_id.in_(session_ids),
+                inference_calls.c.session_id.in_(
+                    session_ids
+                    if singleton_id is not None
+                    else select(scope.c.session_id)
+                ),
             )
             .subquery("calls_stats")
         )
@@ -3750,24 +3768,16 @@ class _FactSnapshot(_FactReadMixin):
             .label("revision")
         )
         if singleton_id is not None:
-            session_col_a = (
-                select(1)
-                .select_from(sessions)
-                .where(*session_conditions)
-                .exists()
-                .label("session_a")
-            )
+            session_col_a = _session_present(
+                org_id, singleton_id, calls_stats.c.visible_count
+            ).label("session_a")
             session_col_b = literal(0).label("session_b")
         else:
-            header_bytes = func.octet_length(sessions.c.session_id)
-            session_stats = (
-                select(
-                    func.coalesce(func.sum(header_bytes), 0).label("header_size"),
-                    func.coalesce(func.max(header_bytes), 0).label("header_largest"),
-                )
-                .where(*session_conditions)
-                .subquery("session_stats")
-            )
+            header_bytes = func.octet_length(scope.c.session_id)
+            session_stats = select(
+                func.coalesce(func.sum(header_bytes), 0).label("header_size"),
+                func.coalesce(func.max(header_bytes), 0).label("header_largest"),
+            ).subquery("session_stats")
             session_col_a = session_stats.c.header_size.label("session_a")
             session_col_b = session_stats.c.header_largest.label("session_b")
         matches_statement = None
@@ -3855,15 +3865,14 @@ class _FactSnapshot(_FactReadMixin):
                 seen_found: set[str] = set()
                 with self._connection.execute(
                     select(
-                        sessions.c.session_id,
+                        headers.c.session_id,
                         m.c.observation_id,
                         m.c.captured_at,
                     )
                     .select_from(
-                        sessions.outerjoin(m, m.c.session_id == sessions.c.session_id)
+                        headers.outerjoin(m, m.c.session_id == headers.c.session_id)
                     )
-                    .where(*session_conditions)
-                    .order_by(sessions.c.session_id)
+                    .order_by(headers.c.session_id)
                 ) as rows:
                     for sid, obs_id, cap_at in rows:
                         if sid not in seen_found:
@@ -3874,9 +3883,7 @@ class _FactSnapshot(_FactReadMixin):
                 found = tuple(found_list)
             else:
                 with self._connection.execute(
-                    select(sessions.c.session_id)
-                    .where(*session_conditions)
-                    .order_by(sessions.c.session_id)
+                    select(headers.c.session_id).order_by(headers.c.session_id)
                 ) as rows:
                     found = tuple(rows.scalars())
         elif matches_statement is not None:
@@ -4547,11 +4554,108 @@ def _repository_evidence(row: Mapping) -> RepositoryIdentityEvidence:
     )
 
 
+def _session_facts(
+    org_id,
+    *,
+    session_id=None,
+    as_of=None,
+    include_quarantined=False,
+    tables=_SESSION_FACT_TABLE_ORDER,
+    metadata=False,
+):
+    """Project only receipt time and identity, without repository or content joins."""
+    if as_of is not None:
+        _require_aware(as_of, "as_of must be timezone-aware")
+    branches = []
+    for kind in tables:
+        table = _STORED_TABLES[kind]
+        c = table.c
+        branch = select(c.session_id).where(
+            *_fact_conditions(org_id, kind, include_quarantined, table)
+        )
+        if metadata:
+            branch = branch.add_columns(
+                c.captured_at, c.get("user_id", null().cast(Text)).label("user_id")
+            )
+        if session_id is not None:
+            branch = branch.where(c.session_id == session_id)
+        if as_of is not None:
+            branch = branch.where(c.captured_at <= as_of)
+        branches.append(branch)
+    return union_all(*branches).subquery("session_facts")
+
+
+def _visible_sessions(org_id, session_ids):
+    """Probe each requested Session, stopping at its first visible Fact.
+
+    The order binds each probe to the Session receipt index. For EXISTS, the
+    planner expects an early match and can scan the whole table instead.
+    """
+    requested = select(
+        func.unnest(literal(sorted(session_ids), type_=ARRAY(Text))).label("session_id")
+    ).subquery("requested_sessions")
+    probes = []
+    for kind in _SESSION_FACT_TABLE_ORDER:
+        table = _STORED_TABLES[kind]
+        probes.append(
+            select(table.c.captured_at)
+            .where(
+                *_fact_conditions(org_id, kind, False, table),
+                table.c.session_id == requested.c.session_id,
+            )
+            .order_by(table.c.captured_at)
+            .limit(1)
+            .correlate(requested)
+            .scalar_subquery()
+            .is_not(None)
+        )
+    return select(requested.c.session_id).where(or_(*probes))
+
+
+def _session_present(org_id, session_id, visible_calls):
+    """Reuse the preflight call count and probe only the remaining Fact tables."""
+    others = _session_facts(
+        org_id,
+        session_id=session_id,
+        tables=[
+            kind
+            for kind in _SESSION_FACT_TABLE_ORDER
+            if kind != FactTable.INFERENCE_CALLS
+        ],
+    )
+    return or_(visible_calls > 0, select(1).select_from(others).exists())
+
+
+def _session_summary(org_id, as_of, include_quarantined, session_id=None):
+    facts = _session_facts(
+        org_id,
+        session_id=session_id,
+        as_of=as_of,
+        include_quarantined=include_quarantined,
+        metadata=True,
+    ).c
+    # MIN and MAX ignore unknown users. Both are NULL when no identity is known.
+    first_user = func.min(facts.user_id)
+    conflict = first_user.is_distinct_from(func.max(facts.user_id))
+    return select(
+        literal(org_id).label("org_id"),
+        facts.session_id,
+        case((~conflict, first_user)).label("user_id"),
+        conflict.label("user_id_conflict"),
+        func.min(facts.captured_at).label("first_observed_at"),
+        func.max(facts.captured_at).label("last_observed_at"),
+    ).group_by(facts.session_id)
+
+
 def _session_dossier_coverage(
-    connection: Connection, org_id: str, session_id: str
+    connection: Connection, org_id: str, session_id: str, as_of: datetime | None
 ) -> dict[str, SessionFactCoverage]:
     counts = _count_table_totals_and_visible(
-        connection, org_id, _SESSION_FACT_TABLE_ORDER, session_id=session_id
+        connection,
+        org_id,
+        _SESSION_FACT_TABLE_ORDER,
+        session_id=session_id,
+        as_of=as_of,
     )
     return {
         fact_table.value: SessionFactCoverage(
@@ -4568,16 +4672,33 @@ def _session_dossier_timeline(
     org_id: str,
     session_id: str,
     coverage: Mapping[str, SessionFactCoverage],
+    as_of: datetime | None,
+    include_quarantined: bool,
 ) -> list[SessionTimelineProjection]:
+    # Commit observations have optional event times and their own dossier edges.
     active_q = _active_quarantined_cte(org_id, "dossier_tl_q")
 
-    def _not_q(fact_table: FactTable, pk_col):
-        return pk_col.not_in(
-            select(active_q.c.fact_id).where(active_q.c.fact_table == fact_table.value)
-        )
+    def _admitted(fact_table: FactTable):
+        table = _STORED_TABLES[fact_table]
+        conditions = [table.c.org_id == org_id, table.c.session_id == session_id]
+        if as_of is not None:
+            conditions.append(table.c.captured_at <= as_of)
+        if not include_quarantined:
+            conditions.append(
+                _FACT_PRIMARY_KEYS[fact_table].not_in(
+                    select(active_q.c.fact_id).where(
+                        active_q.c.fact_table == fact_table.value
+                    )
+                )
+            )
+        return conditions
+
+    def _has_rows(kind: FactTable):
+        counts = coverage[kind.value]
+        return counts.total if include_quarantined else counts.visible
 
     branches = []
-    if coverage[FactTable.INFERENCE_CALLS.value].visible > 0:
+    if _has_rows(FactTable.INFERENCE_CALLS):
         branches.append(
             select(
                 inference_calls.c.observed_at.label("occurred_at"),
@@ -4594,13 +4715,9 @@ def _session_dossier_timeline(
                 )
                 .cast(Text)
                 .label("payload"),
-            ).where(
-                inference_calls.c.org_id == org_id,
-                inference_calls.c.session_id == session_id,
-                _not_q(FactTable.INFERENCE_CALLS, inference_calls.c.inference_call_id),
-            )
+            ).where(*_admitted(FactTable.INFERENCE_CALLS))
         )
-    if coverage[FactTable.DEVELOPER_DECISIONS.value].visible > 0:
+    if _has_rows(FactTable.DEVELOPER_DECISIONS):
         branches.append(
             select(
                 developer_decisions.c.occurred_at.label("occurred_at"),
@@ -4617,15 +4734,9 @@ def _session_dossier_timeline(
                 )
                 .cast(Text)
                 .label("payload"),
-            ).where(
-                developer_decisions.c.org_id == org_id,
-                developer_decisions.c.session_id == session_id,
-                _not_q(
-                    FactTable.DEVELOPER_DECISIONS, developer_decisions.c.decision_id
-                ),
-            )
+            ).where(*_admitted(FactTable.DEVELOPER_DECISIONS))
         )
-    if coverage[FactTable.EDIT_OBSERVATIONS.value].visible > 0:
+    if _has_rows(FactTable.EDIT_OBSERVATIONS):
         branches.append(
             select(
                 edit_observations.c.occurred_at.label("occurred_at"),
@@ -4642,13 +4753,9 @@ def _session_dossier_timeline(
                 )
                 .cast(Text)
                 .label("payload"),
-            ).where(
-                edit_observations.c.org_id == org_id,
-                edit_observations.c.session_id == session_id,
-                _not_q(FactTable.EDIT_OBSERVATIONS, edit_observations.c.observation_id),
-            )
+            ).where(*_admitted(FactTable.EDIT_OBSERVATIONS))
         )
-    if coverage[FactTable.REJECTED_EDITS.value].visible > 0:
+    if _has_rows(FactTable.REJECTED_EDITS):
         branches.append(
             select(
                 rejected_edits.c.occurred_at.label("occurred_at"),
@@ -4661,13 +4768,9 @@ def _session_dossier_timeline(
                 )
                 .cast(Text)
                 .label("payload"),
-            ).where(
-                rejected_edits.c.org_id == org_id,
-                rejected_edits.c.session_id == session_id,
-                _not_q(FactTable.REJECTED_EDITS, rejected_edits.c.rejection_id),
-            )
+            ).where(*_admitted(FactTable.REJECTED_EDITS))
         )
-    if coverage[FactTable.RETRY_LINKAGES.value].visible > 0:
+    if _has_rows(FactTable.RETRY_LINKAGES):
         branches.append(
             select(
                 retry_linkages.c.occurred_at.label("occurred_at"),
@@ -4682,13 +4785,9 @@ def _session_dossier_timeline(
                 )
                 .cast(Text)
                 .label("payload"),
-            ).where(
-                retry_linkages.c.org_id == org_id,
-                retry_linkages.c.session_id == session_id,
-                _not_q(FactTable.RETRY_LINKAGES, retry_linkages.c.retry_linkage_id),
-            )
+            ).where(*_admitted(FactTable.RETRY_LINKAGES))
         )
-    if coverage[FactTable.COMPUTE_ALLOCATIONS.value].visible > 0:
+    if _has_rows(FactTable.COMPUTE_ALLOCATIONS):
         branches.append(
             select(
                 compute_allocations.c.occurred_at.label("occurred_at"),
@@ -4701,13 +4800,7 @@ def _session_dossier_timeline(
                 )
                 .cast(Text)
                 .label("payload"),
-            ).where(
-                compute_allocations.c.org_id == org_id,
-                compute_allocations.c.session_id == session_id,
-                _not_q(
-                    FactTable.COMPUTE_ALLOCATIONS, compute_allocations.c.allocation_id
-                ),
-            )
+            ).where(*_admitted(FactTable.COMPUTE_ALLOCATIONS))
         )
     if not branches:
         return []
@@ -4937,6 +5030,7 @@ def _fact_table_count_branches(
     fact_tables: Sequence[FactTable],
     *,
     session_id: str | None = None,
+    as_of: datetime | None = None,
 ) -> list:
     active_quarantined = _active_quarantined_cte(org_id, "active_quarantined")
     subqueries = []
@@ -4947,6 +5041,8 @@ def _fact_table_count_branches(
         where_conds = [table.c.org_id == org_id]
         if session_id is not None:
             where_conds.append(table.c.session_id == session_id)
+        if as_of is not None:
+            where_conds.append(table.c.captured_at <= as_of)
         subqueries.append(
             select(
                 literal(fact_table.value).label("fact_table"),
@@ -5006,12 +5102,7 @@ def _inventory_statements():
         )
         .subquery()
     )
-    found_sq = (
-        select(1)
-        .select_from(sessions)
-        .where(sessions.c.org_id == org_id, sessions.c.session_id == session_id)
-        .exists()
-    )
+    found_sq = _session_present(org_id, session_id, stats.c.visible)
     preflight = select(
         _quarantine_revision_subquery(org_id),
         found_sq,
@@ -5141,11 +5232,9 @@ def _count_org_fact_inventory(
     subqueries.append(
         select(
             literal("__sessions__").label("fact_table"),
-            func.count().label("total"),
+            _session_count(org_id, _SESSION_FACT_TABLE_ORDER).label("total"),
             literal(0).label("visible"),
         )
-        .select_from(sessions)
-        .where(sessions.c.org_id == org_id)
     )
     subqueries.append(
         select(
@@ -5181,15 +5270,20 @@ def _count_table_totals_and_visible(
     fact_tables: Sequence[FactTable],
     *,
     session_id: str | None = None,
+    as_of: datetime | None = None,
 ) -> dict[FactTable, tuple[int, int]]:
     """Count total and visible rows across Fact tables in one UNION ALL query."""
-    if session_id is not None and tuple(fact_tables) == _SESSION_FACT_TABLE_ORDER:
+    if (
+        as_of is None
+        and session_id is not None
+        and tuple(fact_tables) == _SESSION_FACT_TABLE_ORDER
+    ):
         rows = connection.execute(
             _SESSION_COUNTS, {"tenant": org_id, "requested_session": session_id}
         ).mappings()
     else:
         branches = _fact_table_count_branches(
-            org_id, fact_tables, session_id=session_id
+            org_id, fact_tables, session_id=session_id, as_of=as_of
         )
         rows = connection.execute(union_all(*branches)).mappings()
     return {
@@ -5214,11 +5308,18 @@ def _count_facts(
     return int(connection.execute(statement).scalar_one())
 
 
-def _count_sessions(connection: Connection, org_id: str) -> int:
-    statement = (
-        select(func.count()).select_from(sessions).where(sessions.c.org_id == org_id)
-    )
-    return int(connection.execute(statement).scalar_one())
+def _session_count(org_id, tables):
+    owned = [kind for kind in tables if kind in _SESSION_FACT_TABLES]
+    if not owned:
+        return literal(0)
+    facts = _session_facts(org_id, tables=owned)
+    return select(func.count(facts.c.session_id.distinct())).scalar_subquery()
+
+
+def _count_sessions(
+    connection: Connection, org_id: str, tables=_SESSION_FACT_TABLE_ORDER
+) -> int:
+    return int(connection.scalar(select(_session_count(org_id, tables))))
 
 
 def _stored_values(fact: BaseModel) -> dict[str, object]:
@@ -5236,98 +5337,11 @@ def _decision_row_key(values: Mapping[str, object]) -> tuple[object, ...]:
     return tuple(key)
 
 
-def _session_metadata(
-    facts,
-) -> list[dict[str, object]]:
-    grouped: dict[tuple[str, str], dict[str, object]] = {}
-    users: dict[tuple[str, str], set[str]] = {}
-    for fact in facts:
-        key = (fact.org_id, fact.session_id)
-        captured_at = fact.captured_at.astimezone(UTC)
-        if key not in grouped:
-            grouped[key] = {
-                "org_id": fact.org_id,
-                "session_id": fact.session_id,
-                "first_observed_at": captured_at,
-                "last_observed_at": captured_at,
-            }
-            users[key] = set()
-        grouped[key]["first_observed_at"] = min(
-            grouped[key]["first_observed_at"], captured_at
-        )
-        grouped[key]["last_observed_at"] = max(
-            grouped[key]["last_observed_at"], captured_at
-        )
-        user_id = getattr(fact, "user_id", None)
-        if user_id is not None:
-            users[key].add(user_id)
-    out = []
-    for key in sorted(grouped):
-        identities = users[key]
-        out.append(
-            {
-                **grouped[key],
-                "user_id": next(iter(identities)) if len(identities) == 1 else None,
-                "user_id_conflict": len(identities) > 1,
-            }
-        )
-    return out
-
-
-def _session_upsert(
-    fact: (
-        InferenceCall
-        | DeveloperDecision
-        | EditObservation
-        | RejectedEdit
-        | RetryLinkage
-        | SessionCommitObservation
-        | ComputeAllocation
-    ),
-    observed_at: datetime,
-):
-    return _session_upsert_values(
-        {
-            "org_id": fact.org_id,
-            "session_id": fact.session_id,
-            "user_id": getattr(fact, "user_id", None),
-            "user_id_conflict": False,
-            "first_observed_at": observed_at,
-            "last_observed_at": observed_at,
-        }
-    )
-
-
-def _session_upsert_values(values: dict[str, object]):
-    statement = insert(sessions).values(**values)
-    excluded = statement.excluded
-    conflict = and_(
-        sessions.c.user_id.is_not(None),
-        excluded.user_id.is_not(None),
-        sessions.c.user_id != excluded.user_id,
-    )
-    return statement.on_conflict_do_update(
-        index_elements=[sessions.c.org_id, sessions.c.session_id],
-        set_={
-            "first_observed_at": func.least(
-                sessions.c.first_observed_at, excluded.first_observed_at
-            ),
-            "last_observed_at": func.greatest(
-                sessions.c.last_observed_at, excluded.last_observed_at
-            ),
-            "user_id": case(
-                (sessions.c.user_id_conflict.is_(True), null()),
-                (excluded.user_id_conflict.is_(True), null()),
-                (conflict, null()),
-                else_=func.coalesce(sessions.c.user_id, excluded.user_id),
-            ),
-            "user_id_conflict": case(
-                (sessions.c.user_id_conflict.is_(True), True),
-                (excluded.user_id_conflict.is_(True), True),
-                (conflict, True),
-                else_=False,
-            ),
-        },
+def _session_insert(org_id: str, session_id: str):
+    return (
+        insert(sessions)
+        .values(org_id=org_id, session_id=session_id)
+        .on_conflict_do_nothing()
     )
 
 

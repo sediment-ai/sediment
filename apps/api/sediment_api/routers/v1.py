@@ -63,8 +63,8 @@ def me(identity: CredentialIdentity = Depends(verify_token)) -> dict[str, object
     summary="Fact counts per table, total, and visible.",
     description=(
         'One entry per `FactTable`: total rows and the derivation-facing ("visible" '
-        "= not quarantined) count. Sessions are upserted metadata, not quarantinable "
-        "facts, so they carry a bare count with no visible column — the same shape "
+        "= not quarantined) count. The Session count includes only Sessions with "
+        "at least one visible Fact, the same count that "
         "`sediment facts` prints."
         "\n\n"
         '`{"sessions": <int>, "tables": {"<table>": {"total": <int>, "visible": '
@@ -89,7 +89,8 @@ def facts(
     description=(
         '`{"session_id": "<session id>", "tables": {"<session table>": {"total": '
         '<int>, "visible": <int>}}}`. The tables are inference calls, developer '
-        "decisions, edit observations, rejected edits, and retry linkages. The "
+        "decisions, edit observations, rejected edits, retry linkages, Compute "
+        "allocations and Session-to-commit observations. The "
         "demo command uses these counts so unrelated organization-wide facts "
         "cannot mask a dropped demo record."
     ),

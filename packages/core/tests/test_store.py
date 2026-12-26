@@ -63,7 +63,7 @@ def _session_commit_observation(**overrides) -> SessionCommitObservation:
     return SessionCommitObservation(**values)
 
 
-def test_postgres_session_commit_observation_round_trip_and_session_upsert(
+def test_postgres_session_commit_observation_round_trip_and_session_identity(
     postgres_store,
 ) -> None:
     observation = _session_commit_observation()
@@ -642,7 +642,7 @@ def test_postgres_decision_round_trip_and_session_read(postgres_engine) -> None:
     assert session.last_observed_at == T0
 
 
-def test_postgres_edit_observation_round_trip_and_session_upsert(
+def test_postgres_edit_observation_round_trip_and_session_identity(
     postgres_engine,
 ) -> None:
     store = FactStore(postgres_engine)
@@ -1560,7 +1560,7 @@ def test_postgres_chunked_session_metadata_uses_all_inserted_utc_instants(
     assert postgres_store.read_sessions("acme") == [session]
 
 
-@pytest.mark.parametrize("failure", ["later_chunk", "session_upsert"])
+@pytest.mark.parametrize("failure", ["later_chunk", "session_insert"])
 def test_postgres_chunked_decision_failure_rolls_back_and_retries_once(
     postgres_engine, caplog, failure
 ) -> None:
@@ -2548,7 +2548,7 @@ def test_count_fact_inventory_runs_in_one_sql_statement(
     finally:
         event.remove(postgres_engine, "before_cursor_execute", record)
     assert len(statements) == 1
-    assert inventory["sessions"] == 1
+    assert inventory["sessions"] == 0
     assert inventory["quarantine_revision"] >= 1
     assert inventory["tables"]["inference_calls"] == {"total": 1, "visible": 0}
     assert inventory["tables"]["pushes"] == {"total": 1, "visible": 1}
@@ -2589,3 +2589,217 @@ def test_view_requiring_a_source_refuses_every_unsourced_write(method: str) -> N
     with pytest.raises(ValueError, match="verified source"):
         getattr(offline.requiring_source(), method)(object())
     assert offline._source_required is False
+
+
+def _session_examples(postgres_store):
+    owned = {
+        kind
+        for kind, table in store_module._STORED_TABLES.items()
+        if "session_id" in table.c
+    }
+    assert set(store_module._SESSION_FACT_TABLE_ORDER) == owned
+    examples = {
+        FactTable.INFERENCE_CALLS: (
+            postgres_store.store_inference_call,
+            _inference_call(),
+        ),
+        FactTable.DEVELOPER_DECISIONS: (postgres_store.store_decision, _decision()),
+        FactTable.EDIT_OBSERVATIONS: (
+            postgres_store.store_edit_observation,
+            _observation(),
+        ),
+        FactTable.REJECTED_EDITS: (
+            postgres_store.store_rejected_edit,
+            _rejected_edit(),
+        ),
+        FactTable.RETRY_LINKAGES: (
+            postgres_store.store_retry_linkage,
+            _retry_linkage(),
+        ),
+        FactTable.COMPUTE_ALLOCATIONS: (
+            postgres_store.store_compute_allocation,
+            _compute_allocation(),
+        ),
+        FactTable.SESSION_COMMIT_OBSERVATIONS: (
+            postgres_store.store_session_commit_observation,
+            _session_commit_observation(),
+        ),
+    }
+    assert examples.keys() == owned
+    return examples
+
+
+def test_session_coverage_matches_every_session_owned_fact(postgres_store):
+    examples = _session_examples(postgres_store)
+    for kind, (write, fact) in examples.items():
+        table = store_module._STORED_TABLES[kind]
+        assert any(
+            list(index.columns.keys())[:3] == ["org_id", "session_id", "captured_at"]
+            for index in table.indexes
+        ), kind
+        assert write(fact)
+        [record] = postgres_store.read_sessions("acme")
+        assert record.first_observed_at == record.last_observed_at == fact.captured_at
+        assert record.user_id == getattr(fact, "user_id", None)
+        assert not record.user_id_conflict
+        dossier = postgres_store.read_session_dossier("acme", fact.session_id)
+        assert dossier.coverage[kind.value].visible == 1
+        inventory = postgres_store.count_session_fact_inventory("acme", fact.session_id)
+        assert inventory[kind.value] == {"total": 1, "visible": 1}
+        assert postgres_store.read_evidence_inventory("acme", fact.session_id).found
+        key = getattr(fact, store_module._FACT_PRIMARY_KEYS[kind].name)
+        postgres_store.quarantine_fact("acme", kind, key, reason="review")
+        assert postgres_store.read_sessions("acme") == []
+        assert postgres_store.count_fact_inventory("acme")["sessions"] == 0
+        assert postgres_store.read_session_dossier("acme", fact.session_id) is None
+        assert not postgres_store.read_evidence_inventory("acme", fact.session_id).found
+        audit = postgres_store.read_session_dossier(
+            "acme", fact.session_id, include_quarantined=True
+        )
+        assert audit.coverage[kind.value].quarantined == 1
+    assert len(postgres_store.read_sessions("acme", include_quarantined=True)) == len(
+        examples
+    )
+
+
+def test_session_conflict_reverses_only_in_next_snapshot(postgres_store):
+    postgres_store.store_decision(_decision())
+    call = _inference_call(
+        session_id="session-1", user_id="different", captured_at=T0 - timedelta(days=1)
+    )
+    postgres_store.store_inference_call(call)
+    with postgres_store.read_snapshot() as snapshot:
+        [before] = snapshot.read_sessions("acme")
+        assert before.user_id is None and before.user_id_conflict
+        assert before.first_observed_at == call.captured_at
+        assert before.last_observed_at == T0
+        postgres_store.quarantine_fact(
+            "acme", FactTable.INFERENCE_CALLS, call.inference_call_id, reason="review"
+        )
+        assert snapshot.read_sessions("acme") == [before]
+        assert snapshot.quarantine_revision("acme") == 0
+    [after] = postgres_store.read_sessions("acme")
+    assert after.user_id == "developer-1" and not after.user_id_conflict
+    assert after.first_observed_at == after.last_observed_at == T0
+    assert postgres_store.read_sessions("acme", include_quarantined=True) == [before]
+
+
+@pytest.mark.serial
+def test_session_summary_plans(postgres_store, postgres_engine):
+    """Exercise real dossier and inventory SQL with a selective tenant."""
+    examples = _session_examples(postgres_store)
+    for org, size in (("acme", 100), ("other", 10000)):
+        for kind, (write, fact) in examples.items():
+            table = store_module._STORED_TABLES[kind]
+            pk = store_module._FACT_PRIMARY_KEYS[kind].name
+            assert write(
+                fact.model_copy(update={pk: org, "org_id": org, "session_id": "seed"})
+            )
+            columns = [c.name for c in table.c if c.computed is None]
+            values = [
+                f"{name} || i" if name in (pk, "session_id", "model_call_id") else name
+                for name in columns
+            ]
+            with postgres_engine.begin() as connection:
+                connection.exec_driver_sql(
+                    f"INSERT INTO {table.name} ({', '.join(columns)}) "
+                    f"SELECT {', '.join(values)} FROM {table.name}, generate_series(1, %s) i "
+                    f"WHERE {pk} = %s",
+                    (size, org),
+                )
+                connection.exec_driver_sql(f"ANALYZE {table.name}")
+        with postgres_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO sessions SELECT %s, 'seed' || i FROM generate_series(1, %s) i "
+                "ON CONFLICT DO NOTHING",
+                (org, size),
+            )
+    postgres_store.quarantine_fact(
+        "acme", FactTable.INFERENCE_CALLS, "acme2", reason="review"
+    )
+    queries = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if "session_facts" in statement:
+            queries.append((statement, parameters))
+
+    event.listen(postgres_engine, "before_cursor_execute", capture)
+    try:
+        cutoff = T0 + timedelta(minutes=1)
+        assert postgres_store.read_session_dossier("acme", "seed1", as_of=cutoff)
+        assert len(postgres_store.read_sessions("acme", as_of=cutoff)) == 101
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", capture)
+    assert len(queries) == 2
+    with postgres_engine.connect() as connection:
+        for name, (statement, parameters) in zip(
+            ("dossier", "inventory"), queries, strict=True
+        ):
+            rows = (
+                connection.exec_driver_sql(
+                    "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + statement, parameters
+                )
+                .scalars()
+                .all()
+            )
+            for kind in examples:
+                assert any(
+                    f" on {kind.value} " in line
+                    and (
+                        "Index Scan" in line
+                        or "Index Only Scan" in line
+                        or "Bitmap Heap Scan" in line
+                    )
+                    for line in rows
+                ), (name, kind, rows)
+
+
+@pytest.mark.serial
+def test_discovery_stops_at_the_first_visible_fact(postgres_store, postgres_engine):
+    """A long Session costs an index probe, not a scan of its Facts."""
+    size = 5000
+    postgres_store.store_decision(_decision(decision_id="long", session_id="long"))
+    table = store_module._STORED_TABLES[FactTable.DEVELOPER_DECISIONS]
+    names = [column.name for column in table.c if column.computed is None]
+    values = [
+        f"{name} || i" if name in ("decision_id", "call_id") else name for name in names
+    ]
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"INSERT INTO developer_decisions ({', '.join(names)}) "
+            f"SELECT {', '.join(values)} FROM developer_decisions, "
+            f"generate_series(1, {size}) i"
+        )
+        connection.exec_driver_sql("ANALYZE developer_decisions")
+    queries = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if "requested_sessions" in statement:
+            queries.append((statement, parameters))
+
+    event.listen(postgres_engine, "before_cursor_execute", capture)
+    try:
+        with postgres_store.read_snapshot() as snapshot:
+            with snapshot.stream_context_discovery_source(
+                "acme", {"long", "absent"}
+            ) as (metadata, items):
+                assert list(items) == []
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", capture)
+    assert [row.session_id for row in metadata.sessions] == ["long"]
+    assert len(queries) == 2
+
+    def rows_read(node):
+        own = 0
+        if node.get("Relation Name") == "developer_decisions":
+            own = node["Actual Loops"] * (
+                node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+            )
+        return own + sum(map(rows_read, node.get("Plans", ())))
+
+    with postgres_engine.connect() as connection:
+        for statement, parameters in queries:
+            [plan] = connection.exec_driver_sql(
+                "EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters
+            ).scalar_one()
+            assert rows_read(plan["Plan"]) < 10

@@ -27,9 +27,6 @@ from .postgres_migrations import (
 )
 from .postgres_schema import metadata
 
-SESSION_UPDATE_COLUMNS = frozenset(
-    {"first_observed_at", "last_observed_at", "user_id", "user_id_conflict"}
-)
 _PROVISION_LOCK = 7_315_324_899_385_581_413
 
 
@@ -320,8 +317,6 @@ def _apply_grants(connection: Connection, roles: RoleNames) -> None:
     for role, names in _insert_tables(roles).items():
         writable = ", ".join(_relation("public", name) for name in sorted(names))
         execute(f"GRANT INSERT ON TABLE {writable} TO {_quote(role)}")
-    columns = ", ".join(map(_quote, sorted(SESSION_UPDATE_COLUMNS)))
-    execute(f"GRANT UPDATE ({columns}) ON public.sessions TO {_quote(roles.runtime)}")
     for table, row in _sequences(connection).items():
         sequence = _relation(row["nspname"], row["relname"])
         execute(f"REVOKE ALL ON SEQUENCE {sequence} FROM PUBLIC, {readers} CASCADE")
@@ -703,15 +698,7 @@ def _relation_failures(
             )
         column_drift: dict[str, list[str]] = {}
         for column, grants in columns:
-            update = (
-                known
-                and role == roles.runtime
-                and name == "sessions"
-                and column in SESSION_UPDATE_COLUMNS
-            )
-            for problem in _drift(
-                _COLUMN_PRIVILEGES, grants, allowed | {"UPDATE"} if update else allowed
-            ):
+            for problem in _drift(_COLUMN_PRIVILEGES, grants, allowed):
                 column_drift.setdefault(problem, []).append(_quote(column))
         for problem, names in column_drift.items():
             listed = ", ".join(names)

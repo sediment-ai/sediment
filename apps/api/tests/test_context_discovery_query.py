@@ -300,9 +300,9 @@ def test_selected_rechecks_quarantine_after_candidate_discovery(discovery):
         "testorg", FactTable.INFERENCE_CALLS, call.inference_call_id, reason="test"
     )
     selected = post(discovery, ROUTES[1]).json()
-    assert selected["items"] == []
-    assert selected["quarantine_revision"] == 1
-    assert selected["coverage"]["quarantined_inference_calls"] == 1
+    assert selected == {"detail": {"reason": "evidence_unavailable"}}
+    coverage = post(discovery).json()["coverage"]
+    assert coverage["found_sessions"] == coverage["quarantined_inference_calls"] == 0
 
 
 def test_discovery_aggregate_part_overflow_refuses_complete_grant(discovery):
