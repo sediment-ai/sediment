@@ -4,7 +4,6 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import insert
 
 from sediment_core import (
     CIOutcome,
@@ -16,8 +15,6 @@ from sediment_core import (
     RepositoryRename,
     SessionCommitObservation,
 )
-from sediment_core.postgres_schema import session_commit_observations
-from sediment_core.store import _intern_repository
 from sediment_derive.repository_context import (
     read_repository_context,
     read_scoped_repository_context,
@@ -45,7 +42,7 @@ def _push(identifier, **changes):
                 repo="acme/original",
                 clone_url="https://github.com/acme/original.git",
                 ref=f"refs/heads/{identifier}",
-                before_sha="0" * 40,
+                before_sha=None,
                 after_sha="a" * 40,
                 captured_at=T0,
                 **IDENTITY,
@@ -55,7 +52,7 @@ def _push(identifier, **changes):
     )
 
 
-def _observation(identifier, source, **changes):
+def _observation(identifier, **changes):
     return SessionCommitObservation(
         **(
             dict(
@@ -64,7 +61,6 @@ def _observation(identifier, source, **changes):
                 repo="acme/original",
                 commit_sha="a" * 40,
                 session_id=identifier,
-                source_push_id=source,
                 captured_at=T0,
                 **IDENTITY,
             )
@@ -123,7 +119,7 @@ def test_all_roles_renames_and_reused_slugs_preserve_metadata(postgres_store):
     store = postgres_store
     store.store_push(_push("first"))
     store.store_push(_push("second", repo="acme/second"))
-    observed = _observation("observed", "second", repo="acme/inherited")
+    observed = _observation("observed", repo="acme/inherited")
     store.store_session_commit_observation(observed)
     requested = CIOutcome(
         outcome_id="z-requested",
@@ -207,71 +203,27 @@ def test_all_roles_renames_and_reused_slugs_preserve_metadata(postgres_store):
     _assert_parity(compact, shuffled, [requested, observed])
 
 
-@pytest.mark.parametrize(
-    "source_state", ["visible", "future", "quarantined", "released"]
-)
-def test_observation_source_visibility_preserves_claims_names_and_reasons(
-    postgres_store, source_state
+@pytest.mark.parametrize("push_state", ["visible", "future", "quarantined", "released"])
+def test_push_visibility_never_changes_what_an_observation_proves(
+    postgres_store, push_state
 ):
     store = postgres_store
     source = _push("source", repo="acme/source-name")
-    if source_state == "future":
+    if push_state == "future":
         source = source.model_copy(update={"captured_at": T0 + timedelta(seconds=1)})
     store.store_push(source)
-    identified = _observation("identified", "source", repo="acme/claim")
+    identified = _observation("identified", repo="acme/claim")
     store.store_session_commit_observation(identified)
-    if source_state in ("quarantined", "released"):
+    if push_state in ("quarantined", "released"):
         store.quarantine_fact(ORG, FactTable.PUSHES, source.push_id, reason="test")
-    if source_state == "released":
+    if push_state == "released":
         store.release_fact(ORG, FactTable.PUSHES, source.push_id, reason="test")
     full, compact = _contexts(store, [identified])
     _assert_parity(full, compact, [identified])
-    assert compact.resolve_fact(identified).reason == (
-        "repository_source_absent"
-        if source_state in ("future", "quarantined")
-        else None
-    )
-    if source_state == "future":
+    assert compact.resolve_fact(identified).reason is None
+    if push_state == "future":
         later = source.captured_at
         _assert_parity(*_contexts(store, [identified], later), [identified])
-
-
-def test_observation_representatives_do_not_merge_invalid_and_valid_sources(
-    postgres_store,
-):
-    store = postgres_store
-    store.store_push(_push("identified"))
-    variants = [
-        _observation("a-missing", "absent", repo="acme/edge"),
-        _observation("b-valid", "identified", repo="acme/edge"),
-        _observation("d-conflict", "identified", repo="acme/edge", repository_id="202"),
-    ]
-    # The store refuses these; seed them as a quarantined or late source would leave.
-    with store._engine.begin() as connection:
-        for row in variants:
-            key = _intern_repository(
-                connection,
-                ORG,
-                (row.repository_provider, row.repository_host, row.repository_id),
-            )
-            values = row.model_dump() | {"repository_pk": key}
-            connection.execute(
-                insert(session_commit_observations).values(
-                    {
-                        k: v
-                        for k, v in values.items()
-                        if k in session_commit_observations.c
-                    }
-                )
-            )
-    full, compact = _contexts(store, [])
-    _assert_parity(full, compact, variants)
-    expected = [
-        "repository_source_absent",
-        None,
-        "repository_identity_conflict",
-    ]
-    assert [compact.resolve_fact(row).reason for row in variants] == expected
 
 
 def test_scoped_reader_enforces_boundary_conflict_detection_and_logs_ambiguity(

@@ -16,17 +16,18 @@ from pathlib import Path
 
 import zstandard as zstd
 from sediment_core import FactStore
+from sediment_core.postgres_engine import _serialize_json
 from sediment_core.postgres_migrations import upgrade_database
 from sediment_core.postgres_schema import inference_calls
 from sediment_core.store import INFERENCE_CALL_ROW_BYTES_LIMIT as LIMIT
-from sqlalchemy import MetaData, Table, create_engine, event
+from sqlalchemy import MetaData, Table, event, null
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import make_url
 
 from scripts.release_rehearsal import scratch_database
 
 from .capacity_capture import expected
-from .capacity_storage import FIELDS, fingerprint, history, native, sizes
+from .capacity_storage import create_engine, FIELDS, fingerprint, history, native, sizes
 from .capacity_workload import payloads
 
 PROFILES = dict(
@@ -92,7 +93,7 @@ def configure(engine, layout):
             return
         for name in FIELDS:
             sql(
-                f"alter table inference_calls drop {name}, add {name}_bytes integer not null check ({name}_bytes between 1 and {LIMIT})"
+                f"alter table inference_calls drop {name}_bytes, drop {name}, add {name}_bytes integer not null check ({name}_bytes between 1 and {LIMIT})"
             )
         if layout == "split":
             sql(
@@ -119,9 +120,11 @@ def install_writer(engine, layout, *, recent_range=None):
         if not stmt.is_insert or stmt.table.name != "inference_calls":
             return stmt, multi, params
         values = stmt.compile(dialect=engine.dialect).params
-        if multi or params or set(values) != set(inference_calls.c.keys()):
+        written = {c.name for c in inference_calls.c if c.computed is None}
+        if multi or params or set(values) != written:
             raise ValueError("unsupported receipt insert")
-        data = [values.pop(f).encode() for f in FIELDS]
+        content = {f: values.pop(f) for f in FIELDS}
+        data = [_serialize_json(content[f]).encode() for f in FIELDS]
         values.update({f + "_bytes": len(v) for f, v in zip(FIELDS, data, strict=True)})
         statement = (
             insert(physical)
@@ -131,11 +134,9 @@ def install_writer(engine, layout, *, recent_range=None):
         if recent_range is not None:
             minimum, maximum = recent_range
             i, o, r = data
-            values.update(
-                output_messages=o.decode(), input_messages=i.decode(), raw=r.decode()
-            )
+            values.update(content)
             if len(i) + len(r) >= minimum and len(i) + len(o) + len(r) <= maximum:
-                values.update(input_messages=None, raw=None)
+                values.update(input_messages=null(), raw=null())
                 statement = statement.execution_options(
                     recent_record=(values["inference_call_id"], i.decode(), r.decode())
                 )
@@ -221,7 +222,9 @@ def columns(conn):
         "select attname,atttypid::regtype::text,attstorage from pg_attribute where attrelid='inference_calls'::regclass and attnum>0 and not attisdropped"
     ).all():
         logical = (
-            f"octet_length({name})"
+            f"octet_length({name}::text)"
+            if kind == "json"
+            else f"octet_length({name})"
             if kind in ("text", "bytea")
             else f"pg_column_size({name})"
         )
@@ -249,7 +252,7 @@ def latency(samples):
 
 def projection(layout, fields):
     if layout in ("pglz", "lz4"):
-        return ",".join(fields), ""
+        return ",".join(f"{field}::text" for field in fields), ""
     whole = layout in ("whole", "split")
     names = FIELDS if whole else fields
     lengths = [name + "_bytes" for name in names]

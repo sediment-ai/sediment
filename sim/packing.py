@@ -73,14 +73,14 @@ def setup(engine, *, recent=False):
             add rid bigint references bodies, add slot integer""")
         for f in FIELDS:
             sql(
-                f"alter table inference_calls alter {f} drop not null, add {f}_bytes integer"
+                f"alter table inference_calls drop {f}_bytes, alter {f} drop not null, add {f}_bytes integer"
             )
         if recent:
             sql("""create table recent(inference_call_id text primary key references inference_calls,
                     input_messages text not null, raw text not null)""")
         else:
             assignments = " ".join(
-                f"new.{f}_bytes:=octet_length(new.{f});" for f in FIELDS
+                f"new.{f}_bytes:=octet_length(new.{f}::text);" for f in FIELDS
             )
             sql(f"""create function count_bytes() returns trigger language plpgsql as $$
                 begin {assignments} return new; end $$""")
@@ -134,12 +134,12 @@ def batch(
         keys.append(key)
         size += n
     hook("locked")
-    output_column = "output_messages" if layout == "F" else "''::text"
+    output_column = "output_messages::text" if layout == "F" else "''::text"
     table = "recent" if recent else "inference_calls"
     source = {
         key: [v.encode() for v in fields]
         for key, *fields in sql(
-            f"select inference_call_id,input_messages,{output_column},raw from {table} where inference_call_id=any(%s)",
+            f"select inference_call_id,input_messages::text,{output_column},raw::text from {table} where inference_call_id=any(%s)",
             (keys,),
             execution_options={"storage_digest": True},
         )
@@ -194,7 +194,7 @@ def drain(engine, layout, target=4 * MIB, **options):
 def expression(layout, f, *, recent=False, batched=False):
     col = "inference_calls." + f
     if f == "output_messages" and layout != "F":
-        return f"convert_to({col},'UTF8')"
+        return f"convert_to({col}::text,'UTF8')"
     block = "rid" if f == "raw" else "bid"
     fallback = ""
     if recent:
@@ -206,7 +206,7 @@ def expression(layout, f, *, recent=False, batched=False):
             (partition by inference_calls.org_id,inference_calls.session_id
             order by inference_calls.observed_at,inference_calls.inference_call_id
             rows between current row and {PAGE - 1} following)"""
-    return f"""case when {col} is not null then '\\x00'::bytea||convert_to({col},'UTF8')
+    return f"""case when {col} is not null then '\\x00'::bytea||convert_to({col}::text,'UTF8')
         {fallback} else '\\x01'::bytea||convert_to(json_build_array(inference_calls.org_id,
         inference_calls.session_id,inference_calls.inference_call_id,inference_calls.{block},
         inference_calls.slot,{col}_bytes{ahead})::text,'UTF8') end"""

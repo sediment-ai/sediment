@@ -12,10 +12,9 @@ from pathlib import Path
 
 from sediment_core import FactStore
 from sediment_export.derived_bundle import canonical_json_bytes
-from sqlalchemy import create_engine
 
 from .capacity_capture import ORG
-from .capacity_storage import sizes
+from .capacity_storage import create_engine, sizes
 from .inference_storage import fixture, latency
 from .packing import batch, setup
 from .packing_recovery import check

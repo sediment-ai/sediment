@@ -462,7 +462,7 @@ def _load_lifecycle_cohort(
             captured_through=boundary,
             limit=_SUPPORTING_FACT_LIMIT,
         )
-        calls = snapshot.read_report_inference_calls(org_id, observed_through=boundary)
+        calls = snapshot.read_report_inference_calls(org_id, captured_through=boundary)
         return _LifecycleCohort(
             calls=calls,
             decisions=snapshot.read_decisions(org_id, captured_through=boundary),
@@ -983,12 +983,10 @@ def generate_accepted_work_lifecycle_report(
                         commits_by_repo[key.repository].add(key.commit_sha)
                     linked = defaultdict(set)
                     for outcome in ci_outcomes:
-                        if (
-                            outcome.pr_number is not None
-                            and (repo := repository_context.resolve_fact(outcome).key)
-                            is not None
-                        ):
-                            linked[repo, outcome.pr_number].add(outcome.commit_sha)
+                        repo = repository_context.resolve_fact(outcome).key
+                        if repo is not None:
+                            for number in outcome.pr_numbers:
+                                linked[repo, number].add(outcome.commit_sha)
                     ancestry_prs = set()
                     for merge in merges:
                         repo = repository_context.resolve_fact(merge).key

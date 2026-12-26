@@ -168,6 +168,7 @@ def _conversation(session, steps):
                 inference_call_id=fact,
                 model_call_id=model,
                 observed_at=BASE + timedelta(seconds=i // 2),
+                captured_at=BASE + timedelta(seconds=i // 2),
                 gateway_provider=GatewayProvider.LITELLM,
                 input_messages=history,
                 output_messages=outputs,

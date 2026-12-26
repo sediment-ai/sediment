@@ -209,7 +209,8 @@ def scope_model_report_evidence(
     scoped_completions = [
         call
         for call in completions
-        if cohort_start <= inference_observed_at(call).astimezone(UTC) < cohort_end
+        if call.captured_at.astimezone(UTC) <= as_of
+        and cohort_start <= inference_observed_at(call).astimezone(UTC) < cohort_end
     ]
     cohort_ids = {inference_fact_id(call) for call in scoped_completions}
     scoped_rows = []
@@ -358,7 +359,8 @@ def model_report_inputs_result(
     all_completions = [
         call
         for call in completions
-        if repository_context is None or call.org_id == repository_context.org_id
+        if call.captured_at.astimezone(UTC) <= now
+        and (repository_context is None or call.org_id == repository_context.org_id)
     ]
     all_rows = list(attributed_completions)
     if not isinstance(ci_population, _ReportCIPopulation):
@@ -367,9 +369,9 @@ def model_report_inputs_result(
         )
     completions_by_id = {inference_fact_id(c): c for c in all_completions}
 
-    def _in_window(captured_at: datetime) -> bool:
-        captured_at = captured_at.astimezone(UTC)
-        return captured_at <= now and (cutoff is None or captured_at >= cutoff)
+    def _in_window(observed_at: datetime) -> bool:
+        observed_at = observed_at.astimezone(UTC)
+        return observed_at <= now and (cutoff is None or observed_at >= cutoff)
 
     windowed_completions = [
         completion
@@ -766,7 +768,11 @@ def build_model_report_result(
     """Qualify one population for row metrics and repository loss counts."""
     if scope is not None and since_days is not None:
         raise ValueError("scope and since_days are mutually exclusive")
-    now = scope.as_of if scope is not None else _report_now(now, repository_context)
+    now = (
+        scope.as_of.astimezone(UTC)
+        if scope is not None
+        else _report_now(now, repository_context)
+    )
     policy = policy if policy is not None else OutcomeReportPolicy()
     completions_list = list(completions)
     attributed_completions_list = list(attributed_completions)
@@ -783,13 +789,18 @@ def build_model_report_result(
         policy_digest=policy_digest,
     )
 
+    witnesses = completions_list if decision_identities is None else decision_identities
     decisions_by_completion = (
         join_decisions_by_call_id_result(
-            completions_list if decision_identities is None else decision_identities,
+            (
+                witness
+                for witness in witnesses
+                if witness.captured_at.astimezone(UTC) <= now
+            ),
             (
                 decision
                 for decision in decisions
-                if decision.captured_at.astimezone(UTC) <= now.astimezone(UTC)
+                if decision.captured_at.astimezone(UTC) <= now
             ),
         ).decisions_by_completion
         if decisions is not None

@@ -47,7 +47,7 @@ def _push(remote, *, repo="acme-corp/alpha", repository_id="101", **kwargs):
         repo=repo,
         clone_url=str(path),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         captured_at=T0,
         **kwargs,

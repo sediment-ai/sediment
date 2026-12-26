@@ -63,12 +63,9 @@ const countMap = <K extends string>(names: readonly K[]): Guard<Record<K, number
   (v): v is Record<K, number> => hasExactKeys(v, names) && names.every((key) => isCount(v[key]));
 
 function identityTrim(value: string): string {
-  // Canonical Fact identities use Python str.strip: it includes NEL/separators,
-  // but not BOM. JavaScript trim would change some selected Session identities.
-  return value.replace(
-    /^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g,
-    "",
-  );
+  // Canonical Fact identities trim ASCII space, tab, LF and CR only, as
+  // sediment_core.trim_identity and PostgreSQL's btrim checks do.
+  return value.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
 }
 const isWellFormedNoNul: Guard<string> = (v): v is string => isString(v) && v.isWellFormed() && !v.includes("\0");
 const isIdentity: Guard<string> = (v): v is string => isWellFormedNoNul(v) && v.length > 0 && identityTrim(v) === v;
@@ -134,7 +131,7 @@ const isDiscoveryEnvelope = exactObject({
   skipped: countMap(DISCOVERY_SKIPS),
   items: arrayOf(exactObject({
     session_id: isIdentity, score: isCount, matched_parts: isCount, preview: nullable(isEvidence),
-    commit_match: nullable(exactObject({ observation_id: isIdentity, source_push_id: isIdentity, captured_at: isTimestamp })),
+    commit_match: nullable(exactObject({ observation_id: isIdentity, captured_at: isTimestamp })),
   }), 8),
 });
 

@@ -88,7 +88,7 @@ def _bundle() -> DerivedBundle:
         provider=ForgeProvider.GITHUB,
         repo="acme-corp/backend-service",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=SHA,
         clone_url="https://github.com/acme-corp/backend-service.git",
         captured_at=AT,
@@ -100,7 +100,7 @@ def _bundle() -> DerivedBundle:
         provider=ForgeProvider.GITHUB,
         repo="acme-corp/backend-fork",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=SHA,
         clone_url="https://github.com/acme-corp/backend-fork.git",
         captured_at=AT,
@@ -154,7 +154,7 @@ def _bundle() -> DerivedBundle:
         attribution_source=AttributionSource.GIT_NOTES,
         terminal_outcomes=[],
         provenance=Provenance(
-            policy_version="4",
+            policy_version="5",
             quarantine_revision=0,
             policy_digest=policy.digest,
         ),
@@ -181,6 +181,7 @@ def _bundle() -> DerivedBundle:
                 org_id=call.org_id,
                 session_id=call.session_id,
                 observed_at=call.observed_at,
+                captured_at=call.captured_at,
                 call_ids=tuple(sorted(model_call_ids(call))),
             ),
         ),
@@ -263,7 +264,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
         == 2
     )
     manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["bundle_schema_version"] == 6
+    assert manifest["bundle_schema_version"] == 7
     assert manifest["policy_digest"] == bundle.policy.digest
     assert manifest["counts"] == {
         "inference_calls": 1,
@@ -662,7 +663,7 @@ def test_v6_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
     destination = tmp_path / "v2"
     write_derived_bundle(bundle, destination)
     manifest = json.loads((destination / "manifest.json").read_bytes())
-    assert manifest["bundle_schema_version"] == 6
+    assert manifest["bundle_schema_version"] == 7
     assert manifest["identity_population"] == "session-and-alias-witnesses-v1"
     assert manifest["record_encoding"] == "sediment-record-json-v1"
     assert manifest["fragmented"] == bundle.fragmented
@@ -861,7 +862,6 @@ def test_bundle_observation_identity_and_time(tmp_path: Path, boundary, change) 
         session_id="session-1",
         repo="acme-corp/backend-service",
         commit_sha=SHA,
-        source_push_id="push-service",
         captured_at=AT,
         **_SERVICE_REPO_KWARGS,
     )
@@ -887,12 +887,12 @@ def test_bundle_observation_identity_and_time(tmp_path: Path, boundary, change) 
         "repo": "other/repo",
         "commit_sha": "2" * 40,
         "captured_at": AT + timedelta(seconds=1),
-        "source_push_id": "other-push",
+        "attestation": "platform",
     }
     key = (
         "captured_at"
         if change == "late"
-        else "source_push_id"
+        else "attestation"
         if change == "conflicting_id"
         else change
     )
@@ -1298,7 +1298,10 @@ def test_empty_bundle_requires_canonical_org_identity(tmp_path: Path) -> None:
 def test_writer_rejects_naive_fact_timestamp_in_memory(tmp_path: Path) -> None:
     bundle = _bundle()
     call = bundle.inference_calls[0].model_copy(
-        update={"observed_at": AT.replace(tzinfo=None)}
+        update={
+            "observed_at": AT.replace(tzinfo=None),
+            "captured_at": AT.replace(tzinfo=None),
+        }
     )
     with pytest.raises(BundleValidationError, match="aware|timestamp"):
         write_derived_bundle(
@@ -1512,7 +1515,7 @@ def _identified_bundle():
         provider="github",
         repo="acme-corp/backend-service",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=SHA,
         clone_url="https://github.com/acme-corp/backend-service.git",
         captured_at=AT,
@@ -1532,7 +1535,6 @@ def _identified_bundle():
         session_id="session-1",
         repo=push.repo,
         commit_sha=SHA,
-        source_push_id=push.push_id,
         captured_at=AT,
         repository_provider=push.repository_provider,
         repository_host=push.repository_host,
@@ -1598,7 +1600,7 @@ def test_repository_source_claims_are_checked_at_every_bundle_boundary(
     elif mutation == "missing_observation":
         del rows[2]
     elif mutation == "observation_rebound":
-        rows[2] = replace(rows[2], source_push_id="another-push")
+        rows[2] = replace(rows[2], repository_id="202")
     elif mutation == "false_ci":
         rows[1] = replace(rows[1], repository_id="202")
     elif mutation == "duplicate_source":

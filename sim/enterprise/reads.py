@@ -48,7 +48,9 @@ def retained(a, book):
                 if not s and t < 10:
                     continue
                 f = expected(p, s, t).model_copy(
-                    update=dict(observed_at=week_time(week, t))
+                    update=dict(
+                        observed_at=week_time(week, t), captured_at=week_time(week, t)
+                    )
                 )
                 require(book.store.store_inference_call(f), "history duplicate")
                 if not week:

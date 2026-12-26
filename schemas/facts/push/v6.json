@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/facts/push/v6.json",
+  "title": "Push",
+  "description": "One forge push receipt.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 2,
+      "type": "integer",
+      "description": "The positive integer version of the canonical row schema."
+    },
+    "repository_provider": {
+      "const": "github",
+      "type": "string",
+      "description": "Captured forge provider."
+    },
+    "repository_host": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Configured lowercase forge host."
+    },
+    "repository_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Immutable provider repository ID within its forge host."
+    },
+    "push_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Stable id for this push."
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The deployment's tenant id, normalized. Bound to the server."
+    },
+    "provider": {
+      "const": "github",
+      "type": "string",
+      "description": "Which system this fact came from."
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`owner/repo`, lowercased. Null when the sender omitted it."
+    },
+    "clone_url": {
+      "type": "string",
+      "description": "Where the mirror fetches this repo from."
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The ref that moved, e.g. `refs/heads/main`."
+    },
+    "before_sha": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The ref's tip before the push; null when the push created the branch."
+    },
+    "after_sha": {
+      "type": "string",
+      "description": "The ref's tip after the push."
+    },
+    "forced": {
+      "type": "boolean",
+      "description": "Whether the push rewrote history."
+    },
+    "commit_shas": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Commits that the forge listed for the Push, in its order. Absence proves nothing unless coverage is `complete`."
+    },
+    "commit_coverage": {
+      "enum": [
+        "complete",
+        "partial",
+        "unknown"
+      ],
+      "type": "string",
+      "description": "Whether `commit_shas` names every pushed commit (`complete`), some (`partial`), or an unknown share (`unknown`)."
+    },
+    "declared_commit_count": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 0,
+      "maximum": 9223372036854775807,
+      "description": "Number of commits that the forge says the Push contains; null when it reports none."
+    },
+    "occurred_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it."
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When Sediment stored the fact, stamped server-side. Windows and ordering anchor on this, never on a client clock."
+    },
+    "ingest_transformations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IngestTransformation"
+      },
+      "description": "Every credential redaction and representability change that ingest made to this Fact, without original values."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repository_provider",
+    "repository_host",
+    "repository_id",
+    "push_id",
+    "org_id",
+    "provider",
+    "repo",
+    "clone_url",
+    "ref",
+    "before_sha",
+    "after_sha",
+    "forced",
+    "commit_shas",
+    "commit_coverage",
+    "declared_commit_count",
+    "occurred_at",
+    "captured_at",
+    "ingest_transformations"
+  ],
+  "$defs": {
+    "IngestTransformation": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "string",
+          "pattern": "^(/[a-z_]+|/[0-9]+)+$",
+          "description": "JSON-pointer-like path to the changed value. It stops at captured objects because their keys are content."
+        },
+        "operation": {
+          "enum": [
+            "redacted",
+            "replaced",
+            "nulled"
+          ],
+          "type": "string",
+          "description": "What ingest did to the value."
+        },
+        "reason": {
+          "enum": [
+            "structured_credential",
+            "authorization_header",
+            "api_key_assignment",
+            "bearer_token",
+            "provider_key",
+            "url_credentials",
+            "nul_code_point",
+            "unpaired_surrogate",
+            "non_finite_number",
+            "number_out_of_range"
+          ],
+          "type": "string",
+          "description": "Closed reason code; never the original value."
+        },
+        "count": {
+          "type": "integer",
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "description": "Number of changes with this operation and reason at this location."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "operation",
+        "reason",
+        "count"
+      ]
+    }
+  }
+}

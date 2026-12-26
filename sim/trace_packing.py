@@ -17,12 +17,11 @@ from threading import Event
 
 from sediment_core import FactStore
 from sediment_core.postgres_migrations import upgrade_database
-from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 
 from scripts.release_rehearsal import scratch_database
 
-from .capacity_storage import FIELDS, fingerprint, history, native, sizes
+from .capacity_storage import create_engine, FIELDS, fingerprint, history, native, sizes
 from .inference_storage import PROFILES, digest, fixture, inventory_engine, latency
 from .packing import STREAMS, Reader, drain, expression, setup
 from .storage_scope import adapt

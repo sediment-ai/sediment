@@ -92,6 +92,7 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         output_tokens=1,
         duration_ms=1,
         observed_at=AT - timedelta(minutes=1),
+        captured_at=AT - timedelta(minutes=1),
     )
     observation = SessionCommitObservation(
         org_id=ORG,
@@ -99,7 +100,6 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         repo=A,
         session_id="session",
         commit_sha=source,
-        source_push_id="first",
         captured_at=AT,
         **IDENTITY,
     )
@@ -115,7 +115,7 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         workflow_id="tests",
         workflow_name="tests",
         captured_at=AT,
-        pr_number=7,
+        pr_numbers=[7],
         **IDENTITY,
     )
     green = CIOutcome(
@@ -130,7 +130,7 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         workflow_id="tests",
         workflow_name="tests",
         captured_at=END,
-        pr_number=7,
+        pr_numbers=[7],
         **IDENTITY,
     )
     merge = PullRequestMerge(
@@ -317,7 +317,6 @@ def test_merge_report_pure_population_separates_same_slug_and_pr_lifetimes(
         {
             **observation.model_dump(),
             "observation_id": "other-observation",
-            "source_push_id": other_push.push_id,
             "repository_id": "202",
         }
     )
@@ -379,12 +378,8 @@ def test_merge_report_pure_population_separates_same_slug_and_pr_lifetimes(
         )
         == report
     )
-    missing = build_merge_retention_report(ORG, combined, **arguments)
-    assert missing.attributed_file_candidates == missing.scored_rows == 0
-    assert (
-        missing.repository_skipped["session_observations"]["repository_source_absent"]
-        == 2
-    )
+    # Each observation carries its own identity, so none needs a Push context.
+    assert build_merge_retention_report(ORG, combined, **arguments) == report
 
 
 @pytest.mark.parametrize("scoped", [False, True])
@@ -422,7 +417,7 @@ def test_lifecycle_run_conflict_outside_selected_commit_declines_verdict(
     assert report.accepted_work.skips["ambiguous_ci_verdict"] == 1
 
 
-def test_lifecycle_missing_source_preserves_acceptance_and_counts_observation_loss(
+def test_lifecycle_missing_push_loses_attribution_but_keeps_the_observed_commit(
     tmp_path, postgres_store
 ):
     mirrors, _, first, *_ = _setup(tmp_path, postgres_store)
@@ -436,11 +431,9 @@ def test_lifecycle_missing_source_preserves_acceptance_and_counts_observation_lo
         == report.accepted_work.ci_linked.count
         == 0
     )
-    assert (
-        report.repository_skipped["session_observations"]["repository_source_absent"]
-        == 1
-    )
-    assert report.session_attrition.attribution_unavailable == 1
+    assert "session_observations" not in report.repository_skipped
+    assert report.session_attrition.attribution_unavailable == 0
+    assert report.session_attrition.committed == 1
 
 
 def test_lifecycle_and_merge_historical_boundary_does_not_use_future_merge(
@@ -469,7 +462,7 @@ def test_lifecycle_and_merge_historical_boundary_does_not_use_future_merge(
     )
 
 
-def test_direct_and_scoped_model_reports_keep_assembly_source_loss(
+def test_direct_and_scoped_model_reports_agree_without_the_source_push(
     tmp_path, postgres_store
 ):
     from sediment_api.services.operational_reports import (
@@ -491,12 +484,8 @@ def test_direct_and_scoped_model_reports_keep_assembly_source_loss(
     ).result
     assert direct.rows[0].completions == scoped.rows[0].completions == 1
     assert direct.rows[0].explicit_accepts == scoped.rows[0].explicit_accepts == 1
-    assert (
-        direct.repository_skipped["assembly_sources"]["repository_source_absent"] == 1
-    )
-    assert (
-        scoped.repository_skipped["assembly_sources"]["repository_source_absent"] == 1
-    )
+    assert "assembly_sources" not in direct.repository_skipped
+    assert "assembly_sources" not in scoped.repository_skipped
     assert generate_model_report(postgres_store, mirrors, ORG, now=END) == direct.rows
 
 

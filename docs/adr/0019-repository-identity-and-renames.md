@@ -201,7 +201,7 @@ repository ID, so multi-forge namespaces are isolated without a slug-only
 fallback path. Deployments with pre-identity rows (`schema_version = 1` or null
 identity columns) must archive or backfill verified provider IDs before
 applying migration `0016_require_repository_identity`; see
-[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migration-0018).
+[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migrations-0018-and-0019).
 The implementation demonstrates both valid rename continuity and counted
 refusal across forks, reused names, historical boundaries, and offline exports.
 

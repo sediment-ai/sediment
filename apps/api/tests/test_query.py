@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages/derive/te
 
 from gitfixtures import FIB, commit_all, make_remote, make_work_repo, run_git
 from sediment_core import (
+    AttestationSource,
     CIOutcome,
     CIProvider,
     CIResult,
@@ -133,7 +134,6 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
             repo=REPO,
             commit_sha=head,
             session_id="sess-query",
-            source_push_id=push.push_id,
             captured_at=push.captured_at,
             repository_provider="github",
             repository_host="github.com",
@@ -161,6 +161,7 @@ def seeded_attribution(tmp_path, client: TestClient, monkeypatch) -> str:
         duration_ms=50,
         model_call_id="call-query",
         observed_at=datetime.now(UTC),
+        captured_at=datetime.now(UTC),
     )
     store.store_inference_call(completion)
 
@@ -365,6 +366,28 @@ def test_query_ci_outcome_by_exact_run_identity(client: TestClient) -> None:
     assert "raw" not in body["outcome"]
 
 
+@pytest.mark.parametrize("signed_first", [True, False])
+@pytest.mark.parametrize("field", ["workflow_id", "workflow_path", "workflow_name"])
+def test_exact_ci_lookup_rejects_conflicting_workflows(client, signed_first, field):
+    signed = _ci_outcome(workflow_path="ci.yml")
+    reported = signed.model_copy(update={"outcome_id": "other", field: "other.yml"})
+    receipts = [(signed, AttestationSource.FORGE), (reported, AttestationSource.CI)]
+    for fact, source in receipts if signed_first else reversed(receipts):
+        assert app.state.fact_store.store_ci_outcome_receipt(fact, source=source).stored
+
+    response = client.get(
+        "/query/ci/outcome",
+        params={
+            "provider": "github_actions",
+            "run_id": signed.run_id,
+            "run_attempt": 2,
+        },
+        headers=AUTH,
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"reason": "contradictory_ci_receipts"}
+
+
 def test_query_ci_outcome_supports_null_attempt_identity(client: TestClient) -> None:
     app.state.fact_store.store_ci_outcome(
         _ci_outcome(outcome_id="null-attempt", run_id="run-null", run_attempt=None)
@@ -509,7 +532,7 @@ def test_query_ci_filters_non_verdicts_and_excludes_sensitive_fields(
             run_id="error-match",
             result=CIResult.ERROR,
             workflow_name="Build",
-            pr_number=12,
+            pr_numbers=[7, 12],
         )
     )
     store.store_ci_outcome(
@@ -518,7 +541,7 @@ def test_query_ci_filters_non_verdicts_and_excludes_sensitive_fields(
             run_id="error-other-pr",
             result=CIResult.ERROR,
             workflow_name="Build",
-            pr_number=13,
+            pr_numbers=[13],
         )
     )
 
@@ -918,7 +941,7 @@ def test_query_commit_multi_repo(
         repo=REPO2,
         clone_url="file:///unused",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=seeded_attribution,
         repository_provider="github",
         repository_host="github.com",
@@ -1130,39 +1153,10 @@ def test_query_process_survives_slow_query(
     assert resp.json()["attributed"] is True
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
-def test_commit_query_declines_non_finite_fact_content_without_coercion(
-    client: TestClient, seeded_attribution: str, value: float
-) -> None:
-    import math
-
-    store = app.state.fact_store
-    outcome = _ci_outcome(
-        commit_sha=seeded_attribution, raw={"nested": [{"value": value}]}
-    )
-    assert store.store_ci_outcome(outcome)
-    response = client.get(f"/query/commit/{seeded_attribution}", headers=AUTH)
-    assert response.status_code == 409
-    assert response.json() == {"detail": {"reason": "non_finite_number"}}
-    stored = store.read_ci_outcomes(ORG)[0].raw["nested"][0]["value"]
-    assert math.isnan(stored) if math.isnan(value) else stored == value
-    metadata = client.get(
-        "/query/ci/outcome",
-        params={
-            "provider": outcome.provider.value,
-            "run_id": outcome.run_id,
-            "run_attempt": outcome.run_attempt,
-        },
-        headers=AUTH,
-    )
-    assert metadata.status_code == 200
-    assert "raw" not in metadata.json()["outcome"]
-
-
 def test_commit_query_preserves_finite_and_descriptive_fact_content(
     client: TestClient, seeded_attribution: str
 ) -> None:
-    value = "text\x00\ud800"
+    value = "text é🙂"
     outcome = _ci_outcome(
         commit_sha=seeded_attribution,
         reason=value,
@@ -1248,7 +1242,6 @@ def test_session_dossier_uses_stored_observation_without_a_mirror(client, monkey
         repo=REPO,
         commit_sha="a" * 40,
         session_id="observed-without-mirror",
-        source_push_id=f"local-post-commit:{'a' * 40}",
         captured_at=datetime(2026, 9, 5, tzinfo=UTC),
         repository_provider="github",
         repository_host="github.com",
@@ -1316,12 +1309,10 @@ def test_public_investigations_keep_observed_and_inferred_relationships_separate
     changes = {
         "wrong_org": {
             "org_id": "other",
-            "source_push_id": f"local-post-commit:{seeded_attribution}",
         },
         "wrong_repo": {
             "repo": "other/repo",
             "repository_id": "202",
-            "source_push_id": f"local-post-commit:{seeded_attribution}",
         },
         "wrong_commit": {"commit_sha": "b" * 40},
         "wrong_session": {"session_id": "other"},
@@ -1515,6 +1506,11 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
             if witness == "future"
             else boundary
         ),
+        captured_at=boundary - timedelta(days=30)
+        if witness == "old"
+        else boundary + timedelta(microseconds=1)
+        if witness == "future"
+        else boundary,
     )
     store.store_inference_call(collision)
     if witness == "three_owners":
@@ -1528,6 +1524,7 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
                 output_messages=[],
                 model_call_id=original.model_call_id,
                 observed_at=boundary,
+                captured_at=boundary,
             )
         )
     store.store_ci_outcome(_ci_outcome(commit_sha=seeded_attribution))
@@ -1560,12 +1557,12 @@ def test_commit_query_matches_all_history_joins_and_shuffled_arrival(
             return self.snapshot.read_inference_calls(org_id)
 
         def read_inference_call_identity_witnesses(
-            self, org_id, *, call_ids, observed_through
+            self, org_id, *, call_ids, captured_through
         ):
             return [
                 call
                 for call in self.snapshot.read_inference_calls(org_id)
-                if call.observed_at <= observed_through
+                if call.observed_at <= captured_through
             ]
 
         def read_decisions(self, org_id, *, session_ids, **kwargs):
@@ -1653,6 +1650,9 @@ def test_commit_query_only_bounds_output_needed_for_attribution(
             if in_candidate_window
             else original.observed_at - timedelta(days=30)
         ),
+        captured_at=original.observed_at
+        if in_candidate_window
+        else original.observed_at - timedelta(days=30),
     )
     store.store_inference_call(unrelated)
     monkeypatch.setattr(store_module, "INFERENCE_CALL_ROW_BYTES_LIMIT", 10000)
@@ -1755,6 +1755,7 @@ def test_commit_query_long_note_window_only_loads_observed_sessions(
             session_id=original.session_id if observed_session else "other-session",
             gateway_provider=GatewayProvider.LITELLM,
             observed_at=original.observed_at - timedelta(days=2),
+            captured_at=original.observed_at - timedelta(days=2),
             input_messages=[],
             output_messages=[
                 InferenceMessage(

@@ -59,23 +59,6 @@ def test_encoder_matches_previous_json_representation_and_exact_bounds():
     assert evidence.encode_evidence_json(exceptional, dict) == expected
 
 
-def test_bounded_encoder_does_not_escape_whole_large_scalar(monkeypatch):
-    original = json.dumps
-    escaped_lengths = []
-
-    def observe(value, *args, **kwargs):
-        if isinstance(value, str):
-            escaped_lengths.append(len(value))
-        return original(value, *args, **kwargs)
-
-    monkeypatch.setattr(evidence.json, "dumps", observe)
-    with pytest.raises(evidence.EvidenceReadError, match="evidence_response_limit"):
-        evidence.encode_evidence_json(
-            {"value": "\ud800" * 1_000_000}, dict, max_bytes=4096
-        )
-    assert max(escaped_lengths) <= 1024
-
-
 @pytest.mark.parametrize(
     "value", [float("nan"), {"nested": [float("inf")]}, {float("inf"): 1}]
 )

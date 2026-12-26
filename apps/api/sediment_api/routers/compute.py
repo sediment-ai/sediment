@@ -20,6 +20,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sediment_core import (
+    AttestationSource,
     ComputeAllocation,
     ComputeAllocationSource,
     FactStore,
@@ -27,7 +28,6 @@ from sediment_core import (
     UtcRepresentableDatetime,
 )
 
-from sediment_core.store import VerifiedSource
 
 from ..config import settings
 from ..deps import get_store, require_ingest
@@ -78,6 +78,16 @@ class ComputeAllocationRequest(BaseModel):
             "convert to a UTC instant"
         )
     )
+    allocation_seq: int | None = Field(
+        default=None,
+        ge=0,
+        le=2**63 - 1,
+        strict=True,
+        description=(
+            "The platform's increasing resize counter for this Session. It orders "
+            "allocations that share occurred_at"
+        ),
+    )
 
     @model_validator(mode="after")
     def _require_limit(self):
@@ -99,7 +109,7 @@ class ComputeAllocationRequest(BaseModel):
 )
 def ingest_compute_allocation(
     body: ComputeAllocationRequest,
-    source: VerifiedSource = Depends(require_ingest("ingest:compute")),
+    source: AttestationSource = Depends(require_ingest("ingest:compute")),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt:
     allocation = ComputeAllocation(
@@ -109,6 +119,7 @@ def ingest_compute_allocation(
         cpu_millicores=body.cpu_millicores,
         memory_bytes=body.memory_bytes,
         occurred_at=body.occurred_at,
+        allocation_seq=body.allocation_seq,
     )
     receipt = store.store_compute_allocation_receipt(allocation, source=source)
     return IngestReceipt(fact_id=receipt.fact_id, stored=receipt.stored)

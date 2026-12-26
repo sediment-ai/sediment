@@ -812,7 +812,6 @@ def test_installed_wheel_zipapp_post_commit_delivers_via_wal_outside_checkout(
                 "repository_id": "101",
                 "commit_sha": head,
                 "session_id": "sess-zipapp",
-                "source_push_id": f"local-post-commit:{head}",
             }
         ],
     }

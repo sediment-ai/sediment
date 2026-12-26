@@ -68,7 +68,6 @@ def _alias_scenario(tmp_path, store):
         session_id="session-1",
         repo=push.repo,
         commit_sha=head,
-        source_push_id=push.push_id,
         captured_at=T0,
         **identity,
     )
@@ -107,9 +106,7 @@ def _attribution(row, repo):
     )
 
 
-def test_one_unresolved_observation_is_counted_once_in_public_assembly(
-    tmp_path, postgres_store
-):
+def test_observation_survives_the_loss_of_the_first_push(tmp_path, postgres_store):
     _, mirrors, push, _, _, _ = _identified_scenario(tmp_path, postgres_store)
     later = Push.model_validate(
         {
@@ -126,7 +123,7 @@ def test_one_unresolved_observation_is_counted_once_in_public_assembly(
     result = assemble_attributed_completions_result(postgres_store, mirrors, ORG)
     assert len(postgres_store.read_session_commit_observations(ORG)) == 1
     assert result.rows
-    assert result.skipped["repository_source_absent"] == 1
+    assert "repository_source_absent" not in result.skipped
 
 
 def test_qualified_aliases_are_canonical_after_assembly_and_bundle(

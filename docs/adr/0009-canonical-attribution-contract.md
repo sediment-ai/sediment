@@ -31,7 +31,7 @@ integer `quarantine_revision`, and nullable full `policy_digest`.
 
 Rollouts carry repository-qualified `commits` entries. Recovery samples name
 both sides symmetrically with `failed_inference_call_ids` and
-`fixed_inference_call_ids`. [ADR 0015](0015-lossless-values-and-bundle-v2.md)
+`fixed_inference_call_ids`. [ADR 0032](0032-fact-clocks-attestation-and-native-json.md)
 defines lossless container encoding. [ADR 0016](0016-bundle-derivation-consistency.md)
 and [ADR 0019](0019-repository-identity-and-renames.md) define validation and
 repository identity for the supported version-4 bundle.

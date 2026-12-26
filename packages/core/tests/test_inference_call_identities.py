@@ -48,6 +48,7 @@ def _call(identity, *, org_id="acme", observed_at=BOUNDARY):
             )
         ],
         observed_at=observed_at,
+        captured_at=observed_at,
         raw={"payload": "y" * 100_000},
     )
 
@@ -75,7 +76,7 @@ def test_identity_read_preserves_complete_aliases_and_historical_visibility(
     event.listen(postgres_engine, "before_cursor_execute", capture)
     try:
         identities = postgres_store.read_inference_call_identities(
-            "acme", observed_through=BOUNDARY, limit=2
+            "acme", captured_through=BOUNDARY, limit=2
         )
     finally:
         event.remove(postgres_engine, "before_cursor_execute", capture)
@@ -101,18 +102,18 @@ def test_identity_read_preserves_complete_aliases_and_historical_visibility(
     with postgres_store.read_snapshot() as snapshot:
         assert (
             snapshot.read_inference_call_identities(
-                "acme", observed_through=BOUNDARY, limit=2
+                "acme", captured_through=BOUNDARY, limit=2
             )
             == identities
         )
         with pytest.raises(OperationalReportLimitExceeded, match="identity.*1"):
             snapshot.read_inference_call_identities(
-                "acme", observed_through=BOUNDARY, limit=1
+                "acme", captured_through=BOUNDARY, limit=1
             )
         # A refused read leaves the snapshot usable.
         assert (
             snapshot.read_inference_call_identities(
-                "acme", observed_through=BOUNDARY, limit=2
+                "acme", captured_through=BOUNDARY, limit=2
             )
             == identities
         )
@@ -122,14 +123,14 @@ def test_identity_read_preserves_complete_aliases_and_historical_visibility(
 def test_identity_read_requires_positive_row_budget(postgres_store, limit):
     with pytest.raises(ValueError, match="limit"):
         postgres_store.read_inference_call_identities(
-            "acme", observed_through=BOUNDARY, limit=limit
+            "acme", captured_through=BOUNDARY, limit=limit
         )
 
 
 def test_identity_read_requires_aware_boundary(postgres_store):
     with pytest.raises(ValueError, match="aware"):
         postgres_store.read_inference_call_identities(
-            "acme", observed_through=datetime(2026, 9, 7), limit=1
+            "acme", captured_through=datetime(2026, 9, 7), limit=1
         )
 
 
@@ -159,7 +160,7 @@ def test_alias_readers_keep_empty_facts_and_preserve_tool_collisions(
     event.listen(postgres_engine, "before_cursor_execute", capture)
     try:
         identities = postgres_store.read_inference_call_identities(
-            "acme", observed_through=BOUNDARY, limit=4
+            "acme", captured_through=BOUNDARY, limit=4
         )
         evidence = postgres_store.read_compatibility_inference_evidence(
             "acme", "same", limit=4
@@ -195,7 +196,7 @@ def test_alias_budget_precedes_transfer_and_counts_all_sources(
         assert (
             len(
                 snapshot.read_inference_call_identities(
-                    "acme", observed_through=BOUNDARY, limit=2
+                    "acme", captured_through=BOUNDARY, limit=2
                 )
             )
             == 2
@@ -210,17 +211,17 @@ def test_alias_budget_precedes_transfer_and_counts_all_sources(
             monkeypatch.setattr(store, "INFERENCE_ALIAS_BYTES_LIMIT", budget * 2 - 1)
             with pytest.raises(OperationalReportLimitExceeded, match="byte"):
                 snapshot.read_inference_call_identities(
-                    "acme", observed_through=BOUNDARY, limit=2
+                    "acme", captured_through=BOUNDARY, limit=2
                 )
             monkeypatch.setattr(store, "INFERENCE_ALIAS_BYTES_LIMIT", budget * 2)
             monkeypatch.setattr(store, "INFERENCE_CALL_ROW_BYTES_LIMIT", budget - 1)
             with pytest.raises(OperationalReportLimitExceeded, match="byte"):
                 snapshot.read_inference_call_identities(
-                    "acme", observed_through=BOUNDARY, limit=2
+                    "acme", captured_through=BOUNDARY, limit=2
                 )
             with pytest.raises(OperationalReportLimitExceeded, match="exceeds 1"):
                 snapshot.read_inference_call_identities(
-                    "acme", observed_through=BOUNDARY, limit=1
+                    "acme", captured_through=BOUNDARY, limit=1
                 )
         finally:
             event.remove(postgres_engine, "before_cursor_execute", record)

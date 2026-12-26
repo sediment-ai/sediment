@@ -66,6 +66,7 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
         gateway_provider="litellm",
         model="model",
         observed_at=AT - timedelta(minutes=1),
+        captured_at=AT - timedelta(minutes=1),
         input_messages=[
             InferenceMessage(role="user", parts=[TextPart(content="write fibonacci")])
         ],
@@ -80,7 +81,7 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
         repo="acme/old",
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=sha,
         captured_at=AT,
         **IDENTITY,
@@ -91,7 +92,6 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
         repo=push.repo,
         commit_sha=sha,
         session_id=call.session_id,
-        source_push_id=push.push_id,
         captured_at=AT,
         **IDENTITY,
     )

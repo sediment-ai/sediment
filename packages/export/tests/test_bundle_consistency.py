@@ -28,6 +28,7 @@ def _identity(call):
         org_id=call.org_id,
         session_id=call.session_id,
         observed_at=call.observed_at,
+        captured_at=call.captured_at,
         call_ids=tuple(sorted(model_call_ids(call))),
     )
 
@@ -158,6 +159,7 @@ def test_complete_identity_population_keeps_outside_cohort_ambiguity(
         update={
             "inference_call_id": "outside",
             "observed_at": call.observed_at - timedelta(days=60),
+            "captured_at": call.observed_at - timedelta(days=60),
             "session_id": call.session_id if same_session else "outside-session",
             "gateway_provider": GatewayProvider.PORTKEY,
             "output_messages": [
@@ -273,7 +275,13 @@ def test_identity_population_is_explicit_bounded_and_historical(tmp_path, monkey
         None,
         (),
         (witness, witness),
-        (replace(witness, observed_at=bundle.as_of + timedelta(microseconds=1)),),
+        (
+            replace(
+                witness,
+                observed_at=bundle.as_of + timedelta(microseconds=1),
+                captured_at=bundle.as_of + timedelta(microseconds=1),
+            ),
+        ),
     ):
         with pytest.raises(BundleValidationError, match="identity|as_of"):
             validate_derived_bundle(replace(bundle, inference_call_identities=invalid))
@@ -313,6 +321,7 @@ def _continued_calls():
             "inference_call_id": "inference-2",
             "model_call_id": "call-2",
             "observed_at": first.observed_at + timedelta(seconds=1),
+            "captured_at": first.observed_at + timedelta(seconds=1),
             "input_messages": first.input_messages
             + first.output_messages
             + [InferenceMessage(role="user", parts=[TextPart(content="continue")])],
@@ -481,13 +490,19 @@ def test_identity_agreement_compares_dst_fold_instants_without_changing_facts(
     from zoneinfo import ZoneInfo
 
     at = datetime(2026, 10, 25, 1, 30, tzinfo=ZoneInfo("Europe/London"), fold=fold)
-    call = _bundle().inference_calls[0].model_copy(update={"observed_at": at})
+    call = (
+        _bundle()
+        .inference_calls[0]
+        .model_copy(update={"observed_at": at, "captured_at": at})
+    )
     bundle = _calls_bundle((call,))
     bundle = replace(
         bundle,
         inference_call_identities=(
             replace(
-                bundle.inference_call_identities[0], observed_at=at.astimezone(UTC)
+                bundle.inference_call_identities[0],
+                observed_at=at.astimezone(UTC),
+                captured_at=at.astimezone(UTC),
             ),
         ),
     )
@@ -513,8 +528,18 @@ def test_identity_writer_orders_dst_folds_by_instant(tmp_path):
         rollouts=(),
         as_of=second.astimezone(UTC),
         inference_call_identities=(
-            replace(witness, inference_call_id="a-later", observed_at=second),
-            replace(witness, inference_call_id="z-earlier", observed_at=first),
+            replace(
+                witness,
+                inference_call_id="a-later",
+                observed_at=second,
+                captured_at=second,
+            ),
+            replace(
+                witness,
+                inference_call_id="z-earlier",
+                observed_at=first,
+                captured_at=first,
+            ),
         ),
     )
     write_derived_bundle(bundle, tmp_path / "order")
@@ -541,14 +566,29 @@ def test_repeated_hour_bundle_roundtrip_preserves_chronology_and_export(
     if evidence == "calls":
         calls = [
             calls[0].model_copy(
-                update={"inference_call_id": "z-earlier", "observed_at": early}
+                update={
+                    "inference_call_id": "z-earlier",
+                    "observed_at": early,
+                    "captured_at": early,
+                }
             ),
             calls[1].model_copy(
-                update={"inference_call_id": "a-later", "observed_at": late}
+                update={
+                    "inference_call_id": "a-later",
+                    "observed_at": late,
+                    "captured_at": late,
+                }
             ),
         ]
     else:
-        calls = [calls[0].model_copy(update={"observed_at": early.astimezone(UTC)})]
+        calls = [
+            calls[0].model_copy(
+                update={
+                    "observed_at": early.astimezone(UTC),
+                    "captured_at": early.astimezone(UTC),
+                }
+            )
+        ]
         decisions = [
             _decision(decision_id="z-earlier", occurred_at=early, accepted=False),
             _decision(decision_id="a-later", occurred_at=late, accepted=True),

@@ -110,7 +110,7 @@ def push(source_id="push", **changes):
         repository_id="101",
         clone_url="https://github.com/acme-corp/alpha.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=SHA,
         captured_at=T0,
     )
@@ -141,49 +141,25 @@ def test_exact_fact_projection_must_agree_with_declared_source(identity_api):
     assert context.resolve_fact(push("absent")).reason == "repository_source_absent"
 
 
-def test_observation_uses_exact_identified_source_push(identity_api):
-    source = evidence("push", repo=SLUG_B)
+@pytest.mark.parametrize(
+    "push_row",
+    [None, evidence("push", repository_id="202"), evidence("push", repo=SLUG_B)],
+)
+def test_observation_proves_its_own_repository_without_a_push(identity_api, push_row):
     observation = evidence(
         "observation",
         repository_id="101",
         source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
-        source_push_id="push",
     )
-    for population in permutations((observation, source)):
+    rows = (observation,) if push_row is None else (observation, push_row)
+    for population in permutations(rows):
         context = identity_api.build_repository_context(population, (), ORG, as_of=T1)
         result = context.resolve_source(
             FactTable.SESSION_COMMIT_OBSERVATIONS, "observation"
         )
-        assert result.key == context.resolve_source(FactTable.PUSHES, "push").key
-        assert result.repo == SLUG_A
-        assert set(result.evidence) == {source, observation}
+        assert result.key.identity.repository_id == "101"
+        assert result.evidence == (observation,)
         assert context.skipped == {}
-
-
-@pytest.mark.parametrize(
-    ("source", "reason"),
-    [
-        (None, "repository_source_absent"),
-        (evidence("push", repository_id="202"), "repository_identity_conflict"),
-        (evidence("push", org_id="other-corp"), "repository_source_absent"),
-    ],
-)
-def test_identified_observation_declines_unproved_sources(identity_api, source, reason):
-    observation = evidence(
-        "observation",
-        source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
-        source_push_id="push",
-        repository_id="101",
-    )
-    rows = (observation,) if source is None else (observation, source)
-    context = identity_api.build_repository_context(rows, (), ORG, as_of=T1)
-    assert (
-        context.resolve_source(
-            FactTable.SESSION_COMMIT_OBSERVATIONS, "observation"
-        ).reason
-        == reason
-    )
-    assert context.skipped == {reason: 1}
 
 
 def test_conflicting_source_copies_never_select_a_winner(identity_api):
@@ -205,20 +181,6 @@ def test_conflicting_source_copies_never_select_a_winner(identity_api):
     )
     assert context.resolve_source(FactTable.PUSHES, "same").key
     assert context.skipped == {}
-
-
-def test_conflicting_source_push_declines_observation(identity_api):
-    observation = evidence(
-        "observation",
-        source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
-        source_push_id="push",
-    )
-    rows = (observation, evidence("push"), evidence("push", repository_id="202"))
-    context = identity_api.build_repository_context(rows, (), ORG, as_of=T1)
-    assert context.resolve_source(
-        FactTable.SESSION_COMMIT_OBSERVATIONS, "observation"
-    ).reason == ("repository_identity_conflict")
-    assert context.skipped == {"repository_identity_conflict": 2}
 
 
 def test_rename_chain_cycle_is_claim_evidence_not_current_name(identity_api):
@@ -452,7 +414,6 @@ def test_real_ci_and_observation_facts_share_projection_owner(identity_api):
         repository_id="101",
         commit_sha=SHA,
         session_id="session",
-        source_push_id="push",
         captured_at=T0,
     )
     rows = (
@@ -461,12 +422,11 @@ def test_real_ci_and_observation_facts_share_projection_owner(identity_api):
         evidence(
             "observation",
             source_table=FactTable.SESSION_COMMIT_OBSERVATIONS,
-            source_push_id="push",
         ),
     )
     context = identity_api.build_repository_context(rows, (), ORG, as_of=T1)
     assert context.resolve_fact(ci).key == context.resolve_fact(observation).key
-    altered = observation.model_copy(update={"source_push_id": "other"})
+    altered = observation.model_copy(update={"repository_id": "202"})
     assert context.resolve_fact(altered).reason == "repository_identity_conflict"
 
 
@@ -520,7 +480,6 @@ def test_future_rename_boundary_and_input_mutation_cannot_change_context(
         {"repository_id": "001"},
         {"repository_host": "https://github.com"},
         {"role": "head_repo"},
-        {"source_push_id": "not-an-observation"},
         {"captured_at": T0.replace(tzinfo=None)},
     ],
 )
@@ -664,7 +623,7 @@ def test_package_exports_frozen_resolver_contract(identity_api):
     for name in names:
         assert getattr(sediment_derive, name) is getattr(identity_api, name)
         assert name in sediment_derive.__all__
-    assert identity_api.REPOSITORY_IDENTITY_POLICY_VERSION == "2"
+    assert identity_api.REPOSITORY_IDENTITY_POLICY_VERSION == "3"
     assert (
         frozenset(
             (

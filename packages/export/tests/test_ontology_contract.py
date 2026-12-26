@@ -6,13 +6,28 @@ from datetime import timedelta
 from random import Random
 
 import pytest
-from sediment_core import CIOutcome, DeveloperDecision, FactTable, Push
+from sediment_core import (
+    AttestationSource,
+    CIOutcome,
+    CIResult,
+    DeveloperDecision,
+    FactTable,
+    InferenceCall,
+    Push,
+    PushCommitCoverage,
+    SessionCommitObservation,
+)
+from sediment_core.postgres_schema import push_commits, pushes
 from sediment_derive import MirrorManager
 from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import derive_ci_resolution_result
+from sediment_derive.repository_context import read_repository_context
 from sediment_export import build_derived_bundle
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import DerivationScope
 from sediment_export.jsonl import write_jsonl
+from sqlalchemy import NullPool, create_engine, insert, select
+from sqlalchemy.exc import IntegrityError
 
 from packages.derive.tests.gitfixtures import (
     isolate_ontology_git,
@@ -20,6 +35,7 @@ from packages.derive.tests.gitfixtures import (
     make_work_repo,
     run_git,
 )
+from packages.export.tests.export_factories import tool_call
 from packages.export.tests.ontology_fixtures import BETA_AS_OF, CUTOFF, START, deliver
 
 
@@ -61,7 +77,6 @@ def _repository_evidence_without_receipt(item):
         item.repository_provider,
         item.repository_host,
         item.repository_id,
-        item.source_push_id,
     )
 
 
@@ -502,3 +517,244 @@ def test_restored_evidence_is_independent_of_revision_allocation(
     assert _normalized_training(
         first_training, first.quarantine_revision
     ) == _normalized_training(second_training, second.quarantine_revision)
+
+
+def _replace(facts, kind, identifier, **changes):
+    key = {
+        InferenceCall: "inference_call_id",
+        CIOutcome: "outcome_id",
+        Push: "push_id",
+        SessionCommitObservation: "observation_id",
+    }[kind]
+    return [
+        fact.model_copy(update=changes)
+        if isinstance(fact, kind) and getattr(fact, key) == identifier
+        else fact
+        for fact in facts
+    ]
+
+
+def test_tool_arguments_reach_the_sft_target_unchanged(
+    ontology_facts, replay, tmp_path
+):
+    arguments = {
+        "zeta": {"y": 1.0, "b": 1, "a": [100.0, 100, {"q": 2, "c": -0.0}]},
+        "alpha": 1e2,
+        "mid": 2**60,
+    }
+    [recursive] = [
+        fact
+        for fact in ontology_facts
+        if isinstance(fact, InferenceCall) and fact.inference_call_id == "recursive"
+    ]
+    [answer] = recursive.output_messages
+    call = tool_call("tool-1", "Edit", arguments)
+    changed = answer.model_copy(update={"parts": [*answer.parts, call]})
+    _, mirrors, bundle = replay(
+        _replace(ontology_facts, InferenceCall, "recursive", output_messages=[changed])
+    )
+    raw, _ = _training(bundle, mirrors, tmp_path / "out")["sft"]
+    [target] = json.loads(raw)["completion"]
+    [emitted] = target["tool_calls"]
+    # Compare text: a dict ignores key order, and Python calls 1 equal to 1.0.
+    assert json.dumps(emitted["function"]["arguments"]) == json.dumps(arguments)
+
+
+@pytest.mark.parametrize("signed_first", [True, False])
+@pytest.mark.parametrize("agrees", [True, False])
+def test_signed_and_integration_receipts_resolve_in_either_order(
+    ontology_facts, postgres_store_factory, tmp_path, signed_first, agrees
+):
+    [green] = [
+        fact
+        for fact in ontology_facts
+        if isinstance(fact, CIOutcome) and fact.outcome_id == "green"
+    ]
+    rest = [fact for fact in ontology_facts if fact is not green]
+    receipts = [
+        (green, AttestationSource.FORGE),
+        (
+            green.model_copy(
+                update={
+                    "outcome_id": "integration",
+                    "result": CIResult.PASSED if agrees else CIResult.FAILED,
+                }
+            ),
+            AttestationSource.CI,
+        ),
+    ]
+    _, store = postgres_store_factory()
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    deliver(store, mirrors, rest)
+    for fact, source in receipts if signed_first else reversed(receipts):
+        assert store.store_ci_outcome_receipt(fact, source=source).stored
+        assert not store.store_ci_outcome_receipt(fact, source=source).stored
+    ids = {"green", "integration"}
+    outcomes = store.read_ci_outcomes("alpha")
+    assert {o.outcome_id: o.attestation for o in outcomes if o.outcome_id in ids} == {
+        "green": AttestationSource.FORGE,
+        "integration": AttestationSource.CI,
+    }
+    with store.read_snapshot() as snapshot:
+        result = derive_ci_resolution_result(
+            outcomes, repository_context=read_repository_context(snapshot, "alpha")
+        )
+    resolved = [
+        item for item in result.resolutions if ids & set(item.source_outcome_ids)
+    ]
+    bundle = _snapshot(store, mirrors, "alpha")
+    [rollout] = bundle.rollouts
+    raw, _ = _training(bundle, mirrors, tmp_path / "out")["diff-sft"]
+    metadata = json.loads(raw)["metadata"]
+    # The developer's accept trains either way; a contradiction proves no verdict.
+    assert metadata["eligibility_source"] == "explicit_accept"
+    if agrees:
+        [resolution] = resolved
+        assert resolution.verdict == "passed"
+        assert set(resolution.source_outcome_ids) == ids
+        assert {o.outcome_id for o in rollout.terminal_outcomes} == ids
+    else:
+        assert resolved == []
+        assert result.skipped["conflicting_run_identity"] == 1
+        assert rollout.terminal_outcomes == []
+
+
+def test_an_event_received_after_the_cutoff_stays_out(
+    ontology_facts, postgres_store_factory, tmp_path
+):
+    late = CUTOFF + timedelta(seconds=1)
+    facts = _replace(
+        ontology_facts, CIOutcome, "green", occurred_at=START, captured_at=late
+    )
+    facts = _replace(
+        facts,
+        SessionCommitObservation,
+        "note",
+        occurred_at=START,
+        captured_at=late,
+    )
+    facts = _replace(facts, InferenceCall, "alternative", captured_at=late)
+    _, store = postgres_store_factory()
+    deliver(store, MirrorManager(tmp_path / "mirrors"), facts)
+    # The events happened before the cutoff, but Sediment couldn't know them.
+    visible = dict(captured_through=CUTOFF)
+    assert [c.outcome_id for c in store.read_ci_outcomes("alpha", **visible)] == ["red"]
+    assert store.read_session_commit_observations("alpha", as_of=CUTOFF) == []
+    assert {
+        call.inference_call_id
+        for call in store.read_inference_call_summaries("alpha", **visible)
+    } == {"recursive"}
+    assert len(store.read_inference_call_summaries("alpha")) == 2
+
+
+def test_push_commits_reference_only_their_own_tenant_and_repository(
+    ontology_facts, ontology_history, postgres_store_factory, tmp_path
+):
+    url, store = postgres_store_factory()
+    engine = create_engine(url, poolclass=NullPool)
+    deliver(store, MirrorManager(tmp_path / "mirrors"), ontology_facts)
+    with engine.connect() as connection:
+        keys = {
+            row.push_id: row
+            for row in connection.execute(
+                select(pushes.c.push_id, pushes.c.org_id, pushes.c.repository_pk)
+            )
+        }
+    alpha, beta = keys["both"], keys["last"]
+    for org, repository in (
+        (beta.org_id, alpha.repository_pk),
+        (alpha.org_id, beta.repository_pk),
+        (beta.org_id, beta.repository_pk),
+    ):
+        with pytest.raises(IntegrityError) as error, engine.begin() as connection:
+            connection.execute(
+                insert(push_commits).values(
+                    org_id=org,
+                    repository_pk=repository,
+                    push_id=alpha.push_id,
+                    ordinal=0,
+                    commit_sha=ontology_history.head,
+                )
+            )
+        assert error.value.orig.diag.constraint_name == "fk_push_commits_push"
+
+
+def test_a_payload_cannot_choose_its_own_source(ontology_facts, postgres_store_factory):
+    _, store = postgres_store_factory()
+    [green] = [
+        fact
+        for fact in ontology_facts
+        if isinstance(fact, CIOutcome) and fact.outcome_id == "green"
+    ]
+    [note] = [f for f in ontology_facts if isinstance(f, SessionCommitObservation)]
+    forged = {"attestation": AttestationSource.FORGE}
+    ingest = store.requiring_source()
+    ingest.store_ci_outcome_receipt(
+        green.model_copy(update=forged), source=AttestationSource.CI
+    )
+    ingest.store_session_commit_observation(
+        note.model_copy(update=forged), source=AttestationSource.CLIENT
+    )
+    assert [o.attestation for o in store.read_ci_outcomes("alpha")] == [
+        AttestationSource.CI
+    ]
+    assert [o.attestation for o in store.read_session_commit_observations("alpha")] == [
+        AttestationSource.CLIENT
+    ]
+
+
+def test_an_incomplete_commit_list_withholds_no_evidence(
+    ontology_facts, ontology_history, replay
+):
+    """Coverage says what the forge listed; it never narrows the pushed range."""
+    _, _, original = replay(ontology_facts)
+    for coverage, commits, declared in (
+        (PushCommitCoverage.PARTIAL, [ontology_history.head], 2),
+        (PushCommitCoverage.UNKNOWN, [], None),
+    ):
+        store, _, bundle = replay(
+            _replace(
+                ontology_facts,
+                Push,
+                "both",
+                commit_shas=commits,
+                commit_coverage=coverage,
+                declared_commit_count=declared,
+            )
+        )
+        [push] = store.read_pushes("alpha")
+        assert (push.commit_coverage, push.commit_shas) == (coverage, commits)
+        assert _evidence(bundle) == _evidence(original)
+
+
+@pytest.mark.parametrize("side", ["input_messages", "output_messages"])
+def test_changed_content_trains_no_objective(ontology_facts, replay, tmp_path, side):
+    """Both calls lose the same way, so equal replacements can't pair or match."""
+    facts = []
+    for fact in ontology_facts:
+        if isinstance(fact, InferenceCall) and fact.org_id == "alpha":
+            [first, *rest] = getattr(fact, side)
+            parts = [
+                part.model_copy(update={"content": f"{part.content}\n\x00"})
+                for part in first.parts
+            ]
+            fact = fact.model_copy(
+                update={side: [first.model_copy(update={"parts": parts}), *rest]}
+            )
+        facts.append(fact)
+    store, mirrors, bundle = replay(facts)
+    assert all(
+        call.ingest_transformations for call in store.read_inference_calls("alpha")
+    )
+    outputs = _training(bundle, mirrors, tmp_path / "out")
+    assert outputs["sft"][0] == outputs["dpo"][0] == b""
+    # Three attributed files name the two calls. SFT drops the reject first.
+    assert outputs["sft"][1]["transformed_content"] == 2
+    assert outputs["dpo"][1]["transformed_content"] == 3
+    raw, skipped = outputs["diff-sft"]
+    if side == "input_messages":
+        assert raw == b"" and skipped["transformed_content"] == 1
+    else:
+        # The commit supplies this target, so a changed output is never emitted.
+        assert json.loads(raw)["metadata"]["eligibility_source"] == "explicit_accept"
+        assert "transformed_content" not in skipped

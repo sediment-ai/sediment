@@ -46,6 +46,7 @@ def _call(identifier, text, at=T0, session="session"):
             InferenceMessage(role="assistant", parts=[TextPart(content=text)])
         ],
         observed_at=at,
+        captured_at=at,
     )
 
 
@@ -88,6 +89,18 @@ def _history(tmp_path, store, *, older_commit=False):
     mirrors = MirrorManager(str(tmp_path / "mirrors"))
     mirrors.ensure(first)
     return mirrors, first, second, target
+
+
+def test_late_call_cannot_displace_a_visible_match(tmp_path, postgres_store):
+    mirrors, _, _, target = _history(tmp_path, postgres_store)
+    received = T0 + timedelta(seconds=1)
+    postgres_store.store_inference_call(_call("visible", FIB + "\nextra_token"))
+    postgres_store.store_inference_call(
+        _call("late", FIB).model_copy(update={"captured_at": received})
+    )
+    for boundary, expected in ((T0, "visible"), (received, "late")):
+        rows = _target_and_oracle(postgres_store, mirrors, target, boundary=boundary)
+        assert [row.inference_call_id for row in rows] == [expected]
 
 
 @pytest.mark.parametrize("count", [255, 256, 257, 1000])
@@ -271,7 +284,7 @@ def test_capped_non_head_membership_and_fallbacks(
 ):
     mirrors, first, second, target = _history(tmp_path, postgres_store)
     postgres_store.quarantine_fact(ORG, FactTable.PUSHES, first.push_id, reason="test")
-    before = {"created": "0" * 40, "unknown": "f" * 40, "empty": second.after_sha}.get(
+    before = {"created": None, "unknown": "f" * 40, "empty": second.after_sha}.get(
         mode, first.before_sha
     )
     owner = first.model_copy(
@@ -299,7 +312,7 @@ def test_capped_non_head_membership_and_fallbacks(
 def test_head_fallback_ownership(tmp_path, postgres_store, mode):
     mirrors, first, second, target = _history(tmp_path, postgres_store)
     postgres_store.quarantine_fact(ORG, FactTable.PUSHES, first.push_id, reason="test")
-    before = {"created": "0" * 40, "unknown": "f" * 40, "empty": target}.get(
+    before = {"created": None, "unknown": "f" * 40, "empty": target}.get(
         mode, first.before_sha
     )
     owner = first.model_copy(

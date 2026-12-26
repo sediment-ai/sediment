@@ -1,6 +1,6 @@
 # ADR 0013 — Session-to-commit observation time is a Fact
 
-Status: accepted (amended: direct `post-commit` HTTP capture replaces `refs/notes/sediment`)
+Status: superseded by [ADR 0032](0032-fact-clocks-attestation-and-native-json.md)
 
 [ADR 0019](0019-repository-identity-and-renames.md) amends repository qualification
 and deduplication for observations with captured provider repository identity.

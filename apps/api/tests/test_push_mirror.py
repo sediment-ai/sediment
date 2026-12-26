@@ -505,12 +505,12 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     """Synthetic capture survives storage and both artifacts.
 
     Git creates the patch and note; authenticated routes create every Fact.
-    One unsupported training string remains lossless in the canonical bundle.
+    One output that ingest changed stays in the bundle and never trains.
     Reversing stored Fact arrival preserves the exact artifact and row bytes.
     """
     from datetime import timedelta
 
-    from sediment_core import FactStore, FactTable
+    from sediment_core import AttestationSource, FactStore, FactTable
     from sediment_derive import split_of
     from sediment_export import (
         SFTPolicy,
@@ -530,7 +530,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     from sediment_export.sft import to_export_rows
     from sqlalchemy import create_engine
 
-    prompt = '[{"type":"text","text":"literal, not an encoded message"}]\nλ\x00'
+    prompt = '[{"type":"text","text":"literal, not an encoded message"}]\nλ'
     completion = 'counter = 1\n++counter\nlabel = "λ"\n'
     session_id = "foundation-corpus"
     remote, base = _make_remote(tmp_path)
@@ -608,7 +608,6 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                     "repository_id": "186853002",
                     "commit_sha": head,
                     "session_id": session_id,
-                    "source_push_id": push.json()["fact_id"],
                 }
             ],
         },
@@ -665,14 +664,16 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     )
     assert ci.status_code == 200
     store = app.state.fact_store
+    [outcome] = store.read_ci_outcomes(settings.org_id)
+    assert outcome.attestation == AttestationSource.CI
     [observation] = store.read_session_commit_observations(settings.org_id)
     assert (
         observation.org_id,
         observation.repo,
         observation.commit_sha,
         observation.session_id,
-        observation.source_push_id,
-    ) == (settings.org_id, REPO, head, session_id, push.json()["fact_id"])
+        observation.attestation.value,
+    ) == (settings.org_id, REPO, head, session_id, "client_self_asserted")
     captured = build_derived_bundle(store, mirrors, settings.org_id)
     assert [call.inference_call_id for call in captured.inference_calls] == call_ids
     assert [
@@ -691,15 +692,14 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     assert {
         row.provenance.policy_version for row in captured.attributed_completions
     } == {"5"}
-    assert captured.rollouts[0].provenance.policy_version == "4"
+    assert captured.rollouts[0].provenance.policy_version == "5"
 
     populations = [captured]
     engine = create_engine(postgres_database_factory())
     try:
         reversed_store = FactStore(engine)
         reversed_store.store_decision(decision)
-        for fact in reversed(store.read_ci_outcomes(settings.org_id)):
-            reversed_store.store_ci_outcome(fact)
+        reversed_store.store_ci_outcome_receipt(outcome, source=AttestationSource.CI)
         for fact in reversed(store.read_pushes(settings.org_id)):
             reversed_store.store_push(fact)
         reversed_store.store_session_commit_observation(observation)
@@ -721,7 +721,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         restored = read_derived_bundle(destination)
         assert restored == captured
         assert restored.inference_calls[-1].output_messages[0].parts[0].content == (
-            completion + "\ud800"
+            completion + "\ufffd"
         )
         bundle_bytes.append({p.name: p.read_bytes() for p in destination.iterdir()})
         calls = {call.inference_call_id: call for call in restored.inference_calls}
@@ -740,7 +740,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
             )
         rollouts = project_sediment_rollouts(restored.rollouts)
         assert len(rollouts.rows) == 2
-        assert rollouts.skipped == {"unrepresentable_unicode": 1}
+        assert rollouts.skipped == {"transformed_content": 1}
         tasks = project_sediment_tasks(
             restored.rollouts, mirrors, VerifierCommands.empty()
         )
@@ -766,7 +766,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     # factual consumers interpret CI or merge membership. All-history readers
     # have no historical cutoff; a late observation belongs only to the scoped
     # negative control. A different commit can still prove that the Session reached
-    # some commit. A repository contradicting its source Push proves no binding.
+    # some commit.
     from sediment_api.services.operational_reports import (
         generate_operational_model_report,
     )
@@ -778,12 +778,10 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         "late": {"captured_at": scope.as_of + timedelta(microseconds=1)},
         "wrong_org": {
             "org_id": "other",
-            "source_push_id": f"local-post-commit:{head}",
         },
         "wrong_repo": {
             "repo": "other/repo",
             "repository_id": "202",
-            "source_push_id": f"local-post-commit:{head}",
         },
         "wrong_commit": {"commit_sha": "b" * 40},
         "wrong_session": {"session_id": "other"},
@@ -795,7 +793,6 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     ] + [
         ("store_decision", decision),
         ("store_push", store.read_pushes(settings.org_id)[0]),
-        ("store_ci_outcome", store.read_ci_outcomes(settings.org_id)[0]),
         (
             "store_pull_request_merge",
             store.read_pull_request_merges(settings.org_id)[0],
@@ -805,6 +802,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         engine = create_engine(postgres_database_factory())
         try:
             population = FactStore(engine)
+            population.store_ci_outcome_receipt(outcome, source=AttestationSource.CI)
             for method, fact in reversed(source_facts):
                 getattr(population, method)(fact)
             if change is not None:
@@ -919,7 +917,7 @@ def test_mirror_refresh_target_without_context_rejects_null_repo(
         repository_id="101",
         clone_url="https://github.com/acme/repo.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=datetime.now(UTC),
     )

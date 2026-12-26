@@ -62,6 +62,7 @@ def _inference_call(
         duration_ms=50,
         model_call_id=call_id,
         observed_at=AT,
+        captured_at=AT,
     )
 
 
@@ -262,6 +263,7 @@ def test_model_call_id_and_structured_tool_call_id_join_the_same_fact() -> None:
         ],
         model_call_id="model-v2",
         observed_at=AT,
+        captured_at=AT,
     )
     via_model = _decision("model-v2", file_path="a.py")
     via_tool = _decision("toolu-v2", file_path="b.py")

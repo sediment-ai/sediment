@@ -23,7 +23,7 @@ def item(content, identifier="call"):
 
 
 def session(identifier, *items, commit=False):
-    match = core.ContextCommitMatch("observation", "push", T0) if commit else None
+    match = core.ContextCommitMatch("observation", T0) if commit else None
     return core.ContextScanSession(identifier, match), items
 
 
@@ -200,6 +200,7 @@ def test_real_postgres_ingest_and_scope_order_preserve_discovery_bytes(
             session_id=session_id,
             gateway_provider="litellm",
             observed_at=T0,
+            captured_at=T0,
             input_messages=[
                 core.InferenceMessage(role="user", parts=[core.TextPart(content=text)])
             ],

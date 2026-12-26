@@ -44,6 +44,7 @@ from sediment_core import (
     ScalarIdentity,
     SessionCommitObservation,
     UtcRepresentableDatetime,
+    trim_identity,
 )
 
 logger = logging.getLogger("sediment.capture.events")
@@ -87,7 +88,7 @@ def _non_empty_file_path(value: str) -> str:
 
 
 def _stripped_file_path(value: str) -> str:
-    value = value.strip()
+    value = trim_identity(value)
     if not value:
         raise ValueError("retry linkage file path must be non-empty")
     return value
@@ -97,7 +98,7 @@ def _absent_optional_id(value: object) -> object:
     """A blank or non-string optional id is absent, not a failed Fact."""
     if not isinstance(value, str):
         return None
-    return value.strip() or None
+    return trim_identity(value) or None
 
 
 def _absent_optional_count(value: object) -> object:
@@ -192,7 +193,6 @@ class SessionCommitObservationEvent(_EventModel):
     kind: Literal["session_commit_observation"]
     repo: RequiredRepoSlug
     commit_sha: CommitSha
-    source_push_id: NonEmptyId
     repository_provider: ForgeProvider
     repository_host: ForgeHost
     repository_id: ProviderRepositoryId

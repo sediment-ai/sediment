@@ -1,6 +1,7 @@
 # ADR 0010 — CI outcomes preserve provider evidence
 
-Status: accepted
+Status: accepted; [ADR 0032](0032-fact-clocks-attestation-and-native-json.md) adds the CI instance host, pull request
+numbers and verified source to run identity.
 
 [ADR 0019](0019-repository-identity-and-renames.md) amends repository qualification
 and the forge-instance namespace for run identity. Attempt semantics remain.
@@ -32,7 +33,8 @@ payload version and repository identity additions.
 Every CI outcome requires the provider-issued pipeline `run_id`, unique within
 the deployment organization and normalized provider namespace. A positive
 nullable `run_attempt` distinguishes retries; absence remains null. PostgreSQL
-deduplicates on `(org_id, provider, run_id, coalesce(run_attempt, 0))`. `run_url`
+deduplicates each verified source's report of one attempt under
+ADR 0032. `run_url`
 remains an optional location. `workflow_id` identifies the provider's workflow
 definition; `workflow_name` and `workflow_path` remain descriptive and
 repository definition fields.
@@ -67,8 +69,9 @@ skips, neutral results, and unknown results remain visible but neutral unless a
 versioned policy explicitly interprets them.
 
 `CIResolution` is that pure interpretation. It groups attempts by
-`(org_id, provider, run_id)`, requires one repository, commit, and workflow
-lineage per group, and orders attempts only by `run_attempt`. A lone null
+`(org_id, provider, run_id)` within one forge and CI instance, requires one
+repository, commit, and workflow lineage per group, and orders attempts only by
+`run_attempt`. Verified sources that disagree about one attempt supply no verdict. A lone null
 attempt remains observable. When null and numbered attempts coexist, null sorts
 first as attempt 0, matching the fact-store dedup index. Capture time, ingest
 order, URL, and generated ids never order attempts.

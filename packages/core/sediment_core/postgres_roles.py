@@ -127,6 +127,7 @@ def _tables() -> dict[str, tuple[str, ...]]:
         "sessions",
         "fact_quarantine",
         "inference_call_aliases",
+        "push_commits",
         "repositories",
         *FactTable,
     }:
@@ -302,6 +303,7 @@ def _insert_tables(roles: RoleNames) -> dict[str, set[str]]:
             *FactTable,
             "sessions",
             "inference_call_aliases",
+            "push_commits",
             "repositories",
         },
         roles.operator: {"fact_quarantine"},

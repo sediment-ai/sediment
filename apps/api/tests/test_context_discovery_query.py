@@ -383,7 +383,7 @@ def test_discovery_commit_witness_survives_http_and_rechecks_quarantine(discover
             repo="acme/old",
             clone_url="https://private.invalid/repo",
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="b" * 40,
             captured_at=T0,
             **identity,
@@ -395,7 +395,6 @@ def test_discovery_commit_witness_survives_http_and_rechecks_quarantine(discover
             org_id="testorg",
             repo="acme/renamed",
             session_id=SESSION,
-            source_push_id="source-push",
             captured_at=T0,
             **COMMIT,
         )
@@ -408,7 +407,6 @@ def test_discovery_commit_witness_survives_http_and_rechecks_quarantine(discover
     assert candidates[0]["preview"] is None
     assert candidates[0]["commit_match"] == {
         "observation_id": "commit-observation",
-        "source_push_id": "source-push",
         "captured_at": T0.isoformat().replace("+00:00", "Z"),
     }
     assert b"private.invalid" not in response.content
@@ -417,9 +415,18 @@ def test_discovery_commit_witness_survives_http_and_rechecks_quarantine(discover
     assert [item["session_id"] for item in other_repo.json()["items"]] == [
         "uncommitted"
     ]
+    # A Push never proves or withdraws the match; its own observation does.
     store.quarantine_fact("testorg", FactTable.PUSHES, "source-push", reason="test")
+    unchanged = post(discovery, commit=COMMIT).json()
+    assert unchanged["items"][0]["commit_match"] == candidates[0]["commit_match"]
+    store.quarantine_fact(
+        "testorg",
+        FactTable.SESSION_COMMIT_OBSERVATIONS,
+        "commit-observation",
+        reason="test",
+    )
     changed = post(discovery, commit=COMMIT).json()
-    assert changed["quarantine_revision"] == 1
+    assert changed["quarantine_revision"] == 2
     assert [item["session_id"] for item in changed["items"]] == ["uncommitted"]
 
 

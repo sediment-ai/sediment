@@ -22,6 +22,7 @@ def _call(identity="first", **overrides):
             "gateway_provider": GatewayProvider.LITELLM,
             "model_call_id": "provider-call",
             "observed_at": BOUNDARY,
+            "captured_at": BOUNDARY,
             "input_messages": [],
             "output_messages": [],
             **overrides,

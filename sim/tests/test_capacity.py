@@ -83,7 +83,7 @@ def test_smoke(tmp_path):
     data = benchmark(tmp_path, "smoke")
     assert (
         data["fixture_sha256"]
-        == "b471cb7752a3e0fc51e123918c42adf8234ced29850482dee338b7f4fdfa26cd"
+        == "b0c5ce609f892b0cfce1fcd1d2b67ac5e5df4a3280dd05bac1dbe85f7944a1b0"
     )
     assert data["status"] == "verified" and data["backup"]["verified"]
     assert data["receipts"] == dict(

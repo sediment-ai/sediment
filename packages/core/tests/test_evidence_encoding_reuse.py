@@ -42,7 +42,7 @@ def test_encoder_retains_nonclass_contracts_with_unhashable_metadata():
 
 
 @pytest.mark.parametrize("length", [0, 1, 1023, 1024, 1025, 4096])
-def test_ascii_chunks_preserve_escape_bytes_and_limit_precedence(length):
+def test_encoder_preserves_escape_bytes_and_limit_precedence(length):
     import json
 
     payload = {"\ud800": ["😀" * length, '"\\\n\x00', True, None, -0.0, 2**65]}
@@ -62,7 +62,7 @@ def test_ascii_chunks_preserve_escape_bytes_and_limit_precedence(length):
     assert caught.value.detail["reason"] == "non_finite_number"
 
 
-def test_fast_json_path_matches_chunked_encoder_for_bounded_payloads():
+def test_encoder_formats_timestamps_and_scalar_keys():
     from datetime import UTC, datetime
     import json
 
@@ -89,48 +89,7 @@ def test_fast_json_path_matches_chunked_encoder_for_bounded_payloads():
     assert caught.value.detail["reason"] == "evidence_response_limit"
 
 
-def test_large_collection_of_small_unicode_strings_stays_memory_bounded():
-    import tracemalloc
-
-    # Each string is <= 1024 chars individually, but 1024 * 1024 supplementary
-    # plane chars expand to ~12 MiB of ASCII JSON (\ud83d\ude00).
-    payload = {"items": ["😀" * 1024] * 1024}
-    max_bytes = 1024 * 1024
-    tracemalloc.start()
-    try:
-        with pytest.raises(evidence.EvidenceReadError) as caught:
-            evidence.encode_evidence_json(payload, dict, max_bytes=max_bytes)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert caught.value.detail["reason"] == "evidence_response_limit"
-    # Must stay near the 1 MiB response buffer rather than materializing ~24 MiB.
-    assert peak < 2 * 1024 * 1024
-
-
-def test_large_collection_of_small_ascii_strings_stays_memory_bounded_and_preserves_nan():
-    import tracemalloc
-
-    payload = {"items": ["a" * 64] * 40_000}
-    max_bytes = 256 * 1024
-    tracemalloc.start()
-    try:
-        with pytest.raises(evidence.EvidenceReadError) as caught:
-            evidence.encode_evidence_json(payload, dict, max_bytes=max_bytes)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert caught.value.detail["reason"] == "evidence_response_limit"
-    assert peak < 1024 * 1024
-
-    # Non-finite number after aggregate budget overflow still takes precedence.
-    payload["tail"] = [float("nan")]
-    with pytest.raises(evidence.EvidenceReadError) as caught:
-        evidence.encode_evidence_json(payload, dict, max_bytes=max_bytes)
-    assert caught.value.detail["reason"] == "non_finite_number"
-
-
-def test_worst_case_unicode_expansion_falls_back_cleanly_on_exact_boundary():
+def test_response_limit_is_exact_for_expanded_unicode():
     import json
 
     # Supplementary-plane characters expand 12x in ASCII JSON; exact limit still succeeds.

@@ -119,7 +119,6 @@ def test_build_merge_retention_report_reconstructs_source_counts_and_thresholds(
             repo=row.repo,
             commit_sha=row.source_commit_sha,
             session_id=row.session_id,
-            source_push_id=f"local-post-commit:{row.source_commit_sha}",
             captured_at=T0,
             **REPO_IDENTITY,
         )
@@ -252,7 +251,6 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             repo=REPO,
             commit_sha=source_push.after_sha,
             session_id="session-1",
-            source_push_id=source_push.push_id,
             captured_at=T0,
             **REPO_IDENTITY,
         )
@@ -273,6 +271,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             ],
             model_call_id="call-1",
             observed_at=T0 - timedelta(minutes=1),
+            captured_at=T0 - timedelta(minutes=1),
         )
     )
     postgres_store.store_decision(
@@ -352,7 +351,6 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
                 repo=REPO,
                 commit_sha=source,
                 session_id=attribution.session_id,
-                source_push_id=source_push.push_id,
                 captured_at=T0,
                 **REPO_IDENTITY,
             )
@@ -422,6 +420,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             ],
             model_call_id="call-1",
             observed_at=T0,
+            captured_at=T0,
         )
     )
 

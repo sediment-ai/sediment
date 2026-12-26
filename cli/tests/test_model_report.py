@@ -147,6 +147,7 @@ def test_model_report_cli_keeps_uncommitted_direct_accept(
             )
         ],
         observed_at=occurred,
+        captured_at=occurred,
     )
     store.store_inference_call(call)
     store.store_decision(
@@ -211,7 +212,7 @@ def _store_push(
         repo=REPO,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         repository_provider="github",
         repository_host="github.com",
@@ -248,6 +249,7 @@ def _store_inference_call(
             duration_ms=50,
             model_call_id=call_id,
             observed_at=observed_at or datetime.now(UTC),
+            captured_at=observed_at or datetime.now(UTC),
         )
     )
 
@@ -296,7 +298,6 @@ def _store_observed_edge(store: FactStore, session_id: str, commit_sha: str) -> 
             repo=REPO,
             commit_sha=commit_sha,
             session_id=session_id,
-            source_push_id=store.read_pushes(ORG)[0].push_id,
             repository_provider="github",
             repository_host="github.com",
             repository_id="101",
@@ -352,7 +353,7 @@ def _seed_jaccard_only_completion(
         repo=REPO,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         captured_at=observed_at + timedelta(minutes=1),
         repository_provider="github",

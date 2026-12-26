@@ -51,8 +51,10 @@ def payloads(
     history = [
         {
             "role": "system",
+            # Redacted content never trains, so the training Session carries its
+            # canary in metadata.
             "content": "Review synthetic tasks. "
-            + CANARY
+            + (CANARY if session else "No secrets.")
             + "\n"
             + "".join(source[:32]),
         },
@@ -116,6 +118,8 @@ def payloads(
         meta = payload["metadata"]
         meta["user_api_key_user_id"] = meta["user_api_key_end_user_id"] = user
         meta["requester_metadata"] = {"user_id": user}
+        if session == 0:
+            meta["requester_metadata"]["note"] = CANARY
         if agent == 0:
             meta["requester_metadata"]["session_id"] = sid
         elif agent == 1:

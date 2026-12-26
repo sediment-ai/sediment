@@ -18,8 +18,13 @@ from itertools import islice
 from pathlib import Path
 from threading import Event
 
-from sediment_core import FactStore
-from sediment_core.evidence import EvidenceReadError, EvidenceReference
+from sediment_core import FactStore, InferenceMessage
+from sediment_core.evidence import (
+    EvidencePartSource,
+    EvidenceReadError,
+    EvidenceReference,
+    project_evidence_read,
+)
 from sediment_core.postgres_migrations import upgrade_database
 from sediment_core.postgres_schema import inference_calls
 from sediment_derive.mirror import MirrorManager
@@ -31,12 +36,12 @@ from sediment_export.derived_bundle import (
     open_derived_bundle,
     write_derived_bundle,
 )
-from sqlalchemy import Select, create_engine, event
+from sqlalchemy import Select, event, select
 from sqlalchemy.sql.elements import ColumnClause, TableValuedColumn, TextClause
 from sqlalchemy.sql.functions import FunctionElement
 
 from .capacity_capture import ORG
-from .capacity_storage import FIELDS, training_fixture
+from .capacity_storage import create_engine, FIELDS, training_fixture
 from .capacity_workload import START
 from .inference_storage import (
     LAYOUTS,
@@ -188,6 +193,46 @@ def scan(store, sid):
     return dict(parts=parts, streamed=streamed, sha256=digest.hexdigest())
 
 
+def read_side(store, sid, key, side):
+    """Fetch one whole message column, then select its first part.
+
+    PostgreSQL extracts a selected part from native JSON. It can't look inside
+    a compressed frame, so every layout uses this path to stay comparable.
+    """
+    c = inference_calls.c
+    reference = EvidenceReference(key, side, 0, 0)
+    sources = {}
+    with store.read_snapshot() as snapshot:
+        visible = snapshot.read_evidence_inventory(ORG, sid).calls
+        if any(call.inference_call_id == key for call in visible):
+            row = (
+                snapshot._connection.execute(
+                    select(
+                        c.inference_call_id, c.observed_at, c[f"{side}_messages"]
+                    ).where(
+                        c.org_id == ORG, c.session_id == sid, c.inference_call_id == key
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            messages = row[f"{side}_messages"]
+            message = InferenceMessage.model_validate(messages[0]) if messages else None
+            sources[reference] = (
+                EvidencePartSource(
+                    row["observed_at"],
+                    message.role,
+                    message.finish_reason,
+                    message.parts[0],
+                )
+                if message and message.parts
+                else None
+            )
+        return project_evidence_read(
+            sid, snapshot.quarantine_revision(ORG), [reference], sources
+        )
+
+
 def read(store, root, target, context_sid, path):
     sid = target.session_id
     key = target.inference_call_id
@@ -196,7 +241,7 @@ def read(store, root, target, context_sid, path):
             ORG, since=START, until=START + timedelta(days=1), users=None
         )
     if path in ("input", "output"):
-        return store.read_evidence_parts(ORG, sid, [EvidenceReference(key, path, 0, 0)])
+        return read_side(store, sid, key, path)
     if path == "full":
         return store.read_inference_calls(ORG, inference_call_ids={key})
     if path == "session":

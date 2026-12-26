@@ -113,6 +113,16 @@ def captured_calls(client, monkeypatch):
             "content": TOOL_RESULT,
         },
     ]
+    # The server clock is the only source of captured_at; run it inside the cohort.
+    store = client.app.state.fact_store
+    receive = store.store_inference_call_receipt
+    monkeypatch.setattr(
+        store,
+        "store_inference_call_receipt",
+        lambda call, **options: receive(
+            call.model_copy(update={"captured_at": call.observed_at}), **options
+        ),
+    )
     identifiers = []
     for index, output in enumerate((FIB, "Inspect the preserved workspace next.")):
         response = client.post(
@@ -213,7 +223,6 @@ def training_corpus(client, captured_calls, tmp_path, monkeypatch):
             repo=REPO,
             commit_sha=head,
             session_id=SESSION,
-            source_push_id=push.push_id,
             captured_at=push.captured_at,
             **repo_identity,
         )

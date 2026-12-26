@@ -78,7 +78,7 @@ def _seed_mirrored_repo(
         repo=repo,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         repository_provider="github",
         repository_host="github.com",

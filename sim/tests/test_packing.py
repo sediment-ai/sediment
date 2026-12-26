@@ -7,11 +7,10 @@ from itertools import islice
 import pytest
 from sediment_core import FactStore
 from sediment_core.store import OperationalReportLimitExceeded
-from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 
-from sim.capacity_storage import history, training_fixture
-from sim.storage_reads import publish
+from sim.capacity_storage import create_engine, history, training_fixture
+from sim.storage_reads import publish, read_side
 from sim.inference_storage import fixture, pack, unpack
 from sim.packing import CUTOFF, HEADER, batch, decode, drain, encode, setup
 from sim.storage_scope import adapt
@@ -133,7 +132,7 @@ def test_scoped_reader(postgres_database_factory, monkeypatch, recent):
     monkeypatch.setenv("SEDIMENT_DATABASE_URL", "postgresql://localhost/unused")
 
     from fastapi import HTTPException
-    from sediment_core.evidence import EvidenceReference
+    from sediment_core.evidence import EvidenceReadError, EvidenceReference
     from sediment_api.routers import query
 
     engine = create_engine(postgres_database_factory(), hide_parameters=True)
@@ -153,27 +152,27 @@ def test_scoped_reader(postgres_database_factory, monkeypatch, recent):
         monkeypatch.setattr(query.settings, "retrieval_session_ids", [a.session_id])
         monkeypatch.setattr(query.settings, "retrieval_session_id", None)
 
-        def request(fact):
-            return query._run_evidence(
+        with pytest.raises(HTTPException) as denied:
+            query._run_evidence(
                 store,
                 "read",
-                fact.session_id,
-                references=[EvidenceReference(fact.inference_call_id, "input", 0, 0)],
+                other.session_id,
+                references=[EvidenceReference(other.inference_call_id, "input", 0, 0)],
                 scoped=True,
             )
-
-        with pytest.raises(HTTPException) as denied:
-            request(other)
         assert denied.value.status_code == 403 and not counts
-        before = request(a).body
+
+        def request(fact):
+            return read_side(store, fact.session_id, fact.inference_call_id, "input")
+
+        before = request(a)
         assert counts["neighbors"] == 1 and counts["blocks"] == 1
         store.quarantine_fact(
             a.org_id, "inference_calls", b.inference_call_id, reason="test"
         )
-        assert json.loads(request(a).body)["items"] == json.loads(before)["items"]
-        with pytest.raises(HTTPException) as hidden:
+        assert request(a).items == before.items
+        with pytest.raises(EvidenceReadError, match="evidence_unavailable"):
             request(b)
-        assert hidden.value.status_code == 409
         assert store.read_inference_calls("foreign") == [foreign]
         assert (
             store.read_inference_calls(a.org_id, inference_call_ids={"foreign-id"})

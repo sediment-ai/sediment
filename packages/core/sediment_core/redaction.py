@@ -1,13 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Deterministic basic credential redaction for facts before storage."""
+"""Deterministic, audited content transformations before storage (ADR 0032).
+
+Basic redaction replaces recognized credentials. Representation handling
+replaces what PostgreSQL's TEXT and JSON can't hold. Both apply to descriptive
+content only; models reject the same values in identities.
+"""
 
 from __future__ import annotations
 
+import json
+import math
 import re
 from collections import Counter
-from enum import StrEnum
+from itertools import chain
 from typing import TypeVar, cast
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from urllib.parse import quote
 
 from .models import (
@@ -17,6 +24,7 @@ from .models import (
     EditObservation,
     InferenceCall,
     InferenceMessage,
+    IngestTransformation,
     Push,
     RejectedEdit,
     RetryLinkage,
@@ -24,20 +32,11 @@ from .models import (
     TextPart,
     ToolCallPart,
     ToolCallResponsePart,
+    TransformationOperation,
+    TransformationReason,
 )
 
 REDACTION_MARKER = "[REDACTED_CREDENTIAL]"
-
-
-class RedactionReason(StrEnum):
-    """Closed vocabulary for counted credential replacements."""
-
-    STRUCTURED_CREDENTIAL = "structured_credential"
-    AUTHORIZATION_HEADER = "authorization_header"
-    API_KEY_ASSIGNMENT = "api_key_assignment"
-    BEARER_TOKEN = "bearer_token"
-    PROVIDER_KEY = "provider_key"
-    URL_CREDENTIALS = "url_credentials"
 
 
 RedactableFact = (
@@ -107,8 +106,8 @@ def _credential_key(key: object) -> bool:
 def _replace(
     pattern: re.Pattern[str],
     value: str,
-    reason: RedactionReason,
-    counts: Counter[RedactionReason],
+    reason: TransformationReason,
+    counts: Counter[TransformationReason],
     replacement: Callable[[re.Match[str]], str],
 ) -> str:
     def apply(match: re.Match[str]) -> str:
@@ -118,11 +117,11 @@ def _replace(
     return pattern.sub(apply, value)
 
 
-def _redact_text(value: str, counts: Counter[RedactionReason]) -> str:
+def _redact_text(value: str, counts: Counter[TransformationReason]) -> str:
     value = _replace(
         _AUTHORIZATION_HEADER,
         value,
-        RedactionReason.AUTHORIZATION_HEADER,
+        TransformationReason.AUTHORIZATION_HEADER,
         counts,
         lambda match: match.group("prefix") + REDACTION_MARKER,
     )
@@ -132,7 +131,7 @@ def _redact_text(value: str, counts: Counter[RedactionReason]) -> str:
         credential = match.group("credential")
         if not _credential_key(key) or credential == REDACTION_MARKER:
             return match.group(0)
-        counts[RedactionReason.STRUCTURED_CREDENTIAL] += 1
+        counts[TransformationReason.STRUCTURED_CREDENTIAL] += 1
         return (
             match.group("prefix")
             + match.group("quote")
@@ -146,7 +145,7 @@ def _redact_text(value: str, counts: Counter[RedactionReason]) -> str:
         credential = match.group("quoted") or match.group("bare")
         if credential == REDACTION_MARKER:
             return match.group(0)
-        counts[RedactionReason.API_KEY_ASSIGNMENT] += 1
+        counts[TransformationReason.API_KEY_ASSIGNMENT] += 1
         quote = match.group("quote") or ""
         closing_quote = match.group("closing_quote") or ""
         return match.group("prefix") + quote + REDACTION_MARKER + closing_quote
@@ -155,30 +154,30 @@ def _redact_text(value: str, counts: Counter[RedactionReason]) -> str:
     value = _replace(
         _BEARER,
         value,
-        RedactionReason.BEARER_TOKEN,
+        TransformationReason.BEARER_TOKEN,
         counts,
         lambda match: match.group("prefix") + REDACTION_MARKER,
     )
     return _replace(
         _PROVIDER_KEY,
         value,
-        RedactionReason.PROVIDER_KEY,
+        TransformationReason.PROVIDER_KEY,
         counts,
         lambda _match: REDACTION_MARKER,
     )
 
 
-def _redact_structured(value: str, counts: Counter[RedactionReason]) -> str:
+def _redact_structured(value: str, counts: Counter[TransformationReason]) -> str:
     if value in {REDACTION_MARKER, f"Bearer {REDACTION_MARKER}"}:
         return value
     bearer = _BEARER.fullmatch(value)
-    counts[RedactionReason.STRUCTURED_CREDENTIAL] += 1
+    counts[TransformationReason.STRUCTURED_CREDENTIAL] += 1
     if bearer is not None:
         return bearer.group("prefix") + REDACTION_MARKER
     return REDACTION_MARKER
 
 
-def _redact_json(value: object, counts: Counter[RedactionReason]) -> object:
+def _redact_json(value: object, counts: Counter[TransformationReason]) -> object:
     if isinstance(value, dict):
         return {
             key: (
@@ -197,165 +196,333 @@ def _redact_json(value: object, counts: Counter[RedactionReason]) -> object:
     return value
 
 
-def _structured_credentials(value: object) -> set[str]:
-    credentials: set[str] = set()
+# A shorter value, or one of these words, can be an ordinary line of text.
+_MIN_PROPAGATED_CREDENTIAL_LENGTH = 8
+_PLACEHOLDER_CREDENTIALS = frozenset(
+    {
+        "anything",
+        "no-key-required",
+        "not-needed",
+        "not-required",
+        "placeholder",
+        "sk-no-key-required",
+        "undefined",
+        "your-api-key",
+        "your_api_key",
+    }
+)
+
+
+def _propagates(credential: str) -> bool:
+    """Say whether a line that equals this value identifies the credential."""
+    return (
+        len(credential) >= _MIN_PROPAGATED_CREDENTIAL_LENGTH
+        and "\n" not in credential
+        and credential.casefold() not in _PLACEHOLDER_CREDENTIALS
+    )
+
+
+def _collect_credentials(value: object, known: set[str]) -> None:
+    """Add each structured credential that whole-line propagation can match.
+
+    A credential that doesn't propagate is still redacted where it was captured.
+    """
     if isinstance(value, dict):
         for key, item in value.items():
             if _credential_key(key) and isinstance(item, str):
-                if item in {REDACTION_MARKER, f"Bearer {REDACTION_MARKER}"}:
-                    continue
                 bearer = _BEARER.fullmatch(item)
                 credential = bearer.group("credential") if bearer is not None else item
-                if credential:
-                    credentials.add(credential)
+                if _propagates(credential):
+                    known.add(credential)
             else:
-                credentials.update(_structured_credentials(item))
+                _collect_credentials(item, known)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            credentials.update(_structured_credentials(item))
-    return credentials
+            _collect_credentials(item, known)
 
 
-def _known_credentials_pattern(credentials: set[str]) -> re.Pattern[str] | None:
-    """Compile once per Fact; every string leaf reuses the pattern."""
-    ordered = sorted(credentials, key=lambda item: (-len(item), item))
-    if not ordered:
-        return None
-    alternatives = "|".join(re.escape(credential) for credential in ordered)
-    return re.compile(rf"^(?:{alternatives})$", re.MULTILINE)
+def _known_credentials(values: Iterable[object]) -> frozenset[str]:
+    known: set[str] = set()
+    for value in values:
+        _collect_credentials(_storable_json(value, Counter()), known)
+    return frozenset(known - {REDACTION_MARKER, f"Bearer {REDACTION_MARKER}"})
 
 
 def _redact_known_credentials(
-    value: str,
-    pattern: re.Pattern[str] | None,
-    counts: Counter[RedactionReason],
+    value: str, known: frozenset[str], counts: Counter[TransformationReason]
 ) -> str:
-    if pattern is None:
+    """Replace whole lines by set lookup, so work is linear in the Fact's size."""
+    if not known:
         return value
-    return _replace(
-        pattern,
-        value,
-        RedactionReason.STRUCTURED_CREDENTIAL,
-        counts,
-        lambda _match: REDACTION_MARKER,
-    )
+    lines = value.split("\n")
+    for index, line in enumerate(lines):
+        if line in known:
+            lines[index] = REDACTION_MARKER
+            counts[TransformationReason.STRUCTURED_CREDENTIAL] += 1
+    return "\n".join(lines)
 
 
 def _redact_known_credentials_json(
     value: object,
-    pattern: re.Pattern[str] | None,
-    counts: Counter[RedactionReason],
+    known: frozenset[str],
+    counts: Counter[TransformationReason],
 ) -> object:
     """Propagate structured credentials through every JSON string leaf."""
     if isinstance(value, dict):
         return {
-            key: _redact_known_credentials_json(item, pattern, counts)
+            key: _redact_known_credentials_json(item, known, counts)
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_redact_known_credentials_json(item, pattern, counts) for item in value]
+        return [_redact_known_credentials_json(item, known, counts) for item in value]
     if isinstance(value, tuple):
         return tuple(
-            _redact_known_credentials_json(item, pattern, counts) for item in value
+            _redact_known_credentials_json(item, known, counts) for item in value
         )
     if isinstance(value, str):
-        return _redact_known_credentials(value, pattern, counts)
+        return _redact_known_credentials(value, known, counts)
     return value
 
 
-def _redact_inference_message(
+_REPLACEMENT = "\ufffd"
+_UNSTORABLE_CODE_POINT = re.compile("[\x00\ud800-\udfff]")
+# CPython refuses to print an integer above 4,300 digits by default.
+_MAX_INTEGER_BITS = 14_000
+_REPRESENTATION_OPERATIONS = {
+    TransformationReason.NUL_CODE_POINT: TransformationOperation.REPLACED,
+    TransformationReason.UNPAIRED_SURROGATE: TransformationOperation.REPLACED,
+    TransformationReason.NON_FINITE_NUMBER: TransformationOperation.NULLED,
+    TransformationReason.NUMBER_OUT_OF_RANGE: TransformationOperation.NULLED,
+}
+
+
+def _storable_text(value: str, counts: Counter[TransformationReason]) -> str:
+    """Replace each code point that PostgreSQL TEXT can't hold with U+FFFD."""
+
+    def replace(match: re.Match[str]) -> str:
+        counts[
+            TransformationReason.NUL_CODE_POINT
+            if match.group() == "\x00"
+            else TransformationReason.UNPAIRED_SURROGATE
+        ] += 1
+        return _REPLACEMENT
+
+    return _UNSTORABLE_CODE_POINT.sub(replace, value)
+
+
+def _storable_number(
+    value: int | float, counts: Counter[TransformationReason]
+) -> int | float | None:
+    """Null a number that JSON can't represent, without guessing a value."""
+    if isinstance(value, float) and not math.isfinite(value):
+        counts[TransformationReason.NON_FINITE_NUMBER] += 1
+        return None
+    if isinstance(value, int) and value.bit_length() > _MAX_INTEGER_BITS:
+        counts[TransformationReason.NUMBER_OUT_OF_RANGE] += 1
+        return None
+    return value
+
+
+def _storable_object(
+    value: dict[object, object], counts: Counter[TransformationReason]
+) -> dict[str, object]:
+    """Keep every member and its order, even when two keys become equal."""
+    names: list[str] = []
+    for key in value:
+        if isinstance(key, str):
+            names.append(_storable_text(key, counts))
+        elif isinstance(key, (int, float)) and _storable_number(key, counts) is None:
+            names.append(_REPLACEMENT)
+        else:
+            names.append(json.dumps(key))
+    # An unchanged key keeps its name; a changed one yields to it.
+    taken = {name for key, name in zip(value, names, strict=True) if key == name}
+    result: dict[str, object] = {}
+    for (key, item), name in zip(value.items(), names, strict=True):
+        if key != name:
+            while name in taken:
+                name += _REPLACEMENT
+            taken.add(name)
+        result[name] = _storable_json(item, counts)
+    return result
+
+
+def _storable_json(value: object, counts: Counter[TransformationReason]) -> object:
+    if isinstance(value, str):
+        return _storable_text(value, counts)
+    if isinstance(value, dict):
+        return _storable_object(value, counts)
+    if isinstance(value, (list, tuple)):
+        return [_storable_json(item, counts) for item in value]
+    if isinstance(value, (int, float)):
+        return _storable_number(value, counts)
+    return value
+
+
+class _Audit:
+    """Collect transformations by safe location, with one total for the log."""
+
+    def __init__(self) -> None:
+        self.entries: list[IngestTransformation] = []
+        self.totals: Counter[TransformationReason] = Counter()
+
+    def record(self, location: str, counts: Counter[TransformationReason]) -> None:
+        self.totals.update(counts)
+        self.entries.extend(
+            IngestTransformation(
+                location=location,
+                operation=_REPRESENTATION_OPERATIONS.get(
+                    reason, TransformationOperation.REDACTED
+                ),
+                reason=reason,
+                count=counts[reason],
+            )
+            for reason in TransformationReason
+            if counts[reason]
+        )
+
+    def text(
+        self,
+        location: str,
+        value: str,
+        redact: Callable[[str, Counter[TransformationReason]], str] | None = None,
+    ) -> str:
+        counts: Counter[TransformationReason] = Counter()
+        value = _storable_text(value, counts)
+        if redact is not None:
+            value = redact(value, counts)
+        self.record(location, counts)
+        return value
+
+    def json(
+        self, location: str, value: object, known: frozenset[str] = frozenset()
+    ) -> object:
+        counts: Counter[TransformationReason] = Counter()
+        value = _redact_json(_storable_json(value, counts), counts)
+        value = _redact_known_credentials_json(value, known, counts)
+        self.record(location, counts)
+        return value
+
+
+def _transform_message(
     message: InferenceMessage,
-    pattern: re.Pattern[str] | None,
-    counts: Counter[RedactionReason],
+    known: frozenset[str],
+    audit: _Audit,
+    location: str,
 ) -> InferenceMessage:
+    def redact(value: str, counts: Counter[TransformationReason]) -> str:
+        return _redact_known_credentials(_redact_text(value, counts), known, counts)
+
     parts = []
-    for part in message.parts:
+    for index, part in enumerate(message.parts):
+        path = f"{location}/parts/{index}"
+        updates: dict[str, object]
         if isinstance(part, (TextPart, ReasoningPart)):
-            text = _redact_text(part.content, counts)
-            parts.append(
-                part.model_copy(
-                    update={"content": _redact_known_credentials(text, pattern, counts)}
-                )
-            )
+            updates = {"content": audit.text(f"{path}/content", part.content, redact)}
         elif isinstance(part, ToolCallPart):
-            arguments = _redact_json(part.arguments, counts)
-            parts.append(
-                part.model_copy(
-                    update={
-                        "arguments": _redact_known_credentials_json(
-                            arguments, pattern, counts
-                        )
-                    }
-                )
-            )
-        elif isinstance(part, ToolCallResponsePart):
-            result = _redact_json(part.result, counts)
-            parts.append(
-                part.model_copy(
-                    update={
-                        "result": _redact_known_credentials_json(
-                            result, pattern, counts
-                        )
-                    }
-                )
-            )
-    return message.model_copy(update={"parts": parts})
-
-
-def redact_fact(fact: FactT) -> tuple[FactT, Counter[RedactionReason]]:
-    """Return a redacted model copy and per-reason replacement counts."""
-    counts: Counter[RedactionReason] = Counter()
-    if isinstance(fact, Push):
-
-        def redact_url_credentials(match: re.Match[str]) -> str:
-            if match.group("userinfo") == _URL_REDACTION_MARKER:
-                return match.group(0)
-            counts[RedactionReason.URL_CREDENTIALS] += 1
-            return match.group("prefix") + _URL_REDACTION_MARKER + "@"
-
-        clone_url = _URL_CREDENTIALS.sub(redact_url_credentials, fact.clone_url)
-        clone_url = _redact_text(clone_url, counts)
-        return cast(FactT, fact.model_copy(update={"clone_url": clone_url})), counts
-    updates: dict[str, object] = {"raw": _redact_json(fact.raw, counts)}
-    if isinstance(fact, InferenceCall):
-        pattern = _known_credentials_pattern(
-            {
-                credential
-                for message in (*fact.input_messages, *fact.output_messages)
-                for part in message.parts
-                if isinstance(part, (ToolCallPart, ToolCallResponsePart))
-                for credential in _structured_credentials(
-                    part.arguments if isinstance(part, ToolCallPart) else part.result
-                )
+            updates = {
+                "name": audit.text(f"{path}/name", part.name),
+                "arguments": audit.json(f"{path}/arguments", part.arguments, known),
             }
+        else:
+            updates = {"result": audit.json(f"{path}/result", part.result, known)}
+        parts.append(part.model_copy(update=updates))
+    updates = {"parts": parts, "role": audit.text(f"{location}/role", message.role)}
+    if message.finish_reason is not None:
+        updates["finish_reason"] = audit.text(
+            f"{location}/finish_reason", message.finish_reason
         )
-        updates.update(
-            raw=_redact_known_credentials_json(updates["raw"], pattern, counts),
-            input_messages=[
-                _redact_inference_message(message, pattern, counts)
-                for message in fact.input_messages
-            ],
-            output_messages=[
-                _redact_inference_message(message, pattern, counts)
-                for message in fact.output_messages
-            ],
+    return message.model_copy(update=updates)
+
+
+def _redact_clone_url(value: str, counts: Counter[TransformationReason]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        if match.group("userinfo") == _URL_REDACTION_MARKER:
+            return match.group(0)
+        counts[TransformationReason.URL_CREDENTIALS] += 1
+        return match.group("prefix") + _URL_REDACTION_MARKER + "@"
+
+    return _redact_text(_URL_CREDENTIALS.sub(replace, value), counts)
+
+
+def _transform_inference_call(fact: InferenceCall, audit: _Audit) -> dict[str, object]:
+    tool_values = (
+        part.arguments if isinstance(part, ToolCallPart) else part.result
+        for message in (*fact.input_messages, *fact.output_messages)
+        for part in message.parts
+        if isinstance(part, (ToolCallPart, ToolCallResponsePart))
+    )
+    known = _known_credentials(chain((fact.raw,), tool_values))
+    return {
+        "raw": audit.json("/raw", fact.raw, known),
+        **{
+            side: [
+                _transform_message(message, known, audit, f"/{side}/{index}")
+                for index, message in enumerate(getattr(fact, side))
+            ]
+            for side in ("input_messages", "output_messages")
+        },
+    }
+
+
+# These name a source contract or location. Redaction covers `reason` and `raw`.
+_CI_DESCRIPTIVE_FIELDS = (
+    "workflow_name",
+    "run_url",
+    "provider_result",
+    "error_type",
+    "source_event_type",
+    "source_spec_version",
+)
+
+
+def _transform_ci_outcome(fact: CIOutcome, audit: _Audit) -> dict[str, object]:
+    updates: dict[str, object] = {"raw": audit.json("/raw", fact.raw)}
+    for name in _CI_DESCRIPTIVE_FIELDS:
+        if (value := getattr(fact, name)) is not None:
+            updates[name] = audit.text(f"/{name}", value)
+    if fact.reason is not None:
+        known = _known_credentials([fact.raw])
+        reason = audit.text(
+            "/reason",
+            fact.reason,
+            lambda value, counts: _redact_known_credentials(
+                _redact_text(value, counts), known, counts
+            ),
         )
-    elif isinstance(fact, EditObservation):
-        updates.update(
-            applied_text=_redact_text(fact.applied_text, counts),
-            observed_file_text=_redact_text(fact.observed_file_text, counts),
-        )
-    elif isinstance(fact, RejectedEdit):
-        updates["proposed"] = _redact_text(fact.proposed, counts)
-    elif isinstance(fact, CIOutcome) and fact.reason is not None:
-        pattern = _known_credentials_pattern(_structured_credentials(fact.raw))
-        reason = _redact_text(fact.reason, counts)
-        reason = _redact_known_credentials(reason, pattern, counts)
         if len(reason) > CI_REASON_MAX_LENGTH:
             reason = (
                 reason[: CI_REASON_MAX_LENGTH - len(REDACTION_MARKER)]
                 + REDACTION_MARKER
             )
         updates["reason"] = reason
-    redacted = fact.model_copy(update=updates)
-    return cast(FactT, redacted), counts
+    return updates
+
+
+def redact_fact(fact: FactT) -> tuple[FactT, Counter[TransformationReason]]:
+    """Return a storable model copy and its per-reason replacement counts.
+
+    The copy's ``ingest_transformations`` says where each change happened. A
+    second pass over a stored Fact changes and records nothing.
+    """
+    audit = _Audit()
+    updates: dict[str, object]
+    if isinstance(fact, Push):
+        updates = {
+            "clone_url": audit.text("/clone_url", fact.clone_url, _redact_clone_url)
+        }
+    elif isinstance(fact, InferenceCall):
+        updates = _transform_inference_call(fact, audit)
+    elif isinstance(fact, CIOutcome):
+        updates = _transform_ci_outcome(fact, audit)
+    else:
+        updates = {"raw": audit.json("/raw", fact.raw)}
+        fields: tuple[str, ...] = ()
+        if isinstance(fact, EditObservation):
+            fields = ("applied_text", "observed_file_text")
+        elif isinstance(fact, RejectedEdit):
+            fields = ("proposed",)
+        for name in fields:
+            updates[name] = audit.text(f"/{name}", getattr(fact, name), _redact_text)
+    updates["ingest_transformations"] = [*fact.ingest_transformations, *audit.entries]
+    return cast(FactT, fact.model_copy(update=updates)), audit.totals

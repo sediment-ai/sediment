@@ -26,7 +26,7 @@ from sediment_core import (
 
 from .attribution import Attribution, AttributionPolicy
 from .gc import MirrorGCPolicy
-from .inference_call import InferenceCall, inference_observed_at
+from .inference_call import InferenceCall
 from .mirror import MirrorManager
 from .provenance import Provenance
 from .rollout import CommitRef
@@ -128,7 +128,7 @@ def _as_of(
     pushes: list[Push],
     completions: list[InferenceCall],
 ) -> datetime | None:
-    """The newest timestamp anywhere in the input facts.
+    """The newest receipt or decision time in the input facts.
 
     A function of the fact set alone — never ``datetime.now()``, which would
     make the same facts yield different verdicts on different days and break
@@ -141,7 +141,7 @@ def _as_of(
         stamps.append(d.occurred_at)
         stamps.append(d.captured_at)
     stamps.extend(p.captured_at for p in pushes)
-    stamps.extend(inference_observed_at(call) for call in completions)
+    stamps.extend(call.captured_at for call in completions)
     return max(stamp.astimezone(UTC) for stamp in stamps) if stamps else None
 
 

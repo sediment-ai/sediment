@@ -107,7 +107,6 @@ def scenario_facts(history: OntologyHistory):
         org_id="alpha",
         session_id="one",
         **REPO,
-        source_push_id=push.push_id,
         commit_sha=history.source,
         captured_at=push.captured_at,
     )
@@ -152,10 +151,7 @@ def deliver(store, mirrors: MirrorManager, facts, *, allow_duplicates: bool = Fa
         PullRequestRevision: store.store_pull_request_revision,
         RepositoryRename: store.store_repository_rename,
     }
-    # A Session-to-commit observation requires its source Push in the store.
-    for fact in sorted(
-        facts, key=lambda item: isinstance(item, SessionCommitObservation)
-    ):
+    for fact in facts:
         inserted = writers[type(fact)](fact)
         if not allow_duplicates:
             assert inserted

@@ -68,6 +68,7 @@ def test_postgres_upgrade_creates_complete_schema_and_is_idempotent(
             "retry_linkages",
             "ci_outcomes",
             "pushes",
+            "push_commits",
             "pull_request_merges",
             "pull_request_revisions",
             "session_commit_observations",
@@ -292,7 +293,7 @@ def test_postgres_baseline_revision_is_frozen_from_live_metadata() -> None:
 
 
 def test_cursor_agent_harness_migration_replaces_all_four_checks() -> None:
-    assert postgres_migrations.HEAD_REVISION == "0018_repository_interning"
+    assert postgres_migrations.HEAD_REVISION == "0019_fact_clocks_attestation"
     constraints = {
         "developer_decisions": "ck_decisions_agent_harness",
         "edit_observations": "ck_edit_observations_agent_harness",
@@ -329,10 +330,10 @@ def test_postgres_baseline_accepts_empty_branch_sentinel(
                     "VALUES ('acme', 'github', 'github.com', '42') "
                     "RETURNING repository_pk) "
                     "INSERT INTO ci_outcomes "
-                    "(schema_version, outcome_id, org_id, provider, run_id, "
+                    "(attestation, outcome_id, org_id, provider, run_id, "
                     "repository_pk, "
                     "commit_sha, branch, result, workflow_name, captured_at, raw) "
-                    "SELECT 2, 'outcome-absent-branch', 'acme', 'github_actions', "
+                    "SELECT 'forge_hmac', 'outcome-absent-branch', 'acme', 'github_actions', "
                     "'run-1', repository_pk, :sha, '', "
                     "'passed', '', now(), '{}' FROM interned"
                 ),
@@ -475,11 +476,14 @@ def _schema(database_url: str) -> list[tuple]:
         engine.dispose()
 
 
-def test_interning_upgrades_an_empty_database_at_0017(
-    postgres_database_factory, postgres_database_url
+@pytest.mark.parametrize(
+    "revision", ["0017_session_commit_lookup", "0018_repository_interning"]
+)
+def test_forward_revisions_upgrade_an_empty_database(
+    postgres_database_factory, postgres_database_url, revision
 ) -> None:
     database_url = postgres_database_factory(migrated=False)
-    _upgrade_to_revision(database_url, "0017_session_commit_lookup")
+    _upgrade_to_revision(database_url, revision)
     upgrade_database(database_url)
     assert inspect_revision(database_url).state is RevisionState.AT_HEAD
     assert _schema(database_url) == _schema(postgres_database_url)
@@ -528,5 +532,47 @@ def test_interning_refuses_facts_before_any_change(
             with pytest.raises(MigrationError, match="no table changed"):
                 _upgrade_to_revision(database_url, HEAD_REVISION)
             assert _schema(database_url) == before
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("table", "row"),
+    [
+        (
+            "inference_calls",
+            "(schema_version, inference_call_id, org_id, session_id, "
+            "gateway_provider, input_messages, output_messages, call_alias_count, "
+            "observed_at, raw) VALUES (1, 'call', 'acme', 'session', 'litellm', "
+            "'[]', '[]', 0, now(), '{}')",
+        ),
+        (
+            "fact_quarantine",
+            "(quarantine_id, org_id, fact_table, fact_id, action, reason, "
+            "recorded_at) VALUES ('q', 'acme', 'pushes', 'p', 'quarantine', "
+            "'\"review\"', now())",
+        ),
+    ],
+)
+def test_clock_revision_refuses_facts_at_0018_unchanged(
+    postgres_database_factory, table, row
+) -> None:
+    database_url = postgres_database_factory(migrated=False)
+    _upgrade_to_revision(database_url, "0018_repository_interning")
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(f"INSERT INTO {table} {row}"))
+        before = _schema(database_url)
+        for upgrade in (
+            lambda: upgrade_database(database_url),
+            lambda: _upgrade_to_revision(database_url, HEAD_REVISION),
+        ):
+            with pytest.raises(MigrationError, match="no table changed") as refused:
+                upgrade()
+            assert f"({table})" in str(refused.value)
+            assert _schema(database_url) == before
+        with engine.connect() as connection:
+            assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 1
     finally:
         engine.dispose()

@@ -199,6 +199,7 @@ def load_operational_cohort(
     summaries = snapshot.read_inference_call_summaries(
         org_id,
         observed_between=bounds,
+        captured_through=as_of,
         limit=scope.max_inference_calls if scope else INFERENCE_REPORT_ROW_LIMIT,
     )
     call_ids = {item.inference_call_id for item in summaries}
@@ -229,7 +230,7 @@ def load_operational_cohort(
                     for decision in decisions
                     if decision.call_id is not None
                 },
-                observed_through=as_of,
+                captured_through=as_of,
             )
             if any(decision.call_id is not None for decision in decisions)
             else []

@@ -34,13 +34,14 @@ from sediment_export.derived_bundle import (
 )
 from sediment_export.operational_scope import OperationalReportScope
 from sediment_export.outcome_report import generate_operational_model_report
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 
 from scripts.release_rehearsal import scratch_database
 
-from .capacity_capture import ORG, expected, gateway, receipt_id, send
+from .capacity_capture import ORG, expected, gateway, receipt_id, same_calls, send
 from .capacity_metrics import DeliveryClock, Latency, phase, plan, staging
 from .capacity_storage import (
+    create_engine,
     backup,
     ci_history,
     history,
@@ -122,9 +123,12 @@ def operations(store, first, calls, root, barrier=None, clock=None):
         return {}
 
     def single():
-        if store.read_inference_calls(
-            ORG, inference_call_ids={first.inference_call_id}
-        ) != [first]:
+        if not same_calls(
+            store.read_inference_calls(
+                ORG, inference_call_ids={first.inference_call_id}
+            ),
+            [first],
+        ):
             raise ValueError("single read mismatch")
         return {"calls": 1}
 
@@ -262,9 +266,12 @@ def verify(engine, store, fixture, sessions, report, calls):
                 for t, p in enumerate(fixture(s)):
                     digest.update(json.dumps(p, sort_keys=True).encode() + b"\n")
                     fact = expected(p, s, t)
-                    if snapshot.read_inference_calls(
-                        ORG, inference_call_ids={fact.inference_call_id}
-                    ) != [fact]:
+                    if not same_calls(
+                        snapshot.read_inference_calls(
+                            ORG, inference_call_ids={fact.inference_call_id}
+                        ),
+                        [fact],
+                    ):
                         raise ValueError("redacted Fact mismatch")
     report["codec"] = {}
     with (

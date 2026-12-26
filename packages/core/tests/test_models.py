@@ -56,7 +56,6 @@ def test_session_commit_observation_preserves_edge() -> None:
         repository_id="42",
         commit_sha="A" * 40,
         session_id=" session-1 ",
-        source_push_id="push-1",
         captured_at=T0,
     )
 
@@ -75,7 +74,7 @@ def test_session_commit_observation_preserves_edge() -> None:
         ("repo", ""),
         ("commit_sha", "not-a-sha"),
         ("session_id", " "),
-        ("source_push_id", " "),
+        ("attestation", "forged"),
         ("captured_at", datetime(2026, 7, 10, 12, 0, 0)),
     ],
 )
@@ -90,7 +89,6 @@ def test_session_commit_observation_rejects_invalid_contract(
         "repository_id": "42",
         "commit_sha": "a" * 40,
         "session_id": "session-1",
-        "source_push_id": "push-1",
         "captured_at": T0,
     }
     payload[field] = value
@@ -175,6 +173,7 @@ def test_inference_call_v1_preserves_ordered_structured_parts() -> None:
         ],
         model_call_id="model-call-1",
         observed_at=T0,
+        captured_at=T0,
     )
 
     assert [part.type for part in call.output_messages[0].parts] == [
@@ -336,6 +335,7 @@ def test_compute_allocation_requires_a_positive_strict_limit() -> None:
                 input_messages=[],
                 output_messages=[],
                 observed_at=unrepresentable,
+                captured_at=unrepresentable,
             )
 
 
@@ -773,14 +773,13 @@ def test_push_ref_rejects_empty() -> None:
     assert _push(ref=" refs/heads/main ").ref == "refs/heads/main"
 
 
-def test_pr_number_mirrors_the_parser_bounds() -> None:
-    # github.py's _extract_pr_number guards 1..int64; the schema now holds
-    # the same bound so a future third door cannot overflow at INSERT.
-    assert _ci_outcome(pr_number=1).pr_number == 1
-    for bad in (0, -1, 2**63):
+def test_pr_numbers_are_a_sorted_set_of_positive_integers() -> None:
+    assert _ci_outcome().pr_numbers == []
+    assert _ci_outcome(pr_numbers=[9, 2, 9]).pr_numbers == [2, 9]
+    # True would become pull request 1, and 2**63 overflows BIGINT.
+    for bad in (0, -1, 2**63, True, None, 1.0):
         with pytest.raises(ValidationError):
-            _ci_outcome(pr_number=bad)
-    assert _ci_outcome(pr_number=None).pr_number is None
+            _ci_outcome(pr_numbers=[1, bad])
 
 
 def test_quarantine_fact_id_rejects_blank() -> None:
@@ -802,15 +801,6 @@ def test_primary_key_ids_reject_blank_when_supplied() -> None:
         _inference_call(inference_call_id="   ")
     with pytest.raises(ValidationError):
         _push(push_id="")
-
-
-def test_pr_number_rejects_bools() -> None:
-    # Pydantic lax mode coerces True → 1, but the parser this bound mirrors
-    # rejects bools precisely so `true` cannot become PR 1 — strict mode
-    # keeps schema and parser telling the same story.
-    for bad in (True, False):
-        with pytest.raises(ValidationError):
-            _ci_outcome(pr_number=bad)
 
 
 # ── rule-5 self-enforcement: every field passes the validated-type gate ──
@@ -899,6 +889,8 @@ WAIVED: dict[tuple[str, str], str] = {
     ("EditObservation", "observed_file_text"): (
         'content — file content at session end; "" = file deleted'
     ),
+    # Lists whose elements carry the validated type
+    ("Push", "commit_shas"): "list[CommitSha]",
     # Push
     ("Push", "clone_url"): "→ MirrorPolicy; not a join/dedup key",
     # QuarantineRecord

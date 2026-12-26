@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 from enum import StrEnum
 
 from sqlalchemy import (
@@ -11,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -26,12 +26,13 @@ from sqlalchemy import (
     func,
     or_,
 )
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy.dialects.postgresql import ARRAY, JSON, array
 from sqlalchemy.sql.expression import Grouping
-from sqlalchemy.types import TypeDecorator
 
 from .models import (
+    CI_REASON_MAX_LENGTH,
     AgentHarness,
+    AttestationSource,
     CIProvider,
     CIResult,
     ComputeAllocationSource,
@@ -39,21 +40,9 @@ from .models import (
     ForgeProvider,
     GatewayProvider,
     InteractionMode,
+    PushCommitCoverage,
     QuarantineAction,
 )
-
-
-class _SerializedText(TypeDecorator[str]):
-    """Lossless descriptive strings at the FactStore SQL boundary (ADR 0015)."""
-
-    impl = Text
-    cache_ok = True
-
-    def process_bind_param(self, value: str | None, dialect) -> str | None:
-        return None if value is None else json.dumps(value, ensure_ascii=True)
-
-    def process_result_value(self, value: str | None, dialect) -> str | None:
-        return None if value is None else json.loads(value)
 
 
 metadata = MetaData()
@@ -89,6 +78,10 @@ def _nullable_repo_sql(column: str = "repo") -> str:
     return f"{column} IS NULL OR ({_repo_sql(column)})"
 
 
+def _host_sql(column: str) -> str:
+    return f"length({column}) <= 253 AND {column} ~ '{_HOST_PATTERN}'"
+
+
 def _sha_sql(column: str) -> str:
     return f"{column} ~ '^(?:[0-9a-f]{{40}}|[0-9a-f]{{64}})$'"
 
@@ -98,6 +91,31 @@ def _branch_sql(column: str, *, required: bool = False) -> str:
     return (
         f"{prefix}{column} NOT LIKE 'refs/heads/%' "
         f"AND {column} = btrim({column}, {_TRIM_CHARS})"
+    )
+
+
+def _transformations() -> Column:
+    """The audit of changes made before storage; empty when nothing changed."""
+    return Column("ingest_transformations", JSON, nullable=False, server_default="[]")
+
+
+def _content_bytes(column: str) -> Column:
+    """The stored length, so a capacity check never decompresses content."""
+    return Column(
+        f"{column}_bytes",
+        BigInteger,
+        Computed(f"octet_length({column}::text)", persisted=True),
+        nullable=False,
+    )
+
+
+def _attestation() -> Column:
+    return Column("attestation", Text, nullable=False)
+
+
+def _attestation_check(prefix: str) -> CheckConstraint:
+    return CheckConstraint(
+        _enum_sql("attestation", AttestationSource), name=f"ck_{prefix}_attestation"
     )
 
 
@@ -156,7 +174,6 @@ def _pr_table(
     return Table(
         table_name,
         metadata,
-        Column("schema_version", BigInteger, nullable=False),
         Column(pk, Text, primary_key=True),
         Column("org_id", Text, nullable=False),
         *_repository_reference(table_name),
@@ -171,6 +188,7 @@ def _pr_table(
         Column("base_sha", Text, nullable=False),
         *extra_cols,
         Column("source_event_id", Text),
+        Column("occurred_at", DateTime(timezone=True)),
         Column("captured_at", DateTime(timezone=True), nullable=False),
         CheckConstraint(_non_empty_sql(pk), name=f"ck_{ck_prefix}_{pk}"),
         CheckConstraint(_org_sql(), name=f"ck_{ck_prefix}_org_id"),
@@ -198,7 +216,6 @@ def _pr_table(
             _nullable_non_empty_sql("source_event_id"),
             name=f"ck_{ck_prefix}_source_event_id",
         ),
-        CheckConstraint("schema_version = 2", name=f"ck_{table_name}_schema_version"),
     )
 
 
@@ -225,7 +242,7 @@ repositories = Table(
         _enum_sql("provider", ForgeProvider), name="ck_repositories_provider"
     ),
     CheckConstraint(
-        f"length(host) <= 253 AND host ~ '{_HOST_PATTERN}'",
+        _host_sql("host"),
         name="ck_repositories_host",
     ),
     CheckConstraint(
@@ -256,7 +273,6 @@ sessions = Table(
 inference_calls = Table(
     "inference_calls",
     metadata,
-    Column("schema_version", BigInteger, nullable=False),
     Column("inference_call_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
     Column("session_id", Text, nullable=False),
@@ -264,16 +280,22 @@ inference_calls = Table(
     Column("gateway_provider", Text, nullable=False),
     Column("model_provider", Text),
     Column("model", Text),
-    Column("input_messages", Text, nullable=False),
-    Column("output_messages", Text, nullable=False),
+    Column("input_messages", JSON, nullable=False),
+    Column("output_messages", JSON, nullable=False),
     Column("input_tokens", BigInteger),
     Column("output_tokens", BigInteger),
     Column("duration_ms", BigInteger),
     Column("model_call_id", Text),
     Column("call_alias_count", BigInteger, nullable=False),
     Column("observed_at", DateTime(timezone=True), nullable=False),
-    Column("raw", Text, nullable=False),
-    CheckConstraint("schema_version = 1", name="ck_inference_calls_schema_version"),
+    Column("occurred_at", DateTime(timezone=True)),
+    Column("captured_at", DateTime(timezone=True), nullable=False),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
+    *(
+        _content_bytes(column)
+        for column in ("input_messages", "output_messages", "raw")
+    ),
     CheckConstraint(
         "call_alias_count >= 0", name="ck_inference_calls_call_alias_count"
     ),
@@ -305,6 +327,11 @@ Index(
     "ix_inference_calls_org_time",
     inference_calls.c.org_id,
     inference_calls.c.observed_at,
+)
+Index(
+    "ix_inference_calls_org_captured",
+    inference_calls.c.org_id,
+    inference_calls.c.captured_at,
 )
 _session_time_index(
     "ix_inference_calls_session_time",
@@ -361,7 +388,8 @@ developer_decisions = Table(
     Column("observation_delay_ms", BigInteger),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
-    Column("raw", Text, nullable=False),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
     *_session_fact_checks("decisions", "decision_id", with_harness=True),
     CheckConstraint(
         _enum_sql("interaction_mode", InteractionMode),
@@ -434,7 +462,8 @@ edit_observations = Table(
     Column("external_lines_removed", BigInteger),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
-    Column("raw", Text, nullable=False),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
     *_session_fact_checks("edit_observations", "observation_id", with_harness=True),
     CheckConstraint(_non_empty_sql("call_id"), name="ck_edit_observations_call_id"),
     CheckConstraint(
@@ -474,7 +503,8 @@ rejected_edits = Table(
     Column("proposed", Text, nullable=False),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
-    Column("raw", Text, nullable=False),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
     *_session_fact_checks("rejected_edits", "rejection_id", with_harness=True),
     CheckConstraint(_non_empty_sql("call_id"), name="ck_rejected_edits_call_id"),
 )
@@ -502,7 +532,8 @@ retry_linkages = Table(
     Column("accepted_call_id", Text, nullable=False),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
-    Column("raw", Text, nullable=False),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
     *_session_fact_checks("retry_linkages", "retry_linkage_id", with_harness=True),
     CheckConstraint(_non_empty_sql("file_path"), name="ck_retry_linkages_file_path"),
     CheckConstraint(
@@ -543,6 +574,8 @@ compute_allocations = Table(
     Column("allocation_source", Text, nullable=False),
     Column("cpu_millicores", BigInteger),
     Column("memory_bytes", BigInteger),
+    Column("allocation_seq", BigInteger),
+    _attestation(),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
     *_session_fact_checks("compute_allocations", "allocation_id", with_user=False),
@@ -559,6 +592,11 @@ compute_allocations = Table(
         name="ck_compute_allocations_memory_bytes",
     ),
     CheckConstraint(
+        "allocation_seq IS NULL OR allocation_seq >= 0",
+        name="ck_compute_allocations_allocation_seq",
+    ),
+    _attestation_check("compute_allocations"),
+    CheckConstraint(
         "cpu_millicores IS NOT NULL OR memory_bytes IS NOT NULL",
         name="ck_compute_allocations_limit_present",
     ),
@@ -568,10 +606,13 @@ Index(
     compute_allocations.c.org_id,
     compute_allocations.c.session_id,
     compute_allocations.c.occurred_at,
+    compute_allocations.c.allocation_seq,
     compute_allocations.c.allocation_source,
-    func.coalesce(compute_allocations.c.cpu_millicores, 0),
-    func.coalesce(compute_allocations.c.memory_bytes, 0),
+    compute_allocations.c.cpu_millicores,
+    compute_allocations.c.memory_bytes,
+    compute_allocations.c.attestation,
     unique=True,
+    postgresql_nulls_not_distinct=True,
 )
 _session_time_index(
     "ix_compute_allocations_session_time", compute_allocations, "allocation_id"
@@ -580,31 +621,33 @@ _session_time_index(
 ci_outcomes = Table(
     "ci_outcomes",
     metadata,
-    Column("schema_version", BigInteger, nullable=False),
     Column("outcome_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
     *_repository_reference("ci_outcomes"),
     Column("provider", Text, nullable=False),
     Column("run_id", Text, nullable=False),
     Column("run_attempt", BigInteger),
+    Column("ci_instance_host", Text),
     Column("repo", Text),
     Column("commit_sha", Text, nullable=False),
     Column("branch", Text, nullable=False),
     Column("result", Text, nullable=False),
-    Column("workflow_name", _SerializedText, nullable=False),
+    Column("workflow_name", Text, nullable=False),
     Column("workflow_id", Text),
     Column("workflow_path", Text),
-    Column("run_url", _SerializedText),
-    Column("provider_result", _SerializedText),
-    Column("error_type", _SerializedText),
-    Column("reason", _SerializedText),
-    Column("source_event_type", _SerializedText),
-    Column("source_spec_version", _SerializedText),
+    Column("run_url", Text),
+    Column("provider_result", Text),
+    Column("error_type", Text),
+    Column("reason", Text),
+    Column("source_event_type", Text),
+    Column("source_spec_version", Text),
     Column("source_event_id", Text),
-    Column("pr_number", BigInteger),
+    Column("pr_numbers", ARRAY(BigInteger), nullable=False, server_default="{}"),
+    _attestation(),
+    Column("occurred_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
-    Column("raw", Text, nullable=False),
-    CheckConstraint("schema_version = 2", name="ck_ci_outcomes_schema_version"),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
     CheckConstraint(_non_empty_sql("outcome_id"), name="ck_ci_outcomes_outcome_id"),
     CheckConstraint(_org_sql(), name="ck_ci_outcomes_org_id"),
     CheckConstraint(_enum_sql("provider", CIProvider), name="ck_ci_outcomes_provider"),
@@ -625,17 +668,40 @@ ci_outcomes = Table(
         name="ck_ci_outcomes_source_event_id",
     ),
     CheckConstraint(
-        f"pr_number IS NULL OR pr_number BETWEEN 1 AND {_INT64_MAX}",
-        name="ck_ci_outcomes_pr_number",
+        "0 < ALL (pr_numbers) AND array_position(pr_numbers, NULL) IS NULL",
+        name="ck_ci_outcomes_pr_numbers",
     ),
+    CheckConstraint(
+        f"ci_instance_host IS NULL OR ({_host_sql('ci_instance_host')})",
+        name="ck_ci_outcomes_ci_instance_host",
+    ),
+    *(
+        CheckConstraint(
+            _nullable_non_empty_sql(column), name=f"ck_ci_outcomes_{column}"
+        )
+        for column in (
+            "run_url",
+            "provider_result",
+            "error_type",
+            "source_event_type",
+            "source_spec_version",
+        )
+    ),
+    CheckConstraint(
+        f"reason IS NULL OR char_length(reason) <= {CI_REASON_MAX_LENGTH}",
+        name="ck_ci_outcomes_reason",
+    ),
+    _attestation_check("ci_outcomes"),
 )
 Index(
     "uq_ci_run",
     ci_outcomes.c.org_id,
-    ci_outcomes.c.repository_pk,
     ci_outcomes.c.provider,
+    ci_outcomes.c.ci_instance_host,
+    ci_outcomes.c.repository_pk,
     ci_outcomes.c.run_id,
     ci_outcomes.c.run_attempt,
+    ci_outcomes.c.attestation,
     unique=True,
     postgresql_nulls_not_distinct=True,
 )
@@ -668,24 +734,41 @@ Index(
 pushes = Table(
     "pushes",
     metadata,
-    Column("schema_version", BigInteger, nullable=False),
     Column("push_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
     *_repository_reference("pushes"),
     Column("repo", Text),
-    Column("clone_url", _SerializedText, nullable=False),
+    Column("clone_url", Text, nullable=False),
     Column("ref", Text, nullable=False),
-    Column("before_sha", Text, nullable=False),
+    Column("before_sha", Text),
     Column("after_sha", Text, nullable=False),
     Column("forced", Boolean, nullable=False),
+    Column("commit_coverage", Text, nullable=False),
+    Column("declared_commit_count", BigInteger),
+    Column("occurred_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
+    _transformations(),
     CheckConstraint(_non_empty_sql("push_id"), name="ck_pushes_push_id"),
     CheckConstraint(_org_sql(), name="ck_pushes_org_id"),
     CheckConstraint(_nullable_repo_sql(), name="ck_pushes_repo"),
     CheckConstraint(_non_empty_sql("ref"), name="ck_pushes_ref"),
-    CheckConstraint(_sha_sql("before_sha"), name="ck_pushes_before_sha"),
+    CheckConstraint(
+        f"before_sha IS NULL OR ({_sha_sql('before_sha')} AND before_sha !~ '^0+$')",
+        name="ck_pushes_before_sha",
+    ),
+    CheckConstraint(
+        _enum_sql("commit_coverage", PushCommitCoverage),
+        name="ck_pushes_commit_coverage",
+    ),
+    CheckConstraint(
+        "declared_commit_count IS NULL OR declared_commit_count >= 0",
+        name="ck_pushes_declared_commit_count",
+    ),
+    # The parent key that push_commits references.
+    UniqueConstraint(
+        "org_id", "repository_pk", "push_id", name="uq_pushes_org_repository_push"
+    ),
     CheckConstraint(_sha_sql("after_sha"), name="ck_pushes_after_sha"),
-    CheckConstraint("schema_version = 2", name="ck_pushes_schema_version"),
 )
 Index(
     "uq_pushes_natural",
@@ -695,6 +778,7 @@ Index(
     pushes.c.before_sha,
     pushes.c.after_sha,
     unique=True,
+    postgresql_nulls_not_distinct=True,
 )
 Index(
     "ix_pushes_repo_after",
@@ -706,21 +790,45 @@ Index(
 )
 Index("ix_pushes_org_time", pushes.c.org_id, pushes.c.captured_at, pushes.c.push_id)
 
+# Physical members of a Push's captured commit list, not separate Facts.
+push_commits = Table(
+    "push_commits",
+    metadata,
+    Column("org_id", Text, nullable=False),
+    Column("repository_pk", BigInteger, nullable=False),
+    Column("push_id", Text, nullable=False),
+    Column("ordinal", BigInteger, nullable=False),
+    Column("commit_sha", Text, nullable=False),
+    PrimaryKeyConstraint(
+        "org_id", "repository_pk", "push_id", "ordinal", name="pk_push_commits"
+    ),
+    ForeignKeyConstraint(
+        ["org_id", "repository_pk", "push_id"],
+        ["pushes.org_id", "pushes.repository_pk", "pushes.push_id"],
+        name="fk_push_commits_push",
+    ),
+    CheckConstraint("ordinal >= 0", name="ck_push_commits_ordinal"),
+    CheckConstraint(_sha_sql("commit_sha"), name="ck_push_commits_commit_sha"),
+)
+Index(
+    "ix_push_commits_commit",
+    push_commits.c.org_id,
+    push_commits.c.repository_pk,
+    push_commits.c.commit_sha,
+)
+
 session_commit_observations = Table(
     "session_commit_observations",
     metadata,
-    Column("schema_version", BigInteger, nullable=False),
     Column("observation_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
     *_repository_reference("session_commit_observations"),
     Column("repo", Text, nullable=False),
     Column("commit_sha", Text, nullable=False),
     Column("session_id", Text, nullable=False),
-    Column("source_push_id", Text, nullable=False),
+    _attestation(),
+    Column("occurred_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
-    CheckConstraint(
-        "schema_version = 2", name="ck_session_commit_observations_schema_version"
-    ),
     CheckConstraint(
         _non_empty_sql("observation_id"),
         name="ck_session_commit_observations_observation_id",
@@ -733,10 +841,7 @@ session_commit_observations = Table(
     CheckConstraint(
         _non_empty_sql("session_id"), name="ck_session_commit_observations_session_id"
     ),
-    CheckConstraint(
-        _non_empty_sql("source_push_id"),
-        name="ck_session_commit_observations_source_push_id",
-    ),
+    _attestation_check("session_commit_observations"),
 )
 Index(
     "uq_session_commit_observations_edge",
@@ -744,6 +849,7 @@ Index(
     session_commit_observations.c.repository_pk,
     session_commit_observations.c.commit_sha,
     session_commit_observations.c.session_id,
+    session_commit_observations.c.attestation,
     unique=True,
 )
 Index(
@@ -823,7 +929,6 @@ Index(
 repository_renames = Table(
     "repository_renames",
     metadata,
-    Column("schema_version", BigInteger, nullable=False),
     Column("rename_id", Text, primary_key=True),
     Column("org_id", Text, nullable=False),
     *_repository_reference("repository_renames"),
@@ -832,7 +937,6 @@ repository_renames = Table(
     Column("source_event_id", Text),
     Column("occurred_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
-    CheckConstraint("schema_version = 1", name="ck_repository_renames_schema_version"),
     CheckConstraint(
         _non_empty_sql("rename_id"), name="ck_repository_renames_rename_id"
     ),
@@ -905,7 +1009,7 @@ fact_quarantine = Table(
     Column("fact_table", Text, nullable=False),
     Column("fact_id", Text, nullable=False),
     Column("action", Text, nullable=False),
-    Column("reason", _SerializedText, nullable=False),
+    Column("reason", Text, nullable=False),
     Column("recorded_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("quarantine_id", name="uq_quarantine_id"),
     CheckConstraint(
@@ -915,6 +1019,7 @@ fact_quarantine = Table(
     CheckConstraint(_enum_sql("fact_table", FactTable), name="ck_quarantine_table"),
     CheckConstraint(_non_empty_sql("fact_id"), name="ck_quarantine_fact_id"),
     CheckConstraint(_enum_sql("action", QuarantineAction), name="ck_quarantine_action"),
+    CheckConstraint(f"btrim(reason, {_TRIM_CHARS}) <> ''", name="ck_quarantine_reason"),
 )
 Index(
     "ix_quarantine_fact",

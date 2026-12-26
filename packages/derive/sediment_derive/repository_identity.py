@@ -39,7 +39,7 @@ RepositoryIdentitySkipReason = Literal[
     "repository_mirror_identity_unresolved",
 ]
 REPOSITORY_IDENTITY_SKIP_REASONS = frozenset(get_args(RepositoryIdentitySkipReason))
-REPOSITORY_IDENTITY_POLICY_VERSION = "2"
+REPOSITORY_IDENTITY_POLICY_VERSION = "3"
 RepositoryRole = Literal["repo", "head_repo"]
 SourceKey = tuple[FactTable, NonEmptyId, RepositoryRole]
 _PROVIDER = TypeAdapter(ForgeProvider)
@@ -149,7 +149,6 @@ def _evidence_signature(row: RepositoryIdentityEvidence) -> tuple:
         row.repository_host,
         row.repository_id,
         row.captured_at.astimezone(UTC),
-        row.source_push_id,
     )
 
 
@@ -172,9 +171,6 @@ def _check_role(row: RepositoryIdentityEvidence) -> None:
         FactTable.PULL_REQUEST_MERGES,
         FactTable.PULL_REQUEST_REVISIONS,
     ):
-        raise ValueError("invalid repository identity evidence")
-    is_observation = row.source_table == FactTable.SESSION_COMMIT_OBSERVATIONS
-    if is_observation != (row.source_push_id is not None):
         raise ValueError("invalid repository identity evidence")
 
 
@@ -227,9 +223,6 @@ def _project_fact(fact, role: RepositoryRole) -> RepositoryIdentityEvidence:
         repository_host=getattr(fact, f"{prefix}_host"),
         repository_id=getattr(fact, f"{prefix}_id"),
         captured_at=fact.captured_at,
-        source_push_id=fact.source_push_id
-        if isinstance(fact, SessionCommitObservation)
-        else None,
     )
 
 
@@ -256,7 +249,6 @@ def _source_key_and_fields(fact, role: RepositoryRole):
             fact.repository_host,
             fact.repository_id,
             fact.captured_at,
-            fact.source_push_id,
         )
     if isinstance(fact, Push):
         table, fact_id = FactTable.PUSHES, fact.push_id
@@ -281,7 +273,6 @@ def _source_key_and_fields(fact, role: RepositoryRole):
             fact.head_repository_host,
             fact.head_repository_id,
             fact.captured_at,
-            None,
         )
     return (
         (table, fact_id, role),
@@ -291,7 +282,6 @@ def _source_key_and_fields(fact, role: RepositoryRole):
         fact.repository_host,
         fact.repository_id,
         fact.captured_at,
-        fact.source_push_id if isinstance(fact, SessionCommitObservation) else None,
     )
 
 
@@ -384,7 +374,6 @@ class RepositoryContext:
                 host,
                 repository_id,
                 captured_at,
-                source_push_id,
             ) = _source_key_and_fields(fact, role)
             row = self._sources.get(key)
             if row is None:
@@ -397,7 +386,6 @@ class RepositoryContext:
                 or provider != row.repository_provider
                 or host != row.repository_host
                 or repository_id != row.repository_id
-                or source_push_id != row.source_push_id
                 or (
                     captured_at is not row.captured_at
                     and captured_at.astimezone(UTC) != row.captured_at.astimezone(UTC)
@@ -776,28 +764,8 @@ def resolve_repository_rows(
     resolved = {}
     for source_key, row in sources.items():
         identity = _identity_for(row)
-        proof: tuple[RepositoryIdentityEvidence, ...] = (row,)
-        reason = None
-        if (
-            row.source_table == FactTable.SESSION_COMMIT_OBSERVATIONS
-            and not row.source_push_id.startswith("local-post-commit:")
-        ):
-            push_key = (FactTable.PUSHES, row.source_push_id, "repo")
-            if push_key in conflicts:
-                identity, reason = None, "repository_identity_conflict"
-            else:
-                push = sources.get(push_key)
-                if push is None:
-                    reason = "repository_source_absent"
-                else:
-                    proof = tuple(sorted((row, push), key=_evidence_sort_key))
-                    source_identity = _identity_for(push)
-                    if source_identity != identity:
-                        identity, reason = None, "repository_identity_conflict"
-                    else:
-                        identity = source_identity
-        resolved[source_key] = (identity, proof, reason)
-        if reason is not None or not row.repo:
+        resolved[source_key] = identity
+        if not row.repo:
             continue
         key = _key_for(identity)
         names.setdefault(key, set()).add(row.repo)
@@ -829,15 +797,12 @@ def resolve_repository_rows(
         key: RepositoryResolution(reason="repository_identity_conflict")
         for key in conflicts
     }
-    for source_key, (identity, proof, reason) in resolved.items():
-        if reason is not None:
-            results[source_key] = RepositoryResolution(reason=reason, evidence=proof)
-            continue
+    for source_key, identity in resolved.items():
         row = sources[source_key]
         result = context.resolve_reference(
             org_id, row.repo, repository_identity=identity
         )
-        results[source_key] = replace(result, evidence=proof)
+        results[source_key] = replace(result, evidence=(row,))
     skipped = Counter(
         result.reason for result in results.values() if result.reason is not None
     )

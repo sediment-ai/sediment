@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import math
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import create_engine, text
@@ -42,6 +41,7 @@ def _call(**overrides) -> InferenceCall:
         "duration_ms": 40,
         "model_call_id": "model-call-1",
         "observed_at": T0,
+        "captured_at": T0,
         "raw": {"provider": {"request_id": "model-call-1"}},
     }
     values.update(overrides)
@@ -106,55 +106,62 @@ def test_postgres_inference_call_redacts_before_persistence(postgres_engine) -> 
 
     with postgres_engine.connect() as connection:
         output_messages, raw = connection.execute(
-            text("SELECT output_messages, raw FROM inference_calls")
+            text("SELECT output_messages::text, raw::text FROM inference_calls")
         ).one()
     assert credential not in output_messages
     assert credential not in raw
 
 
-def test_postgres_serialized_text_preserves_jsonb_incompatible_values(
+def test_json_storage_keeps_order_and_numbers_and_audits_the_rest(
     postgres_engine,
 ) -> None:
-    difficult_text = "lone=\ud800 null=\x00"
-    huge_number = 10**100
     original = _call(
         input_messages=[
             InferenceMessage(
-                role="user",
-                parts=[TextPart(content=difficult_text)],
+                role="user", parts=[TextPart(content="lone=\ud800 null=\x00 é🙂")]
             )
         ],
         raw={
-            "lone_surrogate": "\ud800",
-            "null_character": "\x00",
-            "not_a_number": float("nan"),
-            "huge_number": huge_number,
+            "z_first": {"b": 1, "a": 1.0},
+            "bad": [float("nan"), float("-inf"), "valid sibling"],
+            "huge": 10**100,
+            "enormous": 10**5000,
+            "small": 1e-7,
+            "null": None,
         },
     )
     store = FactStore(postgres_engine)
 
     assert store.store_inference_call(original) is True
     [stored] = store.read_inference_calls("acme")
-    assert stored.input_messages[0].parts[0].content == difficult_text
-    assert stored.raw["lone_surrogate"] == "\ud800"
-    assert stored.raw["null_character"] == "\x00"
-    assert math.isnan(stored.raw["not_a_number"])
-    assert stored.raw["huge_number"] == huge_number
-
+    assert stored.input_messages[0].parts[0].content == "lone=\ufffd null=\ufffd é🙂"
+    assert json.dumps(stored.raw) == json.dumps(
+        {
+            "z_first": {"b": 1, "a": 1.0},
+            "bad": [None, None, "valid sibling"],
+            "huge": 10**100,
+            "enormous": None,
+            "small": 1e-7,
+            "null": None,
+        }
+    )
+    assert {
+        (item.location, item.operation.value, item.reason.value, item.count)
+        for item in stored.ingest_transformations
+    } == {
+        ("/input_messages/0/parts/0/content", "replaced", "nul_code_point", 1),
+        ("/input_messages/0/parts/0/content", "replaced", "unpaired_surrogate", 1),
+        ("/raw", "nulled", "non_finite_number", 2),
+        ("/raw", "nulled", "number_out_of_range", 1),
+    }
     with postgres_engine.connect() as connection:
-        raw, raw_type, messages_type = connection.execute(
+        assert connection.execute(
             text(
-                "SELECT raw, pg_typeof(raw)::text, "
-                "pg_typeof(input_messages)::text FROM inference_calls"
+                "SELECT pg_typeof(raw)::text, pg_typeof(input_messages)::text, "
+                "pg_typeof(output_messages)::text, "
+                "pg_typeof(ingest_transformations)::text FROM inference_calls"
             )
-        ).one()
-    assert raw_type == "text"
-    assert messages_type == "text"
-    assert "\\ud800" in raw
-    assert "\\u0000" in raw
-    assert "NaN" in raw
-    assert str(huge_number) in raw
-    assert json.loads(raw)["huge_number"] == huge_number
+        ).one() == ("json", "json", "json", "json")
 
 
 def test_postgres_session_merge_and_redelivery_are_order_independent(

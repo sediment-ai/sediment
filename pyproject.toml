@@ -111,7 +111,7 @@ ignore = [
 "packages/derive/sediment_derive/mirror.py" = ["S603", "S607"]
 "packages/core/sediment_core/postgres_engine.py" = ["S607", "S105"]  # password help text
 "packages/core/sediment_core/alembic/versions/0016_require_repository_identity.py" = ["S608"]  # fixed table names
-"packages/core/sediment_core/redaction.py" = ["S105"]  # token pattern
+"packages/core/sediment_core/models.py" = ["S105"]  # redaction reason label
 "packages/export/sediment_export/outcome_report.py" = ["S105"]  # pass rate label
 "packages/export/sediment_export/significance.py" = ["S311"]  # reproducible sampling
 # Hand-derived expected values in calibration/significance tests.

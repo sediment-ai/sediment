@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -151,11 +151,13 @@ class EvidenceRead:
 
 
 @dataclass(frozen=True)
-class EvidenceMessageSource:
-    """Selected source column used during a single read; never persisted."""
+class EvidencePartSource:
+    """One extracted part and its message metadata; never persisted."""
 
     observed_at: AwareDatetime
-    messages: tuple[InferenceMessage, ...]
+    role: str
+    finish_reason: str | None
+    part: InferenceMessagePart
 
 
 _ANCHOR_ADAPTERS: tuple[tuple[str, TypeAdapter[object]], ...] = (
@@ -187,7 +189,6 @@ class ContextCommitMatch:
     __pydantic_config__ = ConfigDict(extra="forbid", revalidate_instances="always")
 
     observation_id: NonEmptyId
-    source_push_id: NonEmptyId
     captured_at: AwareDatetime
 
 
@@ -326,29 +327,27 @@ def project_evidence_read(
     session_id: NonEmptyId,
     quarantine_revision: int,
     references: Sequence[EvidenceReference],
-    sources: Mapping[tuple[NonEmptyId, EvidenceSide], EvidenceMessageSource],
+    sources: Mapping[EvidenceReference, EvidencePartSource | None],
 ) -> EvidenceRead:
-    """Resolve the whole ordered selection or refuse without a partial packet."""
+    """Resolve the whole ordered selection or refuse without a partial packet.
+
+    A reference missing from ``sources`` names no visible call. ``None`` means
+    that the call is visible and has no such part.
+    """
     items = []
     for index, reference in enumerate(validate_evidence_references(references)):
-        source = sources.get((reference.inference_call_id, reference.side))
-        if source is None:
+        if reference not in sources:
             raise EvidenceReadError("evidence_unavailable", reference_index=index)
-        try:
-            message = source.messages[reference.message_index]
-            part = message.parts[reference.part_index]
-        except IndexError:
-            raise EvidenceReadError(
-                "evidence_part_absent",
-                reference_index=index,
-            ) from None
+        source = sources[reference]
+        if source is None:
+            raise EvidenceReadError("evidence_part_absent", reference_index=index)
         items.append(
             EvidenceReadItem(
                 reference=reference,
                 observed_at=source.observed_at,
-                role=message.role,
-                finish_reason=message.finish_reason,
-                part=part,
+                role=source.role,
+                finish_reason=source.finish_reason,
+                part=source.part,
             )
         )
     return EvidenceRead(
@@ -372,58 +371,6 @@ def validate_evidence_numbers(value: object) -> None:
             validate_evidence_numbers(item)
 
 
-_ASCII_JSON_ENCODE = json.JSONEncoder(ensure_ascii=True).encode
-
-
-def _json_chunks(value: object) -> Iterator[str]:
-    """Match compact ASCII JSON while bounding each escaped string fragment."""
-    if isinstance(value, str):
-        # Emit short values and keys with the public ASCII JSONEncoder.
-        if len(value) <= 1024:
-            yield _ASCII_JSON_ENCODE(value)
-            return
-        yield '"'
-        # JSONEncoder.iterencode emits a whole scalar at once. Split before
-        # escaping so an oversized source part cannot allocate its full encoding.
-        for offset in range(0, len(value), 1024):
-            yield json.dumps(value[offset : offset + 1024], ensure_ascii=True)[1:-1]
-        yield '"'
-    elif isinstance(value, (list, tuple)):
-        yield "["
-        for index, item in enumerate(value):
-            if index:
-                yield ","
-            yield from _json_chunks(item)
-        yield "]"
-    elif isinstance(value, dict):
-        yield "{"
-        for index, (key, item) in enumerate(value.items()):
-            if index:
-                yield ","
-            if isinstance(key, float) and not math.isfinite(key):
-                raise EvidenceReadError("non_finite_number")
-            if not isinstance(key, str):
-                if key is None or isinstance(key, (bool, int, float)):
-                    key = json.dumps(key, allow_nan=False)
-                else:
-                    raise TypeError("unsupported query response object key")
-            yield from _json_chunks(key)
-            yield ":"
-            yield from _json_chunks(item)
-        yield "}"
-    elif isinstance(value, datetime):
-        yield from _json_chunks(
-            _class_adapter(datetime).dump_python(value, mode="json")
-        )
-    elif isinstance(value, float) and not math.isfinite(value):
-        raise EvidenceReadError("non_finite_number")
-    elif value is None or isinstance(value, (bool, int, float)):
-        # Non-finite numbers were rejected above. Scalars need no separators.
-        yield json.dumps(value)
-    else:
-        raise TypeError(f"unsupported query response value: {type(value).__name__}")
-
-
 @lru_cache(maxsize=32)
 def _class_adapter(contract: type[object]) -> TypeAdapter[object]:
     """Reuse bounded compiled schemas; never retain evidence values or results."""
@@ -443,78 +390,6 @@ def _encode_evidence_default(value: object) -> object:
     raise TypeError(f"unsupported query response value: {type(value).__name__}")
 
 
-_FAST_JSON_ENCODE = json.JSONEncoder(
-    ensure_ascii=True,
-    allow_nan=False,
-    separators=(",", ":"),
-    default=_encode_evidence_default,
-).encode
-
-# Cap eager C-encoder allocations even when max_bytes is large or unset so
-# aggregate worst-case encoded output stays strictly bounded in memory.
-_FAST_ENCODE_MAX_BYTES = 512 * 1024
-
-
-def _fast_encode_budget(value: object, remaining: int) -> int:
-    """Return remaining worst-case ASCII JSON byte budget, or -1 if unbounded.
-
-    Each string is capped at 1024 chars (matching _json_chunks scalar splitting)
-    and charged its worst-case ASCII expansion: 6 bytes/char for ASCII controls
-    and 12 bytes/char for supplementary-plane Unicode surrogate pairs.
-    """
-    if isinstance(value, str):
-        if len(value) > 1024:
-            return -1
-        cost = 2 + (6 if value.isascii() else 12) * len(value)
-        return remaining - cost
-    if value is None or isinstance(value, bool):
-        return remaining - 5
-    if isinstance(value, int):
-        cost = (value.bit_length() * 30103) // 100000 + 2
-        return remaining - cost
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise EvidenceReadError("non_finite_number")
-        return remaining - 25
-    if isinstance(value, datetime):
-        return remaining - 40
-    if isinstance(value, (list, tuple)):
-        remaining -= 2 + len(value)
-        if remaining < 0:
-            return -1
-        for item in value:
-            remaining = _fast_encode_budget(item, remaining)
-            if remaining < 0:
-                return -1
-        return remaining
-    if isinstance(value, dict):
-        remaining -= 2 + 2 * len(value)
-        if remaining < 0:
-            return -1
-        for key, item in value.items():
-            if isinstance(key, str):
-                if len(key) > 1024:
-                    return -1
-                remaining -= 2 + (6 if key.isascii() else 12) * len(key)
-            elif key is None or isinstance(key, bool):
-                remaining -= 7
-            elif isinstance(key, int):
-                remaining -= (key.bit_length() * 30103) // 100000 + 4
-            elif isinstance(key, float):
-                if not math.isfinite(key):
-                    raise EvidenceReadError("non_finite_number")
-                remaining -= 27
-            else:
-                raise TypeError("unsupported query response object key")
-            if remaining < 0:
-                return -1
-            remaining = _fast_encode_budget(item, remaining)
-            if remaining < 0:
-                return -1
-        return remaining
-    raise TypeError(f"unsupported query response value: {type(value).__name__}")
-
-
 def encode_evidence_json(
     value: object,
     contract: object,
@@ -522,33 +397,25 @@ def encode_evidence_json(
     exclude_none: bool = False,
     max_bytes: int | None = None,
 ) -> bytes:
-    """Validate a Python contract, then emit exact bounded strict ASCII JSON.
+    """Validate a Python contract, then emit exact strict ASCII JSON.
 
-    Python-mode serialization preserves descriptive surrogates for escaping.
-    HTTP exception translation belongs to the API, not this shared encoder.
+    Source limits already bound the value. HTTP exception translation belongs
+    to the API, not this shared encoder.
     """
     adapter = _adapter_for(contract)
-    validated = adapter.validate_python(value)
-    payload = adapter.dump_python(validated, mode="python", exclude_none=exclude_none)
-    fast_budget = (
-        _FAST_ENCODE_MAX_BYTES
-        if max_bytes is None
-        else min(max(max_bytes, 0), _FAST_ENCODE_MAX_BYTES)
+    payload = adapter.dump_python(
+        adapter.validate_python(value), mode="python", exclude_none=exclude_none
     )
-    if _fast_encode_budget(payload, fast_budget) >= 0:
-        encoded = _FAST_JSON_ENCODE(payload).encode("ascii")
-        if max_bytes is not None and len(encoded) > max_bytes:
-            raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
-        return encoded
-    bounded = bytearray()
-    overflow = False
-    for chunk in _json_chunks(payload):
-        # All output is ASCII; characters and bytes have the same length.
-        if max_bytes is not None and len(bounded) + len(chunk) > max_bytes:
-            # Keep checking later numbers: non-finite content takes precedence.
-            overflow = True
-        if not overflow:
-            bounded.extend(chunk.encode("ascii"))
-    if overflow:
+    try:
+        encoded = json.dumps(
+            payload,
+            allow_nan=False,
+            separators=(",", ":"),
+            default=_encode_evidence_default,
+        ).encode("ascii")
+    except ValueError:
+        validate_evidence_numbers(payload)
+        raise
+    if max_bytes is not None and len(encoded) > max_bytes:
         raise EvidenceReadError("evidence_response_limit", limit=max_bytes)
-    return bytes(bounded)
+    return encoded

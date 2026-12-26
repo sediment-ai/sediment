@@ -94,7 +94,7 @@ def test_scoped_exact_reads_preserve_operator_bytes_and_occurrences(
     assert items[0]["part"] == items[1]["part"]  # Distinct repeated occurrences.
     assert items[2]["part"]["type"] == "reasoning"
     assert items[3]["part"]["arguments"]["huge"] == 2**100
-    assert items[0]["part"]["content"] == "goal\x00\ud800"
+    assert items[0]["part"]["content"] == "goal\ufffd\ufffd"
 
 
 def test_uncommitted_evidence_outside_keyword_candidates_remains_readable(granted):
@@ -279,7 +279,7 @@ def test_scoped_unavailable_references_have_identical_complete_refusal(
     assert manifest.json() == {"detail": {"reason": "evidence_unavailable"}}
 
 
-def test_scoped_fetch_nonfinite_sibling_and_source_side_limits(granted):
+def test_scoped_fetch_budgets_only_the_selected_side(granted):
     store = granted.app.state.fact_store
     store.store_inference_call(
         _call(
@@ -297,8 +297,8 @@ def test_scoped_fetch_nonfinite_sibling_and_source_side_limits(granted):
     assert exact(granted, "manifest").status_code == 200
     assert exact(granted).status_code == 200
     response = exact(granted, refs=[_ref(), _ref(part=1)])
-    assert response.status_code == 409
-    assert response.json() == {"detail": {"reason": "non_finite_number"}}
+    assert response.status_code == 200
+    assert response.json()["items"][1]["part"]["result"] is None
     oversized = [
         InferenceMessage(role="user", parts=[TextPart(content="x" * (8 * 1024 * 1024))])
     ]

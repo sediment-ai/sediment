@@ -536,9 +536,9 @@ class RepoMirror:
     def list_push_commits(self, push: Push, max_commits: int) -> list[str]:
         """The commits of a push, oldest first, capped at ``max_commits``
         (newest kept — the head is what attribution targets first).
-        Force-pushes, branch creations (zero ``before``), and an unknown
+        Force-pushes, branch creations (no ``before``), and an unknown
         ``before`` all degrade to head-only."""
-        if push.forced or not push.before_sha.strip("0"):
+        if push.forced or push.before_sha is None:
             return [push.after_sha]
         try:
             revs = _git(

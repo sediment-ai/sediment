@@ -96,7 +96,6 @@ def _commit_observation_event(**overrides: object) -> dict[str, object]:
         "session_id": "sess-ev-1",
         "repo": "Acme/Widget",
         "commit_sha": COMMIT_SHA.upper(),
-        "source_push_id": "push-ev-1",
         **overrides,
     }
 
@@ -119,7 +118,7 @@ def test_all_five_event_kinds_store_and_dedup_idempotently(
         repository_id="12345",
         clone_url="https://github.com/acme/widget.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=COMMIT_SHA,
     )
     assert _store().store_push(push) is True
@@ -182,9 +181,9 @@ def test_all_five_event_kinds_store_and_dedup_idempotently(
         commit_obs.session_id,
         commit_obs.repo,
         commit_obs.commit_sha,
-        commit_obs.source_push_id,
+        commit_obs.attestation.value,
         commit_obs.repository_id,
-    ) == ("sess-ev-1", "acme/widget", COMMIT_SHA, "push-ev-1", "12345")
+    ) == ("sess-ev-1", "acme/widget", COMMIT_SHA, "client_self_asserted", "12345")
 
     replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
@@ -207,7 +206,6 @@ def test_local_session_commit_observation_stores_without_push(
 ) -> None:
     payload = _batch(
         _commit_observation_event(
-            source_push_id=f"local-post-commit:{COMMIT_SHA}",
             repository_provider="github",
             repository_host="github.com",
             repository_id="12345",
@@ -223,9 +221,7 @@ def test_local_session_commit_observation_stores_without_push(
 
     missing_identity = client.post(
         "/v1/events",
-        json=_batch(
-            _commit_observation_event(source_push_id=f"local-post-commit:{COMMIT_SHA}")
-        ),
+        json=_batch(_commit_observation_event()),
         headers=AUTH,
     )
     assert missing_identity.status_code == 200
@@ -280,11 +276,11 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
         _decision_event(accepted="yes"),  # invalid_event (strict bool)
         _retry_event(rejected_call_id="same", accepted_call_id="same"),  # invalid_event
         _commit_observation_event(
-            source_push_id="missing-push",
+            attestation="forge_hmac",
             repository_provider="github",
             repository_host="github.com",
             repository_id="99999",
-        ),  # repository_identity_conflict
+        ),  # invalid_event (a client can't choose its own attestation)
         _decision_event(call_id="good-sibling"),  # valid!
     )
 
@@ -296,11 +292,10 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
         "duplicates": 0,
         "skipped": {
             EventSkipReason.CLIENT_ORG_ID.value: 2,
-            EventSkipReason.INVALID_EVENT.value: 3,
+            EventSkipReason.INVALID_EVENT.value: 4,
             EventSkipReason.MALFORMED_DISCRIMINATOR.value: 2,
             EventSkipReason.MALFORMED_EVENT.value: 1,
             EventSkipReason.OVERSIZED_TEXT.value: 2,
-            EventSkipReason.REPOSITORY_IDENTITY_CONFLICT.value: 1,
             EventSkipReason.UNSUPPORTED_KIND.value: 1,
         },
     }
