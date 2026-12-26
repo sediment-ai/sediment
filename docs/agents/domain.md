@@ -31,9 +31,9 @@ implementation. Record the replacement decision and update the [glossary](../../
 - Scrub `otlp.py::_ACCOUNT_IDENTITY_ATTRS` from copies of joined records.
   Tool arguments can contain code even when transcript capture stays off.
 - Keep retrieval scope independent of ingest credentials. In
-  `context_retrieval.py::retrieve_context_stream`, suppress duplicates only in the
-  response. Check selection across stream permutations. On a state limit,
-  decline the read without partial totals.
+  `context_retrieval.py::_distinct_matches`, suppress repeated matches per
+  Session only in discovery and retrieval responses. Check selection across
+  stream permutations. On a state limit, decline the read without partial totals.
 
 ## Derivations
 
@@ -42,7 +42,7 @@ implementation. Record the replacement decision and update the [glossary](../../
 - Resolve repository scope in `repository_context`. Apply `Unique-or-drop`
   before narrowing candidates, except for Session-scoped Rollout attachment.
 - Tune `attribution.py::AttributionPolicy` alongside Confidence thresholds.
-  `similarity.py::tokenize` returns a set. Changes affect retrieval too.
+  Keep `similarity.py::tokenize` independent of `context_retrieval.py::_context_tokens`.
   `mirror.py::list_push_commits` keeps the newest commits under the cap.
 - Use `diff.py::parse_diff_sections` for Git quoting and hunk boundaries.
   Inside a hunk, `+++counter;` adds `++counter;`.

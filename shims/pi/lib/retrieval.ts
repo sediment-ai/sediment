@@ -110,7 +110,7 @@ const isEvidence = evidenceGuard(false);
 const isExactEvidence = evidenceGuard(true);
 
 const isRetrievalEnvelope = exactObject({
-  schema_version: literal(1), policy_version: literal(1), source_session_id: isIdentity, quarantine_revision: isCount,
+  schema_version: literal(1), policy_version: literal(2), source_session_id: isIdentity, quarantine_revision: isCount,
   status: literal("matched", "no_match", "budget_exhausted"), capture_completeness: literal("unknown"),
   coverage: exactObject({
     visible_inference_calls: countIn(0, 1_000), quarantined_inference_calls: isCount,
@@ -121,7 +121,7 @@ const isRetrievalEnvelope = exactObject({
 });
 
 const isDiscoveryEnvelope = exactObject({
-  schema_version: literal(1), policy_version: literal(1), quarantine_revision: isCount,
+  schema_version: literal(1), policy_version: literal(2), quarantine_revision: isCount,
   capture_completeness: literal("unknown"), commit: nullable(isAnchor), status: literal("matched", "no_match", "budget_exhausted"),
   coverage: exactObject({
     authorized_sessions: countIn(1, 32), found_sessions: isCount, visible_inference_calls: countIn(0, 1_000),
@@ -175,9 +175,10 @@ function validDiscovery(value: unknown, requested: Anchor | null): boolean {
   if (!isDiscoveryEnvelope(value)) return false;
   if (requested === null ? value.commit !== null : !value.commit || !ANCHOR_KEYS.every((k) => value.commit?.[k] === requested[k])) return false;
   const { coverage, skipped, items, status } = value;
+  const matchingOccurrences = coverage.scanned_parts - skipped.reasoning_part - skipped.non_finite_number - skipped.unmatched_part;
   if (
     coverage.found_sessions > coverage.authorized_sessions ||
-    coverage.scanned_parts !== coverage.matched_parts + skipped.reasoning_part + skipped.non_finite_number + skipped.unmatched_part ||
+    matchingOccurrences < coverage.matched_parts || (coverage.matched_parts === 0 && matchingOccurrences !== 0) ||
     coverage.found_sessions !== items.length + skipped.unmatched_session + skipped.candidate_limit + skipped.response_budget ||
     (skipped.candidate_limit > 0 && items.length !== 8) ||
     (coverage.visible_inference_calls === 0 && coverage.scanned_parts !== 0) ||
@@ -200,7 +201,10 @@ function validDiscovery(value: unknown, requested: Anchor | null): boolean {
       if (item.score !== 0 || item.matched_parts !== 0 || item.commit_match === null) return false;
     } else if (item.score === 0 || item.matched_parts === 0) return false;
   }
-  return matchedParts <= coverage.matched_parts;
+  const omitted = skipped.candidate_limit + skipped.response_budget;
+  if (omitted === 0) return matchedParts === coverage.matched_parts;
+  // Without an anchor, every omitted candidate has at least one match.
+  return matchedParts + (requested === null ? omitted : 0) <= coverage.matched_parts;
 }
 
 function validGrant(value: unknown): boolean {

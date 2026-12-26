@@ -12,7 +12,7 @@ Amends [ADR 0022](0022-agent-requested-session-context.md) and preserves the
 fixed single-team authority boundary in
 [ADR 0018](0018-static-credential-authorities.md).
 Implementation tracker: [Issue #82](https://github.com/sediment-ai/sediment/issues/82).
-This ADR is the binding contract for version-1 discovery. The historical
+Discovery uses schema version 1 and keyword policy 2. The historical
 [implementation specification](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/archive/2026-09-22-session-candidate-discovery-design.md)
 is archived.
 
@@ -57,7 +57,7 @@ Selected reads check membership before storage lookup and again in the worker.
 Out-of-grant identifiers share one content-free refusal. Existing operator reads
 remain operator-only, and capture credentials cannot use retrieval.
 
-The singleton route and default pi tool retain their existing version-1 shapes.
+The singleton route and default pi tool retain their existing field sets.
 Plural configuration requires an explicit selection rather than a first-member
 default. Pi discovery is opt-in and uses the independent retrieval endpoint and
 token. Historical evidence remains data, not executable instructions.
@@ -71,15 +71,29 @@ SQL before reading content. The complete set shares aggregate ceilings of
 Overflow refuses the whole operation. The existing
 shared evidence-worker admission, deadlines, and process cleanup apply.
 
-The 2026-09-23 streaming amendment in [ADR 0022](0022-agent-requested-session-context.md#selection-and-execution)
-replaces the original materialized keyword read. Discovery retains one best
-preview and the exact matched-part count per found Session. It reserves the
-largest encoded matching preview observed per Session, plus 512 bytes per
-Session, under a 32 MiB selection-state budget. Commit witnesses and empty
-Sessions remain in bounded scan metadata. A state overflow returns
-`retrieval_state_limit` without partial counts. Completed answers retain policy
-version 1, including whole-candidate packing and the original preview's object-key
-order. An oversized best preview never falls back to a lower-ranked smaller part.
+### Distinct evidence under keyword policy 2 (#614)
+
+Apply [the retrieval tokenizer and occurrence order](0022-agent-requested-session-context.md#keyword-policy-2-614)
+only to the visible stream. Group matching parts separately in each Session.
+Each candidate's `matched_parts` counts its groups. Coverage sums these counts
+before packing, including omitted candidates. Matching content in two Sessions
+counts once in each. Replaying a Turn can change the preview reference but
+cannot raise the score or the Session's rank. Rank direct commit witnesses
+first, then sort by descending best score and ascending Session ID.
+
+`scanned_parts` counts every visible occurrence. Subtract `matched_parts` and
+the three part exclusions (`reasoning_part`, `non_finite_number` and
+`unmatched_part`) to recover the number of suppressed matches. The response
+keeps schema version 1 and reports policy version 2.
+
+Discovery keeps a SHA-256 digest of each group's key and one best preview per
+Session. It doesn't retain the other matching parts. Reserve 512 bytes per
+found Session, including empty Sessions, and 512 bytes per distinct group.
+Also reserve the largest encoded matching item in each Session. These share
+one 32 MiB budget. Groups can use at most 8 MiB of it at the scan's part limit.
+A smaller winner never releases a reservation. Commit witnesses stay in bounded scan
+metadata. Refuse overflow with `retrieval_state_limit` and no partial counts.
+An oversized best preview never falls back to a smaller part.
 
 A pure versioned keyword selector produces at most eight Session candidates.
 Each candidate has an exact whole-part preview or an observed commit witness.

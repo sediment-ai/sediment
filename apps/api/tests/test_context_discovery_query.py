@@ -464,3 +464,70 @@ def test_context_set_preserves_mounted_predecode_body_bound(client, monkeypatch,
     assert response.headers["cache-control"] == "no-store"
     monkeypatch.setattr(deps, "MAX_BODY_BYTES", 32)
     assert client.post(route, content=b" " * 33).status_code == 413
+
+
+def test_discovery_counts_visible_distinct_content_per_session_before_packing(
+    discovery,
+):
+    store = discovery.app.state.fact_store
+    for identifier, session in (
+        ("first", SESSION),
+        ("echo", SESSION),
+        ("other", "uncommitted"),
+        ("excluded", SESSION),
+    ):
+        parts = [TextPart(content="goal")]
+        if identifier == "excluded":
+            parts.append(TextPart(content="private goal"))
+        store.store_inference_call(
+            _call(
+                identifier,
+                session=session,
+                input_messages=[InferenceMessage(role="user", parts=parts)],
+                output_messages=[],
+            )
+        )
+    store.quarantine_fact(
+        "testorg", FactTable.INFERENCE_CALLS, "excluded", reason="test"
+    )
+    response = post(discovery, query="private GOAL")
+    assert response.status_code == 200
+    value = response.json()
+    assert (value["schema_version"], value["policy_version"]) == (1, 2)
+    assert value["coverage"] == {
+        "authorized_sessions": 2,
+        "found_sessions": 2,
+        "visible_inference_calls": 3,
+        "quarantined_inference_calls": 1,
+        "scanned_parts": 3,
+        "matched_parts": 2,
+        "complete_visible_scan": True,
+    }
+    assert [
+        (i["session_id"], i["score"], i["matched_parts"]) for i in value["items"]
+    ] == [(SESSION, 1, 1), ("uncommitted", 1, 1)]
+    assert not any(value["skipped"].values())
+    assert b"excluded" not in response.content and b"private" not in response.content
+    assert post(discovery, query="private").json()["status"] == "no_match"
+    selected = post(discovery, ROUTES[1]).json()
+    assert selected["skipped"]["repeated_content"] == 1
+    assert selected["items"][0]["evidence"] == value["items"][0]["preview"]
+    for identifier in ("first", "echo"):
+        exact = discovery.post(
+            "/query/evidence/read",
+            headers=AUTH,
+            json={
+                "schema_version": 1,
+                "session_id": SESSION,
+                "references": [
+                    {
+                        "inference_call_id": identifier,
+                        "side": "input",
+                        "message_index": 0,
+                        "part_index": 0,
+                    }
+                ],
+            },
+        )
+        assert exact.status_code == 200
+        assert exact.json()["items"][0]["part"]["content"] == "goal"

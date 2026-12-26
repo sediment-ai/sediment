@@ -188,8 +188,8 @@ def test_duplicates_compare_sorted_keys_and_historical_metadata():
         *source(a, b, replace(b, role="assistant"), replace(b, finish_reason="end")),
         "parser",
     )
-    assert result.skipped.repeated_content == 1
-    assert len(result.items) == 3
+    assert result.skipped.repeated_content == 2
+    assert len(result.items) == 2
     assert_accounting(result)
 
 
@@ -223,7 +223,7 @@ def test_empty_no_match_and_query_validation():
     for budget in (True, 4096.0, "4096", 4095, 65537):
         with pytest.raises(ValueError, match="invalid context response budget"):
             retrieve_context_stream(*source(), "parser", budget)
-    for version in (True, "1", 2):
+    for version in (True, "2", 1, 2.0, 3):
         with pytest.raises(ValueError):
             ContextRetrievalPolicy(version)
 
@@ -329,3 +329,39 @@ def test_fact_insertion_order_does_not_change_response_bytes(postgres_store_fact
                     wire(retrieve_context_stream(*scan, "parser failure constraint"))
                 )
     assert results[0] == results[1]
+
+
+def test_query_and_evidence_share_case_and_stopword_rules_independent_of_attribution(
+    monkeypatch,
+):
+    from sediment_derive import context_retrieval, similarity
+
+    assert similarity.tokenize not in vars(context_retrieval).values()
+
+    def forbidden(text):
+        pytest.fail("retrieval called Attribution tokenization")
+
+    monkeypatch.setattr(similarity, "tokenize", forbidden)
+    query = "WHERE did Parser_42 fail? 123 FAIL"
+    assert context_query_tokens(query) == {"parser_42", "fail", "123"}
+    echo = item(
+        TextPart(content="PARSER_42 123 Fail"),
+        "echo",
+        observed_at=T0 + timedelta(seconds=1),
+    )
+    result = retrieve_context_stream(
+        *source(
+            item(echo.part, "original"),
+            echo,
+            item(TextPart(content="where DID"), "stopwords"),
+        ),
+        query,
+    )
+    assert (result.schema_version, result.policy_version) == (1, 2)
+    assert result.items == (ContextRetrievalItem(3, echo),)
+    assert result.skipped.repeated_content == result.skipped.no_match == 1
+    assert_accounting(result)
+    with pytest.raises(ValidationError):
+        TypeAdapter(ContextRetrievalResult).validate_python(
+            {**json.loads(wire(result)), "policy_version": 2.0}
+        )

@@ -77,6 +77,10 @@
 
 ### Fixed
 
+- Count distinct matching evidence per Session in discovery. Repeated
+  conversation history still counts toward scan limits. Keyword policy 2
+  separates retrieval tokenization from Attribution. Update the API and pi
+  together (#614).
 - Propagate known credentials through a Fact in linear time. A credential that
   contains a line break is still redacted where it's found, but no longer
   propagates (#598).

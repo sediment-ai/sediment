@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Candidate selection keeps exact previews, evidence counts, and stable bytes."""
 
-from dataclasses import asdict
-from datetime import UTC, datetime
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
 import itertools
 import json
 
@@ -44,11 +44,15 @@ def wire(result, budget=16384):
     )
 
 
-def assert_counts(result):
+def assert_counts(result, repeats=0):
     c, s = result.coverage, result.skipped
     assert (
         c.scanned_parts
-        == c.matched_parts + s.reasoning_part + s.non_finite_number + s.unmatched_part
+        == c.matched_parts
+        + repeats
+        + s.reasoning_part
+        + s.non_finite_number
+        + s.unmatched_part
     )
     assert (
         c.found_sessions
@@ -71,10 +75,10 @@ def test_discovery_ranks_observed_edges_and_best_occurrence_deterministically():
     assert [s.session_id for s in result.items] == ["anchored", "commit-only", "text"]
     assert result.items[1].score == 0 and result.items[1].preview is None
     assert result.items[2].preview.reference.inference_call_id == "a"
-    assert result.items[2].matched_parts == 2 and result.items[2].score == 2
-    assert result.coverage.matched_parts == 3
+    assert result.items[2].matched_parts == 1 and result.items[2].score == 2
+    assert result.coverage.matched_parts == 2
     assert result.skipped.unmatched_session == 1
-    assert_counts(result)
+    assert_counts(result, repeats=1)
     for permutation in itertools.permutations(sessions):
         shuffled = tuple(
             (header, tuple(reversed(parts))) for header, parts in permutation
@@ -147,13 +151,14 @@ def test_discovery_rejects_invalid_budget(budget):
 def test_discovery_policy_and_closed_wire_contract():
     from pydantic import TypeAdapter, ValidationError
 
-    for version in (0, 2, True, 1.0):
+    for version in (0, 1, 3, True, 2.0):
         with pytest.raises(ValueError, match="unsupported context discovery policy"):
             retrieval.ContextDiscoveryPolicy(version)
     result = retrieval.discover_context_stream(
         *source(session("s", item("parser"))), "parser"
     )
     payload = json.loads(wire(result))
+    assert (payload["schema_version"], payload["policy_version"]) == (1, 2)
     assert set(payload) == {
         "schema_version",
         "policy_version",
@@ -231,3 +236,28 @@ def test_real_postgres_ingest_and_scope_order_preserve_discovery_bytes(
                     )
                 )
     assert results[0] == results[1]
+
+
+def test_later_turns_change_the_preview_without_promoting_echoed_history():
+    original = item("parser failure", "original")
+    echo = replace(
+        item("parser failure", "echo"), observed_at=T0 + timedelta(seconds=1)
+    )
+    novel = item("parser workaround", "novel")
+    other = session("a", item("parser failure", "other"))
+
+    def discover(*history):
+        return retrieval.discover_context_stream(
+            *source(session("b", original, *history), other), "PARSER failure"
+        )
+
+    baseline, replay, expanded = discover(), discover(echo), discover(echo, novel)
+    for result in (baseline, replay, expanded):
+        assert [(i.session_id, i.score) for i in result.items] == [("a", 2), ("b", 2)]
+    assert [r.coverage.scanned_parts for r in (baseline, replay, expanded)] == [2, 3, 4]
+    assert [r.coverage.matched_parts for r in (baseline, replay, expanded)] == [2, 2, 3]
+    assert [i.matched_parts for i in replay.items] == [1, 1]
+    assert [i.matched_parts for i in expanded.items] == [1, 2]
+    assert replay.items[1].preview == expanded.items[1].preview == echo
+    assert_counts(replay, repeats=1)
+    assert_counts(expanded, repeats=1)

@@ -189,3 +189,32 @@ def test_plural_grant_keeps_valid_utf8_ids_inside_setting_bound():
         config.retrieval_session_ids, ensure_ascii=False, separators=(",", ":")
     )
     assert plural(retrieval_session_ids=serialized).context_session_ids == tuple(ids)
+
+
+def test_identical_out_of_scope_calls_leave_discovery_bytes_unchanged(
+    client, plural_credential
+):
+    from test_evidence_query import _call
+
+    store = client.app.state.fact_store
+    store.store_inference_call(_call("allowed", session="first"))
+
+    def discover(token):
+        response = client.post(
+            "/query/context/discover",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"schema_version": 1, "query": "goal"},
+        )
+        assert response.status_code == 200
+        return response.content
+
+    expected = discover(TOKEN)
+    assert json.loads(expected)["coverage"]["found_sessions"] == 1
+    store.store_inference_call(_call("outside", session="third"))
+    store.store_inference_call(_call("foreign", session="first", org="foreign"))
+    store.store_inference_call(_call("foreign-only", session="second", org="foreign"))
+    assert (
+        discover(TOKEN)
+        == discover(settings.operator_token.get_secret_value())
+        == expected
+    )

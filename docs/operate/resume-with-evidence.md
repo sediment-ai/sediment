@@ -35,7 +35,10 @@ remove the API token and scope. Restart the API after either change.
 
 With discovery enabled, ask pi to run `sediment_discover_context` with
 keywords or a repository-qualified commit. Choose a returned `session_id`.
-Discovery stays within the grant.
+Discovery stays within the grant. Each Session counts repeated matching content
+once in `matched_parts`. The same text in another Session counts separately.
+`scanned_parts` still counts every visible occurrence. Update pi and the API
+together for keyword policy 2.
 
 Ask `sediment_retrieve_context` a focused question. Include the selected
 ID in discovery mode. [Keyword search](../reference/api.md#post-querycontext)
