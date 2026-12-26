@@ -546,6 +546,47 @@ def test_known_credential_propagation_is_linear_in_fact_size() -> None:
     )
 
 
+@pytest.mark.parametrize("source", ["raw", "tool"])
+@pytest.mark.parametrize(
+    ("credential", "propagates"),
+    [
+        ("}", False),
+        ("test", False),
+        ("EMPTY", False),
+        ("1234567", False),
+        ("Not-Needed", False),
+        ("Bearer test", False),
+        ("12345678", True),
+        ("Bearer synthetic-example-value", True),
+    ],
+)
+def test_only_a_distinctive_credential_propagates(
+    source: str, credential: str, propagates: bool
+) -> None:
+    line = credential.removeprefix("Bearer ")
+    content = f"before\n{line}\nafter"
+    settings = {"api_key": credential}
+    parts = [TextPart(content=content)]
+    if source == "tool":
+        parts.append(ToolCallPart(id="t", name="run", arguments=settings))
+    fact = InferenceCall(
+        org_id="acme",
+        session_id="session",
+        gateway_provider="litellm",
+        input_messages=[],
+        output_messages=[InferenceMessage(role="assistant", parts=parts)],
+        raw=settings if source == "raw" else {},
+    )
+    clean, _ = redact_fact(fact)
+    [message] = clean.output_messages
+    # The field itself is always redacted.
+    field = clean.raw if source == "raw" else message.parts[1].arguments
+    assert field["api_key"] != credential
+    assert REDACTION_MARKER in field["api_key"]
+    expected = content.replace(line, REDACTION_MARKER) if propagates else content
+    assert message.parts[0].content == expected
+
+
 def test_credential_with_a_line_break_is_redacted_but_does_not_propagate() -> None:
     credential = "first-line-secret\nsecond-line-secret"
     redacted, counts = redact_fact(

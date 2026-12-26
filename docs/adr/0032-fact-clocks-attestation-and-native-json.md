@@ -134,7 +134,10 @@ content too. It never holds the original value.
 Credential detection covers the raw gateway payload and tool values. A credential
 found in either is redacted wherever it repeats as a whole line in the Fact,
 in time linear in the Fact's size. A credential that contains a line break is redacted where it
-was found and doesn't propagate.
+was found and doesn't propagate. Neither does a value shorter than eight
+characters or a known placeholder such as `not-needed`: a local model server's key
+can be `test`, and a message line that says `test` isn't a leak. A real key that
+short stays visible where a message repeats it.
 
 ### Changed content doesn't train
 

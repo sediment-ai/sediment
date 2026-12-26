@@ -196,18 +196,43 @@ def _redact_json(value: object, counts: Counter[TransformationReason]) -> object
     return value
 
 
+# A shorter value, or one of these words, can be an ordinary line of text.
+_MIN_PROPAGATED_CREDENTIAL_LENGTH = 8
+_PLACEHOLDER_CREDENTIALS = frozenset(
+    {
+        "anything",
+        "no-key-required",
+        "not-needed",
+        "not-required",
+        "placeholder",
+        "sk-no-key-required",
+        "undefined",
+        "your-api-key",
+        "your_api_key",
+    }
+)
+
+
+def _propagates(credential: str) -> bool:
+    """Say whether a line that equals this value identifies the credential."""
+    return (
+        len(credential) >= _MIN_PROPAGATED_CREDENTIAL_LENGTH
+        and "\n" not in credential
+        and credential.casefold() not in _PLACEHOLDER_CREDENTIALS
+    )
+
+
 def _collect_credentials(value: object, known: set[str]) -> None:
     """Add each structured credential that whole-line propagation can match.
 
-    A credential with a line break is redacted where it was captured, but it
-    doesn't propagate: no single line can equal it.
+    A credential that doesn't propagate is still redacted where it was captured.
     """
     if isinstance(value, dict):
         for key, item in value.items():
             if _credential_key(key) and isinstance(item, str):
                 bearer = _BEARER.fullmatch(item)
                 credential = bearer.group("credential") if bearer is not None else item
-                if credential and "\n" not in credential:
+                if _propagates(credential):
                     known.add(credential)
             else:
                 _collect_credentials(item, known)

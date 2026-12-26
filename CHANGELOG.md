@@ -44,7 +44,8 @@
   attempt. When they disagree, including on workflow identity, supply no verdict
   (#598).
 - Redact credentials from gateway metadata when they recur as whole lines in
-  messages. Exclude affected messages from training (#598).
+  messages. Exclude affected messages from training. Keys shorter than eight
+  characters and known placeholders are redacted only in their own field (#598).
 - Store messages and raw payloads as PostgreSQL `JSON`, and extract evidence parts
   in the database. A small part no longer counts its whole column against the
   fetch limit (#598).
