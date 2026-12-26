@@ -70,8 +70,8 @@ def test_decision_payload_translates_to_exactly_one_decision() -> None:
     assert len(result.decisions) == 1
     decision = result.decisions[0]
     assert decision.session_id == cli.DEMO_SESSION_ID
-    assert decision.accepted is True
-    assert decision.explicit is True
+    assert decision.verdict_kind.applied is True
+    assert decision.verdict_kind.explicit is True
     assert decision.agent_harness == AgentHarness.CLAUDE_CODE
 
 
@@ -90,7 +90,7 @@ def test_the_two_facts_share_a_join_key() -> None:
     assert not result.skips
     decision = result.decisions[0]
 
-    assert inference_call.model_call_id == decision.call_id
+    assert inference_call.model_call_id == decision.call_ref_id
     assert inference_call.session_id == decision.session_id
 
 

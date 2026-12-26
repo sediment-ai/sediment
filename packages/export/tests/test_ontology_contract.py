@@ -2,8 +2,10 @@
 """Passing cross-phase controls for the current evidence model."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from random import Random
+from threading import Barrier
 
 import pytest
 from sediment_core import (
@@ -11,11 +13,15 @@ from sediment_core import (
     CIOutcome,
     CIResult,
     DeveloperDecision,
+    EditObservation,
+    FactStore,
     FactTable,
     InferenceCall,
     Push,
     PushCommitCoverage,
+    RejectedEdit,
     SessionCommitObservation,
+    DecisionVerdictKind,
 )
 from sediment_core.postgres_schema import push_commits, pushes
 from sediment_derive import MirrorManager
@@ -35,7 +41,7 @@ from packages.derive.tests.gitfixtures import (
     make_work_repo,
     run_git,
 )
-from packages.export.tests.export_factories import tool_call
+from packages.export.tests.export_factories import inference_call, tool_call
 from packages.export.tests.ontology_fixtures import BETA_AS_OF, CUTOFF, START, deliver
 
 
@@ -84,7 +90,6 @@ def _evidence(bundle):
     """Compare source relationships independently of receipt and revision metadata."""
     return (
         bundle.inference_call_identities,
-        bundle.unique_alias_owners,
         tuple(
             sorted(
                 _repository_evidence_without_receipt(item)
@@ -370,8 +375,8 @@ def test_qualified_sources_and_tenant_isolation(
     assert accepted.commit_sha == declined.commit_sha
     [reject] = declined.decisions
     [accept] = accepted.decisions
-    assert reject.call_id == accept.call_id == "shared"
-    assert not reject.accepted and accept.accepted
+    assert reject.call_ref_id == accept.call_ref_id == "shared"
+    assert not reject.verdict_kind.applied and accept.verdict_kind.applied
     assert (reject.decision_id, accept.decision_id) == (
         "decision-alternative",
         "decision-independent",
@@ -833,3 +838,226 @@ def test_session_replay_tracks_receipts_and_quarantine(
     check(6, late, conflict)
     check(6, CUTOFF, expected)
     assert store.read_evidence_inventory("alpha", "one").found
+
+
+# ── Typed references and edit Fact identity (#597) ─────────────────────────
+
+
+def _alpha(facts, kind, **match):
+    """The one alpha Fact of a type with these values."""
+    [fact] = [
+        fact
+        for fact in facts
+        if isinstance(fact, kind)
+        and fact.org_id == "alpha"
+        and all(getattr(fact, name) == value for name, value in match.items())
+    ]
+    return fact
+
+
+def _attached(bundle):
+    return {
+        turn.inference_call_id: tuple(d.decision_id for d in turn.decisions)
+        for rollout in bundle.rollouts
+        for segment in rollout.segments
+        for turn in segment
+    }
+
+
+def _edit_values(decision, **changes):
+    return {
+        "org_id": decision.org_id,
+        "session_id": decision.session_id,
+        "agent_harness": decision.agent_harness,
+        "call_ref_kind": decision.call_ref_kind,
+        "call_ref_id": decision.call_ref_id,
+        "file_path": decision.file_path,
+        "operation": "replace",
+        "occurred_at": decision.occurred_at,
+        "captured_at": decision.captured_at,
+        **changes,
+    }
+
+
+def test_concurrent_redelivery_changes_no_training_row(
+    ontology_facts, replay, postgres_store_factory, tmp_path
+):
+    _, mirrors, once = replay(ontology_facts)
+    url, store = postgres_store_factory()
+    decisions = [f for f in ontology_facts if isinstance(f, DeveloperDecision)]
+    deliver(store, mirrors, [f for f in ontology_facts if f not in decisions])
+    barrier = Barrier(4)
+
+    def redeliver(_):
+        engine = create_engine(url, poolclass=NullPool)
+        # A retry can arrive with a later receipt time.
+        retry = [d.model_copy(update={"captured_at": CUTOFF}) for d in decisions]
+        barrier.wait(timeout=10)
+        try:
+            return FactStore(engine).store_decisions(retry)
+        finally:
+            engine.dispose()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(redeliver, range(4)))
+    assert all(sum(column) == 1 for column in zip(*results, strict=True))
+    repeated = _snapshot(store, mirrors, "alpha")
+    assert _evidence(repeated) == _evidence(once)
+    assert _training(repeated, mirrors, tmp_path / "repeated") == _training(
+        once, mirrors, tmp_path / "once"
+    )
+
+
+def test_distinct_keyless_decisions_all_reach_their_call(ontology_facts, replay):
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    undated = [
+        accept.model_copy(update={"decision_id": name, "occurred_at": None})
+        for name in ("undated-1", "undated-2")
+    ]
+    _, _, bundle = replay([*ontology_facts, *undated])
+    # Nothing proves that these two are one gesture, so neither is dropped.
+    assert _attached(bundle)["recursive"] == (
+        "decision-recursive",
+        "decision-added-test",
+        "undated-1",
+        "undated-2",
+    )
+
+
+def test_a_source_conflict_keeps_the_first_fact(ontology_facts, replay, tmp_path):
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    keyed = accept.model_copy(update={"source_event_id": "event-1"})
+    facts = [keyed if fact is accept else fact for fact in ontology_facts]
+    store, mirrors, before = replay(facts)
+    training = _training(before, mirrors, tmp_path / "before")
+    changed = keyed.model_copy(
+        update={
+            "decision_id": "changed",
+            "verdict_kind": DecisionVerdictKind.EXPLICIT_REJECT,
+        }
+    )
+    [receipt] = store.store_session_facts([changed], source=AttestationSource.CLIENT)
+    assert (receipt.fact_id, receipt.stored, receipt.conflict) == (
+        "decision-recursive",
+        False,
+        True,
+    )
+    after = _snapshot(store, mirrors, "alpha")
+    assert _evidence(after) == _evidence(before)
+    assert _training(after, mirrors, tmp_path / "after") == training
+
+
+def test_one_event_emits_every_edit_part(ontology_facts, replay):
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    refused = _alpha(
+        ontology_facts, DeveloperDecision, decision_id="decision-alternative"
+    )
+    parts = [
+        EditObservation(
+            **_edit_values(accept, source_event_id="event-1", edit_part_index=part),
+            applied_text=text,
+            observed_file_text="alpha beta gamma delta",
+            observed_at=accept.occurred_at,
+        )
+        for part, text in enumerate(("alpha beta gamma delta", "one two three four"))
+    ]
+    refusals = [
+        RejectedEdit(
+            **_edit_values(refused, source_event_id="event-2", edit_part_index=part),
+            proposed=f"part {part}",
+        )
+        for part in range(2)
+    ]
+    store, _, bundle = replay([*ontology_facts, *parts, *refusals])
+    assert {f.edit_part_index for f in store.read_edit_observations("alpha")} == {0, 1}
+    assert {f.edit_part_index for f in store.read_rejected_edits("alpha")} == {0, 1}
+    assert not any(
+        receipt.stored or receipt.conflict
+        for facts in (parts, refusals)
+        for receipt in store.store_session_facts(facts, source=AttestationSource.CLIENT)
+    )
+    [retention] = {
+        (item.edit_retention_score, item.observation_ids)
+        for row in bundle.attributed_completions
+        for item in row.edit_retentions
+        if item.decision_id == accept.decision_id
+    }
+    assert retention[0] == 0.5
+    assert set(retention[1]) == {part.observation_id for part in parts}
+
+
+def test_equal_identifiers_in_two_sessions_stay_apart(ontology_facts, replay):
+    call = _alpha(ontology_facts, InferenceCall, inference_call_id="recursive")
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    twin = call.model_copy(
+        update={"inference_call_id": "twin", "session_id": "other-session"}
+    )
+    verdict = accept.model_copy(
+        update={"decision_id": "decision-twin", "session_id": "other-session"}
+    )
+    _, _, bundle = replay([*ontology_facts, twin, verdict])
+    attached = _attached(bundle)
+    assert attached["recursive"] == ("decision-recursive", "decision-added-test")
+    assert attached["twin"] == ("decision-twin",)
+
+
+def test_equal_model_and_tool_text_name_different_calls(ontology_facts, replay):
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    # "first" is already the model ID of the recursive call in this Session.
+    tool_owner = inference_call(
+        "tool-owner",
+        org_id="alpha",
+        session_id="one",
+        model_call_id="tool-owner-model",
+        tool_calls=[tool_call(accept.call_ref_id, "Edit", {})],
+        observed_at=START + timedelta(minutes=3),
+    )
+    verdict = accept.model_copy(
+        update={"decision_id": "decision-tool", "call_ref_kind": "tool_call"}
+    )
+    _, _, bundle = replay([*ontology_facts, tool_owner, verdict])
+    attached = _attached(bundle)
+    assert attached["recursive"] == ("decision-recursive", "decision-added-test")
+    assert attached["tool-owner"] == ("decision-tool",)
+
+
+def test_a_cohort_cannot_make_an_ambiguous_reference_unique(ontology_facts, replay):
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    owners = [
+        inference_call(
+            name,
+            org_id="alpha",
+            session_id="one",
+            user_id=user,
+            model_call_id=f"{name}-model",
+            tool_calls=[tool_call("reused-tool", "Edit", {})],
+            observed_at=START + timedelta(minutes=minute),
+        )
+        for name, user, minute in (("owner-1", "dev", 3), ("owner-2", "colleague", 4))
+    ]
+    verdict = accept.model_copy(
+        update={
+            "decision_id": "decision-reused",
+            "call_ref_kind": "tool_call",
+            "call_ref_id": "reused-tool",
+        }
+    )
+    store, mirrors, _ = replay([*ontology_facts, *owners, verdict])
+    for scope in (
+        DerivationScope(),
+        DerivationScope(users=("dev",)),
+        DerivationScope(users=("colleague",)),
+        DerivationScope(since=START + timedelta(minutes=3, seconds=30)),
+        DerivationScope(until=START + timedelta(minutes=3, seconds=30)),
+    ):
+        bundle = build_derived_bundle(store, mirrors, "alpha", scope=scope)
+        assert "decision-reused" not in {
+            decision
+            for decisions in _attached(bundle).values()
+            for decision in decisions
+        }
+        assert not any(
+            decision.decision_id == "decision-reused"
+            for row in bundle.attributed_completions
+            for decision in row.decisions
+        )

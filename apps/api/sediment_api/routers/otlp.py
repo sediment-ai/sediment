@@ -14,8 +14,8 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sediment_capture import parse_otlp_logs
-from sediment_core import AttestationSource, DeveloperDecision, FactStore
+from sediment_capture import OTLPCaptureResult, parse_otlp_logs
+from sediment_core import AttestationSource, FactStore, SessionFactReceipt
 from starlette.concurrency import run_in_threadpool
 
 
@@ -31,8 +31,9 @@ router = APIRouter(tags=["otlp"])
 
 @router.post(
     "/v1/logs",
-    summary="External vendor OTLP log records (Claude Code, Codex, and Copilot Developer decisions).",
+    summary="External vendor OTLP log records (Claude Code, Codex and Copilot).",
     description=(
+        "Stores Developer decisions, and the retention scores that Copilot reports. "
         "Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which "
         "means full success. Per-record dedup is invisible to the exporter: a "
         "redelivered record is counted in the server log, never reported back."
@@ -77,9 +78,7 @@ async def ingest_otlp_logs(
             status_code=422, detail="OTLP cannot set verified request metadata"
         )
     capture = parse_otlp_logs(payload, org_id=settings.org_id)
-    stored = await run_in_threadpool(
-        _store_translated_decisions, store, capture.decisions, source
-    )
+    receipts = await run_in_threadpool(_store_translated, store, capture, source)
     record_counts = {
         "received": capture.records_received,
         "translated": capture.records_translated,
@@ -87,11 +86,13 @@ async def ingest_otlp_logs(
         "malformed": capture.records_malformed,
     }
     fact_counts = {
-        "developer_decisions": {
-            "candidates": len(capture.decisions),
-            "stored": stored,
-            "duplicates": len(capture.decisions) - stored,
+        name: {
+            "candidates": len(rows),
+            "stored": sum(row.stored for row in rows),
+            "duplicates": sum(not row.stored and not row.conflict for row in rows),
+            "conflicts": sum(row.conflict for row in rows),
         }
+        for name, rows in receipts.items()
     }
     logger.info(
         "otlp_logs_received org_id=%s record_counts=%s malformed_containers=%d"
@@ -111,10 +112,15 @@ async def ingest_otlp_logs(
     return OTLPExportLogsResponse()
 
 
-def _store_translated_decisions(
-    store: FactStore,
-    decisions: list[DeveloperDecision],
-    source: AttestationSource,
-) -> int:
-    """Store one translated external OTLP decision batch outside the event loop."""
-    return sum(store.store_decisions(decisions, source=source))
+def _store_translated(
+    store: FactStore, capture: OTLPCaptureResult, source: AttestationSource
+) -> dict[str, list[SessionFactReceipt]]:
+    """Store one translated external OTLP batch outside the event loop."""
+    return {
+        "developer_decisions": store.store_session_facts(
+            capture.decisions, source=source
+        ),
+        "vendor_retention_observations": store.store_session_facts(
+            capture.vendor_retention_observations, source=source
+        ),
+    }

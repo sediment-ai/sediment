@@ -16,6 +16,7 @@ from sediment_core import (
     RepositoryRename,
     RetryLinkage,
     SessionCommitObservation,
+    VendorRetentionObservation,
 )
 from sediment_derive import MirrorManager
 
@@ -63,9 +64,9 @@ def scenario_facts(history: OntologyHistory):
                 agent_harness="claude-code",
                 interaction_mode="agent",
                 file_path=path,
-                call_id=reference,
-                accepted=accepted,
-                explicit=True,
+                call_ref_kind="model_call",
+                call_ref_id=reference,
+                verdict_kind=("explicit_accept" if accepted else "explicit_reject"),
                 occurred_at=observed + timedelta(seconds=10),
                 captured_at=START + timedelta(minutes=3, seconds=minute),
             )
@@ -143,6 +144,7 @@ def deliver(store, mirrors: MirrorManager, facts, *, allow_duplicates: bool = Fa
         EditObservation: store.store_edit_observation,
         RejectedEdit: store.store_rejected_edit,
         RetryLinkage: store.store_retry_linkage,
+        VendorRetentionObservation: store.store_vendor_retention_observation,
         ComputeAllocation: store.store_compute_allocation,
         Push: store.store_push,
         SessionCommitObservation: store.store_session_commit_observation,

@@ -8,15 +8,13 @@ from datetime import timedelta
 
 import pytest
 from export_factories import message, tool_call
-from sediment_core import InferenceMessage
-from sediment_core.store import InferenceCallIdentity
+from sediment_core import InferenceMessage, DecisionVerdictKind
 from sediment_derive import AbandonmentPolicy, Provenance, SessionAbandonment, split_of
-from sediment_derive.inference_call import model_call_ids
+from sediment_derive.inference_call import inference_call_identity
 from sediment_export import diff_sft, dpo, sft
 from sediment_export.derived_bundle import (
     BundleCapacityError,
     BundleRecordStore,
-    _unique_alias_owners,
     validate_derived_bundle,
 )
 from sediment_export.jsonl import write_jsonl
@@ -55,8 +53,10 @@ def _training_bundle(prompts=("z", "a"), *, copies=1, source_bytes=0):
             decision = _decision(
                 decision_id=f"decision-{identifier}",
                 session_id=session,
-                call_id=call.model_call_id,
-                accepted=side == "chosen",
+                call_ref_id=call.model_call_id,
+                verdict_kind="explicit_accept"
+                if side == "chosen"
+                else "explicit_reject",
             )
             member = replace(
                 base.attributed_completions[0],
@@ -66,23 +66,12 @@ def _training_bundle(prompts=("z", "a"), *, copies=1, source_bytes=0):
                 split=split_of(session, base.policy.eval_fraction),
             )
             members.extend([member] * copies)
-    identities = tuple(
-        InferenceCallIdentity(
-            call.inference_call_id,
-            call.org_id,
-            call.session_id,
-            call.observed_at,
-            call.captured_at,
-            tuple(sorted(model_call_ids(call))),
-        )
-        for call in calls
-    )
+    identities = tuple(inference_call_identity(call) for call in calls)
     return replace(
         base,
         inference_calls=tuple(calls),
         attributed_completions=tuple(members),
         inference_call_identities=identities,
-        unique_alias_owners=_unique_alias_owners(identities),
         rollouts=(),
     )
 
@@ -158,17 +147,7 @@ def test_dpo_representation_failure_remains_before_pair_cap(tmp_path):
         }
     )
     calls = (bundle.inference_calls[0], bad, *bundle.inference_calls[2:])
-    identities = tuple(
-        InferenceCallIdentity(
-            call.inference_call_id,
-            call.org_id,
-            call.session_id,
-            call.observed_at,
-            call.captured_at,
-            tuple(sorted(model_call_ids(call))),
-        )
-        for call in calls
-    )
+    identities = tuple(inference_call_identity(call) for call in calls)
     bundle = replace(
         bundle, inference_calls=calls, inference_call_identities=identities
     )
@@ -250,7 +229,11 @@ def test_diff_sft_processes_complete_commits_then_restores_global_order(
             member,
             commit_sha=commit,
             file_path=path,
-            decisions=[member.decisions[0].model_copy(update={"accepted": True})],
+            decisions=[
+                member.decisions[0].model_copy(
+                    update={"verdict_kind": DecisionVerdictKind.EXPLICIT_ACCEPT}
+                )
+            ],
         )
         for member in reversed(bundle.attributed_completions)
         for commit in (second, first)
@@ -272,7 +255,7 @@ def test_diff_sft_processes_complete_commits_then_restores_global_order(
                     member.decisions[0].model_copy(
                         update={
                             "decision_id": "abandoned-decision",
-                            "explicit": True,
+                            "verdict_kind": DecisionVerdictKind.EXPLICIT_ACCEPT,
                         }
                     )
                 ],

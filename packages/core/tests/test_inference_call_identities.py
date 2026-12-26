@@ -86,9 +86,9 @@ def test_identity_read_preserves_complete_aliases_and_historical_visibility(
         BOUNDARY - timedelta(days=100),
         BOUNDARY,
     ]
-    assert [item.call_ids for item in identities] == [
-        ("provider-old", "shared"),
-        ("provider-boundary", "shared"),
+    assert [(item.model_call_id, item.tool_call_ids) for item in identities] == [
+        ("provider-old", ("provider-old", "shared")),
+        ("provider-boundary", ("provider-boundary", "shared")),
     ]
     assert all(item.org_id == "acme" for item in identities)
     assert all(not hasattr(item, "output_messages") for item in identities)
@@ -167,11 +167,11 @@ def test_alias_readers_keep_empty_facts_and_preserve_tool_collisions(
         )
     finally:
         event.remove(postgres_engine, "before_cursor_execute", capture)
-    assert [i.call_ids for i in identities] == [
-        (),
-        ("provider",),
-        ("provider-c", "shared"),
-        ("provider-d", "shared"),
+    assert [(i.model_call_id, i.tool_call_ids) for i in identities] == [
+        (None, ()),
+        ("provider", ()),
+        (None, ("provider-c", "shared")),
+        ("provider-d", ("provider-d", "shared")),
     ]
     assert [i.tool_call_ids for i in evidence] == [
         (),
@@ -180,7 +180,12 @@ def test_alias_readers_keep_empty_facts_and_preserve_tool_collisions(
         ("provider-d", "shared"),
     ]
     assert any("inference_call_aliases" in sql for sql in statements)
-    assert all("input_messages" not in sql and ".raw" not in sql for sql in statements)
+    # A provider ID no longer sends the reader to the captured output.
+    assert all(
+        name not in sql
+        for sql in statements
+        for name in ("input_messages", "output_messages", ".raw")
+    )
 
 
 def test_alias_budget_precedes_transfer_and_counts_all_sources(
@@ -190,7 +195,7 @@ def test_alias_budget_precedes_transfer_and_counts_all_sources(
 
     for identifier in ("a", "b"):
         postgres_store.store_inference_call(_call(identifier))
-    budget = sum(len(x.encode()) + 4 for x in ("provider-a", "shared"))
+    budget = sum(len(x.encode()) + 4 for x in ("provider-a", "provider-a", "shared"))
     monkeypatch.setattr(store, "INFERENCE_ALIAS_BYTES_LIMIT", budget * 2)
     with postgres_store.read_snapshot() as snapshot:
         assert (

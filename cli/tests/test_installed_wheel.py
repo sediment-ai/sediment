@@ -339,7 +339,7 @@ def test_installed_wheel_configures_transcript_hooks(
     [event] = payload["events"]
     assert event["kind"] == "edit_observation"
     assert event["session_id"] == "sess-wheel"
-    assert event["call_id"] == "toolu-wheel"
+    assert event["call_ref_id"] == "toolu-wheel"
     assert event["applied_text"] == "retained = True\n"
     assert event["observed_file_text"] == "retained = True\n"
 
@@ -428,15 +428,14 @@ def test_installed_wheel_dispatches_cursor_hook(
     assert path == "/v1/events"
     assert posted["schema_version"] == 1
     [event] = posted["events"]
-    assert {k: v for k, v in event.items() if k != "occurred_at"} == {
+    assert event == {
         "kind": "developer_decision",
         "agent_harness": "cursor",
         "session_id": "cursor-wheel-session",
-        "call_id": "cursor-wheel-call",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "cursor-wheel-call",
         "tool_name": "Write",
-        "file_path": "",
-        "accepted": True,
-        "explicit": False,
+        "verdict_kind": "implicit_apply",
         "interaction_mode": "agent",
     }
     marker = repo / ".git" / "sediment-sessions"

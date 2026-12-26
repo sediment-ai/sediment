@@ -302,7 +302,7 @@ def probes(conn, layout):
     rng = random.Random(524)
     sample = rng.choices(keys, k=31 if len(keys) > 1 else 3)
     alias = sql(
-        "select a.org_id,call_id from inference_call_aliases a join inference_calls using(inference_call_id) order by (call_id=model_call_id),call_id limit 1"
+        "select a.org_id,a.session_id,alias_kind,call_ref_id from inference_call_aliases a order by alias_kind desc,call_ref_id limit 1"
     ).one()
     session = sql(
         "select session_id from inference_calls order by observed_at desc,session_id limit 1"
@@ -367,7 +367,7 @@ def probes(conn, layout):
         )
         run(
             "alias",
-            "select inference_call_id from inference_call_aliases where array[org_id,call_id]=array[%s,%s]",
+            "select inference_call_id from inference_call_aliases where array[org_id,session_id,alias_kind,call_ref_id]=array[%s,%s,%s,%s]",
             [tuple(alias)] * 31,
         )
         for name, fields in [(f, (f,)) for f in FIELDS] + [

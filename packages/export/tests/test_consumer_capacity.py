@@ -152,8 +152,7 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
         InferenceMessage,
         TextPart,
     )
-    from sediment_core.store import InferenceCallIdentity
-    from sediment_derive.inference_call import model_call_ids
+    from sediment_derive.inference_call import inference_call_identity
     from sediment_derive.repository_identity import repository_identity_evidence_of
     from sediment_derive.rollout import project_session_turns
     from sediment_export import rlvr
@@ -211,15 +210,7 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
             replace(base.rollouts[0], segments=segments, terminal_outcomes=[outcome]),
         ),
         inference_call_identities=tuple(
-            InferenceCallIdentity(
-                call.inference_call_id,
-                call.org_id,
-                call.session_id,
-                call.observed_at,
-                call.captured_at,
-                tuple(sorted(model_call_ids(call))),
-            )
-            for call in calls
+            inference_call_identity(call) for call in calls
         ),
     )
     validate_derived_bundle(bundle)

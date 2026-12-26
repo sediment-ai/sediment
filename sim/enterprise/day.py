@@ -326,18 +326,19 @@ class Stream:
                 aliases = []
                 for f in actual:
                     keys = {
-                        p.id
+                        ("tool_call", p.id)
                         for m in f.output_messages
                         for p in m.parts
                         if isinstance(p, ToolCallPart)
                     }
                     if f.model_call_id:
-                        keys.add(f.model_call_id)
+                        keys.add(("model_call", f.model_call_id))
                     aliases.extend(
-                        (f.inference_call_id, j, k) for j, k in enumerate(sorted(keys))
+                        (f.inference_call_id, j, *ref)
+                        for j, ref in enumerate(sorted(keys))
                     )
                 found = c.exec_driver_sql(
-                    "select inference_call_id,ordinal,call_id from inference_call_aliases where org_id=%s and inference_call_id=any(%s)",
+                    "select inference_call_id,ordinal,alias_kind,call_ref_id from inference_call_aliases where org_id=%s and inference_call_id=any(%s)",
                     (ORG, list(wanted)),
                 )
                 require(sorted(found) == sorted(aliases), "alias mismatch")

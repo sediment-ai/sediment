@@ -35,8 +35,6 @@ paths:
             that reads a body.
         '503':
           description: PostgreSQL Fact store unavailable.
-        '400':
-          description: '`provider` names a gateway with no adapter.'
         '409':
           description: Primary and natural Inference call identities conflict; `detail.code`
             is `inference_call_identity_conflict`. No foreign Fact ID is returned.
@@ -423,9 +421,9 @@ paths:
     post:
       tags:
       - otlp
-      summary: External vendor OTLP log records (Claude Code, Codex, and Copilot Developer
-        decisions).
-      description: 'Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`,
+      summary: External vendor OTLP log records (Claude Code, Codex and Copilot).
+      description: 'Stores Developer decisions, and the retention scores that Copilot
+        reports. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`,
         which means full success. Per-record dedup is invisible to the exporter: a
         redelivered record is counted in the server log, never reported back.'
       operationId: ingest_otlp_logs_v1_logs_post
@@ -1751,10 +1749,10 @@ paths:
       summary: Session-scoped decision, Edit observation, and inference join fields.
       description: '`{"session_id": "<session id>", "inference_calls": [{"tool_call_ids":
         ["<response tool-call id>"]}], "developer_decisions": [{"agent_harness": "<harness>",
-        "accepted": <bool>, "explicit": <bool>, "interaction_mode": "<mode>", "call_id":
-        "<id or null>"}], "edit_observations": [{"agent_harness": "<harness>", "call_id":
-        "<id>"}]}`. Captured content, raw payloads, paths, user identity, and Fact
-        identifiers are absent.'
+        "verdict_kind": "<verdict>", "interaction_mode": "<mode>", "call_ref_kind":
+        "<kind or null>", "call_ref_id": "<id or null>"}], "edit_observations": [{"agent_harness":
+        "<harness>", "call_ref_kind": "<kind>", "call_ref_id": "<id>"}]}`. Captured
+        content, raw payloads, paths, user identity, and Fact identifiers are absent.'
       operationId: session_compatibility_evidence_v1_facts_session__session_id__compatibility_evidence_get
       parameters:
       - name: session_id
@@ -2664,6 +2662,16 @@ components:
       - session_id
       title: ContextSelectedRequest
       description: Select one authorized Session without changing the retrieval contract.
+    DecisionVerdictKind:
+      type: string
+      enum:
+      - explicit_accept
+      - explicit_reject
+      - implicit_apply
+      - policy_deny
+      - auto_classifier_deny
+      title: DecisionVerdictKind
+      description: What happened to one proposed change, and who or what decided it.
     EventSkipReason:
       type: string
       enum:
@@ -2673,6 +2681,8 @@ components:
       - unsupported_kind
       - oversized_text
       - invalid_event
+      - unsupported_call_ref
+      - source_event_conflict
       - repository_identity_conflict
       title: EventSkipReason
       description: Closed skip reasons for per-item fail-soft declines on POST /v1/events.
@@ -3041,10 +3051,8 @@ components:
       type: string
       enum:
       - litellm
-      - portkey
-      - helicone
-      - unknown
       title: GatewayProvider
+      description: Gateways with a capture adapter. Add a member with its adapter.
     HTTPValidationError:
       properties:
         detail:
@@ -3329,6 +3337,8 @@ components:
           $ref: '#/components/schemas/SessionFactCoverageResponse'
         retry_linkages:
           $ref: '#/components/schemas/SessionFactCoverageResponse'
+        vendor_retention_observations:
+          $ref: '#/components/schemas/SessionFactCoverageResponse'
         compute_allocations:
           $ref: '#/components/schemas/SessionFactCoverageResponse'
         session_commit_observations:
@@ -3340,6 +3350,7 @@ components:
       - edit_observations
       - rejected_edits
       - retry_linkages
+      - vendor_retention_observations
       - compute_allocations
       - session_commit_observations
       title: SessionCoverageResponse
@@ -3472,14 +3483,17 @@ components:
           - edit_observation
           - rejected_edit
           - retry_linkage
+          - vendor_retention_observation
           - compute_allocation
           title: Event Type
         fact_id:
           type: string
           title: Fact Id
         occurred_at:
-          type: string
-          format: date-time
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
           title: Occurred At
         gateway_provider:
           anyOf:
@@ -3519,16 +3533,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/AgentHarness'
           - type: 'null'
-        accepted:
+        verdict_kind:
           anyOf:
-          - type: boolean
+          - $ref: '#/components/schemas/DecisionVerdictKind'
           - type: 'null'
-          title: Accepted
-        explicit:
-          anyOf:
-          - type: boolean
-          - type: 'null'
-          title: Explicit
         interaction_mode:
           anyOf:
           - $ref: '#/components/schemas/InteractionMode'
@@ -3538,16 +3546,38 @@ components:
           - type: boolean
           - type: 'null'
           title: Has File Path
-        call_id:
+        call_ref_kind:
+          anyOf:
+          - type: string
+            enum:
+            - model_call
+            - tool_call
+          - type: 'null'
+          title: Call Ref Kind
+        call_ref_id:
           anyOf:
           - type: string
           - type: 'null'
-          title: Call Id
+          title: Call Ref Id
         commit_sha:
           anyOf:
           - type: string
           - type: 'null'
           title: Commit Sha
+        metric_kind:
+          anyOf:
+          - $ref: '#/components/schemas/VendorRetentionMetric'
+          - type: 'null'
+        score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Score
+        observation_delay_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Observation Delay Ms
         external_lines_added_present:
           anyOf:
           - type: boolean
@@ -3601,7 +3631,6 @@ components:
       required:
       - event_type
       - fact_id
-      - occurred_at
       title: SessionTimelineEvent
     TextPart:
       properties:
@@ -3848,6 +3877,14 @@ components:
         ``x``, one recovery lineage bucket per pipeline), and a required
 
         non-empty ``run_id``. ``run_url`` is optional location metadata.'
+    VendorRetentionMetric:
+      type: string
+      enum:
+      - four_gram_symmetric
+      - no_revert
+      title: VendorRetentionMetric
+      description: A retention score that a vendor computed. Sediment can't recompute
+        it.
     DeveloperDecisionEvent:
       additionalProperties: false
       description: One Developer decision emitted by a first-party capture client.
@@ -3865,35 +3902,29 @@ components:
           title: User Id
         agent_harness:
           $ref: '#/components/schemas/AgentHarness'
-        occurred_at:
-          format: date-time
-          title: Occurred At
-          type: string
         kind:
           const: developer_decision
           title: Kind
           type: string
-        file_path:
-          default: ''
-          pattern: ^[^\u0000\uD800-\uDFFF]*$
-          title: File Path
-          type: string
-        accepted:
-          title: Accepted
-          type: boolean
-        explicit:
-          title: Explicit
-          type: boolean
-        interaction_mode:
-          $ref: '#/components/schemas/InteractionMode'
-          default: agent
-        call_id:
+        source_event_id:
           anyOf:
           - pattern: ^[^\u0000\uD800-\uDFFF]*$
             type: string
           - type: 'null'
           default: null
-          title: Call Id
+          title: Source Event Id
+        verdict_kind:
+          $ref: '#/components/schemas/DecisionVerdictKind'
+        interaction_mode:
+          $ref: '#/components/schemas/InteractionMode'
+          default: agent
+        file_path:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: File Path
         tool_name:
           anyOf:
           - pattern: ^[^\u0000\uD800-\uDFFF]*$
@@ -3907,18 +3938,47 @@ components:
           - type: 'null'
           default: null
           title: Commit Sha
+        call_ref_kind:
+          anyOf:
+          - enum:
+            - model_call
+            - tool_call
+            type: string
+          - type: 'null'
+          default: null
+          title: Call Ref Kind
+        call_ref_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Call Ref Id
+        occurred_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Occurred At
       required:
       - session_id
       - agent_harness
-      - occurred_at
       - kind
-      - accepted
-      - explicit
+      - verdict_kind
       title: DeveloperDecisionEvent
       type: object
+    EditContextCoverage:
+      description: How much of the file around a removed span was captured.
+      enum:
+      - complete
+      - partial
+      - unknown
+      title: EditContextCoverage
+      type: string
     EditObservationEvent:
       additionalProperties: false
-      description: One applied edit text pair captured at Session end (ADR 0007).
+      description: One applied edit and the file at one later moment (ADR 0007).
       properties:
         session_id:
           pattern: ^[^\u0000\uD800-\uDFFF]*$
@@ -3933,21 +3993,22 @@ components:
           title: User Id
         agent_harness:
           $ref: '#/components/schemas/AgentHarness'
-        occurred_at:
-          format: date-time
-          title: Occurred At
+        source_event_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Source Event Id
+        call_ref_kind:
+          enum:
+          - model_call
+          - tool_call
+          title: Call Ref Kind
           type: string
-        kind:
-          const: edit_observation
-          title: Kind
-          type: string
-        file_path:
+        call_ref_id:
           pattern: ^[^\u0000\uD800-\uDFFF]*$
-          title: File Path
-          type: string
-        call_id:
-          pattern: ^[^\u0000\uD800-\uDFFF]*$
-          title: Call Id
+          title: Call Ref Id
           type: string
         tool_name:
           anyOf:
@@ -3956,11 +4017,11 @@ components:
           - type: 'null'
           default: null
           title: Tool Name
-        applied_text:
-          title: Applied Text
-          type: string
-        observed_file_text:
-          title: Observed File Text
+        operation:
+          $ref: '#/components/schemas/EditOperation'
+        file_path:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: File Path
           type: string
         edit_part_index:
           anyOf:
@@ -3970,6 +4031,48 @@ components:
           - type: 'null'
           default: null
           title: Edit Part Index
+        occurred_at:
+          format: date-time
+          title: Occurred At
+          type: string
+        kind:
+          const: edit_observation
+          title: Kind
+          type: string
+        applied_text:
+          title: Applied Text
+          type: string
+        removed_text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Removed Text
+        context_before:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Context Before
+        context_after:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Context After
+        context_coverage:
+          $ref: '#/components/schemas/EditContextCoverage'
+          default: unknown
+        observed_file_text:
+          title: Observed File Text
+          type: string
+        observed_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Observed At
         external_lines_added:
           anyOf:
           - maximum: 9223372036854775807
@@ -3989,14 +4092,25 @@ components:
       required:
       - session_id
       - agent_harness
+      - call_ref_kind
+      - call_ref_id
+      - operation
+      - file_path
       - occurred_at
       - kind
-      - file_path
-      - call_id
       - applied_text
       - observed_file_text
       title: EditObservationEvent
       type: object
+    EditOperation:
+      description: 'What one edit does to the text it names: a file, a cell or a span.'
+      enum:
+      - create
+      - replace
+      - delete
+      - rename
+      title: EditOperation
+      type: string
     RejectedEditEvent:
       additionalProperties: false
       description: One developer-refused edit proposal captured at Session end (ADR
@@ -4015,21 +4129,22 @@ components:
           title: User Id
         agent_harness:
           $ref: '#/components/schemas/AgentHarness'
-        occurred_at:
-          format: date-time
-          title: Occurred At
+        source_event_id:
+          anyOf:
+          - pattern: ^[^\u0000\uD800-\uDFFF]*$
+            type: string
+          - type: 'null'
+          default: null
+          title: Source Event Id
+        call_ref_kind:
+          enum:
+          - model_call
+          - tool_call
+          title: Call Ref Kind
           type: string
-        kind:
-          const: rejected_edit
-          title: Kind
-          type: string
-        file_path:
+        call_ref_id:
           pattern: ^[^\u0000\uD800-\uDFFF]*$
-          title: File Path
-          type: string
-        call_id:
-          pattern: ^[^\u0000\uD800-\uDFFF]*$
-          title: Call Id
+          title: Call Ref Id
           type: string
         tool_name:
           anyOf:
@@ -4038,16 +4153,40 @@ components:
           - type: 'null'
           default: null
           title: Tool Name
+        operation:
+          $ref: '#/components/schemas/EditOperation'
+        file_path:
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
+          title: File Path
+          type: string
+        edit_part_index:
+          anyOf:
+          - maximum: 9223372036854775807
+            minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          title: Edit Part Index
+        occurred_at:
+          format: date-time
+          title: Occurred At
+          type: string
+        kind:
+          const: rejected_edit
+          title: Kind
+          type: string
         proposed:
           title: Proposed
           type: string
       required:
       - session_id
       - agent_harness
+      - call_ref_kind
+      - call_ref_id
+      - operation
+      - file_path
       - occurred_at
       - kind
-      - file_path
-      - call_id
       - proposed
       title: RejectedEditEvent
       type: object
@@ -4068,10 +4207,6 @@ components:
           title: User Id
         agent_harness:
           $ref: '#/components/schemas/AgentHarness'
-        occurred_at:
-          format: date-time
-          title: Occurred At
-          type: string
         kind:
           const: retry_linkage
           title: Kind
@@ -4081,9 +4216,7 @@ components:
           title: File Path
           type: string
         tool_name:
-          enum:
-          - Edit
-          - Write
+          pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: Tool Name
           type: string
         rejected_call_id:
@@ -4094,15 +4227,19 @@ components:
           pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: Accepted Call Id
           type: string
+        occurred_at:
+          format: date-time
+          title: Occurred At
+          type: string
       required:
       - session_id
       - agent_harness
-      - occurred_at
       - kind
       - file_path
       - tool_name
       - rejected_call_id
       - accepted_call_id
+      - occurred_at
       title: RetryLinkageEvent
       type: object
     SessionCommitObservationEvent:

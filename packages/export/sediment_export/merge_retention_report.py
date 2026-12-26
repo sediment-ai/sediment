@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 
-from sediment_core import FactStore
+from sediment_core import DecisionVerdictKind, FactStore
 from sediment_derive import (
     AttributionPolicy,
     MirrorManager,
@@ -17,7 +17,7 @@ from sediment_derive import (
     derive_attribution_result,
     derive_merge_retention_result,
 )
-from sediment_derive.attachment import join_decisions_by_call_id_result
+from sediment_derive.attachment import join_decisions_by_call_ref_result
 from sediment_derive.merge_retention import (
     MergeRetention,
     MergeRetentionPolicy,
@@ -352,7 +352,7 @@ def generate_merge_retention_report_result(
                 repository_context=repository_context,
                 as_of=as_of,
             )
-            attachments = join_decisions_by_call_id_result(
+            attachments = join_decisions_by_call_ref_result(
                 snapshot.read_inference_call_identities(
                     org_id, captured_through=as_of, limit=50_000
                 ),
@@ -361,7 +361,10 @@ def generate_merge_retention_report_result(
     explicit_ids = {
         inference_call_id
         for inference_call_id, decisions in attachments.decisions_by_completion.items()
-        if any(decision.accepted and decision.explicit for decision in decisions)
+        if any(
+            decision.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
+            for decision in decisions
+        )
     }
     attribution_provenance = Provenance(
         policy_version=attribution_policy.policy_version,

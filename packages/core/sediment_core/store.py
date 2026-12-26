@@ -8,17 +8,25 @@ import json
 import logging
 import math
 import time
-from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence, Set
+from collections import Counter, defaultdict
+from collections.abc import (
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+    Set,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from itertools import groupby
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, Field, TypeAdapter
 from sqlalchemy import (
+    Column,
     Integer,
     Table,
     Text,
@@ -76,12 +84,15 @@ from .models import (
     AgentHarness,
     AttestationSource,
     AwareDatetime,
+    CallRef,
+    CallRefKind,
     CIOutcome,
     CIProvider,
     CIResult,
     CommitSha,
     ComputeAllocation,
     ComputeAllocationSource,
+    DecisionVerdictKind,
     DeveloperDecision,
     EditObservation,
     FactTable,
@@ -107,6 +118,8 @@ from .models import (
     SessionCommitObservation,
     ToolCallPart,
     TransformationReason,
+    VendorRetentionMetric,
+    VendorRetentionObservation,
 )
 from .postgres_engine import (
     create_postgres_engine,
@@ -124,6 +137,7 @@ from .postgres_schema import (
     repositories,
     retry_linkages,
     sessions,
+    vendor_retention_observations,
 )
 from .redaction import redact_fact
 
@@ -229,6 +243,7 @@ _FACT_TABLES = {
     FactTable.EDIT_OBSERVATIONS: edit_observations,
     FactTable.REJECTED_EDITS: rejected_edits,
     FactTable.RETRY_LINKAGES: retry_linkages,
+    FactTable.VENDOR_RETENTION_OBSERVATIONS: vendor_retention_observations,
     FactTable.SESSION_COMMIT_OBSERVATIONS: session_commit_observations,
     FactTable.CI_OUTCOMES: ci_outcomes,
     FactTable.PUSHES: pushes,
@@ -644,6 +659,7 @@ _SESSION_FACT_TABLE_ORDER = (
     FactTable.EDIT_OBSERVATIONS,
     FactTable.REJECTED_EDITS,
     FactTable.RETRY_LINKAGES,
+    FactTable.VENDOR_RETENTION_OBSERVATIONS,
     FactTable.COMPUTE_ALLOCATIONS,
     FactTable.SESSION_COMMIT_OBSERVATIONS,
 )
@@ -655,6 +671,9 @@ _FACT_PRIMARY_KEYS = {
     FactTable.EDIT_OBSERVATIONS: edit_observations.c.observation_id,
     FactTable.REJECTED_EDITS: rejected_edits.c.rejection_id,
     FactTable.RETRY_LINKAGES: retry_linkages.c.retry_linkage_id,
+    FactTable.VENDOR_RETENTION_OBSERVATIONS: (
+        vendor_retention_observations.c.retention_observation_id
+    ),
     FactTable.SESSION_COMMIT_OBSERVATIONS: session_commit_observations.c.observation_id,
     FactTable.CI_OUTCOMES: ci_outcomes.c.outcome_id,
     FactTable.PUSHES: pushes.c.push_id,
@@ -664,16 +683,12 @@ _FACT_PRIMARY_KEYS = {
 }
 # Derived from a Fact at insert; never part of it.
 _PHYSICAL_CALL_COLUMNS = (
-    "call_alias_count",
     "input_messages_bytes",
     "output_messages_bytes",
     "raw_bytes",
 )
-_DECISION_RETURN_COLUMNS = tuple(
-    column
-    for column in developer_decisions.c
-    if column.name not in ("raw", "ingest_transformations")
-)
+# A retry can differ in these and still report the same event.
+_RECEIPT_COLUMNS = frozenset({"captured_at", "raw", "ingest_transformations"})
 
 logger = logging.getLogger(__name__)
 
@@ -740,14 +755,15 @@ class ReportInferenceCall(InferenceCallSummary):
 
 @dataclass(frozen=True)
 class InferenceCallIdentity:
-    """Call identity and distinct provider/tool aliases, without message bodies."""
+    """One call and the typed references that name it, without message bodies."""
 
     inference_call_id: NonEmptyId
     org_id: OrgId
     session_id: NonEmptyId
     observed_at: AwareDatetime
     captured_at: AwareDatetime
-    call_ids: tuple[NonEmptyId, ...]
+    model_call_id: NonEmptyId | None
+    tool_call_ids: tuple[NonEmptyId, ...]
 
 
 @dataclass(frozen=True)
@@ -765,7 +781,8 @@ class SessionTimelineProjection:
 
     event_type: str
     fact_id: str
-    occurred_at: datetime
+    # None when the source documents no event time. Such events sort last.
+    occurred_at: datetime | None = None
     gateway_provider: GatewayProvider | None = None
     model_provider: str | None = None
     model: str | None = None
@@ -774,12 +791,15 @@ class SessionTimelineProjection:
     duration_ms: int | None = None
     model_call_id: str | None = None
     agent_harness: AgentHarness | None = None
-    accepted: bool | None = None
-    explicit: bool | None = None
+    verdict_kind: DecisionVerdictKind | None = None
     interaction_mode: InteractionMode | None = None
     has_file_path: bool | None = None
-    call_id: str | None = None
+    call_ref_kind: CallRefKind | None = None
+    call_ref_id: str | None = None
     commit_sha: str | None = None
+    metric_kind: VendorRetentionMetric | None = None
+    score: float | None = None
+    observation_delay_ms: int | None = None
     external_lines_added_present: bool | None = None
     external_lines_removed_present: bool | None = None
     external_lines_added: int | None = None
@@ -833,10 +853,10 @@ class CompatibilityDecisionEvidence:
     """Decision join fields for one disposable compatibility Session."""
 
     agent_harness: AgentHarness
-    accepted: bool
-    explicit: bool
+    verdict_kind: DecisionVerdictKind
     interaction_mode: InteractionMode
-    call_id: NonEmptyId | None
+    call_ref_kind: CallRefKind | None
+    call_ref_id: NonEmptyId | None
 
 
 @dataclass(frozen=True)
@@ -844,7 +864,8 @@ class CompatibilityEditEvidence:
     """Edit-observation join fields for one disposable compatibility Session."""
 
     agent_harness: AgentHarness
-    call_id: NonEmptyId
+    call_ref_kind: CallRefKind
+    call_ref_id: NonEmptyId
 
 
 @dataclass(frozen=True)
@@ -861,6 +882,23 @@ class ComputeAllocationReceipt:
 
     fact_id: NonEmptyId
     stored: bool
+
+
+@dataclass(frozen=True)
+class SessionFactReceipt:
+    """One Session Fact's insertion result and the Fact that storage retains.
+
+    ``conflict`` means that the producer reused an event ID for different
+    content. Nothing was stored, and ``fact_id`` names the earlier Fact.
+    """
+
+    fact_id: NonEmptyId
+    stored: bool
+    conflict: bool = False
+
+
+class SourceEventConflict(ValueError):
+    """A producer reused one event ID for different content."""
 
 
 class InferenceCallIdentityConflict(ValueError):
@@ -1196,7 +1234,14 @@ class _FactReadMixin:
         _require_aware(captured_through, "captured_through must be timezone-aware")
         session = developer_decisions.c.session_id
         statement = (
-            select(session, func.bool_or(developer_decisions.c.accepted))
+            select(
+                session,
+                func.bool_or(
+                    developer_decisions.c.verdict_kind.in_(
+                        [kind.value for kind in DecisionVerdictKind if kind.applied]
+                    )
+                ),
+            )
             .where(
                 *_fact_conditions(org_id, FactTable.DEVELOPER_DECISIONS, False),
                 developer_decisions.c.captured_at <= captured_through,
@@ -1219,7 +1264,6 @@ class _FactReadMixin:
         decision_ids: set[str] | None = None,
         captured_through: datetime | None = None,
         session_ids: set[str] | None = None,
-        call_ids: set[str] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
     ) -> list[DeveloperDecision]:
@@ -1232,7 +1276,6 @@ class _FactReadMixin:
                 decision_ids=decision_ids,
                 captured_through=captured_through,
                 session_ids=session_ids,
-                call_ids=call_ids,
                 limit=limit,
             )
 
@@ -1243,15 +1286,12 @@ class _FactReadMixin:
         include_raw: bool = True,
         captured_through: datetime | None = None,
         session_ids: set[str] | None = None,
-        call_ids: set[str] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
     ) -> list[EditObservation]:
         with self._conn() as connection:
             _validate_bounded_fact_read(captured_through, limit, "Edit observation")
-            if any(
-                values is not None and not values for values in (session_ids, call_ids)
-            ):
+            if session_ids is not None and not session_ids:
                 return []
             conditions = []
             if captured_through is not None:
@@ -1260,8 +1300,6 @@ class _FactReadMixin:
                 conditions.append(
                     edit_observations.c.session_id.in_(sorted(session_ids))
                 )
-            if call_ids is not None:
-                conditions.append(edit_observations.c.call_id.in_(sorted(call_ids)))
             return _query_fact_models(
                 connection,
                 org_id,
@@ -1322,6 +1360,41 @@ class _FactReadMixin:
                 ),
                 limit=limit,
                 label="Retry linkage",
+            )
+
+    def read_vendor_retention_observations(
+        self,
+        org_id: str,
+        *,
+        include_raw: bool = True,
+        captured_through: datetime | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+    ) -> list[VendorRetentionObservation]:
+        c = vendor_retention_observations.c
+        with self._conn() as connection:
+            _validate_bounded_fact_read(
+                captured_through, limit, "Vendor retention observation"
+            )
+            if session_ids is not None and not session_ids:
+                return []
+            conditions = []
+            if captured_through is not None:
+                conditions.append(c.captured_at <= captured_through)
+            if session_ids is not None:
+                conditions.append(c.session_id.in_(sorted(session_ids)))
+            return _query_fact_models(
+                connection,
+                org_id,
+                FactTable.VENDOR_RETENTION_OBSERVATIONS,
+                include_quarantined,
+                VendorRetentionObservation,
+                conditions=conditions,
+                include_raw=include_raw,
+                order_by=(c.occurred_at, c.retention_observation_id),
+                limit=limit,
+                label="Vendor retention observation",
             )
 
     def read_compute_allocations(
@@ -1685,7 +1758,12 @@ class _FactReadMixin:
                 timeline=tuple(
                     sorted(
                         timeline,
-                        key=lambda row: (row.occurred_at, row.event_type, row.fact_id),
+                        key=lambda row: (
+                            row.occurred_at is None,
+                            row.occurred_at or datetime.min.replace(tzinfo=UTC),
+                            row.event_type,
+                            row.fact_id,
+                        ),
                     )
                 ),
             )
@@ -1844,6 +1922,7 @@ class _FactReadMixin:
                 FactTable.INFERENCE_CALLS,
                 FactTable.DEVELOPER_DECISIONS,
                 FactTable.EDIT_OBSERVATIONS,
+                FactTable.VENDOR_RETENTION_OBSERVATIONS,
                 *_REPOSITORY_FACT_TABLES,
             },
         )
@@ -2100,25 +2179,34 @@ class _FactReadMixin:
             ]
 
     def read_inference_call_identity_witnesses(
-        self, org_id: str, *, call_ids: set[str], captured_through: datetime
+        self, org_id: str, *, call_refs: set[CallRef], captured_through: datetime
     ) -> list[InferenceCallIdentity]:
-        """Read at most two visible owners per requested alias in this snapshot.
+        """Read at most two visible owners per typed reference in this snapshot.
 
-        Two owners prove ambiguity; these partial aliases must never replace the
-        complete identity population required by a self-contained bundle.
+        Each reference names its own Session, so the search covers every visible
+        call there, whatever cohort the caller selected. Two owners prove
+        ambiguity. The returned identities hold only the requested references.
         """
         with self._snap() as snapshot:
             org_id = _EVIDENCE_ORG.validate_python(org_id)
-            identifiers = _validated_identity_filter(call_ids)
+            references = _validated_call_refs(call_refs)
             if captured_through.utcoffset() is None:
                 raise ValueError("captured_through must be timezone-aware")
             captured_through = captured_through.astimezone(UTC)
-            if not identifiers:
+            if not references:
                 return []
-            column = inference_call_aliases.c.call_id
+            aliases = inference_call_aliases.c
+            columns = (aliases.session_id, aliases.alias_kind, aliases.call_ref_id)
             requested = (
-                func.unnest(literal(identifiers, type_=ARRAY(column.type)))
-                .table_valued(sql_column("call_id", column.type))
+                func.unnest(
+                    *(
+                        literal(list(values), type_=ARRAY(column.type))
+                        for column, values in zip(
+                            columns, zip(*references, strict=True), strict=True
+                        )
+                    )
+                )
+                .table_valued(*(sql_column(c.name, c.type) for c in columns))
                 .render_derived(name="requested_aliases")
             )
             owners = (
@@ -2131,14 +2219,9 @@ class _FactReadMixin:
                 )
                 .select_from(inference_call_aliases.join(inference_calls))
                 .where(
-                    array(
-                        [
-                            inference_call_aliases.c.org_id,
-                            inference_call_aliases.c.call_id,
-                        ]
-                    )
-                    == array([org_id, requested.c.call_id]).cast(
-                        ARRAY(inference_call_aliases.c.call_id.type)
+                    array([aliases.org_id, *columns])
+                    == array([org_id, *requested.c]).cast(
+                        ARRAY(aliases.call_ref_id.type)
                     ),
                     *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
                     inference_calls.c.captured_at <= captured_through,
@@ -2149,19 +2232,19 @@ class _FactReadMixin:
                 .correlate(requested)
                 .lateral("alias_owners")
             )
-            statement = select(*owners.c, requested.c.call_id).select_from(
-                requested.join(owners, true())
-            )
+            statement = select(
+                *owners.c, requested.c.alias_kind, requested.c.call_ref_id
+            ).select_from(requested.join(owners, true()))
             identities = {}
-            aliases = {}
+            witnessed = defaultdict(list)
             for row in snapshot._connection.execute(statement).mappings():
                 fact_id = row["inference_call_id"]
                 identities[fact_id] = {col.name: row[col.name] for col in owners.c}
-                aliases.setdefault(fact_id, set()).add(row["call_id"])
+                witnessed[fact_id].append((row["alias_kind"], row["call_ref_id"]))
             return sorted(
                 (
                     InferenceCallIdentity(
-                        **row, call_ids=tuple(sorted(aliases[fact_id]))
+                        **row, **_identity_aliases(witnessed[fact_id])
                     )
                     for fact_id, row in identities.items()
                 ),
@@ -2214,7 +2297,7 @@ class _FactReadMixin:
             sizes = (
                 select(
                     func.coalesce(
-                        func.sum(func.octet_length(aliases.call_id) + 4), 0
+                        func.sum(func.octet_length(aliases.call_ref_id) + 4), 0
                     ).label("bytes")
                 )
                 .select_from(sources)
@@ -2238,9 +2321,9 @@ class _FactReadMixin:
                     "Inference call aliases exceed encoded byte budget"
                 )
 
-            # Both capture and migration assign ordinals in Python lexical order.
+            # Capture assigns ordinals in Python lexical order.
             statement = (
-                select(population, aliases.call_id)
+                select(population, aliases.alias_kind, aliases.call_ref_id)
                 .select_from(sources)
                 .order_by(
                     population.c.observed_at,
@@ -2254,7 +2337,11 @@ class _FactReadMixin:
                 return [
                     InferenceCallIdentity(
                         *identity,
-                        tuple(row.call_id for row in group if row.call_id is not None),
+                        **_identity_aliases(
+                            (row.alias_kind, row.call_ref_id)
+                            for row in group
+                            if row.call_ref_id is not None
+                        ),
                     )
                     for identity, group in groupby(rows, key=lambda row: row[:5])
                 ]
@@ -2457,24 +2544,21 @@ class _FactReadMixin:
     def read_compatibility_inference_evidence(
         self, org_id: str, session_id: str, *, limit: int = 50
     ) -> list[CompatibilityInferenceEvidence]:
-        """Use output parts when a provider ID could also name a tool."""
+        """Read response tool-call IDs from the typed index, never from content."""
         calls = inference_calls.c
         aliases = inference_call_aliases.c
-        # ADR 0023 stores a shared provider/tool ID once. Only calls with
-        # no provider ID have an unambiguous tool-only alias population.
         tool_ids = (
-            select(func.array_agg(aliases.call_id))
+            select(
+                func.array_agg(aggregate_order_by(aliases.call_ref_id, aliases.ordinal))
+            )
             .where(
-                aliases.org_id == calls.org_id,
                 aliases.inference_call_id == calls.inference_call_id,
+                aliases.alias_kind == "tool_call",
             )
             .scalar_subquery()
         )
         statement = (
-            select(
-                case((calls.model_call_id.is_(None), tool_ids)),
-                case((calls.model_call_id.is_not(None), calls.output_messages)),
-            )
+            select(tool_ids)
             .where(
                 *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
                 calls.session_id == session_id,
@@ -2482,25 +2566,11 @@ class _FactReadMixin:
             .order_by(calls.observed_at, calls.inference_call_id)
             .limit(limit + 1)
         )
-        result = []
-        with (
-            self._conn() as connection,
-            connection.execute(statement.execution_options(yield_per=8)) as rows,
-        ):
-            for identifiers, output in rows:
-                if len(result) == limit:
-                    raise ValueError("Session exceeds the compatibility limit")
-                if output is not None:
-                    identifiers = {
-                        part.id
-                        for message in _messages(output)
-                        for part in message.parts
-                        if isinstance(part, ToolCallPart)
-                    }
-                result.append(
-                    CompatibilityInferenceEvidence(tuple(sorted(identifiers or ())))
-                )
-        return result
+        with self._conn() as connection:
+            rows = connection.scalars(statement).all()
+        if len(rows) > limit:
+            raise ValueError("Session exceeds the compatibility limit")
+        return [CompatibilityInferenceEvidence(tuple(ids or ())) for ids in rows]
 
     def read_compatibility_evidence(
         self, org_id: str, session_id: str, *, limit: int = 1000
@@ -2508,10 +2578,10 @@ class _FactReadMixin:
         decision_statement = (
             select(
                 developer_decisions.c.agent_harness,
-                developer_decisions.c.accepted,
-                developer_decisions.c.explicit,
+                developer_decisions.c.verdict_kind,
                 developer_decisions.c.interaction_mode,
-                developer_decisions.c.call_id,
+                developer_decisions.c.call_ref_kind,
+                developer_decisions.c.call_ref_id,
             )
             .where(
                 *_fact_conditions(
@@ -2528,7 +2598,8 @@ class _FactReadMixin:
         observation_statement = (
             select(
                 edit_observations.c.agent_harness,
-                edit_observations.c.call_id,
+                edit_observations.c.call_ref_kind,
+                edit_observations.c.call_ref_id,
             )
             .where(
                 *_fact_conditions(
@@ -2564,12 +2635,29 @@ def _statement_deadline_exceeded() -> OperationalError:
     )
 
 
-# Insert sorted distinct tool-call IDs and optional model_call_id in 1,000-ID chunks.
+# The stored parent supplies the scope, so an alias can't name another Session.
 _INSERT_CALL_ALIASES = text(
-    "INSERT INTO inference_call_aliases (inference_call_id, org_id, ordinal, call_id) "
-    "SELECT :fact_id, :org, :start + position - 1, alias "
-    "FROM unnest(CAST(:aliases AS text[])) WITH ORDINALITY AS ids(alias, position)"
+    "INSERT INTO inference_call_aliases "
+    "(inference_call_id, ordinal, org_id, session_id, alias_kind, call_ref_id) "
+    "SELECT inference_call_id, :start + position - 1, org_id, session_id, kind, alias "
+    "FROM inference_calls, "
+    "unnest(CAST(:kinds AS text[]), CAST(:ids AS text[])) "
+    "WITH ORDINALITY AS ids(kind, alias, position) "
+    "WHERE inference_call_id = :fact_id"
 )
+
+
+def _call_aliases(call: InferenceCall) -> list[tuple[CallRefKind, str]]:
+    """Every distinct reference that names this call, in stable order."""
+    aliases: set[tuple[CallRefKind, str]] = {
+        ("tool_call", part.id)
+        for message in call.output_messages
+        for part in message.parts
+        if isinstance(part, ToolCallPart)
+    }
+    if call.model_call_id is not None:
+        aliases.add(("model_call", call.model_call_id))
+    return sorted(aliases)
 
 
 _AttestedT = TypeVar(
@@ -2590,6 +2678,105 @@ _INSERT_PUSH_COMMITS = text(
     "FROM pushes, unnest(CAST(:commits AS text[])) "
     "WITH ORDINALITY AS listed(commit_sha, position) WHERE push_id = :push_id"
 )
+
+
+_CLIENT_FACT_TABLES: dict[type, FactTable] = {
+    DeveloperDecision: FactTable.DEVELOPER_DECISIONS,
+    EditObservation: FactTable.EDIT_OBSERVATIONS,
+    RejectedEdit: FactTable.REJECTED_EDITS,
+    RetryLinkage: FactTable.RETRY_LINKAGES,
+    VendorRetentionObservation: FactTable.VENDOR_RETENTION_OBSERVATIONS,
+}
+_SessionFactT = TypeVar(
+    "_SessionFactT",
+    DeveloperDecision,
+    EditObservation,
+    RejectedEdit,
+    RetryLinkage,
+    VendorRetentionObservation,
+)
+
+
+def _identity_columns(table: Table, primary_key: str) -> list[Column]:
+    """The columns that any key of this table reads, including its predicate."""
+    names = {primary_key} | {
+        name for key in schema.SESSION_FACT_KEYS[table.name] for name in key.columns
+    }
+    # The predicates read these, and no index needs to hold them all.
+    names |= {"source_event_id", "occurred_at", "call_ref_kind", "verdict_kind"}
+    return [column for column in table.c if column.name in names]
+
+
+def _retained_session_facts(
+    connection: Connection,
+    table: Table,
+    primary_key: str,
+    missed: Mapping[int, Mapping[str, object]],
+) -> dict[int, tuple[str, bool]]:
+    """Find the row that kept each Fact out, and whether its content differs.
+
+    One statement per key joins every missed Fact, so a full retry of a large
+    batch doesn't add a round trip per Fact.
+    """
+    keys = (
+        *schema.SESSION_FACT_KEYS[table.name],
+        # Last, because a reused Fact ID says nothing about the event.
+        schema.SessionFactKey("primary", (primary_key,), lambda _: None),
+    )
+    content = [
+        column
+        for column in table.c
+        if column.name != primary_key and column.name not in _RECEIPT_COLUMNS
+    ]
+    columns = _identity_columns(table, primary_key)
+    incoming = (
+        func.unnest(
+            *(
+                literal([row[c.name] for row in missed.values()], type_=ARRAY(c.type))
+                for c in columns
+            )
+        )
+        .table_valued(
+            *(sql_column(c.name, c.type) for c in columns), with_ordinality="position"
+        )
+        .render_derived(name="incoming")
+    )
+    positions = list(missed)
+    retained: dict[int, tuple[str, bool]] = {}
+    for key in keys:
+        applies = [
+            condition
+            for relation in (incoming, table)
+            if (condition := key.applies(relation.c)) is not None
+        ]
+        statement = (
+            select(
+                incoming.c.position,
+                table.c[primary_key].label("retained_id"),
+                *(content if key.source else ()),
+            )
+            .select_from(incoming)
+            .join(
+                table,
+                and_(
+                    *(
+                        table.c[name].is_not_distinct_from(incoming.c[name])
+                        if name in key.optional
+                        else table.c[name] == incoming.c[name]
+                        for name in key.columns
+                    ),
+                    *applies,
+                ),
+            )
+        )
+        for row in connection.execute(statement).mappings():
+            position = positions[row["position"] - 1]
+            conflict = key.source and any(
+                _instant(row[c.name]) != _instant(missed[position][c.name])
+                for c in content
+            )
+            retained.setdefault(position, (row["retained_id"], conflict))
+    return retained
 
 
 class FactStore(_FactReadMixin):
@@ -2667,16 +2854,8 @@ class FactStore(_FactReadMixin):
         """
         self._check_source(source, AttestationSource.GATEWAY)
         call, redaction_counts = redact_fact(call)
-        aliases = {
-            part.id
-            for message in call.output_messages
-            for part in message.parts
-            if isinstance(part, ToolCallPart)
-        }
-        if call.model_call_id is not None:
-            aliases.add(call.model_call_id)
-        aliases = sorted(aliases)
-        values = _stored_values(call) | {"call_alias_count": len(aliases)}
+        aliases = _call_aliases(call)
+        values = _stored_values(call)
         statement = (
             insert(inference_calls)
             .values(**values)
@@ -2688,13 +2867,14 @@ class FactStore(_FactReadMixin):
             if stored:
                 connection.execute(_session_insert(call.org_id, call.session_id))
                 for start in range(0, len(aliases), 1000):
+                    kinds, ids = zip(*aliases[start : start + 1000], strict=True)
                     connection.execute(
                         _INSERT_CALL_ALIASES,
                         {
                             "fact_id": call.inference_call_id,
-                            "org": call.org_id,
                             "start": start,
-                            "aliases": aliases[start : start + 1000],
+                            "kinds": list(kinds),
+                            "ids": list(ids),
                         },
                     )
                 fact_id = call.inference_call_id
@@ -2705,6 +2885,7 @@ class FactStore(_FactReadMixin):
                         identity,
                         and_(
                             inference_calls.c.org_id == call.org_id,
+                            inference_calls.c.session_id == call.session_id,
                             inference_calls.c.gateway_provider == call.gateway_provider,
                             inference_calls.c.model_call_id == call.model_call_id,
                         ),
@@ -2714,6 +2895,7 @@ class FactStore(_FactReadMixin):
                         select(
                             inference_calls.c.inference_call_id,
                             inference_calls.c.org_id,
+                            inference_calls.c.session_id,
                             inference_calls.c.gateway_provider,
                             inference_calls.c.model_call_id,
                         ).where(identity)
@@ -2723,9 +2905,15 @@ class FactStore(_FactReadMixin):
                 )
                 if len(matches) != 1 or (
                     matches[0]["org_id"],
+                    matches[0]["session_id"],
                     matches[0]["gateway_provider"],
                     matches[0]["model_call_id"],
-                ) != (call.org_id, call.gateway_provider, call.model_call_id):
+                ) != (
+                    call.org_id,
+                    call.session_id,
+                    call.gateway_provider,
+                    call.model_call_id,
+                ):
                     raise InferenceCallIdentityConflict(
                         "Inference call identity conflicts with stored evidence"
                     )
@@ -2750,61 +2938,84 @@ class FactStore(_FactReadMixin):
         except OperationalReportLimitExceeded as exc:
             raise ValueError("Session exceeds the reconciliation limit") from exc
 
-    def _store_session_fact_batch(
+    def store_session_facts(
         self,
-        facts: Sequence[object],
+        facts: Sequence[_SessionFactT],
         *,
-        table: Table,
-        fact_table: FactTable,
-        id_field: str,
-        returning_columns: tuple[object, ...] | None = None,
-        row_key: Callable[[Mapping[str, object]], tuple[object, ...]] | None = None,
-    ) -> list[bool]:
+        source: AttestationSource | None = None,
+    ) -> list[SessionFactReceipt]:
+        """Store one type of client Fact and return a receipt for each.
+
+        A UNIQUE index decides every duplicate. The lookup of the retained row
+        runs after INSERT, so PostgreSQL has waited for a concurrent writer.
+        """
+        self._check_source(source, AttestationSource.CLIENT)
         if not facts:
             return []
+        fact_table = _CLIENT_FACT_TABLES[type(facts[0])]
+        table = _STORED_TABLES[fact_table]
+        primary_key = _FACT_PRIMARY_KEYS[fact_table].name
+        identity = _identity_columns(table, primary_key)
         redacted = [redact_fact(fact) for fact in facts]
-        input_values = [_stored_values(fact) for fact, _counts in redacted]
+        rows = [_stored_values(fact) for fact, _counts in redacted]
         # Every prepared field emits one bind; DO NOTHING and RETURNING add none.
         # Leave headroom below PostgreSQL's 65,535-parameter protocol limit.
-        rows_per_statement = 60_000 // len(input_values[0])
+        rows_per_statement = 60_000 // len(rows[0])
         stored: list[bool] = []
+        retained: dict[int, tuple[str, bool]] = {}
         with self._engine.begin() as connection:
-            for offset in range(0, len(input_values), rows_per_statement):
-                chunk = input_values[offset : offset + rows_per_statement]
-                cols = returning_columns or (table.c[id_field],)
-                statement = (
-                    insert(table)
-                    .values(chunk)
-                    .on_conflict_do_nothing()
-                    .returning(*cols)
-                )
-                if row_key is not None:
-                    returned = Counter(
-                        row_key(row) for row in connection.execute(statement).mappings()
+            for offset in range(0, len(rows), rows_per_statement):
+                chunk = rows[offset : offset + rows_per_statement]
+                # Two inputs can share a Fact ID when only the second one is new.
+                returned = Counter(
+                    tuple(map(_instant, row))
+                    for row in connection.execute(
+                        insert(table)
+                        .values(chunk)
+                        .on_conflict_do_nothing()
+                        .returning(*identity)
                     )
-                else:
-                    returned = Counter(row[0] for row in connection.execute(statement))
+                )
                 for values in chunk:
-                    key = row_key(values) if row_key is not None else values[id_field]
-                    did_store = returned[key] > 0
-                    stored.append(did_store)
-                    if did_store:
-                        returned[key] -= 1
+                    key = tuple(_instant(values[column.name]) for column in identity)
+                    stored.append(returned[key] > 0)
+                    returned[key] -= 1
+            missed = {
+                position: rows[position]
+                for position, did_store in enumerate(stored)
+                if not did_store
+            }
+            if missed:
+                retained = _retained_session_facts(
+                    connection, table, primary_key, missed
+                )
             identities = {
-                (fact.org_id, fact.session_id)
-                for (fact, _), did_store in zip(redacted, stored, strict=True)
+                (values["org_id"], values["session_id"])
+                for values, did_store in zip(rows, stored, strict=True)
                 if did_store
             }
             for org_id, session_id in sorted(identities):
                 connection.execute(_session_insert(org_id, session_id))
-        for (fact, counts), did_store in zip(redacted, stored, strict=True):
+        receipts = []
+        for position, (values, (_, counts), did_store) in enumerate(
+            zip(rows, redacted, stored, strict=True)
+        ):
+            fact_id = values[primary_key]
             _log_redaction(
-                table=fact_table,
-                fact_id=getattr(fact, id_field),
-                counts=counts,
-                stored=did_store,
+                table=fact_table, fact_id=fact_id, counts=counts, stored=did_store
             )
-        return stored
+            if did_store:
+                receipts.append(SessionFactReceipt(fact_id, True))
+                continue
+            retained_id, conflict = retained[position]
+            receipts.append(SessionFactReceipt(retained_id, False, conflict))
+            if conflict:
+                logger.warning(
+                    "source_event_conflict fact_table=%s fact_id=%s",
+                    fact_table.value,
+                    retained_id,
+                )
+        return receipts
 
     @contextmanager
     def _repository_write_tx(self) -> Iterator[Connection]:
@@ -2821,69 +3032,43 @@ class FactStore(_FactReadMixin):
                 connection, fact, fact_table, _stored_values(fact)
             )
 
-    def store_decision(self, decision: DeveloperDecision) -> bool:
-        return self.store_decisions([decision])[0]
+    def _store_or_raise(self, facts: Sequence[_SessionFactT]) -> list[bool]:
+        """Offline writes: valid siblings commit, then a conflict raises."""
+        receipts = self.store_session_facts(facts)
+        if any(receipt.conflict for receipt in receipts):
+            raise SourceEventConflict("source event ID names different content")
+        return [receipt.stored for receipt in receipts]
 
-    def store_decisions(
-        self,
-        decisions: list[DeveloperDecision],
-        *,
-        source: AttestationSource | None = None,
-    ) -> list[bool]:
-        self._check_source(source, AttestationSource.CLIENT)
-        return self._store_session_fact_batch(
-            decisions,
-            table=developer_decisions,
-            fact_table=FactTable.DEVELOPER_DECISIONS,
-            id_field="decision_id",
-            returning_columns=_DECISION_RETURN_COLUMNS,
-            row_key=_decision_row_key,
-        )
+    def store_decision(self, decision: DeveloperDecision) -> bool:
+        return self._store_or_raise([decision])[0]
+
+    def store_decisions(self, decisions: list[DeveloperDecision]) -> list[bool]:
+        return self._store_or_raise(decisions)
 
     def store_edit_observation(self, observation: EditObservation) -> bool:
-        return self.store_edit_observations([observation])[0]
+        return self._store_or_raise([observation])[0]
 
     def store_edit_observations(
-        self,
-        observations: list[EditObservation],
-        *,
-        source: AttestationSource | None = None,
+        self, observations: list[EditObservation]
     ) -> list[bool]:
-        self._check_source(source, AttestationSource.CLIENT)
-        return self._store_session_fact_batch(
-            observations,
-            table=edit_observations,
-            fact_table=FactTable.EDIT_OBSERVATIONS,
-            id_field="observation_id",
-        )
+        return self._store_or_raise(observations)
 
     def store_rejected_edit(self, rejected: RejectedEdit) -> bool:
-        return self.store_rejected_edits([rejected])[0]
+        return self._store_or_raise([rejected])[0]
 
-    def store_rejected_edits(
-        self, rejected: list[RejectedEdit], *, source: AttestationSource | None = None
-    ) -> list[bool]:
-        self._check_source(source, AttestationSource.CLIENT)
-        return self._store_session_fact_batch(
-            rejected,
-            table=rejected_edits,
-            fact_table=FactTable.REJECTED_EDITS,
-            id_field="rejection_id",
-        )
+    def store_rejected_edits(self, rejected: list[RejectedEdit]) -> list[bool]:
+        return self._store_or_raise(rejected)
 
     def store_retry_linkage(self, linkage: RetryLinkage) -> bool:
-        return self.store_retry_linkages([linkage])[0]
+        return self._store_or_raise([linkage])[0]
 
-    def store_retry_linkages(
-        self, linkages: list[RetryLinkage], *, source: AttestationSource | None = None
-    ) -> list[bool]:
-        self._check_source(source, AttestationSource.CLIENT)
-        return self._store_session_fact_batch(
-            linkages,
-            table=retry_linkages,
-            fact_table=FactTable.RETRY_LINKAGES,
-            id_field="retry_linkage_id",
-        )
+    def store_retry_linkages(self, linkages: list[RetryLinkage]) -> list[bool]:
+        return self._store_or_raise(linkages)
+
+    def store_vendor_retention_observation(
+        self, observation: VendorRetentionObservation
+    ) -> bool:
+        return self._store_or_raise([observation])[0]
 
     def store_compute_allocation(self, allocation: ComputeAllocation) -> bool:
         return self.store_compute_allocation_receipt(allocation).stored
@@ -4119,6 +4304,28 @@ def _validated_identity_filter(identifiers: set[str]) -> tuple[str, ...]:
     )
 
 
+_CALL_REF = TypeAdapter(tuple[NonEmptyId, CallRefKind, NonEmptyId])
+
+
+def _validated_call_refs(references: set[CallRef]) -> list[tuple[str, str, str]]:
+    if len(references) > COMPOSITE_FILTER_KEY_LIMIT:
+        raise OperationalReportLimitExceeded(
+            f"Call reference filter exceeds {COMPOSITE_FILTER_KEY_LIMIT} keys"
+        )
+    return sorted({_CALL_REF.validate_python(tuple(ref)) for ref in references})
+
+
+def _identity_aliases(aliases: Iterable[tuple[str, str]]) -> dict[str, object]:
+    """Split typed aliases into the two identity fields."""
+    by_kind: dict[str, list[str]] = {kind: [] for kind in get_args(CallRefKind)}
+    for kind, identifier in aliases:
+        by_kind[kind].append(identifier)
+    return {
+        "model_call_id": next(iter(by_kind["model_call"]), None),
+        "tool_call_ids": tuple(sorted(by_kind["tool_call"])),
+    }
+
+
 def _validated_single_column_ids(
     identifiers: set[str], *, limit: int, label: str, unit: str = "IDs"
 ) -> tuple[str, ...]:
@@ -4361,14 +4568,10 @@ def _read_decisions(
     decision_ids: set[str] | None = None,
     captured_through: datetime | None = None,
     session_ids: set[str] | None = None,
-    call_ids: set[str] | None = None,
     limit: int | None = None,
 ) -> list[DeveloperDecision]:
     _validate_bounded_fact_read(captured_through, limit, "Developer decision")
-    if any(
-        values is not None and not values
-        for values in (decision_ids, session_ids, call_ids)
-    ):
+    if any(values is not None and not values for values in (decision_ids, session_ids)):
         return []
     conditions = []
     if decision_ids is not None:
@@ -4377,8 +4580,6 @@ def _read_decisions(
         conditions.append(developer_decisions.c.captured_at <= captured_through)
     if session_ids is not None:
         conditions.append(developer_decisions.c.session_id.in_(sorted(session_ids)))
-    if call_ids is not None:
-        conditions.append(developer_decisions.c.call_id.in_(sorted(call_ids)))
     return _query_fact_models(
         connection,
         org_id,
@@ -4725,11 +4926,12 @@ def _session_dossier_timeline(
                     literal("developer_decision"),
                     developer_decisions.c.decision_id,
                     developer_decisions.c.agent_harness,
-                    developer_decisions.c.accepted,
-                    developer_decisions.c.explicit,
+                    developer_decisions.c.verdict_kind,
+                    developer_decisions.c.tool_name,
                     developer_decisions.c.interaction_mode,
-                    developer_decisions.c.file_path != "",
-                    developer_decisions.c.call_id,
+                    developer_decisions.c.file_path.is_not(None),
+                    developer_decisions.c.call_ref_kind,
+                    developer_decisions.c.call_ref_id,
                     developer_decisions.c.commit_sha,
                 )
                 .cast(Text)
@@ -4744,8 +4946,9 @@ def _session_dossier_timeline(
                     literal("edit_observation"),
                     edit_observations.c.observation_id,
                     edit_observations.c.agent_harness,
-                    edit_observations.c.file_path != "",
-                    edit_observations.c.call_id,
+                    edit_observations.c.tool_name,
+                    edit_observations.c.call_ref_kind,
+                    edit_observations.c.call_ref_id,
                     edit_observations.c.external_lines_added.is_not(None),
                     edit_observations.c.external_lines_removed.is_not(None),
                     edit_observations.c.external_lines_added,
@@ -4763,12 +4966,32 @@ def _session_dossier_timeline(
                     literal("rejected_edit"),
                     rejected_edits.c.rejection_id,
                     rejected_edits.c.agent_harness,
-                    rejected_edits.c.file_path != "",
-                    rejected_edits.c.call_id,
+                    rejected_edits.c.tool_name,
+                    rejected_edits.c.call_ref_kind,
+                    rejected_edits.c.call_ref_id,
                 )
                 .cast(Text)
                 .label("payload"),
             ).where(*_admitted(FactTable.REJECTED_EDITS))
+        )
+    if _has_rows(FactTable.VENDOR_RETENTION_OBSERVATIONS):
+        retention = vendor_retention_observations.c
+        branches.append(
+            select(
+                retention.occurred_at.label("occurred_at"),
+                func.json_build_array(
+                    literal("vendor_retention_observation"),
+                    retention.retention_observation_id,
+                    retention.agent_harness,
+                    retention.call_ref_kind,
+                    retention.call_ref_id,
+                    retention.metric_kind,
+                    retention.score,
+                    retention.observation_delay_ms,
+                )
+                .cast(Text)
+                .label("payload"),
+            ).where(*_admitted(FactTable.VENDOR_RETENTION_OBSERVATIONS))
         )
     if _has_rows(FactTable.RETRY_LINKAGES):
         branches.append(
@@ -4832,12 +5055,13 @@ def _session_dossier_timeline(
                     fact_id=arr[1],
                     occurred_at=occurred_at,
                     agent_harness=_AGENT_HARNESS_BY_VALUE[arr[2]],
-                    accepted=arr[3],
-                    explicit=arr[4],
+                    verdict_kind=DecisionVerdictKind(arr[3]),
+                    tool_name=arr[4],
                     interaction_mode=_INTERACTION_MODE_BY_VALUE[arr[5]],
                     has_file_path=arr[6],
-                    call_id=arr[7],
-                    commit_sha=arr[8],
+                    call_ref_kind=arr[7],
+                    call_ref_id=arr[8],
+                    commit_sha=arr[9],
                 )
             )
         elif kind == "edit_observation":
@@ -4847,12 +5071,14 @@ def _session_dossier_timeline(
                     fact_id=arr[1],
                     occurred_at=occurred_at,
                     agent_harness=_AGENT_HARNESS_BY_VALUE[arr[2]],
-                    has_file_path=arr[3],
-                    call_id=arr[4],
-                    external_lines_added_present=arr[5],
-                    external_lines_removed_present=arr[6],
-                    external_lines_added=arr[7],
-                    external_lines_removed=arr[8],
+                    has_file_path=True,
+                    tool_name=arr[3],
+                    call_ref_kind=arr[4],
+                    call_ref_id=arr[5],
+                    external_lines_added_present=arr[6],
+                    external_lines_removed_present=arr[7],
+                    external_lines_added=arr[8],
+                    external_lines_removed=arr[9],
                 )
             )
         elif kind == "rejected_edit":
@@ -4862,8 +5088,25 @@ def _session_dossier_timeline(
                     fact_id=arr[1],
                     occurred_at=occurred_at,
                     agent_harness=_AGENT_HARNESS_BY_VALUE[arr[2]],
-                    has_file_path=arr[3],
-                    call_id=arr[4],
+                    has_file_path=True,
+                    tool_name=arr[3],
+                    call_ref_kind=arr[4],
+                    call_ref_id=arr[5],
+                )
+            )
+        elif kind == "vendor_retention_observation":
+            timeline.append(
+                SessionTimelineProjection(
+                    event_type="vendor_retention_observation",
+                    fact_id=arr[1],
+                    occurred_at=occurred_at,
+                    agent_harness=_AGENT_HARNESS_BY_VALUE[arr[2]],
+                    has_file_path=True,
+                    call_ref_kind=arr[3],
+                    call_ref_id=arr[4],
+                    metric_kind=VendorRetentionMetric(arr[5]),
+                    score=arr[6],
+                    observation_delay_ms=arr[7],
                 )
             )
         elif kind == "retry_linkage":
@@ -5327,14 +5570,9 @@ def _stored_values(fact: BaseModel) -> dict[str, object]:
     return fact.model_dump(mode="python", exclude={"schema_version"})
 
 
-def _decision_row_key(values: Mapping[str, object]) -> tuple[object, ...]:
-    """Match a PostgreSQL RETURNING row without materializing raw audit data."""
-    key = []
-    for column in _DECISION_RETURN_COLUMNS:
-        value = values[column.name]
-        # An ambiguous local datetime can compare unequal to its UTC instant.
-        key.append(value.astimezone(UTC) if isinstance(value, datetime) else value)
-    return tuple(key)
+def _instant(value: object) -> object:
+    """Compare datetimes as instants. Equal local times can differ by their fold."""
+    return value.astimezone(UTC) if isinstance(value, datetime) else value
 
 
 def _session_insert(org_id: str, session_id: str):

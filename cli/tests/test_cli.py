@@ -863,10 +863,10 @@ def _seed_export_scenario(cli_db, tmp_path, *, response_contrast="distinct"):
                 user_id="dev-1",
                 agent_harness=AgentHarness.CLAUDE_CODE,
                 file_path="math_utils.py",
-                accepted=accepted,
-                explicit=True,
+                verdict_kind=("explicit_accept" if accepted else "explicit_reject"),
                 interaction_mode=InteractionMode.AGENT,
-                call_id=call_id,
+                call_ref_kind=call_id and "model_call",
+                call_ref_id=call_id,
                 occurred_at=recent,
             )
         )

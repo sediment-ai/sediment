@@ -56,7 +56,14 @@ from pathlib import Path
 from typing import Any
 
 from sediment_capture import sign_payload
-from sediment_core import CIResult, FactStore, FactTable, Push
+from sediment_core import (
+    CIResult,
+    DecisionVerdictKind,
+    FactStore,
+    FactTable,
+    Push,
+    VendorRetentionMetric,
+)
 from sediment_derive import (
     Attribution,
     AttributionPolicy,
@@ -68,7 +75,7 @@ from sediment_derive import (
     read_repository_context,
     split_of,
 )
-from sediment_derive.attachment import join_decisions_by_call_id
+from sediment_derive.attachment import join_decisions_by_call_ref
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.inference_call import (
     inference_fact_id,
@@ -76,7 +83,7 @@ from sediment_derive.inference_call import (
     render_scoring_text,
 )
 from sediment_derive.split import EVAL, is_eval
-from sediment_derive.survival import attach_edit_retention
+from sediment_derive.survival import derive_edit_retention
 from sediment_derive.survival_scoring import four_gram_containment
 from sediment_export import (
     AttributedCompletion,
@@ -303,7 +310,7 @@ def in_todays_batch(hour: int) -> bool:
 
 # Edit-observation wire pairs: applied_text is the Edit tool's new_string
 # snippet, and observed_file_text is the whole file at session end.
-# attach_edit_retention scorer contract. Pair 1 remains verbatim; pair 2 is
+# derive_edit_retention scorer contract. Pair 1 remains verbatim; pair 2 is
 # half-rewritten.
 _EO_SNIPPET = (
     "def satz_grenze(land: str) -> int:\n"
@@ -697,23 +704,31 @@ class SimWorld:
         completion_text: str,
         *,
         prompt: str,
-        call_id: str | None = None,
+        tool_call_id: str | None = None,
         user_id: str = "dev@simcorp.example",
     ) -> str:
         """One LiteLLM callback POST → one InferenceCall fact. Returns its id.
 
-        ``call_id`` becomes the model-call dedup/join key: pass it explicitly
-        when a decision must join this call (``join_decisions_by_call_id``
-        matches the OTLP decision's ``tool_use_id`` against it)."""
+        ``tool_call_id`` adds that tool call to the response. Pass it when a
+        decision must join this call: the OTLP decision's ``tool_use_id`` names
+        a tool call, never the gateway's own call ID."""
         payload = _fixture("litellm_standard_logging_object.json")
         self._gateway_seq += 1
-        if call_id is None:
-            call_id = f"sim-call-{self._gateway_seq:04d}"
+        call_id = f"sim-call-{self._gateway_seq:04d}"
         payload["litellm_call_id"] = call_id
         payload["trace_id"] = session_id
         payload["messages"] = [{"role": "user", "content": prompt}]
         payload["response"]["id"] = f"chatcmpl-{call_id}"
-        payload["response"]["choices"][0]["message"]["content"] = completion_text
+        message = payload["response"]["choices"][0]["message"]
+        message["content"] = completion_text
+        if tool_call_id is not None:
+            message["tool_calls"] = [
+                {
+                    "id": tool_call_id,
+                    "type": "function",
+                    "function": {"name": "Edit", "arguments": "{}"},
+                }
+            ]
         meta = payload["metadata"]["requester_metadata"]
         meta["session_id"] = session_id
         meta["org_id"] = ORG
@@ -1149,8 +1164,10 @@ def _edit_observation_payload(
                 "session_id": session_id,
                 "agent_harness": "claude-code",
                 "file_path": file_path,
-                "call_id": tool_use_id,
+                "call_ref_kind": "tool_call",
+                "call_ref_id": tool_use_id,
                 "tool_name": "Write",
+                "operation": "replace",
                 "applied_text": applied_text,
                 "observed_file_text": observed_file_text,
                 "occurred_at": occurred_at,
@@ -1427,7 +1444,7 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
 def scenario_edit_observation(world: SimWorld) -> None:
     """EditObservation ground truth: accept decisions plus
     ``edit_observation`` events through ``/v1/events``, then
-    ``attach_edit_retention`` + ``four_gram_containment`` over the read-back
+    ``derive_edit_retention`` + ``four_gram_containment`` over the read-back
     facts. Pair 1 survives verbatim (rate 1.0); pair 2 is half-rewritten
     (pinned partial rate)."""
     session = "sess-sim-eo"
@@ -1463,14 +1480,16 @@ def scenario_edit_observation(world: SimWorld) -> None:
         decisions = [d for d in store.read_decisions(ORG) if d.session_id == session]
         outcomes = store.read_edit_observations(ORG)
     assert len(decisions) == 2 and len(outcomes) == 2
-    assert all(d.accepted and d.edit_retention_score is None for d in decisions)
+    assert all(d.verdict_kind.applied for d in decisions)
     assert all(o.file_path == file_path for o in outcomes)
 
-    filled = attach_edit_retention(decisions, outcomes, four_gram_containment)
-    by_call = {d.call_id: d for d in filled}
-    assert by_call["toolu-sim-eo-1"].edit_retention_score == 1.0
-    partial = by_call["toolu-sim-eo-2"].edit_retention_score
-    assert partial is not None and abs(partial - _EO_PARTIAL_PINNED) < 1e-9
+    retention = derive_edit_retention(decisions, outcomes, four_gram_containment)
+    by_call = {
+        d.call_ref_id: retention[d.decision_id].edit_retention_score for d in decisions
+    }
+    assert by_call["toolu-sim-eo-1"] == 1.0
+    partial = by_call["toolu-sim-eo-2"]
+    assert abs(partial - _EO_PARTIAL_PINNED) < 1e-9
     assert 0.0 < partial < 1.0, partial
 
 
@@ -1612,7 +1631,7 @@ def scenario_confidence_resolution(world: SimWorld) -> None:
         "sess-sim-cra",
         _CRA_APPROVALS,
         prompt="add a manual approval queue",
-        call_id="toolu-sim-cra-1",
+        tool_call_id="toolu-sim-cra-1",
     )
     world.fire_otlp(
         _otlp_decision_payload(
@@ -1628,7 +1647,7 @@ def scenario_confidence_resolution(world: SimWorld) -> None:
         "sess-sim-crb",
         _CRB_FX,
         prompt="add fx conversion",
-        call_id="toolu-sim-crb-1",
+        tool_call_id="toolu-sim-crb-1",
     )
     world.fire_otlp(
         _otlp_decision_payload(
@@ -1760,10 +1779,10 @@ def scenario_dpo_retry_loop(world: SimWorld) -> None:
     v1 = world.fire_gateway(session, _DPO_NUMBERING_A, prompt=prompt)
     v2 = world.fire_gateway(session, _DPO_NUMBERING_B, prompt=prompt)
     v3 = world.fire_gateway(
-        session, _DPO_NUMBERING_C, prompt=prompt, call_id="toolu-sim-dpo-3"
+        session, _DPO_NUMBERING_C, prompt=prompt, tool_call_id="toolu-sim-dpo-3"
     )
     v4 = world.fire_gateway(
-        session, _DPO_NUMBERING_D, prompt=prompt, call_id="toolu-sim-dpo-4"
+        session, _DPO_NUMBERING_D, prompt=prompt, tool_call_id="toolu-sim-dpo-4"
     )
     world.fire_otlp(
         _otlp_decision_payload(
@@ -1976,12 +1995,12 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
     construction, so a whitespace-PADDED session id normalizes at every
     door — the padded gateway spelling and the unpadded OTLP spelling of one
     logical session land as ONE session key, and the decision→completion
-    join (call_id-keyed) attaches within that single session."""
+    join (by typed call reference) attaches within that single session."""
     blob = world.fire_gateway(
         _P63_SESSION,
         _P63_ANOMALY,
         prompt="sketch a spend-spike detector",
-        call_id="sim-call-63-blob",
+        tool_call_id="sim-call-63-blob",
         user_id=_P63_USER_LABEL,  # what reaches the envelope today
     )
     world.expect(
@@ -1997,7 +2016,7 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
         padded_session,
         _P61_NORMALIZER,
         prompt="sketch a postcode normalizer",
-        call_id="toolu-sim-pad-61",
+        tool_call_id="toolu-sim-pad-61",
     )
     world.fire_otlp(
         _otlp_decision_payload(
@@ -2018,7 +2037,7 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
     with world.store() as store:
         completions = world.inference_calls_by_id()
         pad_decisions = [
-            d for d in store.read_decisions(ORG) if d.call_id == "toolu-sim-pad-61"
+            d for d in store.read_decisions(ORG) if d.call_ref_id == "toolu-sim-pad-61"
         ]
 
     # Session extracted as before, and the identity now stores as a readable
@@ -2036,15 +2055,15 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
     [pad_decision] = pad_decisions
     assert pad_decision.session_id == "sess-sim-pad-61"
     assert completions[padded].session_id == pad_decision.session_id
-    # The call_id join attaches as before — now within one unfragmented session.
-    joined = join_decisions_by_call_id(completions.values(), pad_decisions)
+    # The reference join attaches as before — now within one unfragmented session.
+    joined = join_decisions_by_call_ref(completions.values(), pad_decisions)
     assert joined[padded] == pad_decisions
 
 
 def scenario_codex_collapse(world: SimWorld) -> None:
     """One Codex apply_patch call fans into per-file decision rows from
     the V4A patch arguments; a decision-only redelivery (result lost across
-    a batch boundary) lands a subsumed ``file_path=""`` row as a distinct
+    a batch boundary) lands a subsumed row without a path as a distinct
     fact; the derivation-layer join drops the subsumed row and keeps the
     per-file pair. A full-batch redelivery collapses entirely (dedup)."""
     conversation = "01900000-0000-7000-8000-000000000034"
@@ -2055,7 +2074,7 @@ def scenario_codex_collapse(world: SimWorld) -> None:
         conversation,
         _P34_CSV_MAPPER,
         prompt="map csv import columns",
-        call_id=call_id,
+        tool_call_id=call_id,
     )
     world.expect(
         "codex_collapse_34",
@@ -2073,31 +2092,35 @@ def scenario_codex_collapse(world: SimWorld) -> None:
         with world.store() as store:
             return sorted(
                 (d for d in store.read_decisions(ORG) if d.session_id == conversation),
-                key=lambda d: d.file_path,
+                key=lambda d: d.file_path or "",
             )
 
     fanned = codex_rows()
     assert [d.file_path for d in fanned] == ["calc.py", "util.py"]
-    assert all(d.accepted and not d.explicit and d.call_id == call_id for d in fanned)
+    assert all(
+        d.verdict_kind is DecisionVerdictKind.IMPLICIT_APPLY
+        and (d.call_ref_kind, d.call_ref_id) == ("tool_call", call_id)
+        for d in fanned
+    )
 
-    # The redelivery shape: decision without its result → one "" row,
+    # The redelivery shape: decision without its result → one row without a path,
     # stored as a distinct fact (facts first; the collapse is derivation-side).
     world.fire_otlp(
         _codex_payload(conversation, call_id, observed_ns, decision_only=True)
     )
     with_subsumed = codex_rows()
-    assert [d.file_path for d in with_subsumed] == ["", "calc.py", "util.py"]
+    assert [d.file_path for d in with_subsumed] == [None, "calc.py", "util.py"]
 
     # A FULL redelivery collapses on the natural key — still three rows.
     world.fire_otlp(
         _codex_payload(conversation, call_id, observed_ns, arguments=_P34_ARGUMENTS)
     )
-    assert [d.file_path for d in codex_rows()] == ["", "calc.py", "util.py"]
+    assert [d.file_path for d in codex_rows()] == [None, "calc.py", "util.py"]
 
-    # The derivation join keeps the per-file rows and drops the subsumed "".
+    # The derivation join keeps the per-file rows and drops the subsumed one.
     with world.store() as store:
         completions = store.read_inference_calls(ORG)
-    joined = join_decisions_by_call_id(completions, with_subsumed)
+    joined = join_decisions_by_call_ref(completions, with_subsumed)
     assert sorted(d.file_path for d in joined[join_target]) == ["calc.py", "util.py"]
     assert {d.session_id for d in joined[join_target]} == {conversation}
     assert (
@@ -2141,10 +2164,9 @@ def scenario_responses_churn(world: SimWorld) -> None:
 def scenario_copilot_survival_buckets(world: SimWorld) -> None:
     """Copilot graded survival at multiple delay buckets: three windows
     (0 / 5 s / 30 s), the first two sharing an identical ``timeUnixNano``
-    (the distinct-bucket timestamp tie the ``COALESCE(observation_delay_ms,
-    -1)`` dedup key exists for — distinct measurements must not collapse as
-    fake redeliveries), then an identical-window redelivery that MUST
-    collapse."""
+    (distinct measurements must not collapse as fake redeliveries), then an
+    identical-window redelivery that MUST collapse. The tied records report one
+    apply, so they share one implicit decision."""
     session = "sess-sim-cop-1"
     request_id = "req-sim-cop-0001"
     tied_ns = _TIME_NS0 + 42_000_000_000
@@ -2177,15 +2199,25 @@ def scenario_copilot_survival_buckets(world: SimWorld) -> None:
 
     with world.store() as store:
         rows = sorted(
-            (d for d in store.read_decisions(ORG) if d.session_id == session),
-            key=lambda d: d.observation_delay_ms or 0,
+            (
+                row
+                for row in store.read_vendor_retention_observations(ORG)
+                if row.metric_kind is VendorRetentionMetric.FOUR_GRAM_SYMMETRIC
+            ),
+            key=lambda row: row.observation_delay_ms or 0,
         )
-    assert [(d.observation_delay_ms, d.edit_retention_score) for d in rows] == [
+        decisions = [d for d in store.read_decisions(ORG) if d.session_id == session]
+    assert [(row.observation_delay_ms, row.score) for row in rows] == [
         (0, 1.0),
         (5000, 0.8),
         (30_000, 0.5),
     ], rows
-    assert all(d.accepted and not d.explicit and d.call_id == request_id for d in rows)
+    assert len(decisions) == 2
+    assert all(
+        d.verdict_kind is DecisionVerdictKind.IMPLICIT_APPLY
+        and (d.call_ref_kind, d.call_ref_id) == ("model_call", request_id)
+        for d in decisions
+    )
     # The timestamp tie really is a tie — and both measurements survived it.
     assert rows[0].occurred_at == rows[1].occurred_at
 
@@ -2537,8 +2569,9 @@ SCENARIOS = (
 # Exact fact totals over every scenario — update alongside scenarios.
 EXPECTED_TOTALS = {
     "inference_calls": 76,
-    "decisions": 15,
+    "decisions": 14,
     "edit_observations": 2,
+    "vendor_retention_observations": 6,
     "pushes": 16,
     "ci_outcomes": 30,
 }
@@ -2572,6 +2605,9 @@ def run_all(workdir: Path, database_url: str | None = None) -> SimRun:
                 "inference_calls": len(store.read_inference_calls(ORG)),
                 "decisions": len(store.read_decisions(ORG)),
                 "edit_observations": len(store.read_edit_observations(ORG)),
+                "vendor_retention_observations": len(
+                    store.read_vendor_retention_observations(ORG)
+                ),
                 "pushes": len(store.read_pushes(ORG)),
                 "ci_outcomes": len(store.read_ci_outcomes(ORG)),
             }

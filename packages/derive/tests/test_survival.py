@@ -5,24 +5,29 @@ from __future__ import annotations
 
 import random
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from sediment_core import (
     AgentHarness,
+    CallRef,
     DeveloperDecision,
     EditObservation,
     InteractionMode,
+    VendorRetentionObservation,
 )
 from sediment_derive import Provenance, derive_fate_result, derive_fates
 from sediment_derive.survival import (
     EditFate,
+    EditRetention,
     Fate,
     FatePolicy,
     FateResult,
-    attach_edit_retention,
+    derive_edit_retention,
     external_lines_after,
+    latest_snapshots,
 )
 
 T0 = datetime(2026, 7, 10, 12, 0, 0, tzinfo=UTC)
@@ -34,7 +39,8 @@ def test_fate_contract_is_closed_and_frozen() -> None:
         org_id="acme",
         agent_harness=AgentHarness.CLAUDE_CODE,
         session_id="sess-1",
-        call_id="toolu-1",
+        call_ref_kind="model_call",
+        call_ref_id="toolu-1",
         score=0.5,
         fate=EditFate.PARTIALLY_MODIFIED,
         external_lines_added=None,
@@ -81,24 +87,47 @@ def test_fate_policy_defaults_are_versioned() -> None:
     assert FatePolicy() == FatePolicy(
         deleted_max=0.1,
         unmodified_min=0.9,
-        policy_version="1",
+        policy_version="2",
     )
 
 
 def test_fate_thresholds_are_inclusive_and_scores_are_clamped() -> None:
     observations = [
-        _outcome(observation_id="o-low", call_id="c-low", applied_text="-1"),
-        _outcome(observation_id="o-deleted", call_id="c-deleted", applied_text="0.1"),
-        _outcome(observation_id="o-partial", call_id="c-partial", applied_text="0.5"),
         _outcome(
-            observation_id="o-unmodified", call_id="c-unmodified", applied_text="0.9"
+            observation_id="o-low",
+            call_ref_kind="model_call",
+            call_ref_id="c-low",
+            applied_text="-1",
         ),
-        _outcome(observation_id="o-high", call_id="c-high", applied_text="2"),
+        _outcome(
+            observation_id="o-deleted",
+            call_ref_kind="model_call",
+            call_ref_id="c-deleted",
+            applied_text="0.1",
+        ),
+        _outcome(
+            observation_id="o-partial",
+            call_ref_kind="model_call",
+            call_ref_id="c-partial",
+            applied_text="0.5",
+        ),
+        _outcome(
+            observation_id="o-unmodified",
+            call_ref_kind="model_call",
+            call_ref_id="c-unmodified",
+            applied_text="0.9",
+        ),
+        _outcome(
+            observation_id="o-high",
+            call_ref_kind="model_call",
+            call_ref_id="c-high",
+            applied_text="2",
+        ),
     ]
 
     result = derive_fate_result(observations, lambda original, _final: float(original))
 
-    assert [fate.call_id for fate in result.fates] == [
+    assert [fate.call_ref_id for fate in result.fates] == [
         "c-deleted",
         "c-high",
         "c-low",
@@ -113,7 +142,7 @@ def test_fate_thresholds_are_inclusive_and_scores_are_clamped() -> None:
         "o-high": (1.0, EditFate.UNMODIFIED),
     }
     assert result.skipped == Counter()
-    assert result.provenance == Provenance(policy_version="1", quarantine_revision=0)
+    assert result.provenance == Provenance(policy_version="2", quarantine_revision=0)
     assert (
         derive_fates(observations, lambda original, _final: float(original))
         == result.fates
@@ -129,7 +158,7 @@ def test_fate_carries_complete_external_line_tail_totals() -> None:
     result = derive_fate_result(observations, lambda _original, _final: 0.5)
 
     assert [
-        (fate.call_id, fate.external_lines_added, fate.external_lines_removed)
+        (fate.call_ref_id, fate.external_lines_added, fate.external_lines_removed)
         for fate in result.fates
     ] == [("toolu-1", 4, 6), ("toolu-2", 3, 4)]
 
@@ -169,8 +198,18 @@ def test_fate_invalid_scores_skip_and_log(
 def test_fate_scorer_error_skips_and_continues(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    bad = _outcome(observation_id="o-bad", call_id="c-bad", applied_text="bad")
-    good = _outcome(observation_id="o-good", call_id="c-good", applied_text="good")
+    bad = _outcome(
+        observation_id="o-bad",
+        call_ref_kind="model_call",
+        call_ref_id="c-bad",
+        applied_text="bad",
+    )
+    good = _outcome(
+        observation_id="o-good",
+        call_ref_kind="model_call",
+        call_ref_id="c-good",
+        applied_text="good",
+    )
 
     def scorer(original: str, _final: str) -> float:
         if original == "bad":
@@ -224,14 +263,49 @@ def _decision(**over) -> DeveloperDecision:
         user_id="dev-1",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="app/math.py",
-        accepted=True,
-        explicit=False,
+        verdict_kind="implicit_apply",
         interaction_mode=InteractionMode.AGENT,
-        call_id="toolu-1",
+        call_ref_kind="model_call",
+        call_ref_id="toolu-1",
         occurred_at=T0,
     )
     base.update(over)
     return DeveloperDecision(**base)
+
+
+def _vendor(**over) -> VendorRetentionObservation:
+    base = dict(
+        org_id="acme",
+        session_id="sess-1",
+        agent_harness=AgentHarness.CLAUDE_CODE,
+        file_path="app/math.py",
+        call_ref_kind="model_call",
+        call_ref_id="toolu-1",
+        metric_kind="four_gram_symmetric",
+        score=0.4,
+    )
+    return VendorRetentionObservation(**{**base, **over})
+
+
+@dataclass(frozen=True)
+class _Scored:
+    file_path: str | None
+    edit_retention_score: float | None
+
+
+def _scored(decisions, observations, scorer, vendor=()) -> list[_Scored]:
+    before = [d.model_copy(deep=True) for d in decisions]
+    retention = derive_edit_retention(decisions, observations, scorer, vendor)
+    assert decisions == before  # Facts never carry a score
+    return [
+        _Scored(
+            d.file_path,
+            retention[d.decision_id].edit_retention_score
+            if d.decision_id in retention
+            else None,
+        )
+        for d in decisions
+    ]
 
 
 def _outcome(**over) -> EditObservation:
@@ -241,7 +315,9 @@ def _outcome(**over) -> EditObservation:
         user_id="dev-1",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="app/math.py",
-        call_id="toolu-1",
+        call_ref_kind="model_call",
+        call_ref_id="toolu-1",
+        operation="replace",
         applied_text="a",
         observed_file_text="b",
         occurred_at=T0,
@@ -250,49 +326,85 @@ def _outcome(**over) -> EditObservation:
     return EditObservation(**base)
 
 
-def test_fills_matching_decision_and_leaves_input_untouched() -> None:
-    d = _decision()
-    [filled] = attach_edit_retention([d], [_outcome()], lambda o, f: 0.75)
-    assert filled.edit_retention_score == 0.75
-    assert d.edit_retention_score is None  # input model never mutated
-    assert filled.decision_id == d.decision_id  # same fact, derived copy
+def test_score_names_its_decision_and_its_evidence() -> None:
+    decision, observation = _decision(), _outcome()
+    retention = derive_edit_retention([decision], [observation], lambda o, f: 0.75)
+    assert retention == {
+        decision.decision_id: EditRetention(
+            decision.decision_id,
+            0.75,
+            "edit_observation",
+            (observation.observation_id,),
+        )
+    }
+
+
+def test_equal_text_in_the_other_namespace_is_no_match() -> None:
+    [same] = _scored(
+        [_decision(call_ref_kind="tool_call", call_ref_id="toolu-1")],
+        [_outcome()],
+        lambda o, f: 0.5,
+        [_vendor()],
+    )
+    assert same.edit_retention_score is None
 
 
 def test_no_match_passes_through() -> None:
-    [same] = attach_edit_retention(
-        [_decision(call_id="toolu-other")], [_outcome()], lambda o, f: 0.5
+    [same] = _scored(
+        [_decision(call_ref_kind="model_call", call_ref_id="toolu-other")],
+        [_outcome()],
+        lambda o, f: 0.5,
     )
     assert same.edit_retention_score is None
     # Path-less rejects (call_id present but no outcome — a rejected edit
     # never produces a pair) and keyless decisions both pass through.
-    [keyless] = attach_edit_retention(
-        [_decision(call_id=None)], [_outcome()], lambda o, f: 0.5
+    [keyless] = _scored(
+        [_decision(call_ref_kind=None, call_ref_id=None)],
+        [_outcome()],
+        lambda o, f: 0.5,
     )
     assert keyless.edit_retention_score is None
 
 
-def test_vendor_supplied_rate_never_overwritten() -> None:
-    copilot = _decision(
-        agent_harness=AgentHarness.COPILOT,
-        interaction_mode=InteractionMode.AGENT,
-        edit_retention_score=0.4,
-    )
-    [same] = attach_edit_retention(
-        [copilot],
-        [_outcome(agent_harness=AgentHarness.COPILOT)],
-        lambda o, f: 0.9,
-    )
-    assert same.edit_retention_score == 0.4
+def test_vendor_score_stands_over_a_derived_one() -> None:
+    decision, vendor = _decision(), _vendor(score=0.4)
+    retention = derive_edit_retention(
+        [decision], [_outcome()], lambda o, f: 0.9, [vendor]
+    )[decision.decision_id]
+    assert retention.edit_retention_score == 0.4
+    assert retention.retention_source == "vendor_retention"
+    assert retention.observation_ids == (vendor.retention_observation_id,)
+
+
+def test_vendor_windows_take_the_lowest_score() -> None:
+    windows = [
+        _vendor(score=score, observation_delay_ms=delay)
+        for delay, score in ((0, 1.0), (5_000, 0.25), (30_000, 0.5))
+    ]
+    for order in (windows, windows[::-1]):
+        [scored] = _scored([_decision()], [], lambda o, f: 1.0, order)
+        assert scored.edit_retention_score == 0.25
+
+
+def test_a_full_revert_outranks_overlapping_text() -> None:
+    reverted = _vendor(metric_kind="no_revert", score=0.0)
+    kept = _vendor(metric_kind="no_revert", score=1.0)
+    overlap = _vendor(score=0.9)
+    [scored] = _scored([_decision()], [], lambda o, f: 1.0, [overlap, reverted])
+    assert scored.edit_retention_score == 0.0
+    # Any other share isn't a graded overlap, so it adds nothing.
+    [scored] = _scored([_decision()], [], lambda o, f: 1.0, [overlap, kept])
+    assert scored.edit_retention_score == 0.9
+    [scored] = _scored([_decision()], [_outcome()], lambda o, f: 0.6, [kept])
+    assert scored.edit_retention_score == 0.6
 
 
 def test_score_clamped_and_non_finite_skipped() -> None:
-    [hi] = attach_edit_retention([_decision()], [_outcome()], lambda o, f: 1.5)
+    [hi] = _scored([_decision()], [_outcome()], lambda o, f: 1.5)
     assert hi.edit_retention_score == 1.0
-    [lo] = attach_edit_retention([_decision()], [_outcome()], lambda o, f: -0.1)
+    [lo] = _scored([_decision()], [_outcome()], lambda o, f: -0.1)
     assert lo.edit_retention_score == 0.0
-    [nan] = attach_edit_retention(
-        [_decision()], [_outcome()], lambda o, f: float("nan")
-    )
+    [nan] = _scored([_decision()], [_outcome()], lambda o, f: float("nan"))
     assert nan.edit_retention_score is None
 
 
@@ -313,51 +425,65 @@ def test_scorer_contract_is_snippet_vs_whole_file() -> None:
         return min(len(original), len(final)) / max(len(original), len(final))
 
     pair = _outcome(applied_text=snippet, observed_file_text=whole_file)
-    [good] = attach_edit_retention([_decision()], [pair], containment)
+    [good] = _scored([_decision()], [pair], containment)
     assert good.edit_retention_score == 1.0  # the snippet survived verbatim
-    [bad] = attach_edit_retention([_decision()], [pair], symmetric_distance)
+    [bad] = _scored([_decision()], [pair], symmetric_distance)
     assert bad.edit_retention_score < 0.05  # symmetric metric calls survival ~zero
 
 
-def test_duplicate_outcome_keys_keep_first() -> None:
-    first = _outcome(observed_file_text="first")
-    second = _outcome(observed_file_text="second")
-    [filled] = attach_edit_retention(
-        [_decision()], [first, second], lambda o, f: 1.0 if f == "first" else 0.0
+def test_the_latest_dated_snapshot_decides() -> None:
+    snapshots = [
+        _outcome(observed_file_text="undated"),
+        _outcome(observed_file_text="early", observed_at=T0),
+        _outcome(observed_file_text="late", observed_at=T0 + timedelta(minutes=5)),
+        # Another part of the same edit has its own latest observation.
+        _outcome(observed_file_text="part", edit_part_index=1, observed_at=T0),
+    ]
+    for seed in range(6):
+        random.Random(seed).shuffle(snapshots)
+        kept = {item.observed_file_text for item in latest_snapshots(snapshots)}
+        assert kept == {"late", "part"}
+        assert len(derive_fates(snapshots, lambda o, f: 1.0)) == 2
+    [scored] = _scored(
+        [_decision()], snapshots, lambda o, f: 1.0 if f == "late" else 0.5
     )
-    assert filled.edit_retention_score == 1.0  # store's first-write-wins, mirrored
+    assert scored.edit_retention_score == 0.75
 
 
 def test_multi_file_codex_call_joins_each_file_independently() -> None:
     decisions = [
         _decision(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-multi",
+            call_ref_kind="model_call",
+            call_ref_id="call-multi",
             file_path="calc.py",
         ),
         _decision(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-multi",
+            call_ref_kind="model_call",
+            call_ref_id="call-multi",
             file_path="util.py",
         ),
     ]
     observations = [
         _outcome(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-multi",
+            call_ref_kind="model_call",
+            call_ref_id="call-multi",
             file_path="/tmp/project/calc.py",
             applied_text="calc",
             observed_file_text="calc kept",
         ),
         _outcome(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-multi",
+            call_ref_kind="model_call",
+            call_ref_id="call-multi",
             file_path="/tmp/project/util.py",
             applied_text="util",
             observed_file_text="gone",
         ),
     ]
-    filled = attach_edit_retention(
+    filled = _scored(
         decisions,
         observations,
         lambda applied, observed: 1.0 if applied in observed else 0.0,
@@ -369,18 +495,20 @@ def test_multi_file_codex_call_joins_each_file_independently() -> None:
 
 
 def test_single_file_codex_joins_despite_absolute_vs_relative_paths() -> None:
-    [filled] = attach_edit_retention(
+    [filled] = _scored(
         [
             _decision(
                 agent_harness=AgentHarness.CODEX,
-                call_id="call-one",
+                call_ref_kind="model_call",
+                call_ref_id="call-one",
                 file_path="calc.py",
             )
         ],
         [
             _outcome(
                 agent_harness=AgentHarness.CODEX,
-                call_id="call-one",
+                call_ref_kind="model_call",
+                call_ref_id="call-one",
                 file_path="/home/dev/project/calc.py",
                 applied_text="body",
                 observed_file_text="body kept",
@@ -397,27 +525,28 @@ def test_lone_observation_does_not_join_unmatched_sibling_decision() -> None:
     decisions = [
         _decision(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-mixed",
+            call_ref_kind="model_call",
+            call_ref_id="call-mixed",
             file_path="kept.py",
         ),
         _decision(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-mixed",
+            call_ref_kind="model_call",
+            call_ref_id="call-mixed",
             file_path="gone.py",
         ),
     ]
     observations = [
         _outcome(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-mixed",
+            call_ref_kind="model_call",
+            call_ref_id="call-mixed",
             file_path="/tmp/project/kept.py",
             applied_text="kept",
             observed_file_text="kept",
         )
     ]
-    filled = attach_edit_retention(
-        decisions, observations, lambda applied, observed: 1.0
-    )
+    filled = _scored(decisions, observations, lambda applied, observed: 1.0)
     assert {d.file_path: d.edit_retention_score for d in filled} == {
         "kept.py": 1.0,
         "gone.py": None,
@@ -425,18 +554,20 @@ def test_lone_observation_does_not_join_unmatched_sibling_decision() -> None:
 
 
 def test_slash_normalized_paths_join_as_equal() -> None:
-    [filled] = attach_edit_retention(
+    [filled] = _scored(
         [
             _decision(
                 agent_harness=AgentHarness.CODEX,
-                call_id="call-slash",
+                call_ref_kind="model_call",
+                call_ref_id="call-slash",
                 file_path=r"src\util.py",
             )
         ],
         [
             _outcome(
                 agent_harness=AgentHarness.CODEX,
-                call_id="call-slash",
+                call_ref_kind="model_call",
+                call_ref_id="call-slash",
                 file_path="src/util.py",
                 applied_text="util",
                 observed_file_text="util",
@@ -453,27 +584,28 @@ def test_same_basename_sibling_does_not_inherit_trailing_path_match() -> None:
     decisions = [
         _decision(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-basename",
+            call_ref_kind="model_call",
+            call_ref_id="call-basename",
             file_path="src/util.py",
         ),
         _decision(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-basename",
+            call_ref_kind="model_call",
+            call_ref_id="call-basename",
             file_path="util.py",
         ),
     ]
     observations = [
         _outcome(
             agent_harness=AgentHarness.CODEX,
-            call_id="call-basename",
+            call_ref_kind="model_call",
+            call_ref_id="call-basename",
             file_path="/tmp/project/src/util.py",
             applied_text="util",
             observed_file_text="util",
         )
     ]
-    filled = attach_edit_retention(
-        decisions, observations, lambda applied, observed: 1.0
-    )
+    filled = _scored(decisions, observations, lambda applied, observed: 1.0)
     assert {d.file_path: d.edit_retention_score for d in filled} == {
         "src/util.py": 1.0,
         "util.py": None,
@@ -487,7 +619,7 @@ def test_scorer_receives_the_pair() -> None:
         seen.append((original, final))
         return 1.0
 
-    attach_edit_retention(
+    _scored(
         [_decision()], [_outcome(applied_text="orig", observed_file_text="fin")], scorer
     )
     assert seen == [("orig", "fin")]
@@ -500,7 +632,8 @@ def _window(call_id: str, minute: int, added: int | None, removed: int = 0, **ov
     """One edit's own window: counts for the span from this edit to the next
     agent edit of the same file (or to session end for the last)."""
     return _outcome(
-        call_id=call_id,
+        call_ref_kind=call_id and "model_call",
+        call_ref_id=call_id,
         occurred_at=T0 + timedelta(minutes=minute),
         external_lines_added=added,
         external_lines_removed=None if added is None else removed,
@@ -508,10 +641,9 @@ def _window(call_id: str, minute: int, added: int | None, removed: int = 0, **ov
     )
 
 
-def _key(
-    call_id: str, file_path: str = "app/math.py"
-) -> tuple[str, str, str, str, str]:
-    return ("acme", AgentHarness.CLAUDE_CODE, "sess-1", call_id, file_path)
+def _key(call_id: str, file_path: str = "app/math.py") -> tuple:
+    ref = CallRef("sess-1", "model_call", call_id)
+    return ("acme", AgentHarness.CLAUDE_CODE, ref, file_path)
 
 
 def test_each_edit_sums_the_windows_after_it() -> None:
@@ -598,25 +730,29 @@ def test_simultaneous_edits_break_ties_on_call_id_not_input_order() -> None:
     assert external_lines_after([a, b]) == external_lines_after([b, a])
 
 
-def test_attach_edit_retention_averages_multiedit_parts() -> None:
-    decisions = [_decision(call_id="toolu-1", file_path="app.py")]
+def test_derive_edit_retention_averages_multiedit_parts() -> None:
+    decisions = [
+        _decision(call_ref_kind="model_call", call_ref_id="toolu-1", file_path="app.py")
+    ]
     observations = [
         _outcome(
-            call_id="toolu-1",
+            call_ref_kind="model_call",
+            call_ref_id="toolu-1",
             file_path="app.py",
             applied_text="A",
             observed_file_text="A",
             edit_part_index=0,
         ),
         _outcome(
-            call_id="toolu-1",
+            call_ref_kind="model_call",
+            call_ref_id="toolu-1",
             file_path="app.py",
             applied_text="gone",
             observed_file_text="A",
             edit_part_index=1,
         ),
     ]
-    filled = attach_edit_retention(
+    filled = _scored(
         decisions,
         observations,
         lambda applied, observed: 1.0 if applied in observed else 0.0,
@@ -624,30 +760,34 @@ def test_attach_edit_retention_averages_multiedit_parts() -> None:
     assert filled[0].edit_retention_score == 0.5
 
 
-def test_attach_edit_retention_multiedit_order_independent() -> None:
-    decisions = [_decision(call_id="toolu-1", file_path="app.py")]
+def test_derive_edit_retention_multiedit_order_independent() -> None:
+    decisions = [
+        _decision(call_ref_kind="model_call", call_ref_id="toolu-1", file_path="app.py")
+    ]
     observations = [
         _outcome(
-            call_id="toolu-1",
+            call_ref_kind="model_call",
+            call_ref_id="toolu-1",
             file_path="app.py",
             applied_text="A",
             observed_file_text="A",
             edit_part_index=1,
         ),
         _outcome(
-            call_id="toolu-1",
+            call_ref_kind="model_call",
+            call_ref_id="toolu-1",
             file_path="app.py",
             applied_text="gone",
             observed_file_text="A",
             edit_part_index=0,
         ),
     ]
-    forward = attach_edit_retention(
+    forward = _scored(
         decisions,
         observations,
         lambda applied, observed: 1.0 if applied in observed else 0.0,
     )
-    reverse = attach_edit_retention(
+    reverse = _scored(
         decisions,
         list(reversed(observations)),
         lambda applied, observed: 1.0 if applied in observed else 0.0,
@@ -657,17 +797,15 @@ def test_attach_edit_retention_multiedit_order_independent() -> None:
 
 def test_notebook_edit_does_not_hole_file_edit_windows() -> None:
     outcomes = [
-        _window(
-            "toolu-write", 0, 1, 0, file_path="nb.ipynb", raw={"tool_name": "Write"}
-        ),
+        _window("toolu-write", 0, 1, 0, file_path="nb.ipynb", tool_name="Write"),
         _window(
             "toolu-nb",
             1,
             None,
             file_path="nb.ipynb",
-            raw={"tool_name": "NotebookEdit"},
+            tool_name="NotebookEdit",
         ),
-        _window("toolu-edit", 2, 2, 0, file_path="nb.ipynb", raw={"tool_name": "Edit"}),
+        _window("toolu-edit", 2, 2, 0, file_path="nb.ipynb", tool_name="Edit"),
     ]
     totals = external_lines_after(outcomes)
     assert totals[_key("toolu-write", "nb.ipynb")] == (3, 0)
@@ -677,13 +815,13 @@ def test_notebook_edit_does_not_hole_file_edit_windows() -> None:
 
 def test_multiedit_without_counts_does_not_hole_edit_windows() -> None:
     outcomes = [
-        _window("toolu-edit", 0, 1, 0, file_path="app.py", raw={"tool_name": "Edit"}),
+        _window("toolu-edit", 0, 1, 0, file_path="app.py", tool_name="Edit"),
         _window(
             "toolu-multi",
             1,
             None,
             file_path="app.py",
-            raw={"tool_name": "MultiEdit"},
+            tool_name="MultiEdit",
             edit_part_index=0,
         ),
         _window(
@@ -691,10 +829,10 @@ def test_multiedit_without_counts_does_not_hole_edit_windows() -> None:
             1,
             None,
             file_path="app.py",
-            raw={"tool_name": "MultiEdit"},
+            tool_name="MultiEdit",
             edit_part_index=1,
         ),
-        _window("toolu-write", 2, 3, 0, file_path="app.py", raw={"tool_name": "Write"}),
+        _window("toolu-write", 2, 3, 0, file_path="app.py", tool_name="Write"),
     ]
     totals = external_lines_after(outcomes)
     assert totals[_key("toolu-edit", "app.py")] == (4, 0)
@@ -702,34 +840,22 @@ def test_multiedit_without_counts_does_not_hole_edit_windows() -> None:
     assert _key("toolu-multi", "app.py") not in totals
 
 
-def test_projection_without_raw_uses_edit_part_index_for_multiedit() -> None:
-    from types import SimpleNamespace
-
+def test_unnamed_tool_uses_edit_part_index_for_multiedit() -> None:
     outcomes = [
         _window("toolu-edit", 0, 1, 0, file_path="app.py"),
-        SimpleNamespace(
-            org_id="acme",
-            agent_harness=AgentHarness.CLAUDE_CODE,
-            session_id="sess-1",
-            call_id="toolu-multi",
-            file_path="app.py",
-            edit_part_index=0,
-            external_lines_added=None,
-            external_lines_removed=None,
-            occurred_at=T0 + timedelta(minutes=1),
-        ),
+        _window("toolu-multi", 1, None, file_path="app.py", edit_part_index=0),
         _window("toolu-write", 2, 3, 0, file_path="app.py"),
     ]
-    totals = external_lines_after(outcomes)  # type: ignore[arg-type]
+    totals = external_lines_after(outcomes)
     assert totals[_key("toolu-edit", "app.py")] == (4, 0)
     assert totals[_key("toolu-write", "app.py")] == (3, 0)
 
 
 def test_edit_without_counts_still_holes_prior_windows() -> None:
     outcomes = [
-        _window("toolu-1", 0, 1, file_path="app.py", raw={"tool_name": "Edit"}),
-        _window("toolu-2", 1, None, file_path="app.py", raw={"tool_name": "Edit"}),
-        _window("toolu-3", 2, 4, file_path="app.py", raw={"tool_name": "Write"}),
+        _window("toolu-1", 0, 1, file_path="app.py", tool_name="Edit"),
+        _window("toolu-2", 1, None, file_path="app.py", tool_name="Edit"),
+        _window("toolu-3", 2, 4, file_path="app.py", tool_name="Write"),
     ]
     totals = external_lines_after(outcomes)
     assert totals[_key("toolu-3", "app.py")] == (4, 0)

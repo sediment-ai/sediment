@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,10 +31,10 @@ def _decision_event(**overrides: object) -> dict[str, object]:
         "user_id": "dev-1",
         "agent_harness": "pi",
         "file_path": "/repo/app.py",
-        "accepted": True,
-        "explicit": False,
+        "verdict_kind": "implicit_apply",
         "interaction_mode": "agent",
-        "call_id": "call-dec-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "call-dec-1",
         "tool_name": "edit",
         "occurred_at": OCCURRED_AT,
         **overrides,
@@ -48,8 +48,10 @@ def _observation_event(**overrides: object) -> dict[str, object]:
         "user_id": "dev-1",
         "agent_harness": "claude-code",
         "file_path": "/repo/app.py",
-        "call_id": "call-obs-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "call-obs-1",
         "tool_name": "Edit",
+        "operation": "replace",
         "applied_text": "x = 1",
         "observed_file_text": "x = 2",
         "edit_part_index": 0,
@@ -67,8 +69,10 @@ def _rejected_event(**overrides: object) -> dict[str, object]:
         "user_id": "dev-1",
         "agent_harness": "claude-code",
         "file_path": "/repo/other.py",
-        "call_id": "call-rej-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "call-rej-1",
         "tool_name": "Edit",
+        "operation": "replace",
         "proposed": "def worse(): pass",
         "occurred_at": OCCURRED_AT,
         **overrides,
@@ -141,18 +145,22 @@ def test_all_five_event_kinds_store_and_dedup_idempotently(
 
     store = _store()
     [decision] = store.read_decisions(settings.org_id)
-    assert (decision.agent_harness, decision.call_id, decision.accepted) == (
+    assert (
+        decision.agent_harness,
+        decision.call_ref_id,
+        decision.verdict_kind.applied,
+    ) == (
         AgentHarness.PI,
         "call-dec-1",
         True,
     )
-    assert decision.explicit is False
+    assert decision.verdict_kind.explicit is False
     assert decision.interaction_mode is InteractionMode.AGENT
-    assert decision.raw == {"tool_name": "edit"}
+    assert (decision.tool_name, decision.raw) == ("edit", {})
 
     [observation] = store.read_edit_observations(settings.org_id)
     assert (
-        observation.call_id,
+        observation.call_ref_id,
         observation.applied_text,
         observation.observed_file_text,
     ) == (
@@ -167,7 +175,10 @@ def test_all_five_event_kinds_store_and_dedup_idempotently(
     ) == (0, 2, 1)
 
     [rejected] = store.read_rejected_edits(settings.org_id)
-    assert (rejected.call_id, rejected.proposed) == ("call-rej-1", "def worse(): pass")
+    assert (rejected.call_ref_id, rejected.proposed) == (
+        "call-rej-1",
+        "def worse(): pass",
+    )
 
     [retry] = store.read_retry_linkages(settings.org_id)
     assert (retry.rejected_call_id, retry.accepted_call_id, retry.raw) == (
@@ -232,31 +243,75 @@ def test_local_session_commit_observation_stores_without_push(
     }
 
 
-def test_cursor_write_decision_uses_deterministic_id_across_receipt_times(
+def test_undated_cursor_write_keeps_one_fact_without_a_synthetic_id(
     client: TestClient,
 ) -> None:
-    first_event = _decision_event(
+    event = _decision_event(
         agent_harness="cursor",
-        file_path="",
-        accepted=True,
-        explicit=False,
-        call_id="cursor-call-1",
+        call_ref_kind="tool_call",
+        call_ref_id="cursor-call-1",
         tool_name="Write",
-        occurred_at="2026-07-08T21:55:25+00:00",
     )
-    later_event = {**first_event, "occurred_at": "2026-07-08T21:55:29+00:00"}
+    for name in ("file_path", "occurred_at"):
+        event.pop(name)
 
-    first = client.post("/v1/events", json=_batch(first_event), headers=AUTH)
-    assert first.status_code == 200
+    first = client.post("/v1/events", json=_batch(event), headers=AUTH)
     assert first.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
     [retained] = _store().read_decisions(settings.org_id)
-    assert retained.decision_id.startswith("cursor-write-v1:")
-    assert retained.occurred_at == datetime(2026, 7, 8, 21, 55, 25, tzinfo=UTC)
+    assert (retained.occurred_at, retained.file_path) == (None, None)
+    assert UUID(retained.decision_id)
 
-    replay = client.post("/v1/events", json=_batch(later_event), headers=AUTH)
-    assert replay.status_code == 200
+    replay = client.post("/v1/events", json=_batch(event), headers=AUTH)
     assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
     assert _store().read_decisions(settings.org_id) == [retained]
+
+
+def test_reused_source_event_is_counted_apart_from_a_duplicate(
+    client: TestClient,
+) -> None:
+    event = _observation_event(source_event_id="event-1")
+    changed = {**event, "applied_text": "another edit"}
+    response = client.post("/v1/events", json=_batch(event), headers=AUTH)
+    assert response.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    response = client.post(
+        "/v1/events",
+        json=_batch(event, changed, _observation_event(source_event_id="event-2")),
+        headers=AUTH,
+    )
+    assert response.json() == {
+        "stored": 1,
+        "duplicates": 1,
+        "skipped": {"source_event_conflict": 1},
+    }
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"call_ref_id": "call"},
+        {"call_ref_kind": "tool_call"},
+        {"call_ref_kind": "request", "call_ref_id": "call"},
+    ],
+)
+def test_untyped_reference_is_refused_never_guessed(
+    client: TestClient, reference
+) -> None:
+    decision = _decision_event()
+    observation = _observation_event()
+    for event in (decision, observation):
+        event.pop("call_ref_kind")
+        event.pop("call_ref_id")
+        event.update(reference)
+    if "call_ref_id" not in reference:
+        observation = decision  # a required ID is missing, not untyped
+    response = client.post(
+        "/v1/events", json=_batch(decision, observation), headers=AUTH
+    )
+    assert response.json() == {
+        "stored": 0,
+        "duplicates": 0,
+        "skipped": {"unsupported_call_ref": 2},
+    }
 
 
 def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
@@ -268,12 +323,16 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
         {"session_id": "s"},  # malformed_discriminator (missing kind)
         {"kind": 123},  # malformed_discriminator (non-string kind)
         {"kind": "unknown_fact"},  # unsupported_kind
-        _observation_event(call_id="too-big", applied_text=oversized),  # oversized_text
-        _rejected_event(call_id="too-big-rej", proposed=oversized),  # oversized_text
+        _observation_event(
+            call_ref_kind="tool_call", call_ref_id="too-big", applied_text=oversized
+        ),  # oversized_text
+        _rejected_event(
+            call_ref_kind="tool_call", call_ref_id="too-big-rej", proposed=oversized
+        ),  # oversized_text
         _decision_event(agent_harness="unregistered"),  # invalid_event
         _decision_event(org_id="foreign-org"),  # client_org_id (foreign)
         _decision_event(org_id=settings.org_id),  # client_org_id (matching)
-        _decision_event(accepted="yes"),  # invalid_event (strict bool)
+        _decision_event(verdict_kind="accepted"),  # invalid_event (vocabulary)
         _retry_event(rejected_call_id="same", accepted_call_id="same"),  # invalid_event
         _commit_observation_event(
             attestation="forge_hmac",
@@ -281,7 +340,9 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
             repository_host="github.com",
             repository_id="99999",
         ),  # invalid_event (a client can't choose its own attestation)
-        _decision_event(call_id="good-sibling"),  # valid!
+        _decision_event(
+            call_ref_kind="tool_call", call_ref_id="good-sibling"
+        ),  # valid!
     )
 
     resp = client.post("/v1/events", json=payload, headers=AUTH)
@@ -303,7 +364,7 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
         payload["events"]
     )
     [decision] = _store().read_decisions(settings.org_id)
-    assert decision.call_id == "good-sibling"
+    assert decision.call_ref_id == "good-sibling"
     assert decision.org_id == settings.org_id
 
 
@@ -363,7 +424,7 @@ def test_auth_authorities_on_events_route(
     )
     monkeypatch.setattr(settings, "retrieval_session_id", "sess-retrieval")
 
-    body = _batch(_decision_event(call_id="auth-ingest"))
+    body = _batch(_decision_event(call_ref_kind="tool_call", call_ref_id="auth-ingest"))
     assert client.post("/v1/events", json=body).status_code == 401
     assert (
         client.post(
@@ -390,7 +451,9 @@ def test_auth_authorities_on_events_route(
     assert (
         client.post(
             "/v1/events",
-            json=_batch(_decision_event(call_id="auth-operator")),
+            json=_batch(
+                _decision_event(call_ref_kind="tool_call", call_ref_id="auth-operator")
+            ),
             headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
         ).status_code
         == 403
@@ -398,12 +461,14 @@ def test_auth_authorities_on_events_route(
     assert (
         client.post(
             "/v1/events",
-            json=_batch(_decision_event(call_id="auth-legacy")),
+            json=_batch(
+                _decision_event(call_ref_kind="tool_call", call_ref_id="auth-legacy")
+            ),
             headers={"Authorization": f"Bearer {settings.api_bearer_token}"},
         ).status_code
         == 200
     )
-    assert {d.call_id for d in _store().read_decisions(settings.org_id)} == {
+    assert {d.call_ref_id for d in _store().read_decisions(settings.org_id)} == {
         "auth-ingest",
         "auth-legacy",
     }

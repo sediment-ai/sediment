@@ -43,7 +43,7 @@ Every route, in ingest → read order:
 | [`POST /ingest/github/pull-request`](#post-ingestgithubpull-request) | HMAC signature | Revision and merge-boundary facts from a GitHub `pull_request` webhook. |
 | [`POST /ingest/ci`](#post-ingestci) | ingest:ci | CI outcome Facts reported by a CI integration. |
 | [`POST /ingest/compute`](#post-ingestcompute) | ingest:compute | Compute allocation Facts from the platform that runs a coding agent. |
-| [`POST /v1/logs`](#post-v1logs) | ingest:client | External vendor OTLP log records (Claude Code, Codex, and Copilot Developer decisions). |
+| [`POST /v1/logs`](#post-v1logs) | ingest:client | External vendor OTLP log records (Claude Code, Codex and Copilot). |
 | [`POST /v1/events`](#post-v1events) | ingest:client | Native typed batch ingest for first-party Sediment clients. |
 | [`GET /query/evidence`](#get-queryevidence) | operator | Complete bounded metadata inventory for one Session. |
 | [`GET /query/evidence/manifest`](#get-queryevidencemanifest) | operator | Message and part references for one captured Inference call. |
@@ -77,7 +77,7 @@ Request body — `GatewayIngestRequest` (`application/json`):
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `provider` | string | yes | one of `litellm`, `portkey`, `helicone`, `unknown` |
+| `provider` | string | yes | Gateways with a capture adapter. Add a member with its adapter.; one of `litellm` |
 | `session_id` | string or null | no | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `user_id` | string or null | no | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `payload` | object | yes | — |
@@ -88,7 +88,6 @@ Status codes:
 | Status | Meaning |
 |---|---|
 | `200` | Successful Response |
-| `400` | `provider` names a gateway with no adapter. |
 | `401` | Missing or invalid credentials |
 | `403` | ingest:gateway authority required. |
 | `409` | Primary and natural Inference call identities conflict; `detail.code` is `inference_call_identity_conflict`. No foreign Fact ID is returned. |
@@ -277,7 +276,7 @@ Status codes:
 
 ## POST /v1/logs
 
-Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
+Stores Developer decisions, and the retention scores that Copilot reports. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
 
 **Auth:** Bearer token with `ingest:client` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `client_self_asserted`. Also accepts the client-only `$SEDIMENT_API_BEARER_TOKEN`.
 
@@ -764,7 +763,7 @@ Status codes:
 
 ## GET /v1/facts/session/{session_id}/compatibility-evidence
 
-`{"session_id": "<session id>", "inference_calls": [{"tool_call_ids": ["<response tool-call id>"]}], "developer_decisions": [{"agent_harness": "<harness>", "accepted": <bool>, "explicit": <bool>, "interaction_mode": "<mode>", "call_id": "<id or null>"}], "edit_observations": [{"agent_harness": "<harness>", "call_id": "<id>"}]}`. Captured content, raw payloads, paths, user identity, and Fact identifiers are absent.
+`{"session_id": "<session id>", "inference_calls": [{"tool_call_ids": ["<response tool-call id>"]}], "developer_decisions": [{"agent_harness": "<harness>", "verdict_kind": "<verdict>", "interaction_mode": "<mode>", "call_ref_kind": "<kind or null>", "call_ref_id": "<id or null>"}], "edit_observations": [{"agent_harness": "<harness>", "call_ref_kind": "<kind>", "call_ref_id": "<id>"}]}`. Captured content, raw payloads, paths, user identity, and Fact identifiers are absent.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN`. Missing or invalid credentials return 401; ingest or retrieval authority returns 403.
 
@@ -869,15 +868,16 @@ Fields:
 | `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
-| `occurred_at` | string | yes | format `date-time` |
 | `kind` | string | yes | value `developer_decision` |
-| `file_path` | string | no | default `""`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `accepted` | boolean | yes | — |
-| `explicit` | boolean | yes | — |
+| `source_event_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `verdict_kind` | string | yes | What happened to one proposed change, and who or what decided it.; one of `explicit_accept`, `explicit_reject`, `implicit_apply`, `policy_deny`, `auto_classifier_deny` |
 | `interaction_mode` | string | no | one of `agent`, `inline`; default `"agent"` |
-| `call_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `file_path` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `commit_sha` | string or null | no | default `null` |
+| `call_ref_kind` | string or null | no | default `null`; one of `model_call`, `tool_call` |
+| `call_ref_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `occurred_at` | string or null | no | default `null`; format `date-time` |
 
 ### EditObservationEvent
 
@@ -888,14 +888,22 @@ Fields:
 | `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
+| `source_event_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `call_ref_kind` | string | yes | one of `model_call`, `tool_call` |
+| `call_ref_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `operation` | string | yes | What one edit does to the text it names: a file, a cell or a span.; one of `create`, `replace`, `delete`, `rename` |
+| `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `edit_part_index` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
 | `occurred_at` | string | yes | format `date-time` |
 | `kind` | string | yes | value `edit_observation` |
-| `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `applied_text` | string | yes | — |
+| `removed_text` | string or null | no | default `null` |
+| `context_before` | string or null | no | default `null` |
+| `context_after` | string or null | no | default `null` |
+| `context_coverage` | string | no | How much of the file around a removed span was captured.; one of `complete`, `partial`, `unknown`; default `"unknown"` |
 | `observed_file_text` | string | yes | — |
-| `edit_part_index` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
+| `observed_at` | string or null | no | default `null`; format `date-time` |
 | `external_lines_added` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
 | `external_lines_removed` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
 
@@ -928,11 +936,15 @@ Fields:
 | `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
+| `source_event_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `call_ref_kind` | string | yes | one of `model_call`, `tool_call` |
+| `call_ref_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `operation` | string | yes | What one edit does to the text it names: a file, a cell or a span.; one of `create`, `replace`, `delete`, `rename` |
+| `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `edit_part_index` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
 | `occurred_at` | string | yes | format `date-time` |
 | `kind` | string | yes | value `rejected_edit` |
-| `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `proposed` | string | yes | — |
 
 ### RetryLinkageEvent
@@ -944,12 +956,12 @@ Fields:
 | `session_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `user_id` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `agent_harness` | string | yes | one of `claude-code`, `copilot`, `codex`, `cursor`, `pi` |
-| `occurred_at` | string | yes | format `date-time` |
 | `kind` | string | yes | value `retry_linkage` |
 | `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
-| `tool_name` | string | yes | one of `Edit`, `Write` |
+| `tool_name` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `rejected_call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `accepted_call_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `occurred_at` | string | yes | format `date-time` |
 
 ### SessionCommitObservationEvent
 

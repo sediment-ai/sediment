@@ -5,11 +5,11 @@
       "kind": "developer_decision",
       "agent_harness": "claude-code",
       "session_id": "history-decision-only",
-      "call_id": "edit-1",
+      "call_ref_kind": "tool_call",
+      "call_ref_id": "edit-1",
       "tool_name": "Edit",
       "file_path": "a.py",
-      "accepted": true,
-      "explicit": true,
+      "verdict_kind": "explicit_accept",
       "occurred_at": "2026-01-01T00:00:00Z"
     }
   ]

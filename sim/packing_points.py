@@ -28,7 +28,7 @@ def probes(conn, packed):
     samples = random.Random(524).choices(keys, k=100)
     alias = tuple(
         sql(
-            "select a.org_id,call_id from inference_call_aliases a join inference_calls using(inference_call_id) where call_id<>model_call_id order by call_id limit 1"
+            "select org_id,session_id,alias_kind,call_ref_id from inference_call_aliases where alias_kind='tool_call' order by call_ref_id limit 1"
         ).one()
     )
     result = {}
@@ -72,7 +72,7 @@ def probes(conn, packed):
         )
         measure(
             "alias",
-            "select inference_call_id from inference_call_aliases where array[org_id,call_id]=array[%s,%s] order by inference_call_id",
+            "select inference_call_id from inference_call_aliases where array[org_id,session_id,alias_kind,call_ref_id]=array[%s,%s,%s,%s] order by inference_call_id",
             [alias] * 100,
         )
         measure(

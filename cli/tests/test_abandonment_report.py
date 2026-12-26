@@ -37,8 +37,7 @@ def _decision(
         user_id="dev",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="a.py",
-        accepted=accepted,
-        explicit=True,
+        verdict_kind=("explicit_accept" if accepted else "explicit_reject"),
         interaction_mode=InteractionMode.AGENT,
         occurred_at=when,
         captured_at=when,
@@ -103,7 +102,7 @@ def test_json_mode_is_machine_readable(
     payload = json.loads(capsys.readouterr().out)
     assert payload["org_id"] == ORG
     assert payload["grace_horizon_days"] == 14
-    assert payload["policy_version"] == "6"
+    assert payload["policy_version"] == "7"
     assert payload["abandoned_sessions"] == []
     assert {item["status"] for item in payload["accepted_session_outcomes"]} == {
         "attribution_unavailable"

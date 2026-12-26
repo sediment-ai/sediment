@@ -129,12 +129,14 @@ def test_keyed_redelivery_collapses_and_keyless_does_not(postgres_store) -> None
     assert store.store_inference_call(first) is True
     assert store.store_inference_call(redelivered) is False
 
-    # The dedup key is provider-scoped: the same call_id under another
-    # provider is a different call, never a "redelivery".
-    other_provider = redelivered.model_copy(
-        update={"gateway_provider": GatewayProvider.HELICONE}
+    # The dedup key is Session-scoped: the same call ID in another Session is a
+    # different call, never a "redelivery".
+    assert (
+        store.store_inference_call(
+            redelivered.model_copy(update={"session_id": "other"})
+        )
+        is True
     )
-    assert store.store_inference_call(other_provider) is True
 
     keyless_payload = _payload()
     del keyless_payload["litellm_call_id"]

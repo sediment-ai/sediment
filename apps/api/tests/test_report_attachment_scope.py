@@ -9,6 +9,7 @@ import pytest
 from sediment_api.services.operational_reports import generate_operational_model_report
 from sediment_core import (
     AgentHarness,
+    DecisionVerdictKind,
     DeveloperDecision,
     EditObservation,
     FactTable,
@@ -32,20 +33,21 @@ def _population(
     boundary,
     *,
     case="tool-tool",
-    same_session=False,
+    same_session=True,
     org_id="acme",
     outside_at=None,
     outside_org=None,
     decision_key="shared",
+    decision_kind="tool_call",
     include_decisions=True,
     seed=None,
 ):
-    def call(identity, session, observed, gateway, provider_id, tool_id):
+    def call(identity, session, observed, provider_id, tool_id):
         return InferenceCall(
             inference_call_id=identity,
             org_id=org_id,
             session_id=session,
-            gateway_provider=gateway,
+            gateway_provider=GatewayProvider.LITELLM,
             model="model-a",
             model_call_id=provider_id,
             input_messages=[],
@@ -80,21 +82,15 @@ def _population(
         "inside",
         "current",
         boundary - timedelta(days=10),
-        GatewayProvider.LITELLM,
-        "shared" if case == "provider-provider" else "inside-provider",
-        None if case in {"provider-provider", "older-only"} else "shared",
+        "inside-provider",
+        None if case == "older-only" else "shared",
     )
     outside = call(
         "outside",
         "current" if same_session else "older",
         outside_at or boundary - timedelta(days=40),
-        next(
-            provider
-            for provider in GatewayProvider
-            if provider != GatewayProvider.LITELLM
-        ),
-        "outside-provider" if case == "tool-tool" else "shared",
-        "shared" if case == "tool-tool" else None,
+        "shared" if case == "tool-provider" else "outside-provider",
+        None if case == "tool-provider" else "shared",
     )
     if outside_org is not None:
         outside = outside.model_copy(update={"org_id": outside_org})
@@ -107,11 +103,11 @@ def _population(
         DeveloperDecision(
             org_id=org_id,
             session_id=inside.session_id,
-            call_id=decision_key,
+            call_ref_kind=decision_key and decision_kind,
+            call_ref_id=decision_key,
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="a.py",
-            accepted=accepted,
-            explicit=True,
+            verdict_kind=("explicit_accept" if accepted else "explicit_reject"),
             interaction_mode=InteractionMode.AGENT,
             occurred_at=inside.observed_at + timedelta(seconds=index),
             captured_at=inside.observed_at,
@@ -124,9 +120,11 @@ def _population(
         EditObservation(
             org_id=org_id,
             session_id=inside.session_id,
-            call_id="shared",
+            call_ref_kind="tool_call",
+            call_ref_id="shared",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="a.py",
+            operation="replace",
             applied_text="def answer(): return 42",
             observed_file_text="def answer(): return 42",
             external_lines_added=1,
@@ -138,15 +136,31 @@ def _population(
     return inside, outside, decisions
 
 
-@pytest.mark.parametrize("case", ["tool-tool", "provider-provider", "tool-provider"])
-@pytest.mark.parametrize("same_session", [False, True])
-def test_scoped_reports_keep_org_wide_ambiguity_and_quarantine_control(
+@pytest.mark.parametrize(
+    ("case", "same_session"), [("tool-tool", False), ("tool-provider", True)]
+)
+def test_other_sessions_and_namespaces_never_make_a_reference_ambiguous(
     postgres_store, tmp_path, case, same_session
 ):
     boundary = datetime.now(UTC)
-    inside, outside, decisions = _population(
-        postgres_store, boundary, case=case, same_session=same_session
-    )
+    _population(postgres_store, boundary, case=case, same_session=same_session)
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    scope = OperationalReportScope.trailing_days(30, as_of=boundary)
+    row = generate_operational_model_report(
+        postgres_store, mirrors, "acme", scope
+    ).result.rows[0]
+    assert (row.completions, row.explicit_accepts, row.explicit_rejects) == (1, 1, 1)
+    work = generate_accepted_work_lifecycle_report(
+        postgres_store, mirrors, "acme", scope=scope
+    ).accepted_work
+    assert work.accepted_calls == 1
+    assert not work.skips.get("ambiguous_decision_call_ref")
+
+
+def test_a_cohort_never_hides_a_second_owner_in_its_session(postgres_store, tmp_path):
+    boundary = datetime.now(UTC)
+    # The second owner is in the same Session, but older than the cohort.
+    _, outside, _ = _population(postgres_store, boundary)
     mirrors = MirrorManager(tmp_path / "mirrors")
     scope = OperationalReportScope.trailing_days(30, as_of=boundary)
 
@@ -170,7 +184,7 @@ def test_scoped_reports_keep_org_wide_ambiguity_and_quarantine_control(
         == history_lifecycle.accepted_work.accepted_calls
         == 0
     )
-    assert lifecycle.accepted_work.skips["ambiguous_decision_call_id"] == 2
+    assert lifecycle.accepted_work.skips["ambiguous_decision_call_ref"] == 2
 
     postgres_store.quarantine_fact(
         "acme", FactTable.INFERENCE_CALLS, outside.inference_call_id, reason="control"
@@ -253,7 +267,7 @@ def test_older_unique_call_in_cohort_session_does_not_become_cohort_work(
         postgres_store, mirrors, "acme", scope=scope
     )
     assert lifecycle.accepted_work.accepted_calls == 0
-    assert not lifecycle.accepted_work.skips.get("unmatched_decision_call_id")
+    assert not lifecycle.accepted_work.skips.get("unmatched_decision_call_ref")
 
 
 @pytest.mark.parametrize(
@@ -344,7 +358,9 @@ def test_preloaded_identity_population_is_authoritative_for_public_builders(
         )
         assert len(assembly.rows) == 1
         assert (
-            sum(decision.accepted for decision in assembly.rows[0].decisions)
+            sum(
+                decision.verdict_kind.applied for decision in assembly.rows[0].decisions
+            )
             == expected
         )
         for builder in (build_model_report, build_model_report_result):
@@ -460,13 +476,13 @@ def test_model_cli_ambiguity_ignores_unrelated_identity_count(
     monkeypatch.setattr(store_module, "COMPOSITE_FILTER_KEY_LIMIT", 1)
     postgres_store.store_decision(
         decisions[0].model_copy(
-            update={"decision_id": "other-decision", "call_id": "other-call"}
+            update={"decision_id": "other-decision", "call_ref_id": "other-call"}
         )
     )
     assert model_report.main(args) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "Inference call identity filter exceeds 1 keys" in captured.err
+    assert "Call reference filter exceeds 1 keys" in captured.err
 
 
 @pytest.mark.parametrize("seed", [0, 1])
@@ -496,6 +512,7 @@ def test_scoped_report_witnesses_match_complete_identity_oracle(
         postgres_store,
         boundary,
         case="older-only" if case == "wrong-session" else "tool-tool",
+        same_session=case != "wrong-session",
         outside_at=(
             boundary + timedelta(microseconds=1)
             if case == "future"
@@ -511,6 +528,7 @@ def test_scoped_report_witnesses_match_complete_identity_oracle(
             if case == "missing"
             else "shared"
         ),
+        decision_kind="model_call" if case == "unique" else "tool_call",
         seed=seed,
     )
     if case == "three":
@@ -539,13 +557,13 @@ def test_scoped_report_witnesses_match_complete_identity_oracle(
     def capture(connection, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    def witnesses(snapshot, org_id, *, call_ids, captured_through):
-        assert call_ids == {decision.call_id for decision in decisions}
+    def witnesses(snapshot, org_id, *, call_refs, captured_through):
+        assert call_refs == {decision.call_ref for decision in decisions}
         assert captured_through == boundary
         event.listen(postgres_engine, "before_cursor_execute", capture)
         try:
             return indexed(
-                snapshot, org_id, call_ids=call_ids, captured_through=captured_through
+                snapshot, org_id, call_refs=call_refs, captured_through=captured_through
             )
         finally:
             event.remove(postgres_engine, "before_cursor_execute", capture)
@@ -574,7 +592,7 @@ def test_scoped_report_witnesses_match_complete_identity_oracle(
         for name in ("input_messages", "output_messages", ".raw")
     )
 
-    def oracle(snapshot, org_id, *, call_ids, captured_through):
+    def oracle(snapshot, org_id, *, call_refs, captured_through):
         return complete(snapshot, org_id, captured_through=captured_through, limit=10)
 
     with monkeypatch.context() as patch:
@@ -594,7 +612,7 @@ def test_report_http_refuses_complete_operation_above_identifier_budget(
     _, _, decisions = _population(store, boundary, org_id="testorg")
     store.store_decision(
         decisions[0].model_copy(
-            update={"decision_id": "other-decision", "call_id": "other-call"}
+            update={"decision_id": "other-decision", "call_ref_id": "other-call"}
         )
     )
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
@@ -640,7 +658,7 @@ def test_keyless_or_absent_decisions_need_no_org_identity_read(
         postgres_store, mirrors, "acme", scope=scope
     )
     assert lifecycle.accepted_work.accepted_calls == 0
-    assert lifecycle.accepted_work.skips.get("missing_decision_call_id", 0) == (
+    assert lifecycle.accepted_work.skips.get("missing_decision_call_ref", 0) == (
         2 if include_decisions else 0
     )
 
@@ -727,8 +745,11 @@ def test_history_keeps_sessions_without_calls_out_of_model_attachment(
                 update={
                     "decision_id": f"unattached-{index}",
                     "session_id": session,
-                    "accepted": accepted,
-                    "call_id": call_id,
+                    "verdict_kind": DecisionVerdictKind(
+                        "explicit_accept" if accepted else "explicit_reject"
+                    ),
+                    "call_ref_kind": call_id and "tool_call",
+                    "call_ref_id": call_id,
                 }
             )
         )
@@ -796,7 +817,7 @@ def test_history_decision_limit_only_charges_sessions_with_visible_calls(
     assert report.rows[0].explicit_accepts == 1
 
     assert postgres_store.store_decision(
-        decisions[0].model_copy(update={"decision_id": "extra", "call_id": "other"})
+        decisions[0].model_copy(update={"decision_id": "extra", "call_ref_id": "other"})
     )
     with pytest.raises(OperationalReportLimitExceeded, match="Developer decision"):
         history()

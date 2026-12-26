@@ -4,8 +4,8 @@
 // Closes pi's capture gaps client-side, per docs/agents/capture-clients.md:
 //   decisions    — edit-tool executions emit developer_decision events
 //                  to $SEDIMENT_EVENTS_ENDPOINT/v1/events, through the Python
-//                  delivery helper when buffering is enrolled (accepted,
-//                  explicit=false: stock pi has no human approval gesture)
+//                  delivery helper when buffering is enrolled (verdict
+//                  implicit_apply: stock pi has no human approval gesture)
 //   attribution  — edit-tool executions invoke `sediment mark --tool pi`
 //                  (or sediment-hooks.pyz / sediment_attribution.py fallback)
 //   transcripts  — session_shutdown invokes `sediment transcript --agent pi`

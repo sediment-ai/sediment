@@ -108,7 +108,7 @@ def test_empty_model_report_returns_versioned_scoped_envelope(
     assert payload["scope"]["max_inference_calls"] == 50_000
     assert payload["report"]["rows"] == []
     assert payload["report"]["fate_provenance"] == {
-        "policy_version": "1",
+        "policy_version": "2",
         "quarantine_revision": 0,
         "policy_digest": None,
     }
@@ -142,11 +142,11 @@ def test_model_report_route_keeps_uncommitted_direct_accept(
         DeveloperDecision(
             org_id=call.org_id,
             session_id=call.session_id,
-            call_id="tool",
+            call_ref_kind="tool_call",
+            call_ref_id="tool",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="a.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
             occurred_at=call.observed_at,
             captured_at=call.observed_at,

@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import {
   buildDecisionEvent,
   buildEventsPayload,
-  decisionFromToolEnd,
+  verdictFromToolEnd,
   filePathFromArgs,
   markCwd,
   resolveEndpoint,
@@ -160,7 +160,7 @@ export function register(pi: PiLike, deps: Deps): void {
 
       // Prepare and enqueue or send the Decision before the spawned stamper
       // process gets a chance to delay or lose it.
-      const outcome = decisionFromToolEnd(event.toolName, event.isError === true);
+      const verdict = verdictFromToolEnd(event.toolName, event.isError === true);
       const url = resolveEndpoint(deps.env);
       if (
         deps.env.SEDIMENT_EVENTS_ENDPOINT?.trim() &&
@@ -174,7 +174,7 @@ export function register(pi: PiLike, deps: Deps): void {
         );
         rejectedEndpointReported = true;
       }
-      if (outcome && url) {
+      if (verdict && url) {
         const buffered = Boolean(deps.env.SEDIMENT_DELIVERY_DIR?.trim());
         // Own try: channels degrade independently. A failed enqueue/post must not
         // skip the attribution mark below — the mark is local and feeds the
@@ -187,8 +187,7 @@ export function register(pi: PiLike, deps: Deps): void {
             sessionId: ctx.sessionManager.getSessionId(),
             callId: event.toolCallId,
             toolName: event.toolName,
-            decision: outcome.decision,
-            explicit: outcome.explicit,
+            verdictKind: verdict,
             filePath,
             occurredAt,
             userId: resourceUserId(deps.env),
@@ -241,10 +240,8 @@ export function register(pi: PiLike, deps: Deps): void {
 
   // Ship the session's edit observations. The transcript wire carries applied
   // text and observed file text. It reads each edited file at extraction time,
-  // so the caller decides which observation closes the session. The facts
-  // dedup first-write-wins on
-  // (org, agent harness, session, call_id), meaning an
-  // early extraction wins over the real one rather than being corrected by it.
+  // so each extraction is one dated observation. A later one doesn't replace an
+  // earlier one, and derivations score the latest.
   async function extractTranscript(ctx: any): Promise<void> {
     // Decision enrollment doesn't authorize sending applied or observed text.
     if (deps.env.SEDIMENT_PI_TRANSCRIPTS !== "1") return;
@@ -263,10 +260,9 @@ export function register(pi: PiLike, deps: Deps): void {
   // agent_settled
   // is the task-complete signal such a host does have.
   //
-  // Opt-in, because "settled" only equals "final" when the session is
-  // one-shot. An interactive session settles once per agent run and keeps
-  // going; extracting there would freeze an early state that first-write-wins
-  // then makes permanent. Hosts that run a session per task set this.
+  // Opt-in, because an interactive session settles once per agent run and
+  // keeps going. Each extraction sends every edit again as a new observation,
+  // so hosts that run a session per task set this.
   if (deps.env.SEDIMENT_EXTRACT_ON_SETTLE) {
     pi.on("agent_settled", async (_event, ctx) => {
       try {
@@ -280,9 +276,8 @@ export function register(pi: PiLike, deps: Deps): void {
   pi.on("session_shutdown", async (event, ctx) => {
     try {
       // "reload" tears down the extension runtime, not the session — the
-      // file keeps growing, so pairing now would freeze a non-final state
-      // (and first-write-wins would block the real one). Every other reason
-      // ends this runtime's claim on the session.
+      // file keeps growing, so an observation now would only repeat at the
+      // real end. Every other reason ends this runtime's claim on the session.
       if (event.reason === "reload") return;
       await extractTranscript(ctx);
     } catch (error) {

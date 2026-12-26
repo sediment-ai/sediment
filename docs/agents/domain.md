@@ -9,8 +9,9 @@ implementation. Record the replacement decision and update the [glossary](../../
   `RepositoryIdentity(provider, host, repository_id)` across renames.
 - Insert Session identities once. Derive presence, receipt bounds and user
   conflicts from visible Facts at one cutoff and Quarantine revision.
-- Keep `postgres_schema` natural keys aligned with migrations. Keyless rows
-  can repeat. Don't turn an absent key into a shared sentinel.
+- Keep `postgres_schema.py::SESSION_FACT_KEYS` aligned with migrations and the
+  [identity matrix](../adr/0003-database-enforced-fact-identity.md#identity-matrix).
+  Keyless rows can repeat. Don't turn an absent key into a shared sentinel.
 - `postgres_engine` owns connections. Serialize `postgres_migrations` with
   the advisory lock in `postgres_roles.py::migrate_database`.
   Run `postgres_roles.py::validate_runtime_privileges` after revision checks.
@@ -40,7 +41,8 @@ implementation. Record the replacement decision and update the [glossary](../../
 - Trace Attributed completion assembly through
   `attributed_completions.py::assemble_attributed_completions_result`.
 - Resolve repository scope in `repository_context`. Apply `Unique-or-drop`
-  before narrowing candidates, except for Session-scoped Rollout attachment.
+  before narrowing candidates. A call reference resolves within its complete
+  visible Session, never within a cohort.
 - Tune `attribution.py::AttributionPolicy` alongside Confidence thresholds.
   Keep `similarity.py::tokenize` independent of `context_retrieval.py::_context_tokens`.
   `mirror.py::list_push_commits` keeps the newest commits under the cap.

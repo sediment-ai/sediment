@@ -27,13 +27,39 @@ Parsing runs **client-side**, in a SessionEnd hook
 (`sediment transcript`, installed opt-in via
 `sediment install --transcripts`). What ships is the
 **`(applied_text, observed_file_text)` text pair per applied edit** — the
-`EditObservation` fact, joined to its `DeveloperDecision` by `call_id` —
-through the existing OTLP `/v1/logs` door. The edit retention score is a pure
+`EditObservation` fact, joined to its `DeveloperDecision` by typed call reference —
+through `POST /v1/events`. The edit retention score is a pure
 server-side derivation over the pair
-(`sediment_derive.survival.attach_edit_retention`), with the metric supplied as
-a scorer function. The wire event is
-`sediment.edit_observation`. It carries `applied_text`, `observed_file_text`,
-and a mandatory `agent` attribute.
+(`sediment_derive.survival.derive_edit_retention`), with the metric supplied as
+a scorer function. The wire event is `edit_observation`. It carries
+`applied_text`, `observed_file_text` and a mandatory `agent_harness`.
+
+### Edit evidence
+
+`EditObservation` and `RejectedEdit` describe an edit with the same fields:
+typed call reference, `tool_name`, `operation`, `file_path` and
+`edit_part_index`. One call can therefore carry several applied or refused parts.
+
+- `operation` is `create`, `replace`, `delete` or `rename`. A write whose source
+  doesn't say whether the file existed is a `replace`.
+- `removed_text` holds the text that the edit replaced, when the source has it.
+- `context_before` and `context_after` hold at most 4 KiB of surrounding text
+  each. `context_coverage` says whether that context is `complete`, `partial` or
+  `unknown`. `unknown` says nothing about the file.
+- `observed_at` dates one reading of the file. A later reading is another Fact.
+  Derivations score the latest reading of each part.
+
+### Scores from a vendor
+
+Copilot reports its own retention scores and no text. Each score is a
+`VendorRetentionObservation` with its metric and measurement window. It isn't a
+decision. The automatic apply that it describes stays a separate
+`implicit_apply` Developer decision.
+
+A Developer decision carries no score. `derive_edit_retention` returns one
+`EditRetention` for each scored decision, with the source and observation IDs. A
+vendor score stands because Sediment can't recompute it. When a vendor reports
+several scores for one edit, the lowest one stands.
 
 The consent posture is parity, not expansion: the original text is already
 captured as the completion at the gateway, and the session-end file state is
@@ -53,13 +79,11 @@ apply or redefine it.
 
 - The metric stays a re-derivable policy choice: when the metric changes,
   all history re-scores — same posture as
-  correlation's `policy_version`. Copilot's vendor-computed
-  `survival_rate_four_gram` maps to captured `edit_retention_score`;
-  `attach_edit_retention` never overwrites it.
+  correlation's `policy_version`.
 - Known ceilings, accepted: sessions that die without a SessionEnd fire are
   missed (the notes/jaccard correlation backstop still covers them);
-  a SessionEnd refire collapses first-write-wins on
-  `(org, agent_harness, session, call_id, file_path, coalesce(edit_part_index, -1))`.
+  a SessionEnd refire adds a dated snapshot, and an exact redelivery collapses
+  under the [identity matrix](0003-database-enforced-fact-identity.md#identity-matrix).
   A multi-file Codex patch keeps the parent tool-call id on every Edit
   observation and distinguishes members by `file_path`, matching the
   Developer decision fan-out. A Claude Code MultiEdit keeps that parent id

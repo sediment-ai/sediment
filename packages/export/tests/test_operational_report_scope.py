@@ -73,8 +73,8 @@ def test_scoped_reports_ignore_unrelated_facts(
         conn.exec_driver_sql(
             """
         INSERT INTO inference_calls(inference_call_id,org_id,session_id,gateway_provider,
-        input_messages,output_messages,call_alias_count,observed_at,captured_at,raw)
-        SELECT 'old-'||i,%s,'prior-0','litellm','[]','[]',0,%s,%s,'{}'
+        input_messages,output_messages,observed_at,captured_at,raw)
+        SELECT 'old-'||i,%s,'prior-0','litellm','[]','[]',%s,%s,'{}'
         FROM generate_series(1,50001) i
         """,
             (ORG, *[START - timedelta(days=60)] * 2),

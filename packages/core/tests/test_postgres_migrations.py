@@ -76,6 +76,7 @@ def test_postgres_upgrade_creates_complete_schema_and_is_idempotent(
             "repositories",
             "repository_renames",
             "compute_allocations",
+            "vendor_retention_observations",
         }
     finally:
         engine.dispose()
@@ -293,7 +294,7 @@ def test_postgres_baseline_revision_is_frozen_from_live_metadata() -> None:
 
 
 def test_cursor_agent_harness_migration_replaces_all_four_checks() -> None:
-    assert postgres_migrations.HEAD_REVISION == "0020_session_identity"
+    assert postgres_migrations.HEAD_REVISION == "0021_typed_call_refs"
     constraints = {
         "developer_decisions": "ck_decisions_agent_harness",
         "edit_observations": "ck_edit_observations_agent_harness",
@@ -482,6 +483,7 @@ def _schema(database_url: str) -> list[tuple]:
         "0017_session_commit_lookup",
         "0018_repository_interning",
         "0019_fact_clocks_attestation",
+        "0020_session_identity",
     ],
 )
 def test_forward_revisions_upgrade_an_empty_database(
@@ -542,7 +544,12 @@ def test_interning_refuses_facts_before_any_change(
 
 
 @pytest.mark.parametrize(
-    "revision", ["0018_repository_interning", "0019_fact_clocks_attestation"]
+    "revision",
+    [
+        "0018_repository_interning",
+        "0019_fact_clocks_attestation",
+        "0020_session_identity",
+    ],
 )
 @pytest.mark.parametrize(
     ("table", "row"),
@@ -567,7 +574,7 @@ def test_reset_revisions_refuse_populated_database_unchanged(
 ) -> None:
     database_url = postgres_database_factory(migrated=False)
     _upgrade_to_revision(database_url, revision)
-    if revision == "0019_fact_clocks_attestation" and table == "inference_calls":
+    if revision != "0018_repository_interning" and table == "inference_calls":
         row = (
             "(inference_call_id, org_id, session_id, gateway_provider, "
             "input_messages, output_messages, call_alias_count, observed_at, "

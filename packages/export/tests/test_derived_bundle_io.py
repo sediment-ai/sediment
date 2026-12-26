@@ -22,7 +22,6 @@ from sediment_core import (
     InteractionMode,
     Push,
 )
-from sediment_core.store import InferenceCallIdentity
 from sediment_derive import (
     AttributionPolicy,
     CommitRef,
@@ -35,8 +34,9 @@ from sediment_derive import (
     split_of,
 )
 from sediment_derive.attribution import AttributionSource
-from sediment_derive.inference_call import model_call_ids, render_scoring_text
+from sediment_derive.inference_call import inference_call_identity, render_scoring_text
 from sediment_derive.repository_identity import repository_identity_evidence_of
+from sediment_derive.survival import EditRetention
 from sediment_export import (
     AttributedCompletion,
     BundleValidationError,
@@ -118,7 +118,7 @@ def _bundle() -> DerivedBundle:
         decisions=[],
         ci_outcomes=[],
         provenance=Provenance(
-            policy_version="5",
+            policy_version="6",
             quarantine_revision=0,
             policy_digest=policy.digest,
         ),
@@ -154,14 +154,13 @@ def _bundle() -> DerivedBundle:
         attribution_source=AttributionSource.GIT_NOTES,
         terminal_outcomes=[],
         provenance=Provenance(
-            policy_version="5",
+            policy_version="6",
             quarantine_revision=0,
             policy_digest=policy.digest,
         ),
         split=split_of("session-1", policy.eval_fraction),
     )
     return DerivedBundle(
-        unique_alias_owners=(hashlib.sha256(b'["call-1","inference-1"]').hexdigest(),),
         org_id=ORG,
         policy=policy,
         scope=DerivationScope(),
@@ -175,16 +174,7 @@ def _bundle() -> DerivedBundle:
         attributed_completions=(labeled,),
         rollouts=(rollout,),
         inference_calls=(call,),
-        inference_call_identities=(
-            InferenceCallIdentity(
-                inference_call_id=call.inference_call_id,
-                org_id=call.org_id,
-                session_id=call.session_id,
-                observed_at=call.observed_at,
-                captured_at=call.captured_at,
-                call_ids=tuple(sorted(model_call_ids(call))),
-            ),
-        ),
+        inference_call_identities=(inference_call_identity(call),),
         repository_identities=(
             repository_identity_evidence_of(fork_push),
             repository_identity_evidence_of(service_push),
@@ -264,7 +254,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
         == 2
     )
     manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["bundle_schema_version"] == 7
+    assert manifest["bundle_schema_version"] == 8
     assert manifest["policy_digest"] == bundle.policy.digest
     assert manifest["counts"] == {
         "inference_calls": 1,
@@ -285,10 +275,10 @@ def test_bundle_round_trip_preserves_abandonment_evidence(tmp_path: Path) -> Non
         user_id="alice",
         agent_harness=AgentHarness.CODEX,
         file_path="math.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id="call-1",
+        call_ref_kind="model_call",
+        call_ref_id="call-1",
         occurred_at=AT,
         captured_at=AT,
     )
@@ -310,7 +300,7 @@ def test_bundle_round_trip_preserves_abandonment_evidence(tmp_path: Path) -> Non
             last_decision_at=AT,
             as_of=AT,
             provenance=Provenance(
-                policy_version="6",
+                policy_version="7",
                 quarantine_revision=0,
                 policy_digest=bundle.policy.digest,
             ),
@@ -334,10 +324,10 @@ def test_bundle_reader_rejects_abandonment_without_explicit_accept(
         user_id="alice",
         agent_harness=AgentHarness.CODEX,
         file_path="math.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id="call-1",
+        call_ref_kind="model_call",
+        call_ref_id="call-1",
         occurred_at=AT,
         captured_at=AT,
     )
@@ -359,7 +349,7 @@ def test_bundle_reader_rejects_abandonment_without_explicit_accept(
             last_decision_at=AT,
             as_of=AT,
             provenance=Provenance(
-                policy_version="6",
+                policy_version="7",
                 quarantine_revision=0,
                 policy_digest=bundle.policy.digest,
             ),
@@ -658,13 +648,13 @@ def _replace_artifact(destination: Path, name: str, data: bytes) -> None:
     path.write_text(json.dumps(manifest))
 
 
-def test_v6_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
+def test_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
     bundle = replace(_bundle(), fragmented={"prior_output_not_replayed": 2})
     destination = tmp_path / "v2"
     write_derived_bundle(bundle, destination)
     manifest = json.loads((destination / "manifest.json").read_bytes())
-    assert manifest["bundle_schema_version"] == 7
-    assert manifest["identity_population"] == "session-and-alias-witnesses-v1"
+    assert manifest["bundle_schema_version"] == 8
+    assert manifest["identity_population"] == "complete-sessions-v1"
     assert manifest["record_encoding"] == "sediment-record-json-v1"
     assert manifest["fragmented"] == bundle.fragmented
     for name in (
@@ -975,14 +965,14 @@ def _decision(**updates) -> DeveloperDecision:
         user_id="alice",
         agent_harness=AgentHarness.CODEX,
         file_path="math.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id="call-1",
+        call_ref_kind="model_call",
+        call_ref_id="call-1",
         occurred_at=AT,
         captured_at=AT,
     )
-    return value.model_copy(update=updates)
+    return DeveloperDecision.model_validate({**value.model_dump(), **updates})
 
 
 def _outcome(**updates) -> CIOutcome:
@@ -1108,7 +1098,9 @@ def test_conflicting_embedded_fact_identity_is_rejected(
     )
     row = bundle.attributed_completions[0]
     if evidence == "decision":
-        row = replace(row, decisions=[_decision(), _decision(accepted=False)])
+        row = replace(
+            row, decisions=[_decision(), _decision(verdict_kind="explicit_reject")]
+        )
     else:
         row = replace(row, ci_outcomes=[_outcome(), _outcome(result=CIResult.FAILED)])
     with pytest.raises(BundleValidationError, match="conflicting.*_id"):
@@ -1151,12 +1143,7 @@ def test_nested_facts_and_turns_keep_lossless_values_and_stable_bytes(
             repository_identity_evidence_of(outcome),
         ),
         inference_calls=(call,),
-        inference_call_identities=(
-            replace(
-                bundle.inference_call_identities[0],
-                call_ids=tuple(sorted(model_call_ids(call))),
-            ),
-        ),
+        inference_call_identities=(inference_call_identity(call),),
         attributed_completions=(
             replace(
                 bundle.attributed_completions[0],
@@ -1353,145 +1340,56 @@ def test_train_artifact_cannot_reference_an_eval_session_call(
             read_derived_bundle(destination)
 
 
-@pytest.mark.parametrize("captured,derived", [(None, 0.75), (0.75, 0.75)])
-def test_bundle_preserves_documented_retention_views(
-    tmp_path: Path, captured, derived
-) -> None:
+def _retention(score=0.75, decision_id="decision-1"):
+    return EditRetention(decision_id, score, "edit_observation", ("observation-1",))
+
+
+def _retained_bundle(*retentions):
+    """The same captured Fact in both views, with scores only beside one."""
     bundle = _bundle()
     rollout = bundle.rollouts[0]
-    bundle = replace(
-        bundle,
-        attributed_completions=(
-            replace(
-                bundle.attributed_completions[0],
-                decisions=[_decision(edit_retention_score=derived)],
-            ),
-        ),
-        rollouts=(
-            replace(
-                rollout,
-                segments=[
-                    [
-                        replace(
-                            rollout.segments[0][0],
-                            decisions=(_decision(edit_retention_score=captured),),
-                        )
-                    ]
-                ],
-            ),
-        ),
+    turn = replace(rollout.segments[0][0], decisions=(_decision(),))
+    row = replace(
+        bundle.attributed_completions[0],
+        decisions=[_decision()],
+        edit_retentions=retentions,
     )
+    return replace(
+        bundle,
+        attributed_completions=(row,),
+        rollouts=(replace(rollout, segments=[[turn]]),),
+    )
+
+
+@pytest.mark.parametrize("retentions", [(), (_retention(),), (_retention(0.0),)])
+def test_retention_round_trips_beside_unchanged_decisions(tmp_path, retentions):
+    bundle = _retained_bundle(*retentions)
     destination = tmp_path / "retention"
     write_derived_bundle(bundle, destination)
     assert read_derived_bundle(destination) == bundle
 
 
 @pytest.mark.parametrize(
-    "defect",
-    [
-        "captured_score",
-        "derived_scores",
-        "captured_field",
-        "missing_derived_score",
-        "rollout_scores",
-    ],
+    "defect", ["unknown_decision", "repeated", "out_of_range", "captured_field"]
 )
-@pytest.mark.parametrize("boundary", ["memory", "disk"])
-def test_retention_projection_exception_is_narrow(
-    tmp_path: Path, defect, boundary
-) -> None:
-    bundle = _bundle()
-    captured = 0.5 if defect in ("captured_score", "missing_derived_score") else None
-    good_derived = captured if captured is not None else 0.75
-    attributed = replace(
-        bundle.attributed_completions[0],
-        decisions=[_decision(edit_retention_score=good_derived)],
-    )
-    rollout = bundle.rollouts[0]
-    rollout = replace(
-        rollout,
-        segments=[
-            [
-                replace(
-                    rollout.segments[0][0],
-                    decisions=(_decision(edit_retention_score=captured),),
-                )
-            ]
-        ],
-    )
-    bundle = replace(bundle, attributed_completions=(attributed,), rollouts=(rollout,))
-    destination = tmp_path / "retention-conflict"
+def test_reader_rejects_an_unsupported_retention_claim(tmp_path, defect):
+    destination = tmp_path / "retention"
+    write_derived_bundle(_retained_bundle(_retention()), destination)
 
     def mutate(record):
-        if defect == "rollout_scores":
-            decisions = record["segments"][0][0]["decisions"]
-            decisions.append(dict(decisions[0], edit_retention_score=0.2))
-        elif defect == "derived_scores":
-            record["decisions"].append(
-                dict(record["decisions"][0], edit_retention_score=0.2)
-            )
-        elif defect == "captured_field":
-            record["decisions"][0]["accepted"] = False
+        [score] = record["edit_retentions"]
+        if defect == "unknown_decision":
+            score["decision_id"] = "another-decision"
+        elif defect == "repeated":
+            record["edit_retentions"].append(dict(score, edit_retention_score=0.2))
+        elif defect == "out_of_range":
+            score["edit_retention_score"] = 1.5
         else:
-            record["decisions"][0]["edit_retention_score"] = (
-                None if defect == "missing_derived_score" else 0.75
-            )
+            record["decisions"][0]["verdict_kind"] = "explicit_reject"
 
-    if boundary == "disk":
-        write_derived_bundle(bundle, destination)
-        _rewrite_record(
-            destination,
-            "rollouts" if defect == "rollout_scores" else "attributed_completions",
-            mutate,
-        )
-        with pytest.raises(BundleValidationError, match="conflicting.*decision_id"):
-            read_derived_bundle(destination)
-    else:
-        if defect == "rollout_scores":
-            turn = rollout.segments[0][0]
-            rollout = replace(
-                rollout,
-                segments=[
-                    [
-                        replace(
-                            turn,
-                            decisions=(
-                                *turn.decisions,
-                                _decision(edit_retention_score=0.2),
-                            ),
-                        )
-                    ]
-                ],
-            )
-        elif defect == "derived_scores":
-            attributed = replace(
-                attributed,
-                decisions=[*attributed.decisions, _decision(edit_retention_score=0.2)],
-            )
-        elif defect == "captured_field":
-            attributed = replace(
-                attributed,
-                decisions=[
-                    _decision(edit_retention_score=good_derived, accepted=False)
-                ],
-            )
-        else:
-            attributed = replace(
-                attributed,
-                decisions=[
-                    _decision(
-                        edit_retention_score=None
-                        if defect == "missing_derived_score"
-                        else 0.75
-                    )
-                ],
-            )
-        bundle = replace(
-            bundle, attributed_completions=(attributed,), rollouts=(rollout,)
-        )
-        with pytest.raises(BundleValidationError, match="conflicting.*decision_id"):
-            write_derived_bundle(bundle, destination)
-        assert not destination.exists()
+    _rewrite_record(destination, "attributed_completions", mutate)
+    with pytest.raises(BundleValidationError):
+        read_derived_bundle(destination)
 
 
 @pytest.mark.parametrize("population", ["repository_identities", "repository_renames"])
@@ -1825,18 +1723,12 @@ def test_bundle_validation_rejects_stale_pre_rename_repo_label() -> None:
         validate_derived_bundle(stale_rollout)
 
 
-@pytest.mark.parametrize("owners", [None, []])
-def test_offline_reader_requires_unique_alias_proof(tmp_path, owners):
-    base = _bundle()
-    row = replace(base.attributed_completions[0], decisions=[_decision()])
-    source = write_derived_bundle(
-        replace(base, attributed_completions=(row,)), tmp_path / "source"
-    )
+def test_reader_accepts_no_leftover_alias_proof(tmp_path):
+    source = tmp_path / "source"
+    write_derived_bundle(_bundle(), source)
     path = source / "manifest.json"
     manifest = json.loads(path.read_bytes())
-    assert manifest.pop("unique_alias_owners")
-    if owners is not None:
-        manifest["unique_alias_owners"] = owners
+    manifest["unique_alias_owners"] = []
     path.write_text(json.dumps(manifest))
     with pytest.raises(BundleValidationError):
         read_derived_bundle(source)

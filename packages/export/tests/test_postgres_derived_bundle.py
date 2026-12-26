@@ -56,10 +56,10 @@ def _decision() -> DeveloperDecision:
         user_id="developer-1",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="src/store.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id="model-call-1",
+        call_ref_kind="model_call",
+        call_ref_id="model-call-1",
         occurred_at=T0 + timedelta(seconds=1),
         captured_at=T0 + timedelta(seconds=2),
         raw={"decision-audit": "kept"},
@@ -143,8 +143,8 @@ def add_unrelated_history(engine, org_id, at):
         connection.exec_driver_sql(
             """INSERT INTO inference_calls
                (inference_call_id,org_id,session_id,gateway_provider,
-                observed_at,captured_at,call_alias_count,input_messages,output_messages,raw)
-               SELECT 'prior-'||i,%s,'prior','litellm',%s,%s,0,'[]','[]','{}'
+                observed_at,captured_at,input_messages,output_messages,raw)
+               SELECT 'prior-'||i,%s,'prior','litellm',%s,%s,'[]','[]','{}'
                FROM generate_series(1,50001) i""",
             (org_id, at, at),
         )
@@ -216,8 +216,8 @@ def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
             connection.exec_driver_sql(
                 """INSERT INTO inference_calls
                    (inference_call_id,org_id,session_id,gateway_provider,
-                    observed_at,captured_at,call_alias_count,input_messages,output_messages,raw)
-                   SELECT 'call-'||i,%s,'only','litellm',%s,%s,0,'[]','[]','{}'
+                    observed_at,captured_at,input_messages,output_messages,raw)
+                   SELECT 'call-'||i,%s,'only','litellm',%s,%s,'[]','[]','{}'
                    FROM generate_series(1,%s) i""",
                 (org_id, at, at, count),
             )
@@ -231,8 +231,8 @@ def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
         connection.exec_driver_sql(
             """INSERT INTO inference_calls
                (inference_call_id,org_id,session_id,gateway_provider,
-                observed_at,captured_at,call_alias_count,input_messages,output_messages,raw)
-               SELECT 'call-'||i,%s,'sess-'||i,'litellm',%s,%s,0,'[]','[]','{}'
+                observed_at,captured_at,input_messages,output_messages,raw)
+               SELECT 'call-'||i,%s,'sess-'||i,'litellm',%s,%s,'[]','[]','{}'
                FROM generate_series(1,%s) i""",
             (org_id, at, at, count),
         )

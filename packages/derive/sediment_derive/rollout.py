@@ -46,7 +46,7 @@ from sediment_core import (
 
 from sediment_core.store import InferenceCallSummary
 from .attachment import (
-    join_decisions_by_call_id_result,
+    join_decisions_by_call_ref_result,
 )
 from .ci_resolution import derive_ci_resolution_result
 from .attribution import (
@@ -83,7 +83,7 @@ from datetime import UTC, datetime
 
 logger = logging.getLogger("sediment.derive.rollout")
 
-ROLLOUT_IMPLEMENTATION_VERSION = "5"
+ROLLOUT_IMPLEMENTATION_VERSION = "6"
 RolloutFragmentReason = Literal[
     "prior_output_absent",
     "input_history_changed",
@@ -99,7 +99,7 @@ class Turn:
 
     new_messages: list[InferenceMessage]
     completion: str  # assistant output, including any tool-call text
-    decisions: tuple[DeveloperDecision, ...]  # joined by call_id, unique-or-drop
+    decisions: tuple[DeveloperDecision, ...]  # joined by call reference, unique-or-drop
     inference_call_id: str
     tool_calls: tuple[ToolCallPart, ...] = ()
     # What ingest changed in this call's messages. Projections decline the Turn
@@ -515,10 +515,8 @@ def project_session_turns(
         entries.append((c, new_messages, segment))
         prev = c
 
-    # Session scope: ambiguity is checked only within this session's own
-    # completions (shared with attributed-completion assembly, which runs the same
-    # primitive at completion/org scope — see attachment.py).
-    attachment_result = join_decisions_by_call_id_result(
+    # These are all of the Session's visible calls, so they decide uniqueness.
+    attachment_result = join_decisions_by_call_ref_result(
         (c for c, _, _ in entries), decisions
     )
     decisions_for = attachment_result.decisions_by_completion

@@ -28,7 +28,7 @@ def test_merge_retention_table_reports_empty_data_and_provenance(capsys) -> None
         ),
         explicit_accepted_inference_call_ids=set(),
         attribution_skipped=Counter(),
-        decision_attachment_skipped=Counter({"ambiguous_decision_call_id": 1}),
+        decision_attachment_skipped=Counter({"ambiguous_decision_call_ref": 1}),
         attribution_provenance=provenance,
     )
 
@@ -38,7 +38,7 @@ def test_merge_retention_table_reports_empty_data_and_provenance(capsys) -> None
     assert "attributed_file_candidates: 0" in output
     assert "scored_rows: 0" in output
     assert "membership: {}" in output
-    assert "ambiguous_decision_call_id: 1" in output
+    assert "ambiguous_decision_call_ref: 1" in output
     assert "policy_version: 1" in output
 
 

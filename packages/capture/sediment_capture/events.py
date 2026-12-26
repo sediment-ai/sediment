@@ -9,8 +9,6 @@ discriminated union and per-item fail-soft conversion to core Fact models.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 from collections import Counter
 from dataclasses import dataclass
@@ -30,13 +28,18 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 from sediment_core import (
     AgentHarness,
+    CallRefKind,
     CommitSha,
+    DecisionVerdictKind,
     DeveloperDecision,
+    EditContextCoverage,
     EditObservation,
+    EditOperation,
     ForgeHost,
     ForgeProvider,
     InteractionMode,
     NonEmptyId,
+    NonEmptyScalar,
     ProviderRepositoryId,
     RejectedEdit,
     RequiredRepoSlug,
@@ -51,6 +54,7 @@ logger = logging.getLogger("sediment.capture.events")
 
 MAX_EVENTS_PER_BATCH = 5000
 MAX_TEXT_BYTES = 256 * 1024
+MAX_CONTEXT_BYTES = 4 * 1024
 
 _KNOWN_KINDS = frozenset(
     {
@@ -72,6 +76,10 @@ class EventSkipReason(StrEnum):
     UNSUPPORTED_KIND = "unsupported_kind"
     OVERSIZED_TEXT = "oversized_text"
     INVALID_EVENT = "invalid_event"
+    # A call ID arrived without a kind, or with one that Sediment doesn't know.
+    UNSUPPORTED_CALL_REF = "unsupported_call_ref"
+    # The producer reused an event ID for different content.
+    SOURCE_EVENT_CONFLICT = "source_event_conflict"
     REPOSITORY_IDENTITY_CONFLICT = "repository_identity_conflict"
 
 
@@ -81,9 +89,9 @@ def _bounded_text(value: str) -> str:
     return value
 
 
-def _non_empty_file_path(value: str) -> str:
-    if not value:
-        raise ValueError("file_path must be non-empty")
+def _bounded_context(value: str) -> str:
+    if len(value.encode("utf-8", "replace")) > MAX_CONTEXT_BYTES:
+        raise PydanticCustomError("oversized_text", "context exceeds 4 KiB UTF-8 limit")
     return value
 
 
@@ -116,10 +124,10 @@ def _absent_optional_count(value: object) -> object:
 
 
 BoundedText = Annotated[str, AfterValidator(_bounded_text)]
+BoundedContext = Annotated[str, AfterValidator(_bounded_context)]
 BoundedInt = Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)]
 OptionalUserId = Annotated[NonEmptyId | None, BeforeValidator(_absent_optional_id)]
 OptionalCount = Annotated[BoundedInt | None, BeforeValidator(_absent_optional_count)]
-RequiredFilePath = Annotated[ScalarIdentity, AfterValidator(_non_empty_file_path)]
 RetryFilePath = Annotated[ScalarIdentity, AfterValidator(_stripped_file_path)]
 
 
@@ -131,43 +139,63 @@ class _EventModel(BaseModel):
 class _AgentEventModel(_EventModel):
     user_id: OptionalUserId = None
     agent_harness: AgentHarness
-    occurred_at: UtcRepresentableDatetime
 
 
 class DeveloperDecisionEvent(_AgentEventModel):
     """One Developer decision emitted by a first-party capture client."""
 
     kind: Literal["developer_decision"]
-    file_path: ScalarIdentity = ""
-    accepted: bool = Field(strict=True)
-    explicit: bool = Field(strict=True)
+    source_event_id: NonEmptyId | None = None
+    verdict_kind: DecisionVerdictKind
     interaction_mode: InteractionMode = InteractionMode.AGENT
-    call_id: NonEmptyId | None = None
-    tool_name: ScalarIdentity | None = None
+    file_path: NonEmptyScalar | None = None
+    tool_name: NonEmptyScalar | None = None
     commit_sha: CommitSha | None = None
+    call_ref_kind: CallRefKind | None = None
+    call_ref_id: NonEmptyId | None = None
+    occurred_at: UtcRepresentableDatetime | None = None
+
+    @model_validator(mode="after")
+    def _require_a_complete_reference(self) -> DeveloperDecisionEvent:
+        if (self.call_ref_kind is None) != (self.call_ref_id is None):
+            raise PydanticCustomError(
+                "unsupported_call_ref", "a call reference needs both kind and ID"
+            )
+        return self
 
 
-class EditObservationEvent(_AgentEventModel):
-    """One applied edit text pair captured at Session end (ADR 0007)."""
+class _EditEventModel(_AgentEventModel):
+    """One part of one edit that a call applied or proposed."""
+
+    source_event_id: NonEmptyId | None = None
+    call_ref_kind: CallRefKind
+    call_ref_id: NonEmptyId
+    tool_name: NonEmptyScalar | None = None
+    operation: EditOperation
+    file_path: NonEmptyScalar
+    edit_part_index: BoundedInt | None = None
+    occurred_at: UtcRepresentableDatetime
+
+
+class EditObservationEvent(_EditEventModel):
+    """One applied edit and the file at one later moment (ADR 0007)."""
 
     kind: Literal["edit_observation"]
-    file_path: RequiredFilePath
-    call_id: NonEmptyId
-    tool_name: ScalarIdentity | None = None
     applied_text: BoundedText
+    removed_text: BoundedText | None = None
+    context_before: BoundedContext | None = None
+    context_after: BoundedContext | None = None
+    context_coverage: EditContextCoverage = EditContextCoverage.UNKNOWN
     observed_file_text: BoundedText
-    edit_part_index: BoundedInt | None = None
+    observed_at: UtcRepresentableDatetime | None = None
     external_lines_added: OptionalCount = None
     external_lines_removed: OptionalCount = None
 
 
-class RejectedEditEvent(_AgentEventModel):
+class RejectedEditEvent(_EditEventModel):
     """One developer-refused edit proposal captured at Session end (ADR 0007)."""
 
     kind: Literal["rejected_edit"]
-    file_path: RequiredFilePath
-    call_id: NonEmptyId
-    tool_name: ScalarIdentity | None = None
     proposed: BoundedText
 
 
@@ -176,9 +204,10 @@ class RetryLinkageEvent(_AgentEventModel):
 
     kind: Literal["retry_linkage"]
     file_path: RetryFilePath
-    tool_name: Literal["Edit", "Write"]
+    tool_name: NonEmptyId
     rejected_call_id: NonEmptyId
     accepted_call_id: NonEmptyId
+    occurred_at: UtcRepresentableDatetime
 
     @model_validator(mode="after")
     def _require_distinct_calls(self) -> RetryLinkageEvent:
@@ -237,8 +266,17 @@ class NativeEventsResult:
 _EVENT_ADAPTER: TypeAdapter[NativeEvent] = TypeAdapter(NativeEvent)
 
 
-def _raw_tool(tool_name: str | None) -> dict[str, object]:
-    return {"tool_name": tool_name} if tool_name is not None else {}
+def _skip_reason(error: ValidationError) -> EventSkipReason:
+    """Name the most specific cause that a client can act on."""
+    errors = error.errors()
+    if any(item["type"] == "oversized_text" for item in errors):
+        return EventSkipReason.OVERSIZED_TEXT
+    if any(
+        item["type"] == "unsupported_call_ref" or "call_ref_kind" in item["loc"]
+        for item in errors
+    ):
+        return EventSkipReason.UNSUPPORTED_CALL_REF
+    return EventSkipReason.INVALID_EVENT
 
 
 def _record_skip(
@@ -258,39 +296,6 @@ def _record_skip(
     if kind is not None:
         extra["kind"] = kind
     logger.warning("native_event_skipped", extra=extra)
-
-
-def _decision_fact(event: DeveloperDecisionEvent, *, org_id: str) -> DeveloperDecision:
-    fact = DeveloperDecision(
-        org_id=org_id,
-        raw=_raw_tool(event.tool_name),
-        **event.model_dump(exclude={"kind", "tool_name"}),
-    )
-    if (
-        fact.agent_harness is AgentHarness.CURSOR
-        and event.tool_name == "Write"
-        and fact.accepted
-        and not fact.explicit
-        and fact.call_id is not None
-    ):
-        identity = (
-            fact.org_id,
-            fact.agent_harness.value,
-            fact.session_id,
-            fact.call_id,
-            fact.file_path,
-            fact.accepted,
-            fact.explicit,
-            fact.interaction_mode.value,
-            "Write",
-        )
-        encoded = json.dumps(identity, separators=(",", ":")).encode("ascii")
-        fact = fact.model_copy(
-            update={
-                "decision_id": "cursor-write-v1:" + hashlib.sha256(encoded).hexdigest()
-            }
-        )
-    return fact
 
 
 def validate_native_events(
@@ -340,42 +345,24 @@ def validate_native_events(
         try:
             event = _EVENT_ADAPTER.validate_python(item)
         except ValidationError as exc:
-            reason = (
-                EventSkipReason.OVERSIZED_TEXT
-                if any(err.get("type") == "oversized_text" for err in exc.errors())
-                else EventSkipReason.INVALID_EVENT
+            _record_skip(
+                skips, _skip_reason(exc), org_id=org_id, position=position, kind=kind
             )
-            _record_skip(skips, reason, org_id=org_id, position=position, kind=kind)
             continue
 
+        fields = event.model_dump(exclude={"kind"})
         match event:
             case DeveloperDecisionEvent():
-                decisions.append(_decision_fact(event, org_id=org_id))
+                decisions.append(DeveloperDecision(org_id=org_id, **fields))
             case EditObservationEvent():
-                observations.append(
-                    EditObservation(
-                        org_id=org_id,
-                        raw=_raw_tool(event.tool_name),
-                        **event.model_dump(exclude={"kind", "tool_name"}),
-                    )
-                )
+                observations.append(EditObservation(org_id=org_id, **fields))
             case RejectedEditEvent():
-                rejected.append(
-                    RejectedEdit(
-                        org_id=org_id,
-                        raw=_raw_tool(event.tool_name),
-                        **event.model_dump(exclude={"kind", "tool_name"}),
-                    )
-                )
+                rejected.append(RejectedEdit(org_id=org_id, **fields))
             case RetryLinkageEvent():
-                retry_linkages.append(
-                    RetryLinkage(org_id=org_id, **event.model_dump(exclude={"kind"}))
-                )
+                retry_linkages.append(RetryLinkage(org_id=org_id, **fields))
             case SessionCommitObservationEvent():
                 commit_observations.append(
-                    SessionCommitObservation(
-                        org_id=org_id, **event.model_dump(exclude={"kind"})
-                    )
+                    SessionCommitObservation(org_id=org_id, **fields)
                 )
             case _ as unreachable:
                 assert_never(unreachable)

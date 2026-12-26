@@ -36,6 +36,9 @@ from sediment_core.models import (
     CIProvider,
     CIResult,
     ComputeAllocationSource,
+    DecisionVerdictKind,
+    EditContextCoverage,
+    EditOperation,
     FactTable,
     ForgeProvider,
     GatewayProvider,
@@ -44,6 +47,7 @@ from sediment_core.models import (
     QuarantineAction,
     TransformationOperation,
     TransformationReason,
+    VendorRetentionMetric,
 )
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.survival import EditFate
@@ -97,6 +101,10 @@ ENUMS: list[tuple[type[enum.Enum], str]] = [
         GatewayProvider,
         AgentHarness,
         InteractionMode,
+        DecisionVerdictKind,
+        EditOperation,
+        EditContextCoverage,
+        VendorRetentionMetric,
         CIProvider,
         CIResult,
         ForgeProvider,

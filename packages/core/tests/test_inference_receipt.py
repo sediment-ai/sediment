@@ -42,7 +42,6 @@ def test_receipt_returns_retained_identity_without_changing_facts_or_session(
     duplicate = _call(
         "attempted" if keyed else "first",
         model_call_id=first.model_call_id,
-        session_id="later-session",
         observed_at=BOUNDARY + timedelta(days=1),
     )
     receipt = postgres_store.store_inference_call_receipt(duplicate)
@@ -50,6 +49,17 @@ def test_receipt_returns_retained_identity_without_changing_facts_or_session(
     assert postgres_store.store_inference_call(duplicate) is False
     assert postgres_store.read_inference_calls("acme") == [first]
     assert postgres_store.read_sessions("acme") == sessions
+
+
+def test_one_model_call_id_keeps_an_owner_in_each_session(postgres_store):
+    first, second = _call(), _call("second", session_id="later-session")
+    assert postgres_store.store_inference_call(first)
+    assert postgres_store.store_inference_call(second)
+    receipt = postgres_store.store_inference_call_receipt(
+        _call("retry", session_id="later-session")
+    )
+    assert (receipt.fact_id, receipt.stored) == ("second", False)
+    assert postgres_store.read_inference_calls("acme") == [first, second]
 
 
 @pytest.mark.parametrize("foreign", [False, True])

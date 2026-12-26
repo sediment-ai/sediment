@@ -154,9 +154,10 @@ def session_inference_calls(
     description=(
         '`{"session_id": "<session id>", "inference_calls": [{"tool_call_ids": '
         '["<response tool-call id>"]}], "developer_decisions": [{"agent_harness": '
-        '"<harness>", "accepted": <bool>, "explicit": <bool>, "interaction_mode": '
-        '"<mode>", "call_id": "<id or null>"}], "edit_observations": '
-        '[{"agent_harness": "<harness>", "call_id": "<id>"}]}`. Captured content, '
+        '"<harness>", "verdict_kind": "<verdict>", "interaction_mode": "<mode>", '
+        '"call_ref_kind": "<kind or null>", "call_ref_id": "<id or null>"}], '
+        '"edit_observations": [{"agent_harness": "<harness>", "call_ref_kind": '
+        '"<kind>", "call_ref_id": "<id>"}]}`. Captured content, '
         "raw payloads, paths, user identity, and Fact identifiers are absent."
     ),
     responses=DATABASE_UNAVAILABLE
@@ -188,17 +189,18 @@ def session_compatibility_evidence(
         "developer_decisions": [
             {
                 "agent_harness": decision.agent_harness,
-                "accepted": decision.accepted,
-                "explicit": decision.explicit,
+                "verdict_kind": decision.verdict_kind,
                 "interaction_mode": decision.interaction_mode,
-                "call_id": decision.call_id,
+                "call_ref_kind": decision.call_ref_kind,
+                "call_ref_id": decision.call_ref_id,
             }
             for decision in decisions
         ],
         "edit_observations": [
             {
                 "agent_harness": observation.agent_harness,
-                "call_id": observation.call_id,
+                "call_ref_kind": observation.call_ref_kind,
+                "call_ref_id": observation.call_ref_id,
             }
             for observation in observations
         ],

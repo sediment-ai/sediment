@@ -235,10 +235,10 @@ def training_corpus(client, captured_calls, tmp_path, monkeypatch):
             user_id="developer-evidence",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="math_utils.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="model-call-0",
+            call_ref_kind="model_call",
+            call_ref_id="model-call-0",
             occurred_at=T0 + timedelta(minutes=2),
             captured_at=T0 + timedelta(minutes=2),
         )

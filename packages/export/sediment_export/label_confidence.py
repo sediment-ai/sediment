@@ -16,20 +16,19 @@ is the float-only entry point every projection uses.
    ``explicit_reject_confidence``. The developer initially accepted the work,
    but no commit retained it after the abandonment horizon. This branch must
    precede the attached accept that makes the row grade-eligible.
-2. An **explicit** developer decision (``DeveloperDecision.explicit is True``)
-   is the strongest signal. ``accepted=True`` resolves near/at
-   ``explicit_accept_confidence`` (default ``1.0``); ``accepted=False``
+2. A person's decision (``explicit_accept`` or ``explicit_reject``) is the
+   strongest signal. An accept resolves near/at
+   ``explicit_accept_confidence`` (default ``1.0``); a reject
    resolves to ``explicit_reject_confidence`` (default ``0.0``) — a rejection
    is still a real attributed completion carrying real data, it just never becomes
    a ``chosen``/SFT-positive row (that gate lives in ``dpo.py``/``sft.py``, not
    here — this module only resolves a number).
-3. An **implicit** decision (``explicit is False`` — auto-applied or
-   survival-inferred) gets a smaller adjustment off ``baseline_confidence``:
-   ``implicit_accept_multiplier`` (default ``1.1x``) for an
-   implicit accept, ``implicit_reject_multiplier`` (default ``0.9x``, this
-   module's own choice — a smaller *penalty*, not a veto, mirrors the accept
-   bonus without making an implicit reject as final as an explicit one) for an
-   implicit reject. **Two per-harness/per-signal nuances exist on top of this
+3. A verdict that no person gave gets a smaller adjustment off
+   ``baseline_confidence``: ``implicit_accept_multiplier`` (default ``1.1x``)
+   for an ``implicit_apply``, and ``implicit_reject_multiplier`` (default
+   ``0.9x``, a smaller *penalty*, not a veto) for a ``policy_deny`` or an
+   ``auto_classifier_deny``. Each denial keeps its own branch label, and neither
+   is a human label. **Two per-harness/per-signal nuances exist on top of this
    flat multiplier:**
 
    - Codex emits ``tool_decision`` only for actions it runs — an interactive
@@ -39,17 +38,16 @@ is the float-only entry point every projection uses.
      without revert" evidence an implicit accept normally carries, and
      resolves to a **neutral 1.0 multiplier** (``baseline_confidence``
      unadjusted) instead of ``implicit_accept_multiplier``. A Codex decision
-     with ``explicit is True`` (a reviewed diff approval) is unaffected — it
+     with ``explicit_accept`` (a reviewed diff approval) is unaffected — it
      still gets the normal explicit-accept treatment in step 1, same as any
      other harness. This guard is checked **before** the
      ``edit_retention_score``
      interpolation below, so a (hypothetical — nothing populates it on Codex
      decisions) Codex ``edit_retention_score`` can never override the neutral-1.0
      outcome.
-   - Implicit-accept decisions can carry a graded
-     ``DeveloperDecision.edit_retention_score`` (``[0.0, 1.0]``: Copilot's vendor
-     four-gram grade, or the assembly-time transcript fill) instead of only
-     the flat accept/reject boolean. When present, it replaces the flat
+   - An implicit apply can have a graded ``edit_retention_score`` in
+     ``AttributedCompletion.edit_retentions`` (``[0.0, 1.0]``: a vendor's
+     score, or one derived from Edit observations). When present, it replaces the flat
      ``implicit_accept_multiplier`` with a linear interpolation between
      ``implicit_reject_multiplier`` (at ``edit_retention_score == 0.0``) and
      ``implicit_accept_multiplier`` (at ``edit_retention_score == 1.0``) — see
@@ -104,8 +102,9 @@ order never select an attempt.
 same convention as ``AttributedCompletionPolicy``/``AttributionPolicy``/
 ``RolloutPolicy``/``RecoveryPolicy``: ``"1"`` was the flat-multiplier ladder,
 ``"2"`` adds the ``edit_retention_score`` interpolation above, ``"3"`` adds
-abandonment precedence, and ``"4"`` adds attempt-aware CI resolution and its
-independent reliability factor.
+abandonment precedence, ``"4"`` adds attempt-aware CI resolution and its
+independent reliability factor, and ``"5"`` reads typed verdicts and takes edit
+retention from its own evidence instead of the decision.
 """
 
 from __future__ import annotations
@@ -116,7 +115,7 @@ from dataclasses import dataclass, field
 from collections.abc import Iterable
 from typing import Literal
 
-from sediment_core import CIOutcome, CIResult, AgentHarness
+from sediment_core import AgentHarness, CIOutcome, CIResult, DecisionVerdictKind
 from sediment_derive import derive_ci_resolution_result
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.ci_resolution import (
@@ -150,7 +149,7 @@ class LabelConfidencePolicy:
     # provenance discipline). Not yet threaded into any provenance string,
     # unlike the sibling policies, since LabelConfidencePolicy itself is not stored on a
     # AttributedCompletion.
-    policy_version: str = "4"
+    policy_version: str = "5"
 
     def __post_init__(self) -> None:
         for name in (
@@ -178,8 +177,8 @@ class LabelConfidencePolicy:
 
 def _lerp(low: float, high: float, t: float) -> float:
     """Linear interpolation from ``low`` (at ``t=0.0``) to ``high`` (at
-    ``t=1.0``). ``t`` is expected in ``[0.0, 1.0]`` (``DeveloperDecision.
-    edit_retention_score``'s own schema-enforced bounds), so no extra clamping is
+    ``t=1.0``). ``t`` is expected in ``[0.0, 1.0]`` (the bounds of
+    ``EditRetention.edit_retention_score``), so no extra clamping is
     done here — the ``resolve_confidence`` caller caps the final product
     anyway."""
     return low + (high - low) * t
@@ -190,10 +189,19 @@ DecisionBranch = Literal[
     "no_decision",
     "explicit_reject",
     "explicit_accept",
-    "implicit_reject",
-    "implicit_accept_codex_neutral",
-    "implicit_accept",
+    "policy_deny",
+    "auto_classifier_deny",
+    "implicit_apply_codex_neutral",
+    "implicit_apply",
 ]
+
+
+_BRANCH_PRECEDENCE: tuple[tuple[DecisionVerdictKind, DecisionBranch], ...] = (
+    (DecisionVerdictKind.EXPLICIT_REJECT, "explicit_reject"),
+    (DecisionVerdictKind.EXPLICIT_ACCEPT, "explicit_accept"),
+    (DecisionVerdictKind.POLICY_DENY, "policy_deny"),
+    (DecisionVerdictKind.AUTO_CLASSIFIER_DENY, "auto_classifier_deny"),
+)
 
 
 def decision_branch(attributed_completion: AttributedCompletion) -> DecisionBranch:
@@ -203,7 +211,7 @@ def decision_branch(attributed_completion: AttributedCompletion) -> DecisionBran
     took (stratified sampling, a breakdown display) rather than just the
     resulting factor. ``_decision_factor`` is built on top of this so the
     two can never drift apart: change the branching here and both follow.
-    ``implicit_accept`` covers both the flat-multiplier case and the graded
+    ``implicit_apply`` covers both the flat-multiplier case and the graded
     ``edit_retention_score``-interpolated case — the branch label doesn't
     distinguish them, only ``_decision_factor``'s numeric result does, since
     ``edit_retention_score`` is a strength signal within the accept branch, not a
@@ -213,19 +221,13 @@ def decision_branch(attributed_completion: AttributedCompletion) -> DecisionBran
         return "abandoned"
     if not attributed_completion.decisions:
         return "no_decision"
-    explicit = [d for d in attributed_completion.decisions if d.explicit]
-    if explicit:
-        # Reject wins under multiple explicit decisions on one attributed completion (a
-        # per-file reject alongside an accept, say) — the conservative
-        # reading: never call a attributed completion with any explicit reject on it a
-        # positive signal.
-        if any(not d.accepted for d in explicit):
-            return "explicit_reject"
-        return "explicit_accept"
-    # No explicit decision; fall back to the implicit ones, same reject-wins
-    # tie-break.
-    if any(not d.accepted for d in attributed_completion.decisions):
-        return "implicit_reject"
+    verdicts = {d.verdict_kind for d in attributed_completion.decisions}
+    # Reject wins at each tier (a per-file reject alongside an accept, say):
+    # never read a row with a refusal on it as a positive signal. A person's
+    # verdict outranks an automatic one, and a rule outranks a classifier.
+    for verdict, branch in _BRANCH_PRECEDENCE:
+        if verdict in verdicts:
+            return branch
     # Codex is accept-only (no interactive-reject or revert telemetry), so an
     # implicit accept sourced entirely from Codex carries no "survived without
     # revert" evidence — neutralize the bonus rather than reward a signal that
@@ -235,8 +237,8 @@ def decision_branch(attributed_completion: AttributedCompletion) -> DecisionBran
     if all(
         d.agent_harness == AgentHarness.CODEX for d in attributed_completion.decisions
     ):
-        return "implicit_accept_codex_neutral"
-    return "implicit_accept"
+        return "implicit_apply_codex_neutral"
+    return "implicit_apply"
 
 
 def _decision_factor(
@@ -257,9 +259,9 @@ def _decision_factor(
         return policy.explicit_reject_confidence
     if branch == "explicit_accept":
         return policy.explicit_accept_confidence
-    if branch == "implicit_reject":
+    if branch in ("policy_deny", "auto_classifier_deny"):
         return policy.baseline_confidence * policy.implicit_reject_multiplier
-    if branch == "implicit_accept_codex_neutral":
+    if branch == "implicit_apply_codex_neutral":
         return policy.baseline_confidence
     # A graded edit_retention_score replaces the flat implicit_accept_multiplier with
     # an interpolation between implicit_reject_multiplier (rate 0.0) and
@@ -271,9 +273,7 @@ def _decision_factor(
     # pass-anywhere-wins tie-breaks. A decision set where nobody carries a
     # rate falls back to the flat multiplier.
     edit_retention_scores = [
-        d.edit_retention_score
-        for d in attributed_completion.decisions
-        if d.edit_retention_score is not None
+        item.edit_retention_score for item in attributed_completion.edit_retentions
     ]
     if edit_retention_scores:
         edit_retention_score = min(edit_retention_scores)

@@ -24,13 +24,18 @@ with the administrator connection. Save the three role passwords privately.
 Replace `SEDIMENT_BOOTSTRAP_DATABASE_URL` in the service environment with
 the migrator and runtime URLs.
 
-### Start fresh for migrations 0018 through 0020
+### Start fresh for migrations 0018 through 0021
 
 Migration 0018 changes how Sediment stores Repository identities. Migration 0019
 adds receipt times and verified sources that earlier Facts never recorded.
 Migration 0020 retains only Session identities and removes runtime update grants.
-All three migrations require an empty database. `sediment db upgrade` refuses a database that holds Facts, Sessions or
-Quarantine records, and changes nothing.
+Migration 0021 records whether a call reference names a model call or a tool
+call, and who refused an edit. Earlier Facts never recorded either.
+All four migrations require an empty database. `sediment db upgrade` refuses a
+database that holds Facts, Sessions or Quarantine records, and changes nothing.
+
+Upgrade the server and every capture client together. The server skips
+decisions, edits and refusals from earlier clients as `invalid_event`.
 
 1. [Back up](#back-up-and-restore) the database. Keep the earlier release to
    read it.
@@ -41,7 +46,7 @@ Quarantine records, and changes nothing.
 3. [Start the new release](deploy.md#start-the-api-and-database). Expect zero
    counts from `sediment facts`.
 
-Rebuild bundles after new capture. This release refuses bundles before v7.
+Rebuild bundles after new capture. This release refuses bundles before v8.
 
 ## Rotate credentials
 

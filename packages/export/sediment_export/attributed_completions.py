@@ -7,20 +7,17 @@ decisions, and CI outcomes through quarantine-excluding fact-store reads. It
 emits attribution evidence and explicit-accept abandonment evidence when the
 accepted decision joins uniquely to an inference call.
 
-- the developer decision(s) joined by ``call_id``, unique-or-drop
-  (``sediment_derive.attachment.join_decisions_by_call_id`` — the same
-  primitive ``rollout.py`` uses, at completion/org scope instead of session
-  scope);
+- the developer decision(s) joined by typed call reference, unique-or-drop
+  within the Session (``sediment_derive.attachment.join_decisions_by_call_ref``,
+  the same primitive that ``rollout.py`` uses);
 - the CI outcome(s) for canonical ``CommitKey`` (never ``commit_sha`` alone,
   using ``sediment_derive.attachment.index_ci_outcomes_by_commit_key_result`` —
   the same keying ``rollout.py`` uses).
 
-Before the decision join, decisions pass through the transcript-survival
-fill (``sediment_derive.survival.attach_edit_retention`` scored by ``four_gram_containment``):
-an EditObservation sharing the decision's
-``(org, agent_harness, session, call_id)`` fills a missing
-``edit_retention_score``; a vendor-supplied score stands. This
-feeds the reward ladder's survival-interpolation rung for implicit accepts —
+``sediment_derive.survival.derive_edit_retention`` scores each decision's edit
+beside the join, scored by ``four_gram_containment``. A vendor's own score
+stands. The scores travel in ``edit_retentions``, so the decisions stay the
+captured Facts. They feed the ladder's interpolation rung for implicit applies,
 the graded evidence path once auto-approval is the harness default.
 
 Every attribution produces one attributed completion, even without a decision
@@ -59,6 +56,7 @@ from pydantic import Field, ValidatorFunctionWrapHandler, WrapValidator
 from sediment_core import (
     TRAINING_FACT_ROW_LIMIT,
     CIOutcome,
+    DecisionVerdictKind,
     DeveloperDecision,
     EditObservation,
     FactStore,
@@ -67,6 +65,7 @@ from sediment_core import (
     NonEmptyId,
     OperationalReportLimitExceeded,
     SessionCommitObservation,
+    VendorRetentionObservation,
 )
 from sediment_core.store import InferenceCallIdentity
 from sediment_derive import (
@@ -83,8 +82,8 @@ from sediment_derive import (
 )
 from sediment_derive.abandonment import AbandonmentResult
 from sediment_derive.attachment import (
-    drop_subsumed_codex_decisions,
-    join_decisions_by_call_id_result,
+    drop_subsumed_pathless_decisions,
+    join_decisions_by_call_ref_result,
 )
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.ci_resolution import derive_ci_resolution_result
@@ -100,7 +99,7 @@ from sediment_derive.repository_identity import (
     repository_identity_of,
 )
 from sediment_derive.session_commit import bind_session_commit_keys_result
-from sediment_derive.survival import attach_edit_retention
+from sediment_derive.survival import EditRetention, derive_edit_retention
 from sediment_derive.survival_scoring import four_gram_containment
 
 logger = logging.getLogger("sediment.export.attributed_completions")
@@ -109,7 +108,7 @@ SKIP_IMPLICIT_ONLY_SESSION = "implicit_only_session"
 SKIP_EXPLICIT_ACCEPT_UNJOINED = "explicit_accept_unjoined"
 
 
-ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "5"
+ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "6"
 
 
 def preserve_integer(value: object, handler: ValidatorFunctionWrapHandler) -> float:
@@ -135,7 +134,7 @@ class AttributedCompletion:
         Annotated[float, Field(strict=True), WrapValidator(preserve_integer)] | None
     )
     attribution_source: AttributionSource | None  # GIT_NOTES | JACCARD | absent
-    decisions: list[DeveloperDecision]  # joined by call_id, unique-or-drop
+    decisions: list[DeveloperDecision]  # joined by call reference, unique-or-drop
     ci_outcomes: list[CIOutcome]  # joined by (repo, commit_sha), never sha alone
     provenance: Provenance
     split: Split  # split_of(session_id, eval_fraction) — same primitive as Rollout
@@ -143,8 +142,14 @@ class AttributedCompletion:
     session_commit_observations: tuple[SessionCommitObservation, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     source_push_id: NonEmptyId | None = None
+    # Scores for the decisions above that have one, in the same order.
+    edit_retentions: tuple[EditRetention, ...] = ()
 
     def __post_init__(self) -> None:
+        # Both are ordered, so one pass finds an unknown, repeated or moved score.
+        decision_ids = iter(decision.decision_id for decision in self.decisions)
+        if not all(item.decision_id in decision_ids for item in self.edit_retentions):
+            raise ValueError("edit retention must follow the row's decisions")
         attribution_fields = (
             self.repo,
             self.commit_sha,
@@ -180,8 +185,7 @@ class AttributedCompletion:
             raise ValueError("abandonment evidence cannot carry CI outcomes")
         if self.abandonment.explicit_accepted_decisions < 1 or not any(
             decision.session_id == self.session_id
-            and decision.accepted
-            and decision.explicit
+            and decision.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
             for decision in self.decisions
         ):
             raise ValueError(
@@ -249,7 +253,7 @@ class AttributedCompletionPolicy:
 
     attribution: AttributionPolicy = field(default_factory=AttributionPolicy)
     abandonment: AbandonmentPolicy = field(default_factory=AbandonmentPolicy)
-    # Version 4 qualifies decisions and captured Session observations.
+    # Version 6 resolves typed references and keeps scores beside decisions.
     policy_version: str = ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION
     # Eval-holdout share, hashed on session_id. The canonical version-1 policy
     # defaults to 0.1. A caller can set 0.0 to disable the split.
@@ -284,11 +288,8 @@ def assemble_attributed_completions(
     outcome. Matching captured observations retain their Session scope.
     Missing observations cannot derive abandonment. Completions, decisions,
     and CI outcomes are read quarantine-excluded (the default path, ADR 0001).
-    The decision join runs over every completion the org holds, so a
-    ``call_id`` shared across sessions is caught as ambiguous too. Decisions
-    carry transcript-derived ``edit_retention_score`` fills
-    (``attach_edit_retention``)
-    into the join.
+    The decision join sees every visible call of each Session, so two owners
+    of one reference are always found.
 
     Ordering is a function of the facts alone (ADR 0001), so a re-run — or a
     run over the same facts ingested in a different order — reproduces an
@@ -331,6 +332,7 @@ def assemble_attributed_completions_result(
     decisions: list[DeveloperDecision] | None = None,
     decision_identities: list[InferenceCallIdentity] | None = None,
     edit_observations: list[EditObservation] | None = None,
+    vendor_retention_observations: list[VendorRetentionObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
     ci_population: Iterable[CIOutcome] | None = None,
     ci_population_includes_raw: bool = True,
@@ -363,6 +365,7 @@ def assemble_attributed_completions_result(
             decisions=decisions,
             decision_identities=decision_identities,
             edit_observations=edit_observations,
+            vendor_retention_observations=vendor_retention_observations,
             ci_outcomes=ci_outcomes,
             ci_population=ci_population,
             ci_population_includes_raw=ci_population_includes_raw,
@@ -478,12 +481,23 @@ def _decline_attribution_reason(
     return None
 
 
+def _retentions(
+    decisions: list[DeveloperDecision], retention: dict[str, EditRetention]
+) -> tuple[EditRetention, ...]:
+    return tuple(
+        retention[item.decision_id]
+        for item in decisions
+        if item.decision_id in retention
+    )
+
+
 def _emit_attributed_rows(
     attributions: list[Attribution],
     *,
     org_id: str,
     context: RepositoryContext,
-    decisions_by_completion: dict[str, tuple[DeveloperDecision, ...]],
+    decisions_by_completion: dict[str, list[DeveloperDecision]],
+    retention: dict[str, EditRetention],
     outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]],
     observation_bindings: dict[
         tuple[CommitKey, str], tuple[SessionCommitObservation, ...]
@@ -540,6 +554,7 @@ def _emit_attributed_rows(
                 similarity_score=attribution.similarity_score,
                 attribution_source=attribution.attribution_source,
                 decisions=turn_decisions,
+                edit_retentions=_retentions(turn_decisions, retention),
                 ci_outcomes=outcomes,
                 provenance=provenance,
                 split=split_of(attribution.session_id, eval_fraction),
@@ -554,7 +569,8 @@ def _emit_attributed_rows(
 def _emit_abandoned_rows(
     completions: list[InferenceCall],
     decisions: list[DeveloperDecision],
-    decisions_by_completion: dict[str, tuple[DeveloperDecision, ...]],
+    decisions_by_completion: dict[str, list[DeveloperDecision]],
+    retention: dict[str, EditRetention],
     abandonment: AbandonmentResult,
     *,
     org_id: str,
@@ -584,7 +600,7 @@ def _emit_abandoned_rows(
             explicit_accepts = [
                 decision
                 for decision in turn_decisions
-                if decision.accepted and decision.explicit
+                if decision.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
             ]
             if not explicit_accepts:
                 continue
@@ -602,6 +618,7 @@ def _emit_abandoned_rows(
                     similarity_score=None,
                     attribution_source=None,
                     decisions=turn_decisions,
+                    edit_retentions=_retentions(turn_decisions, retention),
                     ci_outcomes=[],
                     provenance=provenance,
                     split=split_of(session_id, eval_fraction),
@@ -612,8 +629,7 @@ def _emit_abandoned_rows(
         if (
             decision.session_id in abandoned_sessions
             and abandoned_sessions[decision.session_id].explicit_accepted_decisions
-            and decision.accepted
-            and decision.explicit
+            and decision.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
             and decision.decision_id not in joined_explicit_accept_ids
         ):
             abandonment_skipped[SKIP_EXPLICIT_ACCEPT_UNJOINED] += 1
@@ -651,10 +667,7 @@ def _hydrate_completion_facts(
         replace(
             row,
             decisions=[
-                exact_decisions[decision.decision_id].model_copy(
-                    update={"edit_retention_score": decision.edit_retention_score}
-                )
-                for decision in row.decisions
+                exact_decisions[decision.decision_id] for decision in row.decisions
             ],
             ci_outcomes=[
                 exact_outcomes[outcome.outcome_id] if projected_ci else outcome
@@ -677,6 +690,7 @@ def _assemble_attributed_completions_result(
     decisions: list[DeveloperDecision] | None = None,
     decision_identities: list[InferenceCallIdentity] | None = None,
     edit_observations: list[EditObservation] | None = None,
+    vendor_retention_observations: list[VendorRetentionObservation] | None = None,
     ci_outcomes: list[CIOutcome] | None = None,
     ci_population: Iterable[CIOutcome] | None = None,
     ci_population_includes_raw: bool = True,
@@ -705,14 +719,18 @@ def _assemble_attributed_completions_result(
         if session_commit_observations is None
         else session_commit_observations
     )
-    # Standalone assembly sees the whole org. Cohort callers supply complete
-    # decision_identities so older and cross-Session aliases remain witnesses.
+    # Standalone assembly sees the whole org. Cohort callers supply
+    # decision_identities, so calls outside the cohort remain witnesses.
     if completions is None:
         completions = store.read_report_inference_calls(org_id)
     if decisions is None:
         decisions = store.read_decisions(org_id, include_raw=False)
     if edit_observations is None:
         edit_observations = store.read_edit_observations(org_id, include_raw=False)
+    if vendor_retention_observations is None:
+        vendor_retention_observations = store.read_vendor_retention_observations(
+            org_id, include_raw=False
+        )
     context = resolve_derivation_context(
         store,
         org_id,
@@ -730,6 +748,7 @@ def _assemble_attributed_completions_result(
                     for item in (
                         *decisions,
                         *edit_observations,
+                        *vendor_retention_observations,
                         *loaded_ci,
                         *observation_facts,
                     )
@@ -751,14 +770,23 @@ def _assemble_attributed_completions_result(
         for item in edit_observations
         if item.captured_at.astimezone(UTC) <= boundary
     ]
+    vendor_retention_observations = [
+        item
+        for item in vendor_retention_observations
+        if item.captured_at.astimezone(UTC) <= boundary
+    ]
     if decision_identities is not None:
         decision_identities = [
             item
             for item in decision_identities
             if item.captured_at.astimezone(UTC) <= boundary
         ]
-    decisions = drop_subsumed_codex_decisions(
-        attach_edit_retention(decisions, edit_observations, four_gram_containment)
+    decisions = drop_subsumed_pathless_decisions(decisions)
+    retention = derive_edit_retention(
+        decisions,
+        edit_observations,
+        four_gram_containment,
+        vendor_retention_observations,
     )
     observation_result = bind_session_commit_keys_result(
         observation_facts, org_id, as_of=boundary, repository_context=context
@@ -778,7 +806,7 @@ def _assemble_attributed_completions_result(
         )
         skipped.update(attr_skipped)
 
-    attachment_result = join_decisions_by_call_id_result(
+    attachment_result = join_decisions_by_call_ref_result(
         completions if decision_identities is None else decision_identities, decisions
     )
     skipped.update(attachment_result.skipped)
@@ -822,6 +850,7 @@ def _assemble_attributed_completions_result(
         org_id=org_id,
         context=context,
         decisions_by_completion=decisions_by_completion,
+        retention=retention,
         outcomes_by_commit=outcomes_by_commit,
         observation_bindings=observation_bindings,
         provenance=provenance,
@@ -832,6 +861,7 @@ def _assemble_attributed_completions_result(
         completions,
         decisions,
         decisions_by_completion,
+        retention,
         abandonment,
         org_id=org_id,
         provenance=provenance,

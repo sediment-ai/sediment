@@ -60,7 +60,8 @@ def developer(book, f, s):
     d = next(decisions(f, 1)).model_copy(
         update=dict(
             decision_id=f"d{s}",
-            call_id=f.model_call_id,
+            call_ref_kind="model_call",
+            call_ref_id=f.model_call_id,
             captured_at=f.observed_at,
             occurred_at=f.observed_at,
         )
@@ -72,7 +73,9 @@ def developer(book, f, s):
         agent_harness=d.agent_harness,
         file_path=d.file_path,
         observation_id=f"e{s}",
-        call_id=f.model_call_id,
+        call_ref_kind="model_call",
+        call_ref_id=f.model_call_id,
+        operation="replace",
         applied_text="x",
         observed_file_text="x",
         captured_at=f.observed_at,
