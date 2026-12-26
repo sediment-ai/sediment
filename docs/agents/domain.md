@@ -7,8 +7,8 @@ implementation. Record the replacement decision and update the [glossary](../../
 
 - Bind tenancy to `SEDIMENT_ORG_ID`. Keep repository joins on the tenant and
   `RepositoryIdentity(provider, host, repository_id)` across renames.
-- Preserve order-independent Session metadata. Conflicting known users clear
-  the identity permanently. Observation timestamps bound the Session.
+- Insert Session identities once. Derive presence, receipt bounds and user
+  conflicts from visible Facts at one cutoff and Quarantine revision.
 - Keep `postgres_schema` natural keys aligned with migrations. Keyless rows
   can repeat. Don't turn an absent key into a shared sentinel.
 - `postgres_engine` owns connections. Serialize `postgres_migrations` with

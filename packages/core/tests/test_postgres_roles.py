@@ -282,7 +282,22 @@ def test_fact_mutation_and_administration_fail(role_database, role):
         denied(engine, statement)
 
 
-def test_concurrent_runtime_session_upsert_updates_only_metadata(role_database):
+def test_runtime_has_no_table_or_column_update_privileges(role_database):
+    url, connect = role_database
+    provision(url)
+    with connect(ROLES[1]).connect() as connection:
+        assert (
+            connection.exec_driver_sql("""
+            SELECT relname FROM pg_class
+            WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+              AND (has_table_privilege(oid, 'UPDATE')
+                   OR has_any_column_privilege(oid, 'UPDATE'))
+        """).all()
+            == []
+        )
+
+
+def test_concurrent_runtime_inserts_derive_session_metadata(role_database):
     url, connect = role_database
     provision(url)
     runtime = connect(ROLES[1])
@@ -294,7 +309,8 @@ def test_concurrent_runtime_session_upsert_updates_only_metadata(role_database):
             samples._inference_call(
                 inference_call_id=f"call-{index}",
                 model_call_id=f"model-{index}",
-                observed_at=start + timedelta(seconds=index),
+                observed_at=start,
+                captured_at=start + timedelta(seconds=index),
                 user_id=f"user-{index % 2}",
             )
         )
@@ -898,7 +914,7 @@ def test_check_on_a_behind_schema_names_only_the_revision(role_database):
     assert result.revision.value == "behind"
     assert [str(failure) for failure in result.failures] == [
         "database schema revision is behind; the supported head is "
-        "0019_fact_clocks_attestation; "
+        "0020_session_identity; "
         "fix: run `sediment db upgrade` with the release that supports this schema"
     ]
 

@@ -162,6 +162,12 @@ def _session_time_index(
     name: str, table: Table, pk: str, time_col: str = "occurred_at"
 ) -> None:
     Index(name, table.c.org_id, table.c.session_id, table.c[time_col], table.c[pk])
+    Index(
+        f"ix_{table.name}_session_captured",
+        table.c.org_id,
+        table.c.session_id,
+        table.c.captured_at,
+    )
 
 
 def _pr_table(
@@ -256,18 +262,9 @@ sessions = Table(
     metadata,
     Column("org_id", Text, nullable=False),
     Column("session_id", Text, nullable=False),
-    Column("user_id", Text),
-    Column("user_id_conflict", Boolean, nullable=False, server_default="false"),
-    Column("first_observed_at", DateTime(timezone=True), nullable=False),
-    Column("last_observed_at", DateTime(timezone=True), nullable=False),
     PrimaryKeyConstraint("org_id", "session_id", name="pk_sessions"),
     CheckConstraint(_org_sql(), name="ck_sessions_org_id"),
     CheckConstraint(_non_empty_sql("session_id"), name="ck_sessions_session_id"),
-    CheckConstraint(_nullable_non_empty_sql("user_id"), name="ck_sessions_user_id"),
-    CheckConstraint(
-        "first_observed_at <= last_observed_at",
-        name="ck_sessions_observation_bounds",
-    ),
 )
 
 inference_calls = Table(

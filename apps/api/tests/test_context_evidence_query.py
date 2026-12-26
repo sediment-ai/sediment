@@ -231,6 +231,7 @@ def test_scoped_exact_rechecks_quarantine_release_and_backdated_facts(granted):
     assert exact(granted, "inventory").json()["quarantine_revision"] == 0
     assert exact(granted, "manifest").status_code == 200
     store.quarantine_fact("testorg", FactTable.INFERENCE_CALLS, CALL, reason="test")
+    assert exact(granted, "inventory").json()["found"] is False
     assert exact(granted).json() == {
         "detail": {
             "reason": "evidence_unavailable",

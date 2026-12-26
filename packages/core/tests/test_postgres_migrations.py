@@ -293,7 +293,7 @@ def test_postgres_baseline_revision_is_frozen_from_live_metadata() -> None:
 
 
 def test_cursor_agent_harness_migration_replaces_all_four_checks() -> None:
-    assert postgres_migrations.HEAD_REVISION == "0019_fact_clocks_attestation"
+    assert postgres_migrations.HEAD_REVISION == "0020_session_identity"
     constraints = {
         "developer_decisions": "ck_decisions_agent_harness",
         "edit_observations": "ck_edit_observations_agent_harness",
@@ -477,7 +477,12 @@ def _schema(database_url: str) -> list[tuple]:
 
 
 @pytest.mark.parametrize(
-    "revision", ["0017_session_commit_lookup", "0018_repository_interning"]
+    "revision",
+    [
+        "0017_session_commit_lookup",
+        "0018_repository_interning",
+        "0019_fact_clocks_attestation",
+    ],
 )
 def test_forward_revisions_upgrade_an_empty_database(
     postgres_database_factory, postgres_database_url, revision
@@ -537,6 +542,9 @@ def test_interning_refuses_facts_before_any_change(
 
 
 @pytest.mark.parametrize(
+    "revision", ["0018_repository_interning", "0019_fact_clocks_attestation"]
+)
+@pytest.mark.parametrize(
     ("table", "row"),
     [
         (
@@ -554,11 +562,18 @@ def test_interning_refuses_facts_before_any_change(
         ),
     ],
 )
-def test_clock_revision_refuses_facts_at_0018_unchanged(
-    postgres_database_factory, table, row
+def test_reset_revisions_refuse_populated_database_unchanged(
+    postgres_database_factory, revision, table, row
 ) -> None:
     database_url = postgres_database_factory(migrated=False)
-    _upgrade_to_revision(database_url, "0018_repository_interning")
+    _upgrade_to_revision(database_url, revision)
+    if revision == "0019_fact_clocks_attestation" and table == "inference_calls":
+        row = (
+            row.replace("schema_version, ", "")
+            .replace("VALUES (1, ", "VALUES (")
+            .replace("observed_at, raw", "observed_at, captured_at, raw")
+            .replace("now(),", "now(), now(),")
+        )
     engine = create_engine(database_url)
     try:
         with engine.begin() as connection:

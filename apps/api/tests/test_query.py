@@ -1253,6 +1253,31 @@ def test_session_dossier_uses_stored_observation_without_a_mirror(client, monkey
     body = response.json()
     assert body["found"] is True
     assert len(body["attributed_commits"]) == 1
+    assert body["coverage"]["session_commit_observations"] == {
+        "total": 1,
+        "visible": 1,
+        "quarantined": 0,
+    }
+    assert (
+        body["first_observed_at"] == body["last_observed_at"] == "2026-09-05T00:00:00Z"
+    )
+    path = "/query/session/observed-without-mirror"
+    assert client.get(
+        path, params={"as_of": "2026-09-04T23:59:59Z"}, headers=AUTH
+    ).json() == {"found": False}
+    assert (
+        client.get(
+            path, params={"as_of": body["first_observed_at"]}, headers=AUTH
+        ).json()
+        == body
+    )
+    app.state.fact_store.quarantine_fact(
+        ORG,
+        FactTable.SESSION_COMMIT_OBSERVATIONS,
+        observation.observation_id,
+        reason="review",
+    )
+    assert client.get(path, headers=AUTH).json() == {"found": False}
     assert {
         "attribution_sources",
         "minimum_similarity",

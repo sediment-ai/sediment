@@ -136,9 +136,9 @@ def add_unrelated_history(engine, org_id, at):
     """Bulk seed alias-free calls in a Session without commit observations."""
     with engine.begin() as connection:
         connection.exec_driver_sql(
-            """INSERT INTO sessions (org_id,session_id,first_observed_at,last_observed_at)
-               VALUES (%s,'prior',%s,%s)""",
-            (org_id, at, at),
+            """INSERT INTO sessions (org_id,session_id)
+               VALUES (%s,'prior')""",
+            (org_id,),
         )
         connection.exec_driver_sql(
             """INSERT INTO inference_calls
@@ -209,9 +209,9 @@ def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
         if one_session:
             connection.exec_driver_sql(
                 """INSERT INTO sessions
-                   (org_id,session_id,first_observed_at,last_observed_at)
-                   VALUES (%s,'only',%s,%s)""",
-                (org_id, at, at),
+                   (org_id,session_id)
+                   VALUES (%s,'only')""",
+                (org_id,),
             )
             connection.exec_driver_sql(
                 """INSERT INTO inference_calls
@@ -224,9 +224,9 @@ def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
             return
         connection.exec_driver_sql(
             """INSERT INTO sessions
-               (org_id,session_id,first_observed_at,last_observed_at)
-               SELECT %s,'sess-'||i,%s,%s FROM generate_series(1,%s) i""",
-            (org_id, at, at, count),
+               (org_id,session_id)
+               SELECT %s,'sess-'||i FROM generate_series(1,%s) i""",
+            (org_id, count),
         )
         connection.exec_driver_sql(
             """INSERT INTO inference_calls

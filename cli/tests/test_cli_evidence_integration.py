@@ -434,7 +434,9 @@ def test_cli_later_quarantine_refuses_packet_for_previously_visible_reference(
     assert [call["inference_call_id"] for call in inventory["calls"]] == captured_calls[
         :1
     ]
-    assert store.read_sessions(ORG) == sessions
+    assert store.read_sessions(ORG, include_quarantined=True) == sessions
+    [visible] = store.read_sessions(ORG)
+    assert visible.first_observed_at == visible.last_observed_at
     assert (
         store.count_facts(ORG, FactTable.INFERENCE_CALLS, include_quarantined=True) == 2
     )

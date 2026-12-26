@@ -122,7 +122,7 @@ def test_fact_store_has_no_precanonical_migration_readers() -> None:
         (["dev-1", "dev-2", "dev-1"], None, 1),
     ],
 )
-def test_session_user_identity_merge_is_deterministic_and_sticky(
+def test_visible_session_user_identity_is_deterministic(
     postgres_store,
     identities: list[str | None],
     expected_user_id: str | None,

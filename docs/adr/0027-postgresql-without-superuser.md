@@ -34,8 +34,7 @@ whose role lacks `rolsuper`, then, as that superuser:
 start, so an external deployment keeps a superuser credential in the server's
 environment. The API validates the revision and `sediment_runtime`'s effective
 privileges at startup in production mode. Facts stay append-only through grants
-alone: the runtime role holds `SELECT` and `INSERT`, plus `UPDATE` on four
-`sessions` columns, and no role other than the owner can change a Fact.
+alone. The runtime role can read and insert. Only the owner can change a Fact.
 
 Managed PostgreSQL services such as Amazon RDS, Cloud SQL, and Azure Database
 for PostgreSQL don't grant `SUPERUSER`. Their documentation describes an
@@ -134,12 +133,12 @@ applications from creating roles.
 | Dedicated database | Owned by the administrator. `PUBLIC` holds no `CONNECT`, `CREATE`, or `TEMP`. The three roles hold `CONNECT`. Contains no objects outside Sediment's schema that the runtime or operator role can reach. |
 | `public` schema | `PUBLIC` holds no privileges. The three roles hold `USAGE`; only the migrator role holds `CREATE`. |
 | Migrator role | `LOGIN`; no `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION`, or `BYPASSRLS`; no memberships; owns every Sediment object, or no Sediment object exists yet. |
-| Runtime role | The existing `_validate_privileges` policy, unchanged: `SELECT` and `INSERT` on Fact tables, `sessions`, `inference_call_aliases`, and `repositories`; `UPDATE` on the four `sessions` columns; `USAGE` on the `repositories` key sequence; no memberships, ownership, elevated attributes, grant options, or reachable functions. |
+| Runtime role | `SELECT` on all tables and `INSERT` on Fact tables, `sessions`, `inference_call_aliases`, `push_commits` and `repositories`. Only `USAGE` on the repository key sequence. No table or column `UPDATE`, memberships, ownership, elevated attributes, grant options or reachable functions. |
 | Operator role | The existing policy, unchanged: `SELECT` on every table, `INSERT` on `fact_quarantine`, and `USAGE` on its identity sequence. |
 
-The migrator check is new; today no step validates the migrator. The runtime and
-operator checks don't change, so managed support can't weaken the
-append-only boundary. The effective-permission queries use `pg_roles`,
+Migration 0020 removes the Session summary columns. The migrator reconciles
+grants and the runtime validator rejects any remaining `UPDATE` privilege,
+including a grant on one column. The effective-permission queries use `pg_roles`,
 `pg_auth_members`, `pg_has_role`, and the `has_*_privilege` functions, which
 need no special privilege.
 

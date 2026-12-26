@@ -11,24 +11,31 @@ capture to own the workstation.
 
 ## Decision
 
-A `sessions` table is the aggregate root for developer-side facts. Every
-inference call and developer-side fact carries a real `session_id`. The storage
-seam merges session metadata without depending on fact arrival order.
-`first_observed_at` and `last_observed_at` use fact observation time, never
-source event time. A known `user_id` fills an absent value. Conflicting known
-identities clear `user_id` and set a sticky `user_id_conflict` marker. The
-session stores no scalar producer because one session can contain facts from
-several agent harnesses. Repo-side facts (pushes, CI outcomes) are not
-session-scoped; they join sessions through derivations (git-notes attribution
-stamps session ids onto commits).
+Every developer Fact carries a real `session_id`. The store inserts the
+`(org_id, session_id)` primary key into `sessions` with
+`ON CONFLICT DO NOTHING` in the transaction that inserts the Fact. These are
+the only two columns. An identity alone proves nothing about visibility.
+
+Read all Session-owned Fact tables, including Session-to-commit observations,
+in one snapshot. Use the latest Quarantine action in that snapshot and apply
+the inclusive `captured_at <= as_of` receipt cutoff before aggregation and
+limits. A Session exists in the result only when at least one Fact qualifies.
+An explicit audit read can include quarantined Facts at the same cutoff.
+
+- `first_observed_at` and `last_observed_at` are the minimum and maximum
+  receipt times, including for Inference calls. See [ADR 0032](0032-fact-clocks-attestation-and-native-json.md).
+- Ignore unknown users. One distinct known user supplies `user_id`. With
+  multiple known users, return null and set `user_id_conflict`. With no
+  known user, return null and clear the marker.
+- A commit observation contributes to bounds, coverage and commit edges.
+  It needs no Push. A Push or CI outcome alone cannot establish a Session.
 
 ## Consequences
 
-- Retry/regenerate mining, session-level acceptance, and transcript-derived
-  training data become queries over one entity instead of heroic joins.
-- Placeholder session ids are banned; a fact without a real session id is a
-  capture bug to fix at the translator, not paper over.
-- The session row stays thin (identity + bounds). Full transcript capture is
-  a capture-phase decision, not blocked by this schema.
-- Shuffled fact arrival produces the same session metadata. Operators can
-  distinguish an unknown user from conflicting known identities.
+Quarantine and release can change bounds, restore a user or remove and
+restore a Session. Reordering the same receipts leaves the result unchanged.
+Index each Session-owned table on `(org_id, session_id, captured_at)` so a
+bounded read can select the Session and its receipt window directly.
+
+Migration `0020_session_identity` requires a fresh PostgreSQL 17 database.
+It refuses populated databases before dropping the old summary columns.

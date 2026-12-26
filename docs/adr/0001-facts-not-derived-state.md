@@ -29,6 +29,10 @@ tables. An interned row stores a value that Facts already carry, under a
 physical key that never leaves the store. It records no observation: a value is
 visible only while a visible Fact references it.
 
+[ADR 0002](0002-session-aggregate-root.md) applies the same rule to Sessions.
+The store inserts each tenant and Session ID pair once. Only visible Facts
+establish Session presence, user identity, conflicts and receipt bounds.
+
 ## Consequences
 
 - No idempotency machinery beyond `UNIQUE` indexes on fact tables; no

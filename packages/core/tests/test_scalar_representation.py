@@ -20,9 +20,7 @@ INVENTORY = {
         "Closed vocabulary": ["provider"],
     },
     "sessions": {
-        "Identity": ["org_id", "session_id", "user_id?"],
-        "Boolean": ["user_id_conflict"],
-        "Aware timestamp": ["first_observed_at", "last_observed_at"],
+        "Identity": ["org_id", "session_id"],
     },
     "inference_calls": {
         "Physical integer": [

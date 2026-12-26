@@ -320,7 +320,7 @@ Status codes:
 
 ## GET /query/evidence
 
-Returns schema_version 1, the Session ID, Quarantine revision, found, capture_completeness=unknown, visible and quarantined Inference call counts, and calls sorted by observation time and Fact ID. Unknown or foreign Sessions return found=false with zero counts. Known empty Sessions return found=true. The inventory excludes message content, raw payloads, and user identifiers. Each request checks live visibility in one read snapshot. The response has Cache-Control: no-store. Limits: 1,000 visible calls, 8 MiB of selected source metadata, and a 1 MiB strict JSON response. IDs travel in query parameters.
+Returns schema_version 1, the Session ID, Quarantine revision, found, capture_completeness=unknown, visible and quarantined Inference call counts, and calls sorted by observation time and Fact ID. Sessions without visible Facts return found=false with zero counts. A visible Fact of any kind establishes the Session. The inventory excludes message content, raw payloads, and user identifiers. Each request checks live visibility in one read snapshot. The response has Cache-Control: no-store. Limits: 1,000 visible calls, 8 MiB of selected source metadata, and a 1 MiB strict JSON response. IDs travel in query parameters.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN`. Missing or invalid credentials return 401; ingest or retrieval authority returns 403.
 
@@ -486,7 +486,7 @@ Status codes:
 
 Both retrieval and operator credentials remain restricted to the configured Session grant. Membership is checked before storage and again in the worker. No keyword query or utility score is required. Exact reads can include reasoning; keyword exclusions are selection rules, not access rules.
 
-Returns schema_version 1, the Session ID, Quarantine revision, found, capture_completeness=unknown, visible and quarantined Inference call counts, and calls sorted by observation time and Fact ID. Unknown or foreign Sessions return found=false with zero counts. Known empty Sessions return found=true. The inventory excludes message content, raw payloads, and user identifiers. Each request checks live visibility in one read snapshot. The response has Cache-Control: no-store. Limits: 1,000 visible calls, 8 MiB of selected source metadata, and a 1 MiB strict JSON response. IDs travel in query parameters.
+Returns schema_version 1, the Session ID, Quarantine revision, found, capture_completeness=unknown, visible and quarantined Inference call counts, and calls sorted by observation time and Fact ID. Sessions without visible Facts return found=false with zero counts. A visible Fact of any kind establishes the Session. The inventory excludes message content, raw payloads, and user identifiers. Each request checks live visibility in one read snapshot. The response has Cache-Control: no-store. Limits: 1,000 visible calls, 8 MiB of selected source metadata, and a 1 MiB strict JSON response. IDs travel in query parameters.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_RETRIEVAL_TOKEN` or `$SEDIMENT_OPERATOR_TOKEN`. Both stay within the configured Session set. Missing or invalid credentials return 401; ingest authority returns 403.
 
@@ -631,7 +631,7 @@ Status codes:
 
 ## GET /query/session/{session_id}
 
-Returns a bounded timeline, the Session's Compute allocations beside it, visible and quarantined counts, capture gaps, captured Session commit observations, exact-head Push receipts, and matching CI outcomes under one complete repository context. Repository identity accompanies each delivery summary; `repository_skipped` counts declined observation sources. Captured content, user identity, file paths, and the free-form CI reason remain absent. An unknown Session returns 200 `{"found": false}`.
+Returns a bounded timeline, the Session's Compute allocations beside it, visible and quarantined counts, capture gaps, captured Session commit observations, exact-head Push receipts, and matching CI outcomes under one complete repository context. Repository identity accompanies each delivery summary; `repository_skipped` counts declined observation sources. Captured content, user identity, file paths, and the free-form CI reason remain absent. Bounds use receipt times through the inclusive `as_of` cutoff. A Session without visible Facts returns 200 `{"found": false}`.
 
 Observation-backed commit edges keep `attribution_sources` empty. Similarity extrema and `attributed_files` are unavailable and omitted from JSON.
 
@@ -642,6 +642,7 @@ Parameters:
 | Name | In | Type | Required | Description and constraints |
 |---|---|---|---|---|
 | `session_id` | path | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `as_of` | query | string or null | no | format `date-time` |
 
 Status codes:
 
@@ -701,7 +702,7 @@ Status codes:
 
 ## GET /v1/facts
 
-One entry per `FactTable`: total rows and the derivation-facing ("visible" = not quarantined) count. Sessions are upserted metadata, not quarantinable facts, so they carry a bare count with no visible column — the same shape `sediment facts` prints.
+One entry per `FactTable`: total rows and the derivation-facing ("visible" = not quarantined) count. The Session count includes only Sessions with at least one visible Fact, the same count that `sediment facts` prints.
 
 `{"sessions": <int>, "tables": {"<table>": {"total": <int>, "visible": <int>}}, "quarantine_revision": <int>}`. `quarantine_revision` is the org's provenance token: the numeric quarantine-log high-water mark. It is `0` before the first Quarantine record and increases on quarantine and release.
 
@@ -718,7 +719,7 @@ Status codes:
 
 ## GET /v1/facts/session/{session_id}
 
-`{"session_id": "<session id>", "tables": {"<session table>": {"total": <int>, "visible": <int>}}}`. The tables are inference calls, developer decisions, edit observations, rejected edits, and retry linkages. The demo command uses these counts so unrelated organization-wide facts cannot mask a dropped demo record.
+`{"session_id": "<session id>", "tables": {"<session table>": {"total": <int>, "visible": <int>}}}`. The tables are inference calls, developer decisions, edit observations, rejected edits, retry linkages, Compute allocations and Session-to-commit observations. The demo command uses these counts so unrelated organization-wide facts cannot mask a dropped demo record.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN`. Missing or invalid credentials return 401; ingest or retrieval authority returns 403.
 

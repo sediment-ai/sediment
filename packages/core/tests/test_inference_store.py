@@ -64,17 +64,9 @@ def test_postgres_inference_call_round_trip_and_database_dedup(postgres_engine) 
             ).scalar_one()
             == 1
         )
-        session = (
-            connection.execute(
-                text(
-                    "SELECT session_id, user_id, user_id_conflict, "
-                    "first_observed_at, last_observed_at FROM sessions"
-                )
-            )
-            .mappings()
-            .one()
-        )
-    assert dict(session) == {
+    [session] = store.read_sessions("acme")
+    assert vars(session) == {
+        "org_id": "acme",
         "session_id": "session-1",
         "user_id": "developer-1",
         "user_id_conflict": False,
@@ -210,16 +202,6 @@ def test_postgres_session_merge_and_redelivery_are_order_independent(
                 expected_stored = index in {0, 1, 3}
                 assert store.store_inference_call(fact) is expected_stored
             with engine.connect() as connection:
-                session = dict(
-                    connection.execute(
-                        text(
-                            "SELECT session_id, user_id, user_id_conflict, "
-                            "first_observed_at, last_observed_at FROM sessions"
-                        )
-                    )
-                    .mappings()
-                    .one()
-                )
                 ids = tuple(
                     connection.execute(
                         text(
@@ -228,18 +210,20 @@ def test_postgres_session_merge_and_redelivery_are_order_independent(
                         )
                     ).scalars()
                 )
-            populations.append((session, ids))
+            [session] = store.read_sessions("acme")
+            populations.append((vars(session), ids))
         finally:
             engine.dispose()
 
     assert all(population == populations[0] for population in populations)
     assert populations[0] == (
         {
+            "org_id": "acme",
             "session_id": "session-1",
             "user_id": None,
             "user_id_conflict": True,
             "first_observed_at": T0,
-            "last_observed_at": T0 + timedelta(minutes=2),
+            "last_observed_at": T0,
         },
         ("inference-a", "inference-b", "inference-c"),
     )
