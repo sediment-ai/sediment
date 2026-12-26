@@ -569,10 +569,10 @@ def test_reset_revisions_refuse_populated_database_unchanged(
     _upgrade_to_revision(database_url, revision)
     if revision == "0019_fact_clocks_attestation" and table == "inference_calls":
         row = (
-            row.replace("schema_version, ", "")
-            .replace("VALUES (1, ", "VALUES (")
-            .replace("observed_at, raw", "observed_at, captured_at, raw")
-            .replace("now(),", "now(), now(),")
+            "(inference_call_id, org_id, session_id, gateway_provider, "
+            "input_messages, output_messages, call_alias_count, observed_at, "
+            "captured_at, raw) VALUES ('call', 'acme', 'session', 'litellm', "
+            "'[]', '[]', 0, now(), now(), '{}')"
         )
     engine = create_engine(database_url)
     try:

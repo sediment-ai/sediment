@@ -1668,13 +1668,11 @@ class _FactReadMixin:
             if session is None:
                 return None
             coverage = _session_dossier_coverage(connection, org_id, session_id, as_of)
-            if (
-                sum(
-                    row.total if include_quarantined else row.visible
-                    for row in coverage.values()
-                )
-                > limit
-            ):
+            admitted = sum(
+                row.total if include_quarantined else row.visible
+                for row in coverage.values()
+            )
+            if admitted > limit:
                 raise ValueError("Session exceeds the dossier limit")
             timeline = _session_dossier_timeline(
                 connection, org_id, session_id, coverage, as_of, include_quarantined
@@ -3696,12 +3694,13 @@ class _FactSnapshot(_FactReadMixin):
 
     @contextmanager
     def _stream_context_scan(self, org_id, session_ids, commit, *, singleton_id=None):
-        visible_sessions = _session_facts(org_id, session_ids=session_ids)
-        session_conditions = (
-            sessions.c.org_id == org_id,
-            sessions.c.session_id.in_(session_ids),
-            sessions.c.session_id.in_(select(visible_sessions.c.session_id)),
-        )
+        if singleton_id is None:
+            visible = _session_facts(org_id, session_ids=session_ids)
+            headers = (
+                select(visible.c.session_id).distinct().subquery("session_headers")
+            )
+            # A fully hidden Session contributes no call counts to discovery.
+            scope = select(headers.c.session_id).cte("visible_sessions")
         conditions = [
             *_fact_conditions(org_id, FactTable.INFERENCE_CALLS, False),
             inference_calls.c.session_id.in_(session_ids),
@@ -3755,7 +3754,11 @@ class _FactSnapshot(_FactReadMixin):
             .select_from(inference_calls)
             .where(
                 inference_calls.c.org_id == org_id,
-                inference_calls.c.session_id.in_(session_ids),
+                inference_calls.c.session_id.in_(
+                    session_ids
+                    if singleton_id is not None
+                    else select(scope.c.session_id)
+                ),
             )
             .subquery("calls_stats")
         )
@@ -3766,24 +3769,16 @@ class _FactSnapshot(_FactReadMixin):
             .label("revision")
         )
         if singleton_id is not None:
-            session_col_a = (
-                select(1)
-                .select_from(sessions)
-                .where(*session_conditions)
-                .exists()
-                .label("session_a")
-            )
+            session_col_a = _session_present(
+                org_id, singleton_id, calls_stats.c.visible_count
+            ).label("session_a")
             session_col_b = literal(0).label("session_b")
         else:
-            header_bytes = func.octet_length(sessions.c.session_id)
-            session_stats = (
-                select(
-                    func.coalesce(func.sum(header_bytes), 0).label("header_size"),
-                    func.coalesce(func.max(header_bytes), 0).label("header_largest"),
-                )
-                .where(*session_conditions)
-                .subquery("session_stats")
-            )
+            header_bytes = func.octet_length(scope.c.session_id)
+            session_stats = select(
+                func.coalesce(func.sum(header_bytes), 0).label("header_size"),
+                func.coalesce(func.max(header_bytes), 0).label("header_largest"),
+            ).subquery("session_stats")
             session_col_a = session_stats.c.header_size.label("session_a")
             session_col_b = session_stats.c.header_largest.label("session_b")
         matches_statement = None
@@ -3871,15 +3866,14 @@ class _FactSnapshot(_FactReadMixin):
                 seen_found: set[str] = set()
                 with self._connection.execute(
                     select(
-                        sessions.c.session_id,
+                        headers.c.session_id,
                         m.c.observation_id,
                         m.c.captured_at,
                     )
                     .select_from(
-                        sessions.outerjoin(m, m.c.session_id == sessions.c.session_id)
+                        headers.outerjoin(m, m.c.session_id == headers.c.session_id)
                     )
-                    .where(*session_conditions)
-                    .order_by(sessions.c.session_id)
+                    .order_by(headers.c.session_id)
                 ) as rows:
                     for sid, obs_id, cap_at in rows:
                         if sid not in seen_found:
@@ -3890,9 +3884,7 @@ class _FactSnapshot(_FactReadMixin):
                 found = tuple(found_list)
             else:
                 with self._connection.execute(
-                    select(sessions.c.session_id)
-                    .where(*session_conditions)
-                    .order_by(sessions.c.session_id)
+                    select(headers.c.session_id).order_by(headers.c.session_id)
                 ) as rows:
                     found = tuple(rows.scalars())
         elif matches_statement is not None:
@@ -4597,6 +4589,20 @@ def _session_facts(
     return union_all(*branches).subquery("session_facts")
 
 
+def _session_present(org_id, session_id, visible_calls):
+    """Reuse the preflight call count and probe only the remaining Fact tables."""
+    others = _session_facts(
+        org_id,
+        session_id=session_id,
+        tables=[
+            kind
+            for kind in _SESSION_FACT_TABLE_ORDER
+            if kind != FactTable.INFERENCE_CALLS
+        ],
+    )
+    return or_(visible_calls > 0, select(1).select_from(others).exists())
+
+
 def _session_summary(org_id, as_of, include_quarantined, session_id=None):
     facts = _session_facts(
         org_id,
@@ -5073,9 +5079,7 @@ def _inventory_statements():
         )
         .subquery()
     )
-    found_sq = (
-        select(1).select_from(_session_facts(org_id, session_id=session_id)).exists()
-    )
+    found_sq = _session_present(org_id, session_id, stats.c.visible)
     preflight = select(
         _quarantine_revision_subquery(org_id),
         found_sq,

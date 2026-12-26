@@ -2665,12 +2665,14 @@ def test_session_coverage_matches_every_session_owned_fact(postgres_store):
 def test_session_conflict_reverses_only_in_next_snapshot(postgres_store):
     postgres_store.store_decision(_decision())
     call = _inference_call(
-        session_id="session-1", user_id="different", captured_at=T0 + timedelta(days=1)
+        session_id="session-1", user_id="different", captured_at=T0 - timedelta(days=1)
     )
     postgres_store.store_inference_call(call)
     with postgres_store.read_snapshot() as snapshot:
         [before] = snapshot.read_sessions("acme")
         assert before.user_id is None and before.user_id_conflict
+        assert before.first_observed_at == call.captured_at
+        assert before.last_observed_at == T0
         postgres_store.quarantine_fact(
             "acme", FactTable.INFERENCE_CALLS, call.inference_call_id, reason="review"
         )
@@ -2683,7 +2685,7 @@ def test_session_conflict_reverses_only_in_next_snapshot(postgres_store):
 
 
 @pytest.mark.serial
-def test_session_summary_plans(postgres_store, postgres_engine, capsys):
+def test_session_summary_plans(postgres_store, postgres_engine):
     """Exercise real dossier and inventory SQL with a selective tenant."""
     examples = _session_examples(postgres_store)
     for org, size in (("acme", 100), ("other", 10000)):
@@ -2740,26 +2742,13 @@ def test_session_summary_plans(postgres_store, postgres_engine, capsys):
                 .scalars()
                 .all()
             )
-            with capsys.disabled():
-                print(
-                    "Session plan",
-                    name,
-                    *[
-                        line
-                        for line in rows
-                        if any(
-                            key in line
-                            for key in (
-                                "Aggregate",
-                                "Index",
-                                "Append",
-                                "Sort ",
-                                "Execution Time",
-                                "Seq Scan",
-                            )
-                        )
-                    ],
-                    sep="\n",
-                )
             for kind in examples:
-                assert not any(f"Seq Scan on {kind.value} " in line for line in rows)
+                assert any(
+                    f" on {kind.value} " in line
+                    and (
+                        "Index Scan" in line
+                        or "Index Only Scan" in line
+                        or "Bitmap Heap Scan" in line
+                    )
+                    for line in rows
+                ), (name, kind, rows)

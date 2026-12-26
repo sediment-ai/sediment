@@ -11,7 +11,6 @@
   from inventory, dossiers and context. Use `as_of` to bound a dossier by
   receipt time. See [Start fresh](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)
   (#596).
-
 - Migration `0019_fact_clocks_attestation` needs a fresh PostgreSQL 17 database.
   It refuses a database that holds Facts and changes nothing. See
   [Start fresh for migrations 0018 through 0020](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)

@@ -301,7 +301,8 @@ def test_selected_rechecks_quarantine_after_candidate_discovery(discovery):
     )
     selected = post(discovery, ROUTES[1]).json()
     assert selected == {"detail": {"reason": "evidence_unavailable"}}
-    assert post(discovery).json()["coverage"]["found_sessions"] == 0
+    coverage = post(discovery).json()["coverage"]
+    assert coverage["found_sessions"] == coverage["quarantined_inference_calls"] == 0
 
 
 def test_discovery_aggregate_part_overflow_refuses_complete_grant(discovery):

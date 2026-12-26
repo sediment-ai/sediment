@@ -2,7 +2,7 @@
 """Intern Session identities and index receipt-time reads (ADR 0002)."""
 
 from alembic import op
-from sqlalchemy import Connection, inspect, text
+from sqlalchemy import Connection, exists, inspect, literal, select, table, text
 
 from sediment_core.postgres_migrations import MigrationError
 
@@ -43,7 +43,9 @@ def refuse_facts(connection: Connection) -> None:
     populated = [
         name
         for name in tables
-        if connection.scalar(text(f"SELECT EXISTS (SELECT 1 FROM {name})"))
+        if connection.scalar(
+            select(exists(select(literal(1)).select_from(table(name))))
+        )
     ]
     if populated:
         raise MigrationError(

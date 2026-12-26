@@ -428,7 +428,7 @@ def test_stream_distinguishes_missing_empty_and_hidden_sessions(
     assert meta.sessions == ()
     assert meta.authorized_sessions == 4
     assert meta.visible_inference_calls == 0
-    assert meta.quarantined_inference_calls == 1
+    assert meta.quarantined_inference_calls == 0
 
 
 @pytest.mark.parametrize("discovery", [False, True])
@@ -459,7 +459,8 @@ def test_stream_empty_headers_have_exact_metadata_boundary(
     assert meta.quarantined_inference_calls == (len(scope) if quarantined else 0)
     if not discovery:
         assert not any(
-            sql.startswith("SELECT sessions.session_id") for sql, _, _ in recorded
+            sql.startswith("SELECT session_headers.session_id")
+            for sql, _, _ in recorded
         )
     monkeypatch.setattr(evidence, "CONTEXT_SCAN_METADATA_BYTES_LIMIT", exact - 1)
     with queries(postgres_engine) as recorded:
@@ -474,7 +475,7 @@ def test_stream_empty_headers_have_exact_metadata_boundary(
     }
     assert not content_queries(recorded)
     assert not any(
-        sql.startswith("SELECT sessions.session_id") for sql, _, _ in recorded
+        sql.startswith("SELECT session_headers.session_id") for sql, _, _ in recorded
     )
 
 
@@ -516,7 +517,7 @@ def test_stream_discovery_preflights_header_source_before_transfer(
     }
     assert not content_queries(recorded)
     assert not any(
-        sql.startswith("SELECT sessions.session_id") for sql, _, _ in recorded
+        sql.startswith("SELECT session_headers.session_id") for sql, _, _ in recorded
     )
 
 
