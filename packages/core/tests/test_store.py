@@ -2752,3 +2752,54 @@ def test_session_summary_plans(postgres_store, postgres_engine):
                     )
                     for line in rows
                 ), (name, kind, rows)
+
+
+@pytest.mark.serial
+def test_discovery_stops_at_the_first_visible_fact(postgres_store, postgres_engine):
+    """A long Session costs an index probe, not a scan of its Facts."""
+    size = 5000
+    postgres_store.store_decision(_decision(decision_id="long", session_id="long"))
+    table = store_module._STORED_TABLES[FactTable.DEVELOPER_DECISIONS]
+    names = [column.name for column in table.c if column.computed is None]
+    values = [
+        f"{name} || i" if name in ("decision_id", "call_id") else name for name in names
+    ]
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"INSERT INTO developer_decisions ({', '.join(names)}) "
+            f"SELECT {', '.join(values)} FROM developer_decisions, "
+            f"generate_series(1, {size}) i"
+        )
+        connection.exec_driver_sql("ANALYZE developer_decisions")
+    queries = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if "requested_sessions" in statement:
+            queries.append((statement, parameters))
+
+    event.listen(postgres_engine, "before_cursor_execute", capture)
+    try:
+        with postgres_store.read_snapshot() as snapshot:
+            with snapshot.stream_context_discovery_source(
+                "acme", {"long", "absent"}
+            ) as (metadata, items):
+                assert list(items) == []
+    finally:
+        event.remove(postgres_engine, "before_cursor_execute", capture)
+    assert [row.session_id for row in metadata.sessions] == ["long"]
+    assert len(queries) == 2
+
+    def rows_read(node):
+        own = 0
+        if node.get("Relation Name") == "developer_decisions":
+            own = node["Actual Loops"] * (
+                node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+            )
+        return own + sum(map(rows_read, node.get("Plans", ())))
+
+    with postgres_engine.connect() as connection:
+        for statement, parameters in queries:
+            [plan] = connection.exec_driver_sql(
+                "EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters
+            ).scalar_one()
+            assert rows_read(plan["Plan"]) < 10

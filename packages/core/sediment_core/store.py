@@ -3697,10 +3697,7 @@ class _FactSnapshot(_FactReadMixin):
     @contextmanager
     def _stream_context_scan(self, org_id, session_ids, commit, *, singleton_id=None):
         if singleton_id is None:
-            visible = _session_facts(org_id, session_ids=session_ids)
-            headers = (
-                select(visible.c.session_id).distinct().subquery("session_headers")
-            )
+            headers = _visible_sessions(org_id, session_ids).subquery("session_headers")
             # A fully hidden Session contributes no call counts to discovery.
             scope = select(headers.c.session_id).cte("visible_sessions")
         conditions = [
@@ -4561,7 +4558,6 @@ def _session_facts(
     org_id,
     *,
     session_id=None,
-    session_ids=None,
     as_of=None,
     include_quarantined=False,
     tables=_SESSION_FACT_TABLE_ORDER,
@@ -4583,12 +4579,37 @@ def _session_facts(
             )
         if session_id is not None:
             branch = branch.where(c.session_id == session_id)
-        if session_ids is not None:
-            branch = branch.where(c.session_id.in_(session_ids))
         if as_of is not None:
             branch = branch.where(c.captured_at <= as_of)
         branches.append(branch)
     return union_all(*branches).subquery("session_facts")
+
+
+def _visible_sessions(org_id, session_ids):
+    """Probe each requested Session, stopping at its first visible Fact.
+
+    The order binds each probe to the Session receipt index. For EXISTS, the
+    planner expects an early match and can scan the whole table instead.
+    """
+    requested = select(
+        func.unnest(literal(sorted(session_ids), type_=ARRAY(Text))).label("session_id")
+    ).subquery("requested_sessions")
+    probes = []
+    for kind in _SESSION_FACT_TABLE_ORDER:
+        table = _STORED_TABLES[kind]
+        probes.append(
+            select(table.c.captured_at)
+            .where(
+                *_fact_conditions(org_id, kind, False, table),
+                table.c.session_id == requested.c.session_id,
+            )
+            .order_by(table.c.captured_at)
+            .limit(1)
+            .correlate(requested)
+            .scalar_subquery()
+            .is_not(None)
+        )
+    return select(requested.c.session_id).where(or_(*probes))
 
 
 def _session_present(org_id, session_id, visible_calls):
