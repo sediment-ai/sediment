@@ -39,7 +39,12 @@ A repeated source or natural key returns the retained Fact ID. When a source key
 arrives with different content, the first Fact stays. The receipt reports a
 conflict. `POST /v1/events` counts it as `source_event_conflict`, and `POST /v1/logs`
 logs it under `conflicts`. The comparison excludes the local Fact ID, `captured_at`
-and the server's audit fields.
+and the server's audit fields. PostgreSQL compares the content and returns
+the retained ID and conflict flag without sending the stored text back.
+
+A single transaction stores the Developer decisions and Vendor retention
+observations from one OTLP batch. If a write fails, retries see neither half
+of that batch.
 
 ### Identity matrix
 

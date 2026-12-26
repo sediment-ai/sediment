@@ -91,10 +91,11 @@ The existing finite-number replay semantics remain unchanged.
 Partial artifact bundles may omit Attributed completions or whole Rollouts;
 they retain the full identity population. A cut-down Rollout is invalid.
 
-ADR 0015's retention-score exception remains exact: within each artifact view,
-Decision copies agree. Across views, only a captured Rollout null score may
-become one consistent non-null Attributed completion score. Validation never
-fills the Rollout score or repairs any Fact. All other captured fields agree.
+In v8, copies of a Developer decision agree across Rollouts and Attributed
+completions. Only Attributed completions carry derived edit retention. Every
+appearance of a decision in those completions must agree on the score, source
+and observation IDs, or all must omit retention for that decision. Each score
+cites at least one observation, with distinct IDs in sorted order.
 
 ### Public boundaries
 

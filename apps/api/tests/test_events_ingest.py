@@ -497,3 +497,31 @@ def test_events_oversized_body_returns_413(
         ).status_code
         == 401
     )
+
+
+@pytest.mark.parametrize(
+    "invalid_context",
+    [
+        {"context_coverage": "complete", "context_before": ""},
+        {"context_coverage": "partial"},
+        {"context_before": "line"},
+    ],
+)
+def test_invalid_edit_context_preserves_valid_siblings(client, invalid_context):
+    payload = _batch(
+        _decision_event(),
+        _observation_event(**invalid_context),
+        _observation_event(
+            context_coverage="complete", context_before="", context_after=""
+        ),
+    )
+    response = client.post("/v1/events", json=payload, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json() == {
+        "stored": 2,
+        "duplicates": 0,
+        "skipped": {"invalid_event": 1},
+    }
+    assert len(_store().read_decisions(settings.org_id)) == 1
+    [edit] = _store().read_edit_observations(settings.org_id)
+    assert edit.context_before == edit.context_after == ""

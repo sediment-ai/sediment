@@ -1460,8 +1460,14 @@ def _check_artifact_fields(row: object) -> None:
         _ARTIFACT_KEYS.validate_python(
             (row.org_id, row.session_id, row.inference_call_id)
         )
-        if not all(0.0 <= r.edit_retention_score <= 1.0 for r in row.edit_retentions):
-            raise ValueError("edit retention score is outside its bounds")
+        for retention in row.edit_retentions:
+            if not 0.0 <= retention.edit_retention_score <= 1.0:
+                raise ValueError("edit retention score is outside its bounds")
+            ids = retention.observation_ids
+            if not ids or tuple(sorted(set(ids))) != ids:
+                raise ValueError(
+                    "edit retention requires sorted, distinct observation IDs"
+                )
         if row.abandonment is None:
             _ATTRIBUTION_FIELDS.validate_python(
                 (row.repo, row.commit_sha, row.file_path, row.similarity_score)
@@ -1689,6 +1695,7 @@ class _BundleConsistencyState:
     carried_outcomes: dict[str, CIOutcome] = field(default_factory=dict)
     attempts_by_commit: dict[CommitKey, set[str]] = field(default_factory=dict)
     artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
+    retention_claims: dict[str, bytes | None] = field(default_factory=dict)
     attributed_decisions: dict[str, DeveloperDecision] = field(default_factory=dict)
     referenced: set[str] = field(default_factory=set)
 
@@ -1838,6 +1845,17 @@ class _BundleConsistencyState:
             self.check_common_artifact(
                 row, attributed=True, identity=identity, row_key=row_key
             )
+            claims = {
+                item.decision_id: _canonical_digest(item)
+                for item in row.edit_retentions
+            }
+            for decision in row.decisions:
+                key = decision.decision_id
+                claim = claims.get(key)
+                if self.retention_claims.setdefault(key, claim) != claim:
+                    raise BundleValidationError(
+                        f"{identity}: conflicting edit retention for decision_id {key!r}"
+                    )
             commits: set[CommitKey] = set()
             if row.abandonment is None:
                 commit = self.context.commit_key(

@@ -117,6 +117,12 @@
 
 ### Fixed
 
+- Skip invalid edit context without losing valid events. Store OTLP decisions
+  and vendor scores atomically. Check retries without fetching stored file
+  contents (#597).
+- Keep decisions from distinct source events and order snapshots by instant
+  across clock changes. Reject inconsistent retention evidence in v8 bundles
+  (#597).
 - Count distinct matching evidence per Session in discovery. Repeated
   conversation history still counts toward scan limits. Keyword policy 2
   separates retrieval tokenization from Attribution. Update the API and pi

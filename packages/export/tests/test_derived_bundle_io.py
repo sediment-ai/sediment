@@ -1732,3 +1732,59 @@ def test_reader_accepts_no_leftover_alias_proof(tmp_path):
     path.write_text(json.dumps(manifest))
     with pytest.raises(BundleValidationError):
         read_derived_bundle(source)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"edit_retention_score": 1.0},
+        {"retention_source": "vendor_retention"},
+        {"observation_ids": ("different",)},
+        None,
+    ],
+)
+def test_retention_agrees_across_files_before_training(tmp_path, change):
+    from sediment_export.bounded_training import project_training_bundle
+
+    low = _retention(0.0)
+    bundle = _retained_bundle(low)
+    decision = _decision(verdict_kind="implicit_apply")
+    row = replace(bundle.attributed_completions[0], decisions=[decision])
+    sibling = replace(row, file_path="second.py")
+    valid = replace(bundle, rollouts=(), attributed_completions=(row, sibling))
+    write_derived_bundle(valid, tmp_path / "valid")
+    assert read_derived_bundle(tmp_path / "valid") == valid
+    scores = () if change is None else (replace(low, **change),)
+    conflict = replace(sibling, edit_retentions=scores)
+    for rows in ((row, conflict), (conflict, row)):
+        invalid = replace(valid, attributed_completions=rows)
+        with pytest.raises(BundleValidationError, match="retention"):
+            write_derived_bundle(invalid, tmp_path / "invalid")
+        with (
+            pytest.raises(BundleValidationError, match="retention"),
+            project_training_bundle(invalid, objective="sft"),
+        ):
+            pytest.fail("published contradictory evidence")
+
+    def mutate(record):
+        if change is None:
+            record["edit_retentions"] = []
+        else:
+            record["edit_retentions"][0].update(change)
+
+    _rewrite_record(tmp_path / "valid", "attributed_completions", mutate)
+    with pytest.raises(BundleValidationError, match="retention"):
+        read_derived_bundle(tmp_path / "valid")
+
+
+@pytest.mark.parametrize("ids", [[], ["a", "a"], ["b", "a"]])
+def test_retention_requires_nonempty_distinct_ordered_evidence(tmp_path, ids):
+    destination = tmp_path / "retention"
+    write_derived_bundle(_retained_bundle(_retention()), destination)
+    _rewrite_record(
+        destination,
+        "attributed_completions",
+        lambda row: row["edit_retentions"][0].update(observation_ids=ids),
+    )
+    with pytest.raises(BundleValidationError, match="retention"):
+        read_derived_bundle(destination)

@@ -457,3 +457,21 @@ def test_dropping_an_owner_would_invent_uniqueness() -> None:
     decision = _decision("tool-dup", file_path="a.py")
     assert not join_decisions_by_call_ref(calls, [decision])
     assert join_decisions_by_call_ref(calls[:1], [decision])
+
+
+@pytest.mark.parametrize(
+    "first,second", [("a", "b"), ("a", None), (None, "b"), ("a", "a")]
+)
+def test_pathless_decisions_require_matching_source_identity(first, second):
+    call = _inference_call("s1", "call-1")
+    pathless = _decision("call-1", file_path=None).model_copy(
+        update={"source_event_id": first}
+    )
+    named = _decision("call-1", file_path="a.py").model_copy(
+        update={"source_event_id": second}
+    )
+    expected = [named] if first == second else _ordered(pathless, named)
+    for pair in permutations([pathless, named]):
+        assert join_decisions_by_call_ref([call], pair) == {
+            call.inference_call_id: expected
+        }

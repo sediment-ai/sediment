@@ -80,7 +80,7 @@ def drop_subsumed_pathless_decisions(
     file. No UNIQUE index can express "absent equals any of these", so storage
     keeps both shapes and this Derivation collapses them.
 
-    Everything except the path must match, including the event time. A refusal
+    The source event ID and time must match, including an absent ID. A refusal
     and a later approval of one call differ in verdict and time, so both stay.
     Without a call reference and a time, two rows aren't proven to be one
     decision, so both stay too.
@@ -92,6 +92,7 @@ def drop_subsumed_pathless_decisions(
         return (
             decision.org_id,
             decision.agent_harness,
+            decision.source_event_id,
             decision.call_ref,
             decision.verdict_kind,
             decision.interaction_mode,

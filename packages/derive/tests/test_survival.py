@@ -872,3 +872,24 @@ def test_external_lines_after_collapses_multiedit_parts() -> None:
     totals = external_lines_after(observations)
     assert totals[_key("toolu-1", "app.py")] == (4, 2)
     assert totals[_key("toolu-2", "app.py")] == (3, 0)
+
+
+def test_latest_snapshot_uses_the_instant_across_a_repeated_hour():
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("Europe/London")
+    early = _outcome(
+        observed_at=datetime(2026, 10, 25, 1, 50, tzinfo=zone, fold=0),
+        observed_file_text="a",
+    )
+    late = _outcome(
+        observed_at=datetime(2026, 10, 25, 1, 10, tzinfo=zone, fold=1),
+        observed_file_text="b",
+    )
+    for snapshots in ([early, late], [late, early]):
+        assert latest_snapshots(snapshots) == [late]
+        [fate] = derive_fates(
+            snapshots, lambda applied, observed: float(applied == observed)
+        )
+        assert fate.observation_id == late.observation_id
+        assert fate.score == 0.0

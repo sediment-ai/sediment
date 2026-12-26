@@ -2687,13 +2687,12 @@ _CLIENT_FACT_TABLES: dict[type, FactTable] = {
     RetryLinkage: FactTable.RETRY_LINKAGES,
     VendorRetentionObservation: FactTable.VENDOR_RETENTION_OBSERVATIONS,
 }
-_SessionFactT = TypeVar(
-    "_SessionFactT",
-    DeveloperDecision,
-    EditObservation,
-    RejectedEdit,
-    RetryLinkage,
-    VendorRetentionObservation,
+type _SessionFact = (
+    DeveloperDecision
+    | EditObservation
+    | RejectedEdit
+    | RetryLinkage
+    | VendorRetentionObservation
 )
 
 
@@ -2728,22 +2727,41 @@ def _retained_session_facts(
         for column in table.c
         if column.name != primary_key and column.name not in _RECEIPT_COLUMNS
     ]
-    columns = _identity_columns(table, primary_key)
-    incoming = (
-        func.unnest(
-            *(
-                literal([row[c.name] for row in missed.values()], type_=ARRAY(c.type))
-                for c in columns
-            )
-        )
-        .table_valued(
-            *(sql_column(c.name, c.type) for c in columns), with_ordinality="position"
-        )
-        .render_derived(name="incoming")
-    )
+    identity = _identity_columns(table, primary_key)
     positions = list(missed)
     retained: dict[int, tuple[str, bool]] = {}
     for key in keys:
+        if key.source and not any(
+            row["source_event_id"] is not None for row in missed.values()
+        ):
+            continue
+        columns = content if key.source else identity
+        incoming = (
+            func.unnest(
+                *(
+                    literal(
+                        [row[c.name] for row in missed.values()], type_=ARRAY(c.type)
+                    )
+                    for c in columns
+                )
+            )
+            .table_valued(
+                *(sql_column(c.name, c.type) for c in columns),
+                with_ordinality="position",
+            )
+            .render_derived(name="incoming")
+        )
+        # Compare on the server. Many small retries can name the same large snapshot.
+        conflict = (
+            or_(
+                *(
+                    column.is_distinct_from(incoming.c[column.name])
+                    for column in content
+                )
+            )
+            if key.source
+            else false()
+        )
         applies = [
             condition
             for relation in (incoming, table)
@@ -2753,7 +2771,7 @@ def _retained_session_facts(
             select(
                 incoming.c.position,
                 table.c[primary_key].label("retained_id"),
-                *(content if key.source else ()),
+                conflict.label("conflict"),
             )
             .select_from(incoming)
             .join(
@@ -2771,12 +2789,53 @@ def _retained_session_facts(
         )
         for row in connection.execute(statement).mappings():
             position = positions[row["position"] - 1]
-            conflict = key.source and any(
-                _instant(row[c.name]) != _instant(missed[position][c.name])
-                for c in content
-            )
-            retained.setdefault(position, (row["retained_id"], conflict))
+            retained.setdefault(position, (row["retained_id"], row["conflict"]))
     return retained
+
+
+def _insert_session_rows(
+    connection: Connection, fact_table: FactTable, rows: list[dict[str, object]]
+) -> list[SessionFactReceipt]:
+    """Insert one table's rows and resolve duplicates inside the batch transaction."""
+    table = _STORED_TABLES[fact_table]
+    primary_key = _FACT_PRIMARY_KEYS[fact_table].name
+    identity = _identity_columns(table, primary_key)
+    # Every prepared field emits one bind; DO NOTHING and RETURNING add none.
+    # Leave headroom below PostgreSQL's 65,535-parameter protocol limit.
+    rows_per_statement = 60_000 // len(rows[0])
+    stored: list[bool] = []
+    retained: dict[int, tuple[str, bool]] = {}
+    for offset in range(0, len(rows), rows_per_statement):
+        chunk = rows[offset : offset + rows_per_statement]
+        # Two inputs can share a Fact ID when only the second one is new.
+        returned = Counter(
+            tuple(map(_instant, row))
+            for row in connection.execute(
+                insert(table)
+                .values(chunk)
+                .on_conflict_do_nothing()
+                .returning(*identity)
+            )
+        )
+        for values in chunk:
+            key = tuple(_instant(values[column.name]) for column in identity)
+            stored.append(returned[key] > 0)
+            returned[key] -= 1
+    missed = {
+        position: rows[position]
+        for position, did_store in enumerate(stored)
+        if not did_store
+    }
+    if missed:
+        retained = _retained_session_facts(connection, table, primary_key, missed)
+    receipts = []
+    for position, did_store in enumerate(stored):
+        if did_store:
+            receipts.append(SessionFactReceipt(rows[position][primary_key], True))
+        else:
+            retained_id, conflict = retained[position]
+            receipts.append(SessionFactReceipt(retained_id, False, conflict))
+    return receipts
 
 
 class FactStore(_FactReadMixin):
@@ -2940,11 +2999,11 @@ class FactStore(_FactReadMixin):
 
     def store_session_facts(
         self,
-        facts: Sequence[_SessionFactT],
+        facts: Sequence[_SessionFact],
         *,
         source: AttestationSource | None = None,
     ) -> list[SessionFactReceipt]:
-        """Store one type of client Fact and return a receipt for each.
+        """Store client Facts atomically and return receipts in input order.
 
         A UNIQUE index decides every duplicate. The lookup of the retained row
         runs after INSERT, so PostgreSQL has waited for a concurrent writer.
@@ -2952,70 +3011,43 @@ class FactStore(_FactReadMixin):
         self._check_source(source, AttestationSource.CLIENT)
         if not facts:
             return []
-        fact_table = _CLIENT_FACT_TABLES[type(facts[0])]
-        table = _STORED_TABLES[fact_table]
-        primary_key = _FACT_PRIMARY_KEYS[fact_table].name
-        identity = _identity_columns(table, primary_key)
         redacted = [redact_fact(fact) for fact in facts]
         rows = [_stored_values(fact) for fact, _counts in redacted]
-        # Every prepared field emits one bind; DO NOTHING and RETURNING add none.
-        # Leave headroom below PostgreSQL's 65,535-parameter protocol limit.
-        rows_per_statement = 60_000 // len(rows[0])
-        stored: list[bool] = []
-        retained: dict[int, tuple[str, bool]] = {}
+        groups: dict[FactTable, list[int]] = defaultdict(list)
+        for position, fact in enumerate(facts):
+            groups[_CLIENT_FACT_TABLES[type(fact)]].append(position)
+        results: dict[int, SessionFactReceipt] = {}
         with self._engine.begin() as connection:
-            for offset in range(0, len(rows), rows_per_statement):
-                chunk = rows[offset : offset + rows_per_statement]
-                # Two inputs can share a Fact ID when only the second one is new.
-                returned = Counter(
-                    tuple(map(_instant, row))
-                    for row in connection.execute(
-                        insert(table)
-                        .values(chunk)
-                        .on_conflict_do_nothing()
-                        .returning(*identity)
-                    )
+            for fact_table, positions in sorted(groups.items()):
+                receipts = _insert_session_rows(
+                    connection, fact_table, [rows[i] for i in positions]
                 )
-                for values in chunk:
-                    key = tuple(_instant(values[column.name]) for column in identity)
-                    stored.append(returned[key] > 0)
-                    returned[key] -= 1
-            missed = {
-                position: rows[position]
-                for position, did_store in enumerate(stored)
-                if not did_store
-            }
-            if missed:
-                retained = _retained_session_facts(
-                    connection, table, primary_key, missed
-                )
+                results.update(zip(positions, receipts, strict=True))
             identities = {
-                (values["org_id"], values["session_id"])
-                for values, did_store in zip(rows, stored, strict=True)
-                if did_store
+                (fact.org_id, fact.session_id)
+                for i, fact in enumerate(facts)
+                if results[i].stored
             }
             for org_id, session_id in sorted(identities):
                 connection.execute(_session_insert(org_id, session_id))
-        receipts = []
-        for position, (values, (_, counts), did_store) in enumerate(
-            zip(rows, redacted, stored, strict=True)
-        ):
-            fact_id = values[primary_key]
+        ordered = []
+        for i, (fact, counts) in enumerate(redacted):
+            receipt = results[i]
+            ordered.append(receipt)
+            fact_table = _CLIENT_FACT_TABLES[type(fact)]
             _log_redaction(
-                table=fact_table, fact_id=fact_id, counts=counts, stored=did_store
+                table=fact_table,
+                fact_id=rows[i][_FACT_PRIMARY_KEYS[fact_table].name],
+                counts=counts,
+                stored=receipt.stored,
             )
-            if did_store:
-                receipts.append(SessionFactReceipt(fact_id, True))
-                continue
-            retained_id, conflict = retained[position]
-            receipts.append(SessionFactReceipt(retained_id, False, conflict))
-            if conflict:
+            if receipt.conflict:
                 logger.warning(
                     "source_event_conflict fact_table=%s fact_id=%s",
                     fact_table.value,
-                    retained_id,
+                    receipt.fact_id,
                 )
-        return receipts
+        return ordered
 
     @contextmanager
     def _repository_write_tx(self) -> Iterator[Connection]:
@@ -3032,7 +3064,7 @@ class FactStore(_FactReadMixin):
                 connection, fact, fact_table, _stored_values(fact)
             )
 
-    def _store_or_raise(self, facts: Sequence[_SessionFactT]) -> list[bool]:
+    def _store_or_raise(self, facts: Sequence[_SessionFact]) -> list[bool]:
         """Offline writes: valid siblings commit, then a conflict raises."""
         receipts = self.store_session_facts(facts)
         if any(receipt.conflict for receipt in receipts):

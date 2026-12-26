@@ -116,11 +116,11 @@ def _store_translated(
     store: FactStore, capture: OTLPCaptureResult, source: AttestationSource
 ) -> dict[str, list[SessionFactReceipt]]:
     """Store one translated external OTLP batch outside the event loop."""
+    decisions = len(capture.decisions)
+    receipts = store.store_session_facts(
+        [*capture.decisions, *capture.vendor_retention_observations], source=source
+    )
     return {
-        "developer_decisions": store.store_session_facts(
-            capture.decisions, source=source
-        ),
-        "vendor_retention_observations": store.store_session_facts(
-            capture.vendor_retention_observations, source=source
-        ),
+        "developer_decisions": receipts[:decisions],
+        "vendor_retention_observations": receipts[decisions:],
     }

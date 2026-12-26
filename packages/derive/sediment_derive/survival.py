@@ -117,7 +117,11 @@ def latest_snapshots(observations: Iterable[EditObservation]) -> list[EditObserv
 
     def order(item: EditObservation) -> tuple[bool, datetime, str]:
         observed = item.observed_at or datetime.min.replace(tzinfo=UTC)
-        return item.observed_at is not None, observed, item.observation_id
+        return (
+            item.observed_at is not None,
+            observed.astimezone(UTC),
+            item.observation_id,
+        )
 
     for item in observations:
         key = part(item)

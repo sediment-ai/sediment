@@ -344,28 +344,26 @@ def validate_native_events(
             continue
         try:
             event = _EVENT_ADAPTER.validate_python(item)
+            fields = event.model_dump(exclude={"kind"})
+            match event:
+                case DeveloperDecisionEvent():
+                    decisions.append(DeveloperDecision(org_id=org_id, **fields))
+                case EditObservationEvent():
+                    observations.append(EditObservation(org_id=org_id, **fields))
+                case RejectedEditEvent():
+                    rejected.append(RejectedEdit(org_id=org_id, **fields))
+                case RetryLinkageEvent():
+                    retry_linkages.append(RetryLinkage(org_id=org_id, **fields))
+                case SessionCommitObservationEvent():
+                    commit_observations.append(
+                        SessionCommitObservation(org_id=org_id, **fields)
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
         except ValidationError as exc:
             _record_skip(
                 skips, _skip_reason(exc), org_id=org_id, position=position, kind=kind
             )
-            continue
-
-        fields = event.model_dump(exclude={"kind"})
-        match event:
-            case DeveloperDecisionEvent():
-                decisions.append(DeveloperDecision(org_id=org_id, **fields))
-            case EditObservationEvent():
-                observations.append(EditObservation(org_id=org_id, **fields))
-            case RejectedEditEvent():
-                rejected.append(RejectedEdit(org_id=org_id, **fields))
-            case RetryLinkageEvent():
-                retry_linkages.append(RetryLinkage(org_id=org_id, **fields))
-            case SessionCommitObservationEvent():
-                commit_observations.append(
-                    SessionCommitObservation(org_id=org_id, **fields)
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
 
     return NativeEventsResult(
         decisions=decisions,

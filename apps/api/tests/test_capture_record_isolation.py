@@ -556,3 +556,38 @@ def test_github_invalid_identity_declines_whole_fact(
     store = app.state.fact_store
     assert store.read_pushes(settings.org_id) == []
     assert store.read_ci_outcomes(settings.org_id) == []
+
+
+def test_otlp_vendor_write_failure_rolls_back_whole_batch(client, postgres_engine):
+    fixtures = Path(__file__).resolve().parents[3] / "packages/capture/tests/fixtures"
+    payload = json.loads((fixtures / "otlp/copilot/edit_survival.json").read_text())
+    payload["resourceLogs"].extend(_payload(_record("sibling"))["resourceLogs"])
+    store = app.state.fact_store
+    org = settings.org_id
+    with postgres_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "ALTER TABLE vendor_retention_observations ADD CONSTRAINT reject_score "
+            "CHECK (metric_kind <> 'no_revert')"
+        )
+    try:
+        response = client.post("/v1/logs", json=payload, headers=AUTH)
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE vendor_retention_observations DROP CONSTRAINT reject_score"
+            )
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "database_operation_failed"
+    assert store.read_decisions(org) == []
+    assert store.read_vendor_retention_observations(org) == []
+    assert store.read_sessions(org) == []
+    with postgres_engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql("SELECT count(*) FROM sessions").scalar_one()
+            == 0
+        )
+    for _ in range(2):
+        assert client.post("/v1/logs", json=payload, headers=AUTH).status_code == 200
+        assert len(store.read_decisions(org)) == 2
+        assert len(store.read_vendor_retention_observations(org)) == 2
+        assert len(store.read_sessions(org)) == 2

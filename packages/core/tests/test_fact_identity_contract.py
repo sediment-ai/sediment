@@ -486,3 +486,46 @@ def test_undated_events_follow_dated_ones_in_the_timeline(postgres_store):
     receipts(postgres_store, decision(), decision(file_path="a.py", occurred_at=T0))
     dossier = postgres_store.read_session_dossier("acme", "session")
     assert [event.occurred_at for event in dossier.timeline] == [T0, None]
+
+
+def test_source_conflicts_return_only_compact_receipts(postgres_engine):
+    from sqlalchemy import event
+
+    store = FactStore(postgres_engine)
+    original = observation(
+        source_event_id="stable", observed_file_text="x" * (256 * 1024)
+    )
+    [first] = receipts(store, original)
+    projections = []
+
+    def capture_columns(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SELECT") and "incoming" in statement:
+            projections.append(tuple(column.name for column in cursor.description))
+
+    event.listen(postgres_engine, "after_cursor_execute", capture_columns)
+    try:
+        repeated = [observation(source_event_id="stable") for _ in range(64)]
+        results = receipts(
+            store, *repeated, original.model_copy(update={"observation_id": "other"})
+        )
+    finally:
+        event.remove(postgres_engine, "after_cursor_execute", capture_columns)
+    assert all(not row.stored and row.fact_id == first.fact_id for row in results)
+    assert [row.conflict for row in results] == [True] * 64 + [False]
+    assert projections
+    assert all(
+        set(names) <= {"position", "retained_id", "conflict"} for names in projections
+    )
+
+
+def test_mixed_session_fact_receipts_follow_input_order(postgres_store):
+    score = retention(source_event_id="metric")
+    choice = decision(source_event_id="choice")
+    changed = retention(source_event_id="metric", score=0.25)
+    results = receipts(postgres_store, score, choice, changed, choice)
+    assert [(row.fact_id, row.stored, row.conflict) for row in results] == [
+        (score.retention_observation_id, True, False),
+        (choice.decision_id, True, False),
+        (score.retention_observation_id, False, True),
+        (choice.decision_id, False, False),
+    ]
