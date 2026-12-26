@@ -44,6 +44,7 @@ def _seed(store, *, captured_at: datetime | None = None) -> None:
                     output_messages=[],
                     duration_ms=5_000,
                     observed_at=T0 + timedelta(seconds=end_s),
+                    captured_at=T0 + timedelta(seconds=end_s),
                 )
             )
     store.store_compute_allocation(
@@ -80,7 +81,7 @@ def test_compute_report_table_names_arms_comparisons_and_skips(
         "randomized: True",
         "elapsed_ms:",
         "-40000",
-        "policy_version: 1",
+        "policy_version: 2",
         "quarantine_revision: 0",
     ):
         assert field in output

@@ -48,6 +48,7 @@ def test_model_report_generators_keep_direct_decisions_and_fates_without_commits
             )
         ],
         observed_at=occurred,
+        captured_at=occurred,
     )
     decisions = [
         DeveloperDecision(
@@ -251,7 +252,7 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
         repo="acme/repo",
         clone_url="https://example.com/acme/repo.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=old_head,
         captured_at=end - timedelta(days=20),
         **repo_identity,
@@ -282,6 +283,7 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
             input_messages=[],
             output_messages=[],
             observed_at=old_push.captured_at,
+            captured_at=old_push.captured_at,
         )
     )
     postgres_store.store_session_commit_observation(
@@ -290,7 +292,6 @@ def test_operational_model_report_note_snapshot_covers_baseline_sessions(
             session_id="baseline-session",
             repo="acme/repo",
             commit_sha=old_head,
-            source_push_id=old_push.push_id,
             captured_at=end - timedelta(days=19),
             **repo_identity,
         )
@@ -377,6 +378,7 @@ def test_scoped_model_service_keeps_cohort_when_evidence_cutoff_advances(
                 input_messages=[],
                 output_messages=[],
                 observed_at=observed_at,
+                captured_at=observed_at,
             )
         )
     report = generate_operational_model_report(
@@ -427,6 +429,7 @@ def test_public_reports_do_not_materialize_large_unused_histories(
                 ],
                 raw={"content": payload},
                 observed_at=boundary - timedelta(days=1),
+                captured_at=boundary - timedelta(days=1),
             )
         )
     del payload
@@ -494,6 +497,7 @@ def test_model_trailing_window_matches_pure_builder_at_both_bounds(
             input_messages=[],
             output_messages=[],
             observed_at=instant,
+            captured_at=instant,
         )
         postgres_store.store_inference_call(call)
         calls.append(call)
@@ -545,7 +549,7 @@ def test_history_counts_decisions_without_visible_calls_only_through_as_of(
         repo="acme/repo",
         clone_url="https://github.com/acme/repo.git",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=end,
         repository_provider="github",
@@ -559,7 +563,6 @@ def test_history_counts_decisions_without_visible_calls_only_through_as_of(
             session_id="committed",
             repo=push.repo,
             commit_sha=push.after_sha,
-            source_push_id=push.push_id,
             captured_at=end,
             repository_provider="github",
             repository_host="github.com",
@@ -608,6 +611,7 @@ def test_history_uses_projected_evidence_and_only_scores_calls_near_pushes(
                 input_messages=[],
                 output_messages=[],
                 observed_at=instant,
+                captured_at=instant,
             )
         )
     scored = []
@@ -643,7 +647,7 @@ def test_history_uses_projected_evidence_and_only_scores_calls_near_pushes(
             repo="acme/repo",
             clone_url="https://github.com/acme/repo.git",
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="a" * 40,
             captured_at=at,
             repository_provider="github",
@@ -692,6 +696,7 @@ def test_model_report_payload_matches_hydrated_report_without_rereading_raw_deci
                 )
             ],
             observed_at=occurred,
+            captured_at=occurred,
         )
     )
     postgres_store.store_decision(

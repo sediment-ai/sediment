@@ -354,7 +354,7 @@ def generate_merge_retention_report_result(
             )
             attachments = join_decisions_by_call_id_result(
                 snapshot.read_inference_call_identities(
-                    org_id, observed_through=as_of, limit=50_000
+                    org_id, captured_through=as_of, limit=50_000
                 ),
                 snapshot.read_decisions(org_id, captured_through=as_of, limit=50_000),
             )

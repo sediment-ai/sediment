@@ -33,7 +33,7 @@ def _decisions():
             call_id=f"call-{index}",
             occurred_at=boundary + timedelta(seconds=index),
             captured_at=boundary,
-            raw={"text": "exact\x00\ud800", "index": index},
+            raw={"text": "exact é🙂", "index": index},
         )
         for index in range(3)
     ]

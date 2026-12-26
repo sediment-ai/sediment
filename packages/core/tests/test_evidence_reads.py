@@ -4,11 +4,10 @@
 from datetime import UTC, datetime, timedelta
 from importlib.util import find_spec
 import json
-import math
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import event, func, select
+from sqlalchemy import Text, event, func, select, text
 
 from sediment_core import (
     FactTable,
@@ -39,6 +38,7 @@ def _call(identifier="call", *, org="acme", session="session", observed_at=T0):
         session_id=session,
         gateway_provider=GatewayProvider.LITELLM,
         observed_at=observed_at,
+        captured_at=observed_at,
         model="model",
         model_provider="provider",
         input_messages=[
@@ -135,14 +135,13 @@ def test_pure_evidence_projections_are_deterministic_and_keep_occurrences():
     ]
     refs = [p.reference for m in manifest.messages for p in m.parts]
     assert len(set(refs)) == 5
+    messages = {"input": call.input_messages, "output": call.output_messages}
     sources = {
-        (call.inference_call_id, side): evidence.EvidenceMessageSource(
-            T0, tuple(messages)
+        ref: evidence.EvidencePartSource(
+            T0, message.role, message.finish_reason, message.parts[ref.part_index]
         )
-        for side, messages in (
-            ("input", call.input_messages),
-            ("output", call.output_messages),
-        )
+        for ref in refs
+        for message in [messages[ref.side][ref.message_index]]
     }
     packet = evidence.project_evidence_read("session", 7, refs[::-1], sources)
     assert [item.reference for item in packet.items] == refs[::-1]
@@ -202,13 +201,14 @@ def test_parts_roundtrip_and_manifest_omit_content(postgres_store):
     )
     refs = [part.reference for message in manifest.messages for part in message.parts]
     result = postgres_store.read_evidence_parts("acme", call.session_id, refs)
+    [stored] = postgres_store.read_inference_calls("acme")
     assert [item.part for item in result.items] == [
         part
-        for message in call.input_messages + call.output_messages
+        for message in stored.input_messages + stored.output_messages
         for part in message.parts
     ]
     assert result.quarantine_revision == 0
-    assert manifest.messages[0].role == "user\x00\ud800"
+    assert manifest.messages[0].role == "user\ufffd\ufffd"
     serialized = TypeAdapter(evidence.EvidenceManifest).dump_python(
         manifest, mode="python"
     )
@@ -316,51 +316,58 @@ def test_source_preflight_refuses_before_transfer(
     assert not any(sql.startswith("SELECT inference_calls.") for sql in statements)
 
 
-def test_fetch_selects_and_counts_each_source_column_once(
+def test_part_budget_counts_only_the_selected_parts(
     postgres_store, postgres_engine, monkeypatch
 ):
+    """A small part stays readable beside history that exceeds the budget."""
     evidence = _contract()
     call = _call()
     call.input_messages = [
         InferenceMessage(role="user", parts=[TextPart(content="x" * 10000)])
     ]
     postgres_store.store_inference_call(call)
+    references = [_reference(part=0), _reference(part=1)]
     with postgres_engine.connect() as connection:
-        exact = connection.execute(
-            select(
-                func.octet_length(inference_calls.c.inference_call_id)
-                + func.octet_length(inference_calls.c.output_messages)
+        exact = connection.scalar(
+            text(
+                "SELECT sum(octet_length((output_messages#>ARRAY['0','parts',i])::text)"
+                " + octet_length(output_messages#>>'{0,role}')"
+                " + coalesce(octet_length(output_messages#>>'{0,finish_reason}'), 0))"
+                " FROM inference_calls, unnest(ARRAY['0','1']) i"
             )
-        ).scalar_one()
+        )
+    assert exact < 1000
     monkeypatch.setattr(evidence, "EVIDENCE_SOURCE_BYTES_LIMIT", exact)
     statements, record = _statements(postgres_engine)
     try:
-        result = postgres_store.read_evidence_parts(
-            "acme", "session", [_reference(part=0), _reference(part=1)]
-        )
+        result = postgres_store.read_evidence_parts("acme", "session", references)
     finally:
         event.remove(postgres_engine, "before_cursor_execute", record)
     assert len(result.items) == 2
-    content_sql = [
-        sql for sql in statements if sql.startswith("SELECT inference_calls.")
-    ]
-    assert content_sql
-    assert all(
-        "input_messages" not in sql
-        and ".raw" not in sql
-        and "user_id" not in sql
-        and ".model" not in sql
-        for sql in content_sql
-    )
-    assert all("output_messages" in sql for sql in content_sql)
+    [extraction] = [sql for sql in statements if "octet_length" in sql]
+    assert "jsonb" not in extraction.lower()
+    assert ".raw" not in extraction and "user_id" not in extraction
     monkeypatch.setattr(evidence, "EVIDENCE_SOURCE_BYTES_LIMIT", exact - 1)
     with pytest.raises(evidence.EvidenceReadError) as error:
-        postgres_store.read_evidence_parts("acme", "session", [_reference()])
+        postgres_store.read_evidence_parts("acme", "session", references)
     assert error.value.detail == {
         "reason": "evidence_source_limit",
         "bytes": exact,
         "limit": exact - 1,
     }
+
+
+def test_indexes_past_postgres_integers_are_absent_parts(postgres_store):
+    evidence = _contract()
+    postgres_store.store_inference_call(_call())
+    for reference in (
+        _reference(part=2**31),
+        _reference(message=2**40),
+        _reference(part=2**80),
+    ):
+        with pytest.raises(evidence.EvidenceReadError) as error:
+            postgres_store.read_evidence_parts("acme", "session", [reference])
+        assert error.value.detail["reason"] == "evidence_part_absent"
 
 
 @pytest.mark.parametrize("field", ["model", "model_provider", "inference_call_id"])
@@ -415,7 +422,13 @@ def test_unselected_nonfinite_does_not_change_finite_projection(postgres_store):
     nonfinite = postgres_store.read_evidence_parts(
         "acme", "session", [_reference(part=3)]
     )
-    assert math.isinf(nonfinite.items[0].part.result)
+    assert nonfinite.items[0].part.result is None
+    [stored] = postgres_store.read_inference_calls("acme")
+    assert (
+        "/output_messages/0/parts/3/result",
+        "nulled",
+        "non_finite_number",
+    ) in {(t.location, t.operation, t.reason) for t in stored.ingest_transformations}
 
 
 def test_response_contract_requires_every_declared_envelope_field():
@@ -452,7 +465,9 @@ def test_metadata_source_limit_exact_boundary(
         exact = connection.execute(
             select(
                 sum(
-                    func.coalesce(func.octet_length(inference_calls.c[name]), 0)
+                    func.coalesce(
+                        func.octet_length(inference_calls.c[name].cast(Text)), 0
+                    )
                     for name in columns
                 )
             )
@@ -477,8 +492,8 @@ def test_metadata_source_limit_exact_boundary(
     }
 
 
-def test_all_selected_source_groups_preflight_before_any_transfer(
-    postgres_store, postgres_engine, monkeypatch
+def test_one_budget_covers_every_selected_call_without_partial_content(
+    postgres_store, monkeypatch
 ):
     evidence = _contract()
     for identifier in ("input", "both", "output"):
@@ -489,56 +504,16 @@ def test_all_selected_source_groups_preflight_before_any_transfer(
         _reference("both"),
         _reference("output"),
     ]
-    statements, record = _statements(postgres_engine)
-    try:
-        packet = postgres_store.read_evidence_parts("acme", "session", references)
-    finally:
-        event.remove(postgres_engine, "before_cursor_execute", record)
-    assert len(packet.items) == 4
-    preflights = [
-        index for index, sql in enumerate(statements) if "octet_length" in sql
-    ]
-    transfers = [
-        index
-        for index, sql in enumerate(statements)
-        if sql.startswith("SELECT inference_calls.")
-    ]
-    assert len(preflights) == 3 and len(transfers) == 3
-    assert max(preflights) < min(transfers)
-    for index in transfers:
-        projection = statements[index].split("FROM", 1)[0]
-        assert ".raw" not in projection and "user_id" not in projection
-        assert "model_provider" not in projection and ".model" not in projection
-    # One aggregate budget covers all three disjoint selections.
-    with postgres_engine.connect() as connection:
-        sizes = (
-            connection.execute(
-                select(
-                    inference_calls.c.inference_call_id,
-                    func.octet_length(inference_calls.c.inference_call_id).label(
-                        "id_bytes"
-                    ),
-                    func.octet_length(inference_calls.c.input_messages).label(
-                        "input_bytes"
-                    ),
-                    func.octet_length(inference_calls.c.output_messages).label(
-                        "output_bytes"
-                    ),
-                )
-            )
-            .mappings()
-            .all()
-        )
-    exact = sum(
-        row["id_bytes"]
-        + (row["input_bytes"] if row["inference_call_id"] in ("input", "both") else 0)
-        + (row["output_bytes"] if row["inference_call_id"] in ("both", "output") else 0)
-        for row in sizes
-    )
+    packet = postgres_store.read_evidence_parts("acme", "session", references)
+    assert [item.reference for item in packet.items] == references
+    monkeypatch.setattr(evidence, "EVIDENCE_SOURCE_BYTES_LIMIT", 1)
+    with pytest.raises(evidence.EvidenceReadError) as error:
+        postgres_store.read_evidence_parts("acme", "session", references)
+    exact = error.value.detail["bytes"]
     monkeypatch.setattr(evidence, "EVIDENCE_SOURCE_BYTES_LIMIT", exact)
     assert (
-        len(postgres_store.read_evidence_parts("acme", "session", references).items)
-        == 4
+        postgres_store.read_evidence_parts("acme", "session", references).items
+        == packet.items
     )
     monkeypatch.setattr(evidence, "EVIDENCE_SOURCE_BYTES_LIMIT", exact - 1)
     with pytest.raises(evidence.EvidenceReadError):
@@ -610,19 +585,25 @@ def test_invalid_selection_refuses_before_sql_and_maximum_selection_succeeds(
     assert evidence.EVIDENCE_REFERENCE_LIMIT == 32
 
 
-def test_corrupt_selected_source_releases_snapshot(postgres_store, postgres_engine):
+def test_malformed_selected_part_releases_snapshot(postgres_store, postgres_engine):
     postgres_store.store_inference_call(_call())
     with postgres_engine.begin() as connection:
-        connection.execute(inference_calls.update().values(output_messages="not-json"))
+        connection.execute(
+            inference_calls.update().values(
+                output_messages=[
+                    {"role": "assistant", "parts": [{"type": "bogus"}] * 2}
+                ]
+            )
+        )
     checked_out = postgres_engine.pool.checkedout()
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(ValidationError):
         postgres_store.read_evidence_parts("acme", "session", [_reference()])
     assert postgres_engine.pool.checkedout() == checked_out
-    # The unselected corrupt side does not participate in an input-only read.
+    # The unselected malformed side does not participate in an input-only read.
     packet = postgres_store.read_evidence_parts(
         "acme", "session", [_reference(side="input", message=1)]
     )
-    assert packet.items[0].part.content == "goal\x00\ud800"
+    assert packet.items[0].part.content == "goal\ufffd\ufffd"
 
 
 @pytest.mark.parametrize("operation", ["inventory", "manifest", "parts"])

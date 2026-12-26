@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/facts/session-commit-observation/v5.json",
+  "title": "SessionCommitObservation",
+  "description": "The first observed Git-note Session-to-commit edge.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 2,
+      "type": "integer",
+      "description": "The Fact payload contract: 1 for stored legacy payloads, 2 for identity-capable payloads."
+    },
+    "repository_provider": {
+      "const": "github",
+      "type": "string",
+      "description": "Captured forge provider."
+    },
+    "repository_host": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Configured lowercase forge host."
+    },
+    "repository_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Immutable provider repository ID within its forge host."
+    },
+    "observation_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Stable id for this Session-to-commit observation."
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The deployment's tenant id, normalized. Bound to the server."
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The non-empty `owner/repo` that owns the observed commit, lowercased."
+    },
+    "commit_sha": {
+      "type": "string",
+      "description": "Full-length commit sha, lowercased."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The coding-agent session this belongs to (ADR 0002)."
+    },
+    "attestation": {
+      "enum": [
+        "client_self_asserted",
+        "gateway",
+        "ci_integration",
+        "platform",
+        "forge_hmac"
+      ],
+      "type": "string",
+      "description": "Authenticated source that the receiving API verified, assigned by the store over any payload claim."
+    },
+    "occurred_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it."
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When Sediment stored the fact, stamped server-side. Windows and ordering anchor on this, never on a client clock."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repository_provider",
+    "repository_host",
+    "repository_id",
+    "observation_id",
+    "org_id",
+    "repo",
+    "commit_sha",
+    "session_id",
+    "attestation",
+    "occurred_at",
+    "captured_at"
+  ]
+}

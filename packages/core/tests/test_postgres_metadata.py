@@ -47,7 +47,8 @@ def _postgres_sql(ddl: object) -> str:
 
 def interned_columns(table_name: str, model: type) -> set[str]:
     """Stored columns of a model whose identities and forge are interned."""
-    columns = set(model.model_fields)
+    # The JSON Schemas own payload versions, and push_commits holds the list.
+    columns = set(model.model_fields) - {"schema_version", "commit_shas"}
     for prefix in ("repository", "head_repository"):
         identity = {f"{prefix}_{part}" for part in ("provider", "host", "id")}
         if identity <= columns:
@@ -61,6 +62,7 @@ def test_postgres_metadata_defines_complete_fact_and_session_schema() -> None:
     assert set(metadata.tables) == {
         "sessions",
         "inference_call_aliases",
+        "push_commits",
         "repositories",
         *_FACT_MODELS,
     }
@@ -69,7 +71,12 @@ def test_postgres_metadata_defines_complete_fact_and_session_schema() -> None:
         if table_name == "fact_quarantine":
             columns.remove("quarantine_revision")
         if table_name == "inference_calls":
-            columns.remove("call_alias_count")
+            columns -= {
+                "call_alias_count",
+                "input_messages_bytes",
+                "output_messages_bytes",
+                "raw_bytes",
+            }
         assert columns == interned_columns(table_name, model)
 
     assert set(metadata.tables["inference_call_aliases"].c.keys()) == {
@@ -109,7 +116,7 @@ def test_postgres_metadata_uses_native_timestamps_booleans_and_identity() -> Non
     )
 
 
-def test_postgres_metadata_keeps_content_bearing_values_as_text() -> None:
+def test_postgres_metadata_stores_content_as_native_text_and_json() -> None:
     content_columns = {
         "inference_calls": {"input_messages", "output_messages", "raw"},
         "developer_decisions": {"raw"},
@@ -125,7 +132,16 @@ def test_postgres_metadata_keeps_content_bearing_values_as_text() -> None:
     for table_name, column_names in content_columns.items():
         table = metadata.tables[table_name]
         for column_name in column_names:
-            assert isinstance(table.c[column_name].type, Text)
+            expected = (
+                Text
+                if column_name in {"applied_text", "observed_file_text", "proposed"}
+                else postgresql.JSON
+            )
+            assert isinstance(table.c[column_name].type, expected)
+    # JSONB reorders keys and rewrites numbers, so no column may use it.
+    for table in metadata.tables.values():
+        assert not any(isinstance(c.type, postgresql.JSONB) for c in table.c)
+        assert "schema_version" not in table.c
 
 
 def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
@@ -170,8 +186,17 @@ def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
     allocation_sql = _postgres_sql(
         CreateIndex(indexes["uq_compute_allocations_natural"])
     )
-    assert "coalesce(cpu_millicores, 0)" in allocation_sql
-    assert "coalesce(memory_bytes, 0)" in allocation_sql
+    assert "nulls not distinct" in allocation_sql
+    assert "coalesce" not in allocation_sql
+    push_sql = _postgres_sql(CreateIndex(indexes["uq_pushes_natural"]))
+    assert "nulls not distinct" in push_sql
+    # Independent sources keep separate Facts; retries within one collapse.
+    for sql in (
+        ci_sql,
+        allocation_sql,
+        _postgres_sql(CreateIndex(indexes["uq_session_commit_observations_edge"])),
+    ):
+        assert "attestation" in sql
 
     edit_sql = _postgres_sql(CreateIndex(indexes["uq_edit_observations_call"]))
     assert "file_path" in edit_sql
@@ -186,13 +211,21 @@ def test_postgres_metadata_names_domain_check_constraints() -> None:
     }
     assert {
         "ck_sessions_observation_bounds",
-        "ck_inference_calls_schema_version",
         "ck_inference_calls_usage",
         "ck_decisions_edit_retention_score",
         "ck_edit_observations_external_counts",
-        "ck_ci_outcomes_schema_version",
         "ck_ci_outcomes_run_attempt",
-        "ck_ci_outcomes_pr_number",
+        "ck_ci_outcomes_pr_numbers",
+        "ck_ci_outcomes_run_url",
+        "ck_ci_outcomes_provider_result",
+        "ck_ci_outcomes_error_type",
+        "ck_ci_outcomes_reason",
+        "ck_ci_outcomes_source_event_type",
+        "ck_ci_outcomes_source_spec_version",
+        "ck_quarantine_reason",
+        "ck_ci_outcomes_attestation",
+        "ck_compute_allocations_attestation",
+        "ck_session_commit_observations_attestation",
     } <= constraint_names
 
 

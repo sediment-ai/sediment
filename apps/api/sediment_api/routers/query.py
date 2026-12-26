@@ -31,6 +31,7 @@ from pydantic import (
     model_validator,
 )
 from sediment_core import (
+    AttestationSource,
     CIOutcome,
     CIProvider,
     CIResult,
@@ -184,9 +185,9 @@ _SELECTION_ERRORS = {
 _CI_CONFLICT = {
     409: {
         "description": (
-            "The closed `detail.reason` is `repository_selector_ambiguous` or "
-            "`non_finite_number`. No partial result is emitted; stored Facts remain "
-            "intact."
+            "The closed `detail.reason` is `repository_selector_ambiguous`, "
+            "`contradictory_ci_receipts`, or `non_finite_number`. No partial result is "
+            "emitted; stored Facts remain intact."
         )
     }
 }
@@ -594,8 +595,8 @@ class ContextSelectedRequest(ContextRetrievalRequest):
         "complete coverage, closed part/Session exclusion counts, and at most "
         "eight candidate Sessions. Each has session_id, score, matched_parts, an "
         "exact EvidenceReadItem preview or null, and commit_match (observation_id, "
-        "source_push_id, captured_at) or null. Commit matches require a visible "
-        "exact source Push with equal provider identity. Complete visible source "
+        "captured_at) or null. Commit matches require a visible "
+        "observation with equal provider identity and commit. Complete visible source "
         "limits of 1000 calls, 64 MiB selected stored columns, 8 MiB per row, 8 "
         "MiB scan metadata, and 16384 parts apply across the entire grant. "
         "Streaming selection reserves at most 32 MiB of candidate state across the "
@@ -769,7 +770,8 @@ class SessionCIOutcomeSummary:
     run_url: str | None
     provider_result: str | None
     error_type: str | None
-    pr_number: int | None
+    pr_numbers: list[int]
+    attestation: AttestationSource
     captured_at: datetime
     commit_query: str
     repository_identity: RepositoryIdentity | None = None
@@ -778,14 +780,14 @@ class SessionCIOutcomeSummary:
 def _ci_schema_order(schema: dict) -> None:
     """Keep the published OpenAPI field order when adding reason by inheritance."""
     properties = schema["properties"]
-    if "reason" in properties and "pr_number" in properties:
+    if "reason" in properties and "pr_numbers" in properties:
         order = [name for name in properties if name != "reason"]
-        order.insert(order.index("pr_number"), "reason")
+        order.insert(order.index("pr_numbers"), "reason")
         schema["properties"] = {name: properties[name] for name in order}
     required = schema.get("required")
-    if isinstance(required, list) and "reason" in required and "pr_number" in required:
+    if isinstance(required, list) and "reason" in required and "pr_numbers" in required:
         required.remove("reason")
-        required.insert(required.index("pr_number"), "reason")
+        required.insert(required.index("pr_numbers"), "reason")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -885,7 +887,7 @@ class PushSummary:
     provider: ForgeProvider
     repo: str | None = None
     ref: str
-    before_sha: str
+    before_sha: str | None
     after_sha: str
     forced: bool
     captured_at: datetime
@@ -981,7 +983,8 @@ def _ci_summary_fields(outcome: CIOutcome, as_of: datetime | None) -> dict[str, 
         "run_url": outcome.run_url,
         "provider_result": outcome.provider_result,
         "error_type": outcome.error_type,
-        "pr_number": outcome.pr_number,
+        "pr_numbers": outcome.pr_numbers,
+        "attestation": outcome.attestation,
         "captured_at": outcome.captured_at,
         "commit_query": _commit_query_link(outcome, as_of),
         "repository_identity": repository_identity_of(outcome),
@@ -1117,7 +1120,9 @@ def _ci_repository(
     summary="One CI outcome identified by provider run and attempt.",
     description=(
         "Returns one metadata-only CI outcome and a commit-query path bound to its "
-        "identity and evidence boundary. Multiple forge namespaces require a "
+        "identity and evidence boundary. Independent receipts of one attempt answer "
+        "as one outcome when they agree, preferring the signed forge receipt. "
+        "Multiple forge namespaces require a "
         "complete repository provider/host/ID selector. An unknown identity "
         'returns 200 `{"found": false}` without disclosing another organization\'s '
         "rows."
@@ -1158,10 +1163,8 @@ def query_ci_outcome(
                     else None,
                     captured_through=boundary,
                 )
-    except RepositoryReadAmbiguous:
-        raise HTTPException(
-            status_code=409, detail={"reason": "repository_selector_ambiguous"}
-        ) from None
+    except RepositoryReadAmbiguous as exc:
+        raise HTTPException(status_code=409, detail={"reason": str(exc)}) from None
     if outcome is None:
         return _query_response(
             CIOutcomeNotFound(found=False), CIOutcomeFound | CIOutcomeNotFound
@@ -1708,7 +1711,7 @@ def _run_query(
                 for item in snapshot.read_inference_call_summaries(
                     settings.org_id, inference_call_ids=matched_ids
                 )
-                if item.observed_at.astimezone(UTC) <= boundary.astimezone(UTC)
+                if item.captured_at.astimezone(UTC) <= boundary.astimezone(UTC)
             }
             decisions = snapshot.read_decisions(
                 settings.org_id,
@@ -1722,7 +1725,7 @@ def _run_query(
                 identities = snapshot.read_inference_call_identity_witnesses(
                     settings.org_id,
                     call_ids=call_ids,
-                    observed_through=boundary,
+                    captured_through=boundary,
                 )
                 joined = join_decisions_by_call_id(identities, decisions)
         repository_keys = (

@@ -29,6 +29,7 @@ def _inference_call(call_id: str, *, model: str = "claude-sonnet-5") -> Inferenc
             InferenceMessage(role="assistant", parts=[TextPart(content="hello")])
         ],
         observed_at=datetime(2026, 9, 1, 12, 0, tzinfo=UTC),
+        captured_at=datetime(2026, 9, 1, 12, 0, tzinfo=UTC),
     )
 
 
@@ -504,14 +505,17 @@ def test_model_outcomes_missing_mirrors_returns_409_on_candidate_limits(
             repository_id="9001",
             clone_url="https://github.com/testorg/service.git",
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="a" * 40,
             captured_at=push_time,
         )
     )
     for index in range(2):
         call = _inference_call(f"limit-{index}").model_copy(
-            update={"observed_at": push_time - timedelta(minutes=5 - index)}
+            update={
+                "observed_at": push_time - timedelta(minutes=5 - index),
+                "captured_at": push_time - timedelta(minutes=5 - index),
+            }
         )
         store.store_inference_call(call)
 

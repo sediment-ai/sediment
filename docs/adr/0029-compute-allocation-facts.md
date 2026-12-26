@@ -1,6 +1,6 @@
 # ADR 0029 — Compute allocations are Facts; their effect is a Derivation
 
-Status: accepted
+Status: accepted; [ADR 0032](0032-fact-clocks-attestation-and-native-json.md) adds `allocation_seq` and the verified source.
 
 ## Context
 
@@ -37,11 +37,13 @@ granted and the declined branch.
 capture credential. Sediment stores the sender's assertion and doesn't
 verify it against the platform, as with vendor-neutral CI outcomes
 (ADR 0010). PostgreSQL deduplicates on the complete allocation:
-organization, Session, `occurred_at`, source, and both limits.
+organization, Session, `occurred_at`, `allocation_seq`, source, both limits, and
+the verified source.
 
 `SessionComputeTiming` is a pure Derivation over Compute allocations and
 Inference calls. The final allocation is the one with the latest
-`occurred_at`; a tie between different values skips the Session. Each call
+`occurred_at`, then `allocation_seq`; an unresolved tie between different values
+skips the Session. Each call
 spans `[observed_at - duration_ms, observed_at]` in the gateway's clock.
 Elapsed time runs from the earliest call start to the latest call end.
 Between-call time is elapsed time with no call in flight. Allocation time

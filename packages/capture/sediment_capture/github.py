@@ -36,6 +36,7 @@ from sediment_core import (
     Push,
     normalize_commit_sha,
     normalize_repo_slug,
+    trim_identity,
 )
 
 logger = logging.getLogger("sediment.capture.github")
@@ -171,7 +172,7 @@ def _path_or_none(value: object) -> str | None:
     value = _str_or_none(value)
     if value is None:
         return None
-    return value.strip() or None
+    return trim_identity(value) or None
 
 
 def _github_id_or_none(value: object) -> str | None:
@@ -181,7 +182,7 @@ def _github_id_or_none(value: object) -> str | None:
     if isinstance(value, int):
         return str(value) if value > 0 else None
     if isinstance(value, str):
-        return value.strip() or None
+        return trim_identity(value) or None
     return None
 
 
@@ -262,7 +263,8 @@ def parse_push_result(
                 repo=repo,
                 clone_url=_coerce_str(repository.get("clone_url")),
                 ref=ref,
-                before_sha=before,
+                # GitHub sends all zeros when the push created the branch.
+                before_sha=before if before.strip("0") else None,
                 after_sha=after,
                 forced=payload.get("forced") is True,
             ),
@@ -438,6 +440,7 @@ def parse_pull_request_merge_result(
                 **common,
                 merge_commit_sha=normalize_commit_sha(merge_commit_sha_value),
                 merged_at=merged_at,
+                occurred_at=merged_at,
             ),
             None,
         )
@@ -576,7 +579,7 @@ def parse_workflow_run_result(
 
     conclusion = _path_or_none(run.get("conclusion"))
     html_url = _str_or_none(run.get("html_url")) or ""
-    run_url = html_url.strip() or None
+    run_url = trim_identity(html_url) or None
 
     try:
         return (
@@ -600,7 +603,9 @@ def parse_workflow_run_result(
                 provider_result=conclusion,
                 source_event_type="github.workflow_run.completed",
                 source_event_id=_path_or_none(source_event_id),
-                pr_number=_extract_pr_number(run),
+                # GitHub Actions runs on the forge instance that signed this.
+                ci_instance_host=identity["repository_host"],
+                pr_numbers=_pull_request_numbers(run),
                 raw=run,
             ),
             None,
@@ -689,15 +694,12 @@ def parse_repository_rename(
     return None, reason
 
 
-def _extract_pr_number(run: dict[str, object]) -> int | None:
-    prs = run.get("pull_requests")
-    if not isinstance(prs, list) or not prs or not isinstance(prs[0], dict):
-        return None
-    number = prs[0].get("number")
-    # bool is an int subclass (True would become pull request number 1); out-of-range ints
-    # overflow PostgreSQL BIGINT at INSERT. Both degrade to None.
-    if isinstance(number, bool) or not isinstance(number, int):
-        return None
-    if not 0 < number <= _INT64_MAX:
-        return None
-    return number
+def _pull_request_numbers(run: dict[str, object]) -> list[int]:
+    """Every usable pull request number; a malformed entry costs only itself."""
+    linked = run.get("pull_requests")
+    return [
+        number
+        for item in (linked if isinstance(linked, list) else [])
+        if isinstance(item, dict)
+        and (number := _positive_int_or_none(item.get("number"))) is not None
+    ]

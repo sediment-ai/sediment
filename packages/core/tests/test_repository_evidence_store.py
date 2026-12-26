@@ -49,7 +49,7 @@ def push(identifier, **overrides):
             repo="acme/project",
             clone_url="https://github.com/acme/project.git",
             ref=f"refs/heads/{identifier}",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="a" * 40,
             captured_at=T0,
             **IDENTITY,
@@ -58,7 +58,7 @@ def push(identifier, **overrides):
     )
 
 
-def observation(identifier, source, **overrides):
+def observation(identifier, **overrides):
     return SessionCommitObservation(
         **dict(
             observation_id=identifier,
@@ -66,7 +66,6 @@ def observation(identifier, source, **overrides):
             repo="acme/project",
             commit_sha="a" * 40,
             session_id=identifier,
-            source_push_id=source,
             captured_at=T0,
             **IDENTITY,
         )
@@ -161,25 +160,15 @@ def test_interned_identity_alone_is_not_visible_membership(postgres_store):
         assert read(postgres_store, **selection) == ([], [])
 
 
-def test_observations_bring_their_own_visible_source_pushes(postgres_store):
-    for identifier in ("first", "second", "late"):
-        postgres_store.store_push(
-            push(identifier, captured_at=T0 + timedelta(seconds=identifier == "late"))
-        )
-    for identifier, source in (("a", "late"), ("b", "first"), ("c", "second")):
-        postgres_store.store_session_commit_observation(observation(identifier, source))
+def test_observations_name_a_repository_without_any_push(postgres_store):
+    for identifier in ("a", "b", "c"):
+        postgres_store.store_session_commit_observation(observation(identifier))
     rows, _ = read(
         postgres_store,
         source_keys={(FactTable.SESSION_COMMIT_OBSERVATIONS, "c", "repo")},
     )
-    # "a" lacks a visible source, so it can't stand for the supported name.
-    assert ids(rows) == {"first", "second", "a", "b", "c"}
-    assert {row.source_push_id for row in rows if row.source_push_id} == {
-        "first",
-        "second",
-        "late",
-    }
-    assert all(row.captured_at <= T0 for row in rows)
+    assert ids(rows) == {"a", "c"}
+    assert postgres_store.read_pushes(ORG) == []
 
 
 @pytest.mark.parametrize(
@@ -244,11 +233,12 @@ def test_unrelated_repositories_neither_refuse_nor_enter_a_selection(postgres_st
         )
         connection.execute(
             text("""
-            INSERT INTO pushes (schema_version, push_id, org_id, repository_pk, repo,
-                clone_url, ref, before_sha, after_sha, forced, captured_at)
-            SELECT 2, 'unrelated-' || repository_pk, org_id, repository_pk,
-                'unrelated/' || provider_repository_id, '""', 'refs/heads/main',
-                repeat('0', 40), repeat('a', 40), false, :at
+            INSERT INTO pushes (push_id, org_id, repository_pk, repo,
+                clone_url, ref, before_sha, after_sha, forced, captured_at,
+                commit_coverage)
+            SELECT 'unrelated-' || repository_pk, org_id, repository_pk,
+                'unrelated/' || provider_repository_id, '', 'refs/heads/main',
+                NULL, repeat('a', 40), false, :at, 'unknown'
             FROM repositories WHERE provider_repository_id <> '101'
         """),
             {"at": T0},
@@ -323,12 +313,21 @@ def test_repository_facts_as_of_tracks_visible_facts(postgres_store):
     assert postgres_store.repository_facts_as_of(ORG) == t2
 
 
-def test_read_pushes_preserves_serialized_clone_url_losslessly(postgres_store):
+def test_clone_url_keeps_storable_text_and_audits_the_rest(postgres_store):
     exotic_url = 'https://github.com/acme/project\x00\ud800"quoted".git'
     postgres_store.store_push(push("p-exotic", clone_url=exotic_url, captured_at=T0))
     rows = postgres_store.read_pushes(ORG, captured_through=T0)
     assert len(rows) == 1
-    assert rows[0].clone_url == exotic_url
+    assert rows[0].clone_url == (
+        'https://github.com/acme/project\ufffd\ufffd"quoted".git'
+    )
+    assert [
+        (item.location, item.reason, item.count)
+        for item in rows[0].ingest_transformations
+    ] == [
+        ("/clone_url", "nul_code_point", 1),
+        ("/clone_url", "unpaired_surrogate", 1),
+    ]
     assert rows[0].captured_at == T0
 
 

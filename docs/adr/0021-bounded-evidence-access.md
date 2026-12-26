@@ -6,6 +6,9 @@ Status: implemented; [ADR 0022](0022-agent-requested-session-context.md) extends
 manifest, and exact reads to the configured Session grant, independently of
 keyword selection.
 
+[ADR 0032](0032-fact-clocks-attestation-and-native-json.md) extracts selected parts in PostgreSQL
+and counts only those parts against the fetch limit.
+
 Date: 2026-09-21
 
 Implementation tracker: [Issue #64](https://github.com/sediment-ai/sediment/issues/64).
@@ -80,9 +83,8 @@ Version 1 fixes these operation limits: 1,000 inventory calls, 32 fetch
 references, a 64 KiB fetch body, 8 MiB of selected stored variable-width
 columns, and a 1 MiB encoded response. KiB and MiB use 1,024-byte units.
 Source preflight includes selected scalar metadata as well as message columns.
-It counts each selected row and column once before transferring those values.
-A small part in an oversized source column can therefore be unavailable under
-the source limit. PostgreSQL doesn't parse opaque message content to bypass it.
+It counts each selected value once before transferring it. PostgreSQL extracts
+the selected parts, so a small part stays available beside an oversized one.
 
 Capacity overflow refuses the complete operation. It never produces a
 successful partial inventory or packet. Output encoding is bounded before
@@ -101,13 +103,10 @@ throughput, or report latency. The archived
 recorded the paired throughput and simultaneous-worker measurement plan for
 that amendment.
 
-Responses follow [ADR 0015](0015-lossless-values-and-bundle-v2.md): validate
-declared Python shapes, then emit ASCII-escaped strict JSON. NUL, surrogate
-strings, large integers, and finite numbers retain their values. An emitted
-non-finite number refuses the whole response. A non-finite value in an omitted
-part doesn't block its manifest or a finite selection. Evidence reads don't
-use the bundle's `record_json` encoding. Some valid stored content therefore
-remains unavailable through this operational interface.
+Responses validate declared Python shapes, then emit ASCII-escaped strict JSON
+with stored values unchanged. Capture has already replaced values that JSON can't
+represent and recorded each change. Evidence reads don't
+use the bundle's `record_json` encoding.
 
 ### Reference consumer and training boundary
 

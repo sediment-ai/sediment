@@ -77,7 +77,7 @@ def _anchor_push(
         repository_id=ident.repository_id,
         clone_url="https://github.com/acme-corp/backend-service.git",
         ref=f"refs/heads/{push_id}",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=after_sha,
         captured_at=T0,
     )
@@ -170,8 +170,6 @@ def _observations(attributions):
             repository_id=item.repository_identity.repository_id,
             commit_sha=item.commit_sha,
             session_id=item.session_id,
-            source_push_id=item.source_push_id
-            or f"local-post-commit:{item.commit_sha}",
             captured_at=T0,
         )
         for item in {
@@ -481,7 +479,7 @@ def test_merge_retention_uses_exact_ci_membership_when_ancestry_does_not_speak(
             branch="feature",
             result=CIResult.PASSED,
             workflow_name="CI",
-            pr_number=41,
+            pr_numbers=[41],
             captured_at=T0,
         )
     )
@@ -576,7 +574,7 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
             branch="feature",
             result=CIResult.PASSED,
             workflow_name="CI",
-            pr_number=42,
+            pr_numbers=[42],
             captured_at=T0,
         )
     )
@@ -882,7 +880,7 @@ def test_merge_retention_drops_ambiguous_pull_request_membership(
         **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=later,
         captured_at=T0,
     )
@@ -1053,7 +1051,7 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
         **_REPO_FIELDS,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=source,
         captured_at=T0,
     )
@@ -1091,7 +1089,7 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
             branch="feature-41",
             result=CIResult.PASSED,
             workflow_name="CI",
-            pr_number=41,
+            pr_numbers=[41],
             captured_at=T0,
         )
     )
@@ -1303,7 +1301,7 @@ def test_merge_retention_counts_missing_mirror_after_exact_ci_membership(
             branch="feature",
             result=CIResult.PASSED,
             workflow_name="CI",
-            pr_number=41,
+            pr_numbers=[41],
             captured_at=T0,
         )
     )
@@ -1406,7 +1404,7 @@ def test_merge_retention_is_independent_of_fact_insertion_order(
         branch="feature",
         result=CIResult.PASSED,
         workflow_name="CI",
-        pr_number=41,
+        pr_numbers=[41],
         captured_at=T0,
     )
     first_revision = PullRequestRevision(
@@ -1758,7 +1756,7 @@ def test_unresolvable_facts_do_not_poison_unrelated_prs_in_base_repo(
             commit_sha="7" * 40,
             branch="other",
             result="passed",
-            pr_number=555,
+            pr_numbers=[555],
             captured_at=T0,
             **_REPO_FIELDS,
         )
@@ -1797,7 +1795,7 @@ def test_declined_repo_less_ci_outcome_marks_only_its_commit_uncertain(
             commit_sha=source if same_commit else "7" * 40,
             branch="main",
             result="passed",
-            pr_number=7,
+            pr_numbers=[7],
             captured_at=T0,
             **_REPO_FIELDS,
         )

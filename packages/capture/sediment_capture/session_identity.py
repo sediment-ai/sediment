@@ -57,13 +57,15 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from sediment_core import trim_identity
+
 logger = logging.getLogger("sediment.capture.session_identity")
 
 
 def _identity_text(value: object) -> str:
     """Identity carriers contain strings; malformed shapes supply no evidence."""
     if isinstance(value, str):
-        return value.strip()
+        return trim_identity(value)
     if value is not None:
         logger.warning(
             "gateway_identity_invalid_shape",
@@ -278,8 +280,8 @@ def resolve_identity(payload: dict) -> SessionIdentity | None:
     # string; condense it to a readable label. Otherwise the identity string
     # embeds the per-session uuid — strip it so user_id stays stable for the
     # same developer across sessions.
-    # .strip(): the suffix strip can leave trailing separators/padding, and
+    # Trim: the suffix strip can leave trailing separators/padding, and
     # user_id feeds NonEmptyId at fact construction.
-    user_id = _SESSION_SUFFIX.sub("", _identity_label(user_id)).strip() or None
+    user_id = trim_identity(_SESSION_SUFFIX.sub("", _identity_label(user_id))) or None
 
     return SessionIdentity(session_id=session_id, user_id=user_id, source=source)

@@ -2,18 +2,14 @@
 """Physical alias upgrades preserve canonical evidence and reject stale writers."""
 
 import json
-import math
 
 from alembic import command
 import pytest
 from sqlalchemy import Engine, MetaData, Table, create_engine, event, inspect, text
+from sediment_core.postgres_schema import inference_calls
 from sqlalchemy.exc import IntegrityError
 
 from sediment_core import (
-    FactStore,
-    FactTable,
-    QuarantineAction,
-    QuarantineRecord,
     TextPart,
     ToolCallPart,
 )
@@ -21,8 +17,7 @@ from sediment_core.postgres_migrations import (
     _alembic_config,
     inspect_revision,
 )
-from sediment_core.postgres_schema import fact_quarantine
-from test_inference_call_witnesses import BOUNDARY, call
+from test_inference_call_witnesses import call
 
 
 def legacy_engine(postgres_database_factory):
@@ -45,7 +40,11 @@ def finish_upgrade(engine):
 
 def insert_legacy(connection, fact):
     table = Table("inference_calls", MetaData(), autoload_with=connection)
-    values = fact.model_dump(mode="python")
+    values = {
+        name: value
+        for name, value in fact.model_dump(mode="python").items()
+        if name in table.c
+    }
     for name in ("input_messages", "output_messages", "raw"):
         values[name] = json.dumps(values[name], ensure_ascii=True)
     connection.execute(table.insert().values(**values))
@@ -79,22 +78,6 @@ def test_alias_migration_backfills_all_canonical_identifiers_and_repeats(
                 )
             ).all()
 
-        # The store writes Quarantine records only at the schema head.
-        def record(action):
-            with engine.begin() as connection:
-                connection.execute(
-                    fact_quarantine.insert().values(
-                        **QuarantineRecord(
-                            org_id="acme",
-                            fact_table=FactTable.INFERENCE_CALLS,
-                            fact_id="quarantined",
-                            action=action,
-                            reason="test",
-                        ).model_dump(mode="python")
-                    )
-                )
-
-        record(QuarantineAction.QUARANTINE)
         finish_upgrade(engine)
         finish_upgrade(engine)
         with engine.connect() as connection:
@@ -109,33 +92,16 @@ def test_alias_migration_backfills_all_canonical_identifiers_and_repeats(
                     "SELECT inference_call_id, call_alias_count FROM inference_calls ORDER BY inference_call_id"
                 )
             ).all() == [("empty", 0), ("exceptional", 3), ("quarantined", 2)]
-        store = FactStore(engine)
-        loaded = {
-            fact.inference_call_id: fact
-            for fact in store.read_inference_calls("acme", include_quarantined=True)
-        }
-        assert (
-            loaded["exceptional"].output_messages[0].parts[-2].content == "\x00\ud800"
-        )
-        assert math.isnan(
-            loaded["exceptional"].output_messages[0].parts[-1].arguments["nan"]
-        )
-        assert not store.read_inference_call_identity_witnesses(
-            "acme", call_ids={"hidden"}, observed_through=BOUNDARY
-        )
-        record(QuarantineAction.RELEASE)
-        assert [
-            item.inference_call_id
-            for item in store.read_inference_call_identity_witnesses(
-                "acme", call_ids={"hidden"}, observed_through=BOUNDARY
-            )
-        ] == ["quarantined"]
-        assert (
-            store.read_inference_call_identity_witnesses(
-                "acme", call_ids={"long-" + "x" * 12_800}, observed_through=BOUNDARY
-            )[0].inference_call_id
-            == "exceptional"
-        )
+        # The store reads only the head schema, so check the copied rows directly.
+        with engine.connect() as connection:
+            owners = connection.execute(
+                text(
+                    "SELECT inference_call_id FROM inference_call_aliases "
+                    "WHERE call_id = ANY(:ids) ORDER BY 1"
+                ),
+                {"ids": ["hidden", "long-" + "x" * 12_800]},
+            ).scalars()
+            assert list(owners) == ["exceptional", "quarantined"]
     finally:
         engine.dispose()
 
@@ -170,32 +136,22 @@ def test_failed_alias_migration_rolls_back_and_can_retry(postgres_database_facto
                 == 1
             )
         finish_upgrade(engine)
-        assert (
-            FactStore(engine)
-            .read_inference_call_identity_witnesses(
-                "acme", call_ids={"tool"}, observed_through=BOUNDARY
-            )[0]
-            .inference_call_id
-            == "retained"
-        )
+        with engine.connect() as connection:
+            assert "retained" in connection.scalars(
+                text(
+                    "SELECT inference_call_id FROM inference_call_aliases "
+                    "WHERE call_id = 'tool'"
+                )
+            )
     finally:
         engine.dispose()
 
 
-def test_old_style_insert_without_alias_count_fails_atomically(postgres_engine):
+def test_insert_without_alias_count_fails_atomically(postgres_engine):
+    values = call("stale", ["tool"]).model_dump(exclude={"schema_version"})
     with pytest.raises(IntegrityError):
         with postgres_engine.begin() as connection:
-            insert_legacy(connection, call("stale", ["tool"]))
+            connection.execute(inference_calls.insert().values(**values))
     with postgres_engine.connect() as connection:
-        assert (
-            connection.execute(
-                text("SELECT count(*) FROM inference_calls")
-            ).scalar_one()
-            == 0
-        )
-        assert (
-            connection.execute(
-                text("SELECT count(*) FROM inference_call_aliases")
-            ).scalar_one()
-            == 0
-        )
+        for table in ("inference_calls", "inference_call_aliases"):
+            assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0

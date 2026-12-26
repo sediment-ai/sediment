@@ -16,9 +16,12 @@ collapses redeliveries; ``stored: false`` means success, not an error.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sediment_core import (
+    AttestationSource,
     BranchName,
     CIOutcome,
     CIReason,
@@ -32,11 +35,11 @@ from sediment_core import (
     NonEmptyId,
     NonEmptyContent,
     RequiredRepoSlug,
+    UtcRepresentableDatetime,
     WorkflowName,
     WorkflowPath,
 )
 
-from sediment_core.store import VerifiedSource
 
 from ..config import settings
 from ..deps import get_store, require_ingest
@@ -93,6 +96,19 @@ class VendorCIRequest(BaseModel):
     source_event_type: NonEmptyContent | None = None
     source_spec_version: NonEmptyContent | None = None
     source_event_id: NonEmptyId | None = None
+    ci_instance_host: ForgeHost | None = Field(
+        default=None,
+        description=(
+            "Host of the CI system. Send it so that this receipt and a signed forge "
+            "receipt for the same attempt resolve as one run"
+        ),
+    )
+    pr_numbers: list[Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]] = Field(
+        default=[], max_length=1000
+    )
+    occurred_at: UtcRepresentableDatetime | None = Field(
+        default=None, description="When the attempt finished, by the CI system's clock"
+    )
 
 
 @router.post(
@@ -107,31 +123,13 @@ class VendorCIRequest(BaseModel):
 )
 def ingest_ci_vendor(
     body: VendorCIRequest,
-    source: VerifiedSource = Depends(require_ingest("ingest:ci")),
+    source: AttestationSource = Depends(require_ingest("ingest:ci")),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt:
     outcome = CIOutcome(
         org_id=settings.org_id,
-        provider=body.provider,
-        run_id=body.run_id,
-        run_attempt=body.run_attempt,
-        repo=body.repo,
-        repository_provider=body.repository_provider,
-        repository_host=body.repository_host,
-        repository_id=body.repository_id,
-        commit_sha=body.commit_sha,
-        branch=body.branch,
-        result=body.result,
-        workflow_name=body.workflow_name,
-        workflow_id=body.workflow_id,
+        **body.model_dump(exclude={"workflow_path"}),
         workflow_path=body.workflow_path or None,
-        run_url=body.run_url,
-        provider_result=body.provider_result,
-        error_type=body.error_type,
-        reason=body.reason,
-        source_event_type=body.source_event_type,
-        source_spec_version=body.source_spec_version,
-        source_event_id=body.source_event_id,
     )
     receipt = store.store_ci_outcome_receipt(outcome, source=source)
     return IngestReceipt(fact_id=receipt.fact_id, stored=receipt.stored)

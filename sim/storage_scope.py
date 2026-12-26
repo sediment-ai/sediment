@@ -16,6 +16,7 @@ from itertools import islice
 from pathlib import Path
 
 from sediment_core import FactStore
+from sediment_core.postgres_engine import _serialize_json
 from sediment_core.postgres_migrations import upgrade_database
 from sediment_core.postgres_schema import inference_calls
 from sediment_derive.mirror import MirrorManager
@@ -25,14 +26,20 @@ from sediment_export.derived_bundle import (
     build_derived_bundle_context,
     canonical_json_bytes,
 )
-from sqlalchemy import Select, create_engine, event, literal_column
+from sqlalchemy import Select, event, literal_column
 
 from scripts.release_rehearsal import scratch_database
 
 from .capacity_capture import ORG
-from .capacity_storage import FIELDS, history, training_fixture
+from .capacity_storage import create_engine, FIELDS, history, training_fixture
 from .capacity_workload import START
-from .inference_storage import LAYOUTS, configure, decode, fixture, supports_lz4
+from .inference_storage import (
+    LAYOUTS,
+    configure,
+    decode,
+    fixture,
+    supports_lz4,
+)
 from .packing import STREAMS, Reader, drain, expression, setup
 from .report_capacity import reports
 
@@ -49,19 +56,6 @@ def adapt(engine, layout, counts, compressed=None, *, recent=False, batched=Fals
         where attrelid in ('inference_calls'::regclass,to_regclass('bodies'),to_regclass('recent'))
           and not attisdropped and attname in ('input_messages','output_messages','raw','body')""")
         }
-
-    if not native:
-
-        class ProjectionCompiler(engine.dialect.statement_compiler):
-            def visit_function(self, func, **kw):
-                if func.name == "octet_length":
-                    col = next(iter(func.clauses))
-                    if any(col is inference_calls.c[f] for f in FIELDS):
-                        return f"inference_calls.{col.name}_bytes"
-                return super().visit_function(func, **kw)
-
-        engine.dialect.statement_compiler = ProjectionCompiler
-        engine.clear_compiled_cache()
 
     @event.listens_for(engine, "before_execute", retval=True)
     def project(conn, stmt, multi, params, opts):
@@ -130,6 +124,8 @@ def adapt(engine, layout, counts, compressed=None, *, recent=False, batched=Fals
             def convert(row):
                 values = list(row)
                 items = [row[i] for i in indices]
+                if native:
+                    items = [_serialize_json(item) for item in items]
                 if combined:
                     if not items[0]:
                         raise ValueError("missing body")
@@ -159,12 +155,18 @@ def adapt(engine, layout, counts, compressed=None, *, recent=False, batched=Fals
                             12 if combined else 0
                         )
                 counts["logical"] += sum(map(len, data))
-                counts["returned"] += sum(len(row[i] or b"") for i in indices)
+                counts["returned"] += sum(
+                    len(item if native else row[i] or b"")
+                    for i, item in zip(
+                        indices, items if native else indices, strict=True
+                    )
+                )
                 counts["records"] += 1
                 for f, i in zip(fields, indices, strict=True):
                     value = data[FIELDS.index(f) if combined else fields.index(f)]
                     counts[f] += len(value)
-                    values[i] = value.decode()
+                    if not native:
+                        values[i] = json.loads(value)
                 return tuple(values)
 
             return convert

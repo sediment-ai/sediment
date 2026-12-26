@@ -150,7 +150,6 @@ def _observation(
     commit_sha: str,
     *,
     repo: str = REPO,
-    source_push_id: str | None = None,
     observation_id: str | None = None,
 ) -> SessionCommitObservation:
     kwargs: dict[str, object] = {}
@@ -161,7 +160,6 @@ def _observation(
         repo=repo,
         commit_sha=commit_sha,
         session_id=session_id,
-        source_push_id=source_push_id or f"local-post-commit:{commit_sha}",
         captured_at=_recent(),
         **_repo_identity_kwargs(repo),
         **kwargs,
@@ -262,7 +260,7 @@ def _scenario(
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     if stamp:
         store.store_session_commit_observation(
             _observation(session_id, head, observation_id=f"obs-{head[:12]}")
@@ -310,7 +308,7 @@ def test_task_row_shape_and_reference_patch_match_real_git(
     assert "verification" not in body
     assert body["attribution_source"] == "git_notes"
     assert body["split"] == "train"
-    assert body["provenance"]["policy_version"] == "4"
+    assert body["provenance"]["policy_version"] == "5"
 
     assert result.rows[0].body["session_commit_observation_ids"] == (
         f"obs-{head[:12]}",
@@ -461,7 +459,7 @@ def test_reference_patch_spans_multiple_attributed_commits(
     c2 = _commit(work, "add cart", when="2026-07-15T12:02:00")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, c2)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, c2)
     for sha in (c1, c2):
         store.store_session_commit_observation(_observation("sess-1", sha))
     store.store_inference_call(
@@ -492,7 +490,7 @@ def test_task_patch_stops_at_the_commit_with_verifier_evidence(
     unverified = _commit(work, "add unverified work", when="2026-07-15T12:02:00")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, unverified)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, unverified)
     for sha in (passed, unverified):
         store.store_session_commit_observation(_observation("sess-1", sha))
     store.store_inference_call(
@@ -665,7 +663,7 @@ def test_rollout_row_shape_turns_decisions_and_verifier_results(
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_session_commit_observation(_observation("sess-1", head))
     m1 = [message(role="user", content="write fib")]
     m2 = m1 + [
@@ -1056,6 +1054,7 @@ def test_rlvr_skip_reason_vocabularies_are_closed() -> None:
         "repository_source_absent",
         "non_finite_number",
         "unrepresentable_unicode",
+        "transformed_content",
         "no_attributed_commit",
         "missing_verifier_evidence",
         "mirror_absent",
@@ -1074,6 +1073,7 @@ def test_rlvr_skip_reason_vocabularies_are_closed() -> None:
         "repository_source_absent",
         "non_finite_number",
         "unrepresentable_unicode",
+        "transformed_content",
         "no_attributed_commit",
         "missing_verifier_evidence",
         "failed_reference_patch",
@@ -1093,6 +1093,7 @@ def test_rlvr_skip_reason_vocabularies_are_closed() -> None:
         "repository_source_absent",
         "non_finite_number",
         "unrepresentable_unicode",
+        "transformed_content",
         "no_segments",
     )
 
@@ -1592,14 +1593,12 @@ def test_rollout_and_all_rlvr_targets_preserve_only_emitted_commit_observations(
         postgres_store_factory, tmp_path, stamp=False
     )
     boundary = datetime.now(UTC)
-    push_id = store.read_pushes(ORG)[0].push_id
     observed = SessionCommitObservation(
         observation_id="head-observed",
         org_id=ORG,
         session_id="sess-1",
         repo=REPO,
         commit_sha=head,
-        source_push_id=push_id,
         captured_at=boundary,
         **_repo_identity_kwargs(REPO),
     )

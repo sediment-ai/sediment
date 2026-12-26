@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any, Literal, Never, Required, TypedDict, cast
 
@@ -12,10 +13,15 @@ from pydantic import BaseModel
 from sediment_core import (
     InferenceCall,
     InferenceMessage,
+    IngestTransformation,
     ReasoningPart,
     TextPart,
     ToolCallPart,
     ToolCallResponsePart,
+)
+from sediment_derive.inference_call import (
+    message_transformations,
+    transformed_messages,
 )
 
 TrainingRepresentationSkipReason = Literal[
@@ -29,6 +35,7 @@ TRAINING_REPRESENTATION_SKIP_REASONS: tuple[TrainingRepresentationSkipReason, ..
 TrainerSkipReason = (
     TrainingRepresentationSkipReason
     | Literal[
+        "transformed_content",
         "completionless",
         "duplicate_tool_call_id",
         "empty_message",
@@ -43,6 +50,7 @@ TrainerSkipReason = (
 
 TRAINER_SKIP_REASONS: tuple[TrainerSkipReason, ...] = (
     *TRAINING_REPRESENTATION_SKIP_REASONS,
+    "transformed_content",
     "completionless",
     "duplicate_tool_call_id",
     "empty_message",
@@ -292,8 +300,23 @@ def _map_messages(
     return mapped
 
 
+def require_captured_content(
+    transformations: Iterable[IngestTransformation], *, output: bool
+) -> None:
+    """Decline content that ingest changed; no Evidence recipe permits it yet.
+
+    A replacement can equal another call's replacement, and no model produced
+    it, so it can't serve as a prompt key or a target.
+    """
+    if transformed_messages(transformations, "input") or (
+        output and transformed_messages(transformations, "output")
+    ):
+        raise TrainerMappingError("transformed_content")
+
+
 def map_inference_prompt(inference_call: InferenceCall) -> list[TrainerMessage]:
     """Map only the prompt when a recipe supplies its own completion."""
+    require_captured_content(message_transformations(inference_call), output=False)
     prompt = _map_messages(inference_call.input_messages, {}, completion=False)
     validate_training_representation(prompt)
     return prompt
@@ -301,6 +324,7 @@ def map_inference_prompt(inference_call: InferenceCall) -> list[TrainerMessage]:
 
 def map_inference_call(inference_call: InferenceCall) -> TrainerConversation:
     """Map one canonical call without flattening or fabricating message content."""
+    require_captured_content(message_transformations(inference_call), output=True)
     tool_names: dict[str, str] = {}
     prompt = _map_messages(inference_call.input_messages, tool_names, completion=False)
     completion = cast(

@@ -120,7 +120,7 @@ def test_gateway_natural_duplicate_receipt_names_original_fact(
     [
         {},
         {"id": CAPTURE_ID},
-        {"observed_at": BOUNDARY.isoformat()},
+        {"observed_at": BOUNDARY.isoformat(), "captured_at": BOUNDARY.isoformat()},
         {"id": "invalid", "observed_at": BOUNDARY.isoformat()},
         {"id": CAPTURE_ID, "observed_at": "2026-09-11T00:00:00"},
         {"id": CAPTURE_ID, "observed_at": "invalid"},

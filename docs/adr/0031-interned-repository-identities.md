@@ -1,6 +1,6 @@
 # ADR 0031 — Interned repository identities and evidence-based labels
 
-Status: accepted
+Status: accepted; [ADR 0032](0032-fact-clocks-attestation-and-native-json.md) removes the observation's source Push.
 
 Supersedes [ADR 0019](0019-repository-identity-and-renames.md). Amends
 [ADR 0001](0001-facts-not-derived-state.md),
@@ -90,7 +90,7 @@ The label is for display. It never attaches evidence or selects a Mirror.
 Capture time never orders names: a delayed Push with the old name can arrive
 after the rename. An ambiguous label is the smallest name.
 `RepositoryContext.ambiguous_labels` records these repositories, and the reader
-logs the count. The resolver's Policy version is `2`.
+logs the count.
 
 ### Carried forward from ADR 0019
 
@@ -101,8 +101,8 @@ These rules keep their meaning:
 - Different identities stay distinct when their names or Git objects match.
 - Stable Mirror paths use the public identity. A path doesn't prove what a remote
   URL serves, so a competing claim on the name declines the refresh.
-- A Session-to-commit observation needs its own visible source Push to agree on
-  organization and repository.
+- A Session-to-commit observation carries its own identity. [ADR 0032](0032-fact-clocks-attestation-and-native-json.md)
+  removed its source Push.
 - Consumers qualify a complete CI run before they select commits.
 - Missing or conflicting identity declines under a closed, counted reason.
 
@@ -111,7 +111,7 @@ These rules keep their meaning:
 Migration `0018_repository_interning` recreates the six tables and moves no
 data. It refuses a database that holds any Fact, Session or Quarantine record,
 before any pending migration changes the schema. See
-[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migration-0018).
+[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migrations-0018-and-0019).
 
 ## Consequences
 

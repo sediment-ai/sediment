@@ -31,7 +31,7 @@ def test_binding_is_deterministic_inclusive_and_utc_ordered():
             repository_id="101",
             clone_url="https://github.com/acme/repo.git",
             ref=f"refs/heads/{push_id}",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="a" * 40,
             captured_at=boundary,
         )
@@ -46,13 +46,11 @@ def test_binding_is_deterministic_inclusive_and_utc_ordered():
         repository_host="github.com",
         repository_id="101",
         commit_sha="a" * 40,
-        source_push_id="push-b",
         captured_at=boundary.astimezone(timezone(timedelta(hours=3))),
     )
     earlier_id = template.model_copy(
         update={
             "observation_id": "a",
-            "source_push_id": "push-a",
             "captured_at": boundary,
         }
     )

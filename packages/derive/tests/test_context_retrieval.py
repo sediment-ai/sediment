@@ -306,6 +306,7 @@ def test_fact_insertion_order_does_not_change_response_bytes(postgres_store_fact
             session_id="session",
             gateway_provider=GatewayProvider.LITELLM,
             observed_at=T0,
+            captured_at=T0,
             input_messages=[
                 InferenceMessage(role="user", parts=[TextPart(content=text)])
             ],

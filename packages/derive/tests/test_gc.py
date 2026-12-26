@@ -59,7 +59,7 @@ def _mirrored_repo(
             repository_id=key.identity.repository_id,
             clone_url=str(remote),
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha=head,
         )
     )
@@ -83,7 +83,7 @@ def _store_push(
         repository_id=key.identity.repository_id,
         clone_url="file:///dev/null",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha="a" * 40,
         captured_at=captured_at,
     )

@@ -231,6 +231,9 @@ Request body — `VendorCIRequest` (`application/json`):
 | `source_event_type` | string or null | no | — |
 | `source_spec_version` | string or null | no | — |
 | `source_event_id` | string or null | no | pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `ci_instance_host` | string or null | no | Host of the CI system. Send it so that this receipt and a signed forge receipt for the same attempt resolve as one run; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `pr_numbers` | array of integer | no | default `[]`; maximum items `1000` |
+| `occurred_at` | string or null | no | When the attempt finished, by the CI system's clock; format `date-time` |
 
 Status codes:
 
@@ -259,6 +262,7 @@ Request body — `ComputeAllocationRequest` (`application/json`):
 | `cpu_millicores` | integer or null | no | CPU limit in millicores; 1000 is one CPU; minimum `1.0`; maximum `9.223372036854776e+18` |
 | `memory_bytes` | integer or null | no | Memory limit in bytes; minimum `1.0`; maximum `9.223372036854776e+18` |
 | `occurred_at` | string | yes | When the allocation took effect, by the sender's clock; it must convert to a UTC instant; format `date-time` |
+| `allocation_seq` | integer or null | no | The platform's increasing resize counter for this Session. It orders allocations that share occurred_at; minimum `0.0`; maximum `9.223372036854776e+18` |
 
 Status codes:
 
@@ -422,7 +426,7 @@ Status codes:
 
 Discovery searches the configured Session grant without persisting results.
 
-Accepts schema_version=1, query and optional max_bytes with the fixed retrieval bounds, and an optional complete commit anchor (repository_provider, repository_host, repository_id, commit_sha). Returns schema_version=1, policy_version=2, quarantine_revision, the anchor or null, unknown capture completeness, matched/no_match/budget_exhausted status, complete coverage, closed part/Session exclusion counts, and at most eight candidate Sessions. Each has session_id, score, matched_parts, an exact EvidenceReadItem preview or null, and commit_match (observation_id, source_push_id, captured_at) or null. Commit matches require a visible exact source Push with equal provider identity. Complete visible source limits of 1000 calls, 64 MiB selected stored columns, 8 MiB per row, 8 MiB scan metadata, and 16384 parts apply across the entire grant. Streaming selection reserves at most 32 MiB of candidate state across the grant. scanned_parts counts all visible occurrences. matched_parts counts distinct matching content per Session before packing. Coverage sums those counts across the grant. Repeats account for the difference between scanned_parts and the sum of matched_parts, reasoning_part, non_finite_number and unmatched_part. The best occurrence supplies the preview and score under the same keyword policy as /query/context. Exact commit matches rank first. Whole candidates fit the requested strict ASCII JSON response budget; Cache-Control is no-store. A commit hint never grants access or proves repository ownership of Session content.
+Accepts schema_version=1, query and optional max_bytes with the fixed retrieval bounds, and an optional complete commit anchor (repository_provider, repository_host, repository_id, commit_sha). Returns schema_version=1, policy_version=2, quarantine_revision, the anchor or null, unknown capture completeness, matched/no_match/budget_exhausted status, complete coverage, closed part/Session exclusion counts, and at most eight candidate Sessions. Each has session_id, score, matched_parts, an exact EvidenceReadItem preview or null, and commit_match (observation_id, captured_at) or null. Commit matches require a visible observation with equal provider identity and commit. Complete visible source limits of 1000 calls, 64 MiB selected stored columns, 8 MiB per row, 8 MiB scan metadata, and 16384 parts apply across the entire grant. Streaming selection reserves at most 32 MiB of candidate state across the grant. scanned_parts counts all visible occurrences. matched_parts counts distinct matching content per Session before packing. Coverage sums those counts across the grant. Repeats account for the difference between scanned_parts and the sum of matched_parts, reasoning_part, non_finite_number and unmatched_part. The best occurrence supplies the preview and score under the same keyword policy as /query/context. Exact commit matches rank first. Whole candidates fit the requested strict ASCII JSON response budget; Cache-Control is no-store. A commit hint never grants access or proves repository ownership of Session content.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_RETRIEVAL_TOKEN` or `$SEDIMENT_OPERATOR_TOKEN`. Both stay within the configured Session set. Missing or invalid credentials return 401; ingest authority returns 403.
 
@@ -563,7 +567,7 @@ Status codes:
 
 ## GET /query/ci/outcome
 
-Returns one metadata-only CI outcome and a commit-query path bound to its identity and evidence boundary. Multiple forge namespaces require a complete repository provider/host/ID selector. An unknown identity returns 200 `{"found": false}` without disclosing another organization's rows.
+Returns one metadata-only CI outcome and a commit-query path bound to its identity and evidence boundary. Independent receipts of one attempt answer as one outcome when they agree, preferring the signed forge receipt. Multiple forge namespaces require a complete repository provider/host/ID selector. An unknown identity returns 200 `{"found": false}` without disclosing another organization's rows.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN`. Missing or invalid credentials return 401; ingest or retrieval authority returns 403.
 
@@ -587,7 +591,7 @@ Status codes:
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
 | `403` | Operator authority required. |
-| `409` | The closed `detail.reason` is `repository_selector_ambiguous` or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
+| `409` | The closed `detail.reason` is `repository_selector_ambiguous`, `contradictory_ci_receipts`, or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
 | `422` | A required header, parameter, or body field failed validation. The response carries `type`/`loc`/`msg` and never echoes the input. |
 | `503` | Database unavailable, or work capacity or execution budget exceeded. |
 
@@ -621,7 +625,7 @@ Status codes:
 | `200` | Successful Response |
 | `401` | Missing or invalid credentials |
 | `403` | Operator authority required. |
-| `409` | The closed `detail.reason` is `repository_selector_ambiguous` or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
+| `409` | The closed `detail.reason` is `repository_selector_ambiguous`, `contradictory_ci_receipts`, or `non_finite_number`. No partial result is emitted; stored Facts remain intact. |
 | `422` | The repository selector or required bounds are absent or invalid, the start doesn't precede the end, identity is incomplete, a supplied name contradicts the selected identity, or the cursor no longer matches its scope. |
 | `503` | Database unavailable, or work capacity or execution budget exceeded. |
 
@@ -956,7 +960,6 @@ Fields:
 | `kind` | string | yes | value `session_commit_observation` |
 | `repo` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `commit_sha` | string | yes | — |
-| `source_push_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `repository_provider` | string | yes | one of `github` |
 | `repository_host` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `repository_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |

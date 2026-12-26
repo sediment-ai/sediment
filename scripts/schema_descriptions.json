@@ -208,7 +208,15 @@
     "user_id": "The developer identity when known. Null when capture omitted it.",
     "workflow_name": "The CI workflow's display name.",
     "workflow_path": "The workflow definition's repo-relative path — the stable identity a display name does not give you. Null when unreported.",
-    "fate": "The categorical final Fate assigned from the retention score."
+    "fate": "The categorical final Fate assigned from the retention score.",
+    "attestation": "Authenticated source that the receiving API verified, assigned by the store over any payload claim.",
+    "ingest_transformations": "Every credential redaction and representability change that ingest made to this Fact, without original values.",
+    "allocation_seq": "Sender's resize counter for allocations that share an occurrence time; null when the platform has none.",
+    "ci_instance_host": "Host of the CI system, which can differ from the forge; null when the sender names none.",
+    "pr_numbers": "Pull requests that the provider associates with the run, ascending and unique; empty when it names none.",
+    "commit_shas": "Commits that the forge listed for the Push, in its order. Absence proves nothing unless coverage is `complete`.",
+    "commit_coverage": "Whether `commit_shas` names every pushed commit (`complete`), some (`partial`), or an unknown share (`unknown`).",
+    "declared_commit_count": "Number of commits that the forge says the Push contains; null when it reports none."
   },
   "fields": {
     "LifecycleStratum.repository_identity": "Qualified provider, host, and repository ID; null for an unambiguous legacy repository.",
@@ -367,9 +375,9 @@
     "EditObservation.call_id": "The tool-use id of the edit this pair describes.",
     "RejectedEdit.call_id": "The tool-use id of the refused call, joining this to the `DeveloperDecision` that rejected it — which is what makes it usable as a rejected side.",
     "ComputeAllocation.occurred_at": "When the allocation took effect, by the sender's clock. Derivations order a Session's allocations by it and never compare it with gateway-observed time.",
-    "SessionComputeTiming.final_allocation": "The allocation with the latest `occurred_at`: the arm the compute report groups this Session under.",
+    "SessionComputeTiming.final_allocation": "The last allocation by `occurred_at`, then `allocation_seq`: the arm the compute report groups this Session under.",
     "SessionComputeTiming.allocation_changed": "True when the Session's allocations carry more than one arm, so its timing covers more than one allocation.",
-    "SessionComputeTiming.allocations": "Every visible Compute allocation for the Session, in `occurred_at` order.",
+    "SessionComputeTiming.allocations": "Every distinct visible Compute allocation for the Session, ordered by `occurred_at`, then `allocation_seq`.",
     "SessionComputeTiming.inference_calls": "Visible Inference calls in the Session; each carries `duration_ms`.",
     "SessionComputeTiming.started_at": "The earliest call start: `observed_at` minus `duration_ms`.",
     "SessionComputeTiming.ended_at": "The latest call `observed_at`.",
@@ -397,10 +405,9 @@
     "CIOutcome.source_event_type": "The source contract and event type. Null when unreported.",
     "CIOutcome.source_spec_version": "The source contract version. Null when unreported.",
     "CIOutcome.source_event_id": "The provider or standard source event identity. Null when unreported.",
-    "CIOutcome.pr_number": "The pull request the run belongs to, when there is one.",
     "Push.clone_url": "Where the mirror fetches this repo from.",
     "Push.ref": "The ref that moved, e.g. `refs/heads/main`.",
-    "Push.before_sha": "The ref's tip before the push.",
+    "Push.before_sha": "The ref's tip before the push; null when the push created the branch.",
     "Push.after_sha": "The ref's tip after the push.",
     "Push.forced": "Whether the push rewrote history.",
     "MergeRetention.source_commit_sha": "The attributed source commit.",
@@ -479,7 +486,11 @@
     "SWEBenchMetadata.session_commit_observation_ids": "Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session.",
     "NemoGymMetadata.session_commit_observation_ids": "Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution.",
     "MergeRetention.session_commit_observation_ids": "Sorted unique observations of the Session on the source commit. The selected call/file Attribution remains inferred.",
-    "MergeMembershipOutcome.session_commit_observation_ids": "Sorted unique observations of the Session on the source commit; membership does not prove individual-call authorship."
+    "MergeMembershipOutcome.session_commit_observation_ids": "Sorted unique observations of the Session on the source commit; membership does not prove individual-call authorship.",
+    "IngestTransformation.location": "JSON-pointer-like path to the changed value. It stops at captured objects because their keys are content.",
+    "IngestTransformation.operation": "What ingest did to the value.",
+    "IngestTransformation.reason": "Closed reason code; never the original value.",
+    "IngestTransformation.count": "Number of changes with this operation and reason at this location."
   },
   "reference_fields": {
     "LifecycleStratum.repository_identity": "Qualified provider, host, and repository ID, or null when the stratum dimension isn't repository.",
@@ -513,6 +524,10 @@
     "ComputeAllocationSource": "Who chose a Compute allocation. Only `randomized` supports a causal comparison between allocations.",
     "QuarantineAction": "Whether a record quarantines or releases a fact.",
     "AttributionSource": "How an attribution was established — the provenance that gates confidence: `git_notes` is never discounted, `jaccard` multiplies confidence by the attribution score.",
-    "EditFate": "The derived final Fate of an applied edit."
+    "EditFate": "The derived final Fate of an applied edit.",
+    "AttestationSource": "Which authenticated source the receiving API verified. The store assigns it; a payload can't choose it.",
+    "PushCommitCoverage": "How much of a Push its captured commit list names.",
+    "TransformationOperation": "What ingest did to one captured value.",
+    "TransformationReason": "Why ingest changed one captured value."
   }
 }

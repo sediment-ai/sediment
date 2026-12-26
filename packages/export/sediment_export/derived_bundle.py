@@ -113,7 +113,7 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 6
+_BUNDLE_SCHEMA_VERSION = 7
 _IDENTITY_POPULATION = "session-and-alias-witnesses-v1"
 _IDENTITY_LIMIT = 50_000
 # An untrusted bundle may not make a reader build an unbounded context.
@@ -293,14 +293,14 @@ class BundleImplementationVersions:
     attribution: Literal[AttributionPolicy().policy_version]
     attributed_completion: Literal[ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION]
     rollout: Literal[ROLLOUT_IMPLEMENTATION_VERSION]
-    repository_identity: Literal["2"]
+    repository_identity: Literal["3"]
 
 
 @dataclass(frozen=True)
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[6]
+    bundle_schema_version: Literal[7]
     record_encoding: Literal["sediment-record-json-v1"]
     unique_alias_owners: Annotated[
         tuple[Sha256, ...], Field(max_length=COMPOSITE_FILTER_KEY_LIMIT)
@@ -606,7 +606,7 @@ def _training_identities(
     witnesses = snapshot.read_inference_call_identity_witnesses(
         org_id,
         call_ids={d.call_id for d in decisions if d.call_id is not None},
-        observed_through=boundary,
+        captured_through=boundary,
     )
     ids = {call.inference_call_id for call in calls}
     ids.update(item.inference_call_id for item in witnesses)
@@ -617,7 +617,7 @@ def _training_identities(
     identities = tuple(
         snapshot.read_inference_call_identities(
             org_id,
-            observed_through=boundary,
+            captured_through=boundary,
             inference_call_ids=ids,
             limit=_IDENTITY_LIMIT,
         )
@@ -2092,10 +2092,10 @@ def _validate_bundle_identities(
             raise BundleValidationError(f"{name}: duplicate identity")
         if witness.org_id != bundle.org_id:
             raise BundleValidationError(f"{name}: org_id does not match manifest")
-        if bundle.as_of is None or witness.observed_at.astimezone(
+        if bundle.as_of is None or witness.captured_at.astimezone(
             UTC
         ) > bundle.as_of.astimezone(UTC):
-            raise BundleValidationError(f"{name}: observed_at exceeds or lacks as_of")
+            raise BundleValidationError(f"{name}: captured_at exceeds or lacks as_of")
         identities[witness.inference_call_id] = witness
         by_session.setdefault(witness.session_id, []).append(witness)
     return identities, by_session
@@ -2125,12 +2125,17 @@ def _validate_bundle_calls(
             org_id=call.org_id,
             session_id=call.session_id,
             observed_at=call.observed_at.astimezone(UTC),
+            captured_at=call.captured_at.astimezone(UTC),
             call_ids=tuple(sorted(model_call_ids(call))),
         )
         witness = identities.get(call.inference_call_id)
         if (
             witness is None
-            or replace(witness, observed_at=witness.observed_at.astimezone(UTC))
+            or replace(
+                witness,
+                observed_at=witness.observed_at.astimezone(UTC),
+                captured_at=witness.captured_at.astimezone(UTC),
+            )
             != projected
         ):
             raise BundleValidationError(

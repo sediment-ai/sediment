@@ -92,7 +92,7 @@ def test_signed_capture_uses_configured_host_and_retained_receipt(
         .replace("api.github.com", "github.com")
         .replace("github.com", settings.github_host)
     )
-    from sediment_core.store import VerifiedSource
+    from sediment_core.store import AttestationSource
     from sediment_api.main import app
 
     store = app.state.fact_store
@@ -106,7 +106,7 @@ def test_signed_capture_uses_configured_host_and_retained_receipt(
     original = getattr(store, method)
 
     def signed(fact, *, source):
-        assert source is VerifiedSource.FORGE
+        assert source is AttestationSource.FORGE
         return original(fact, source=source)
 
     monkeypatch.setattr(store, method, signed)

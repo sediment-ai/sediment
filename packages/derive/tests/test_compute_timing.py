@@ -32,6 +32,7 @@ def _call(call_id: str, session_id: str, end_s: float, duration_ms: int | None):
         output_messages=[],
         duration_ms=duration_ms,
         observed_at=T0 + timedelta(seconds=end_s),
+        captured_at=T0 + timedelta(seconds=end_s),
     )
 
 
@@ -43,6 +44,7 @@ def _allocation(
     source: ComputeAllocationSource = ComputeAllocationSource.DEFAULT,
     cpu: int | None = 2000,
     memory: int | None = 4 * 2**30,
+    **fields,
 ):
     return ComputeAllocation(
         allocation_id=allocation_id,
@@ -52,7 +54,33 @@ def _allocation(
         cpu_millicores=cpu,
         memory_bytes=memory,
         occurred_at=T0 + timedelta(seconds=at_s),
+        **fields,
     )
+
+
+def test_sequence_orders_resizes_that_share_an_instant() -> None:
+    small = _allocation("a-last-by-id", "s", cpu=1000, allocation_seq=7)
+    large = _allocation("z", "s", cpu=4000, allocation_seq=8)
+    unsequenced = _allocation("m", "s", cpu=8000)
+    calls = [_call("call", "s", 10, 1_000)]
+    for order in ([small, large], [large, small]):
+        [timing] = derive_compute_timing_result(order, calls).timings
+        assert timing.final_allocation.cpu_millicores == 4000
+        # One missing sequence leaves the last resize unknown.
+        result = derive_compute_timing_result([*order, unsequenced], calls)
+        assert result.skipped["ambiguous_final_allocation"] == 1
+
+
+def test_two_sources_of_one_allocation_count_once() -> None:
+    platform = _allocation("platform", "s", attestation="platform")
+    client = _allocation("client", "s", attestation="client_self_asserted")
+    calls = [_call("call", "s", 10, 1_000)]
+    timings = [
+        derive_compute_timing_result(order, calls).timings
+        for order in ([platform, client], [client, platform])
+    ]
+    assert timings[0] == timings[1]
+    assert len(timings[0][0].allocations) == 1
 
 
 def test_timing_splits_elapsed_into_model_and_between_call_time() -> None:
@@ -73,7 +101,7 @@ def test_timing_splits_elapsed_into_model_and_between_call_time() -> None:
         ComputeAllocationSource.DEFAULT, 2000, 4 * 2**30
     )
     assert timing.allocation_changed is False
-    assert timing.provenance.policy_version == "1"
+    assert timing.provenance.policy_version == "2"
     assert set(result.skipped) == set(COMPUTE_TIMING_SKIP_REASONS)
     assert sum(result.skipped.values()) == 0
 
@@ -231,7 +259,10 @@ def test_shuffled_ingest_order_and_time_zones_derive_identical_output() -> None:
         ]
         shuffled_calls = [
             item.model_copy(
-                update={"observed_at": item.observed_at.astimezone(shifted)}
+                update={
+                    "observed_at": item.observed_at.astimezone(shifted),
+                    "captured_at": item.observed_at.astimezone(shifted),
+                }
             )
             for item in calls
         ]

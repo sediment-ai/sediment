@@ -58,4 +58,5 @@ def inference_call(
         values["inference_call_id"] = inference_call_id
     if observed_at is not None:
         values["observed_at"] = observed_at
+        values.setdefault("captured_at", observed_at)
     return InferenceCall(**values)

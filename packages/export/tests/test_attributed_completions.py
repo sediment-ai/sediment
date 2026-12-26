@@ -150,7 +150,6 @@ def _observation(
         repo=repo,
         commit_sha=commit_sha,
         session_id=session_id,
-        source_push_id=source_push_id or f"local-post-commit:{commit_sha}",
         captured_at=captured_at if captured_at is not None else _recent(),
         **_repo_identity_kwargs(repo),
     )
@@ -288,7 +287,7 @@ def _stamped_scenario(
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_session_commit_observation(_observation(session_id, head))
     store.store_inference_call(
         _completion(session_id, [message(role="user", content="write fib")], FIB)
@@ -805,7 +804,7 @@ def test_attribution_with_decision_and_ci_becomes_one_fully_populated_attributed
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_session_commit_observation(_observation(session_id, head))
     completion = _completion(
         session_id, [message(role="user", content="write fib")], FIB, call_id="call-1"
@@ -855,7 +854,7 @@ def test_ambiguous_call_id_shared_by_two_completions_drops_decision(
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_session_commit_observation(_observation("sess-1", head))
     attributed = _completion(
         "sess-1",
@@ -948,7 +947,7 @@ def _filled_scenario(
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_session_commit_observation(_observation(session_id, head))
     completion = _completion(
         session_id, [message(role="user", content="write fib")], FIB, call_id="call-1"
@@ -1018,7 +1017,7 @@ def test_quarantined_decision_is_excluded_and_provenance_reflects_state(
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_session_commit_observation(_observation(session_id, head))
     completion = _completion(
         session_id, [message(role="user", content="write fib")], FIB, call_id="call-1"
@@ -1054,7 +1053,7 @@ def test_rerunning_over_the_same_facts_is_byte_identical(
     head = _commit(work, "add fibonacci")
 
     _, store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, store, work, None, head)
     store.store_session_commit_observation(_observation(session_id, head))
     store.store_inference_call(
         _completion(
@@ -1125,7 +1124,7 @@ def test_shuffled_ingest_order_yields_identical_attributed_completions(
     commit_obs = _observation(session_id, head)
 
     _, forward = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, forward, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, forward, work, None, head)
     forward.store_session_commit_observation(commit_obs)
     for completion in (c1, c2):
         forward.store_inference_call(completion)
@@ -1222,7 +1221,7 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
     head = _commit(work, "add fibonacci")
     commit_obs = _observation("sess-1", head)
     _, first_store = postgres_store_factory()
-    mirrors = _push_and_mirror(tmp_path, first_store, work, "0" * 40, head)
+    mirrors = _push_and_mirror(tmp_path, first_store, work, None, head)
     first_store.store_session_commit_observation(commit_obs)
     call = _completion("sess-1", [message("user", "write fib")], FIB, call_id="unique")
     other = _completion("sess-2", [message("user", "unrelated")], "unrelated")
@@ -1280,7 +1279,7 @@ def test_canonical_assembly_carries_only_eligible_captured_observation_facts(
             repo=REPO,
             clone_url="https://github.com/acme-corp/backend-service.git",
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="a" * 40,
             captured_at=boundary,
             **_repo_identity_kwargs(REPO),
@@ -1294,7 +1293,6 @@ def test_canonical_assembly_carries_only_eligible_captured_observation_facts(
         repo=obs_repo,
         commit_sha=obs_sha,
         session_id="other" if case == "other_session" else "candidate",
-        source_push_id=f"local-post-commit:{obs_sha}",
         captured_at=boundary + timedelta(microseconds=1 if case == "late" else 0),
         **_repo_identity_kwargs(obs_repo),
     )
@@ -1403,7 +1401,6 @@ def test_public_observation_defaults_keep_both_fold_instants(
             repo=REPO,
             commit_sha=sha,
             session_id=session_name,
-            source_push_id="push",
             captured_at=when,
             **_repo_identity_kwargs(REPO),
         )
@@ -1483,7 +1480,7 @@ def test_assembly_preserves_shared_repeated_hour_decision_order(
             repo=REPO,
             clone_url="https://github.com/acme-corp/backend-service.git",
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="a" * 40,
             captured_at=early.astimezone(UTC),
             **_repo_identity_kwargs(REPO),

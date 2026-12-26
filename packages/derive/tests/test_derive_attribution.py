@@ -72,7 +72,6 @@ def _observe(
                 repository_id=push.repository_id,
                 commit_sha=commit_sha,
                 session_id=session_id,
-                source_push_id=push.push_id,
             )
         )
 
@@ -125,6 +124,7 @@ def _inference_call(session_id: str, text: str) -> InferenceCall:
         # lookback window is anchored on push.captured_at, and a completion
         # captured after the push can't have produced its commits.
         observed_at=datetime.now(UTC) - timedelta(minutes=5),
+        captured_at=datetime.now(UTC) - timedelta(minutes=5),
     )
 
 
@@ -135,9 +135,7 @@ def test_observed_commit_correlates_deterministically(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "sess-noted")
     fib = _inference_call("sess-noted", FIB)
     store.store_inference_call(fib)
@@ -161,9 +159,7 @@ def test_unstamped_commit_falls_back_to_jaccard(tmp_path: Path, postgres_store) 
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")  # no note
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     fib = _inference_call("sess-1", FIB)
     store.store_inference_call(fib)
 
@@ -183,9 +179,7 @@ def test_structured_tool_call_correlates_without_persisted_scoring_text(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     call = InferenceCall(
         inference_call_id="inference-structured",
         org_id=ORG,
@@ -206,6 +200,7 @@ def test_structured_tool_call_correlates_without_persisted_scoring_text(
             )
         ],
         observed_at=push.captured_at - timedelta(minutes=5),
+        captured_at=push.captured_at - timedelta(minutes=5),
     )
     store.store_inference_call(call)
 
@@ -225,9 +220,7 @@ def test_attribution_result_preserves_rows_and_counts_missing_mirror(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(_inference_call("sess-1", FIB))
 
     present = derive_attribution_result(store, mirrors, ORG)
@@ -247,9 +240,7 @@ def test_observations_supersede_jaccard_for_same_commit_file(
     work = make_work_repo(tmp_path)
     (work / "cart.py").write_text(CART)
     head = commit_all(work, "add cart")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "sess-noted")
     noted = _inference_call("sess-noted", CART_PARTIAL)
     store.store_inference_call(noted)
@@ -272,9 +263,7 @@ def test_explicit_observation_map_overrides_stored_observations(
     work = make_work_repo(tmp_path)
     (work / "cart.py").write_text(CART)
     head = commit_all(work, "add cart")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "sess-later")
     earlier = _inference_call("sess-earlier", CART_PARTIAL)
     store.store_inference_call(earlier)
@@ -315,9 +304,7 @@ def test_git_notes_in_mirror_are_ignored_without_observation_fact(
         }
     )
     run_git(work, "notes", "--ref=sediment", "add", "-m", note, head)
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(_inference_call("sess-noted", CART_PARTIAL))
     store.store_inference_call(_inference_call("sess-other", CART))
 
@@ -333,9 +320,7 @@ def test_multiple_session_commit_observations_union_for_commit(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "sess-other", "sess-noted")
     store.store_inference_call(_inference_call("sess-noted", FIB))
 
@@ -356,9 +341,7 @@ def test_rederivation_changed_policy_same_facts_consistent_results(
     (work / "math_utils.py").write_text(FIB)
     (work / "cart.py").write_text(CART_PARTIAL)
     head = commit_all(work, "add both")
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(_inference_call("sess-1", FIB))
     store.store_inference_call(_inference_call("sess-2", CART))  # 0.6 vs CART_PARTIAL
 
@@ -401,9 +384,7 @@ def test_quarantined_completion_never_correlates(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "sess-noted")
     fib = _inference_call("sess-noted", FIB)
     store.store_inference_call(fib)
@@ -500,9 +481,7 @@ def test_equal_score_tie_resolves_by_fact_identity_not_insertion_order(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store_a, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store_a, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     captured = datetime.now(UTC) - timedelta(minutes=5)
     twins = [
         _inference_call("sess-1", FIB).model_copy(
@@ -529,7 +508,7 @@ def test_structured_equal_score_tie_ignores_insertion_order(
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
     store_a, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
+        tmp_path, postgres_store, work, None, head
     )
     captured = push.captured_at - timedelta(minutes=5)
     twins = [
@@ -552,6 +531,7 @@ def test_structured_equal_score_tie_ignores_insertion_order(
                 )
             ],
             observed_at=captured,
+            captured_at=captured,
         )
         for prefix in ("aaa", "zzz")
     ]
@@ -577,9 +557,7 @@ def test_candidates_kwarg_matches_internal_scope(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(_inference_call("sess-1", FIB))
     store.store_inference_call(_inference_call("sess-2", CART))
 
@@ -607,13 +585,15 @@ def test_candidates_kwarg_deterministic_across_ingest_order(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store_a, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store_a, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     captured = datetime.now(UTC) - timedelta(minutes=5)
     twins = [
         _inference_call("sess-1", FIB).model_copy(
-            update={"inference_call_id": f"{i}-twin", "observed_at": captured}
+            update={
+                "inference_call_id": f"{i}-twin",
+                "observed_at": captured,
+                "captured_at": captured,
+            }
         )
         for i in ("aaa", "zzz")
     ]
@@ -650,12 +630,13 @@ def test_inference_call_observed_just_after_push_still_correlates(
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add fibonacci")
-    store, mirrors, push = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     _observe(store, push, head, "sess-noted")
     late = _inference_call("sess-noted", FIB).model_copy(
-        update={"observed_at": push.captured_at + timedelta(minutes=5)}
+        update={
+            "observed_at": push.captured_at + timedelta(minutes=5),
+            "captured_at": push.captured_at + timedelta(minutes=5),
+        }
     )
     store.store_inference_call(late)
 
@@ -672,9 +653,7 @@ def test_non_utf8_diff_never_crashes_the_derivation(
     work = make_work_repo(tmp_path)
     (work / "legacy.py").write_bytes(b"x = 1  # caf\xe9\n")
     head = commit_all(work, "add legacy latin-1 file")
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(_inference_call("sess-1", "x = 1  # caf\n"))
 
     result = derive_attributions(store, mirrors, ORG)
@@ -689,9 +668,7 @@ def test_non_code_files_are_skipped(tmp_path: Path, postgres_store) -> None:
     (work / "README.md").write_text(readme)
     (work / "math_utils.py").write_text(FIB)
     head = commit_all(work, "add readme and code")
-    store, mirrors, _ = _mirror_and_store(
-        tmp_path, postgres_store, work, "0" * 40, head
-    )
+    store, mirrors, _ = _mirror_and_store(tmp_path, postgres_store, work, None, head)
     store.store_inference_call(
         _inference_call("sess-doc", readme)
     )  # exact README match
@@ -713,7 +690,7 @@ def test_attribution_uses_quoted_file_additions_and_counts_section_loss_once(
     head = commit_all(work, "quoted additions")
     _, first_store = postgres_store_factory()
     _, shuffled_store = postgres_store_factory()
-    _, mirrors, push = _mirror_and_store(tmp_path, first_store, work, "0" * 40, head)
+    _, mirrors, push = _mirror_and_store(tmp_path, first_store, work, None, head)
     call = _inference_call("counter-session", authored)
     decoy = _inference_call("unrelated-session", "another different completion")
     for fact in [call, decoy]:

@@ -7,20 +7,29 @@ Use these terms for domain concepts. Keep literal identifiers intact.
 ### Fact
 An immutable observation. Only Facts persist as domain state. _Avoid:_ "event" for stored rows (events arrive, and Facts are stored).
 
-### Verified source (`VerifiedSource`)
-The authority the API verified for a claim. A scoped token supplies `client_self_asserted`, `gateway`, `ci_integration` or `platform`. A valid signature for the configured forge host supplies `forge_hmac`. A provider name or a link to a Push cannot change this source. See [ADR 0018](docs/adr/0018-static-credential-authorities.md).
+### Verified source (`AttestationSource`, `attestation`)
+The authority the API verified for a claim. Storage persists it on CI outcomes, Compute allocations and Session-to-commit observations. A scoped token supplies `client_self_asserted`, `gateway`, `ci_integration` or `platform`. A valid signature for the configured forge host supplies `forge_hmac`. A provider name or a link to a Push cannot change this source. See [ADR 0032](docs/adr/0032-fact-clocks-attestation-and-native-json.md).
+
+### Receipt time (`captured_at`)
+When the server received a Fact. It alone decides what an `as_of` read can see. _Avoid:_ using it to order source events.
+
+### Event time (`occurred_at`)
+When the source says the event happened, or null when it doesn't say. _Avoid:_ filling it from the receipt time or the gateway's `observed_at`.
 
 ### Session (`sessions` table)
 The aggregate root for developer Facts. Conflicting known identities clear `user_id` permanently. Observation times bound the Session. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 
 ### Training bundle
-A frozen Derivation run for offline export. [Bundle v6](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities, historical alias witnesses and evidence for the repositories it names.
+A frozen Derivation run for offline export. [Bundle v7](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities, historical alias witnesses and evidence for the repositories it names.
 
 ### Inference call (`InferenceCall`)
 One model exchange with ordered, typed input and output messages. _Avoid:_ "completion" for the Fact, "log", "trace", "request", "gateway event".
 
 ### Basic redaction
 The storage guard replaces recognized keys and bearer credentials with `[REDACTED_CREDENTIAL]`. Review sensitive content separately. _Avoid:_ "secret scanner" — the fixed patterns don't claim comprehensive secret detection.
+
+### Ingest transformation (`IngestTransformation`)
+The audit of one change that capture made to content: a redaction, or a replacement for a value that PostgreSQL can't store. Changed content doesn't train. _Avoid:_ copying the original value into it.
 
 ### Model call id (`model_call_id`)
 The model service's identifier for an Inference call. When present, it supports deduplication. _Avoid:_ `call_id` for this field, because that name also appears on developer decisions.
@@ -95,10 +104,10 @@ The display name of an identity: its only name, or the name that its visible ren
 The immutable `repositories` row that stores one Repository identity for the Facts that reference it. _Avoid:_ treating the row as evidence, or exposing its `repository_pk`.
 
 ### Push (`Push`)
-A forge receipt with repository, ref, and before and after commit identifiers. _Avoid:_ storing diffs on the push.
+A forge receipt with repository, ref, and before and after commit identifiers. _Avoid:_ storing diffs on the push; reading an unlisted commit as absent unless its commit coverage is `complete`.
 
 ### Session-to-commit observation (`SessionCommitObservation`)
-The first observed association between a Session and a repository-qualified commit. _Avoid:_ "attribution observation"; backfilling capture time from a Push timestamp.
+One verified source's first report that a Session reached a repository-qualified commit. It proves its own repository and needs no Push. _Avoid:_ "attribution observation"; backfilling capture time from a Push timestamp.
 
 ### Pull request merge (`PullRequestMerge`)
 A forge receipt with final head, target branch, and merge commit. _Avoid:_ "accepted commit"; storing the pull request diff or review text on the Fact.

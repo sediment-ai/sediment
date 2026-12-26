@@ -4,9 +4,27 @@
 
 ### Breaking changes
 
+- Migration `0019_fact_clocks_attestation` needs a fresh PostgreSQL 17 database.
+  It refuses a database that holds Facts and changes nothing. See
+  [Start fresh for migrations 0018 and 0019](docs/operate/maintain.md#start-fresh-for-migrations-0018-and-0019)
+  (#598).
+- Decline content that capture redacted or repaired from SFT, DPO, diff-SFT and
+  RLVR as `transformed_content`. Such a message also starts a new Rollout segment
+  (#598).
+- Replace `CIOutcome.pr_number` with `pr_numbers`. `POST /ingest/ci` accepts
+  `pr_numbers`, `ci_instance_host` and `occurred_at` (#598).
+- Remove `source_push_id` from Session-to-commit observations and from
+  `commit_match` responses. Update pi clients with the server (#598).
+- Rename `VerifiedSource` to `AttestationSource`. Add `captured_at`,
+  `occurred_at`, `attestation` and `ingest_transformations` to Fact schemas.
+  Bundles use v7. Changed Fact, Rollout, RLVR and bundle schemas have new major
+  versions; earlier versions stay published (#598).
+- `Push.before_sha` is `null` for a new branch, instead of zeros (#598).
+- Reject non-ASCII repository names and forge hosts. Trim only ASCII whitespace
+  from identities (#598).
 - Migration `0018_repository_interning` needs a fresh PostgreSQL 17 database. It
   refuses a database that holds Facts and changes nothing. See
-  [Start fresh for migration 0018](docs/operate/maintain.md#start-fresh-for-migration-0018)
+  [Start fresh for migrations 0018 and 0019](docs/operate/maintain.md#start-fresh-for-migrations-0018-and-0019)
   (#595).
 - `Push.repo` and `CIOutcome.repo` are `null` when the source sent no name,
   instead of `""`. `POST /ingest/ci` and the Python models reject an empty name
@@ -18,6 +36,22 @@
 
 ### Changed
 
+- Filter every `as_of` read by server receipt time, so a late delivery never
+  changes an earlier result or counts against its read limits
+  ([ADR 0032](docs/adr/0032-fact-clocks-attestation-and-native-json.md)) (#598).
+- Store the verified source of CI outcomes, Compute allocations and
+  Session-to-commit observations. Keep signed and integration receipts of one CI
+  attempt. When they disagree, including on workflow identity, supply no verdict
+  (#598).
+- Redact credentials from gateway metadata when they recur as whole lines in
+  messages. Exclude affected messages from training. Keys shorter than eight
+  characters and known placeholders are redacted only in their own field (#598).
+- Store messages and raw payloads as PostgreSQL `JSON`, and extract evidence parts
+  in the database. A small part no longer counts its whole column against the
+  fetch limit (#598).
+- Record a Push's listed commits and their coverage. GitHub capture reports
+  `unknown` until it parses the list (#598).
+- Order Compute resizes that share an instant by `allocation_seq` (#598).
 - Store each Repository identity once per organization in `repositories`, and
   reference it from repository-scoped Facts
   ([ADR 0031](docs/adr/0031-interned-repository-identities.md)) (#595).
@@ -47,7 +81,9 @@
   conversation history still counts toward scan limits. Keyword policy 2
   separates retrieval tokenization from Attribution. Update the API and pi
   together (#614).
-
+- Propagate known credentials through a Fact in linear time. A credential that
+  contains a line break is still redacted where it's found, but no longer
+  propagates (#598).
 - Keep pull request merges and revisions from deleted forks, which GitHub sends
   with `head.repo: null` (#595).
 - Redact credentials in Push clone URLs, including SSH and Git URLs,
@@ -286,7 +322,7 @@ See the [v5 bundle contract](docs/exports/training-data.md) for details.
     `schema_version <> 2` or NULL-identity row exists before enforcing
     `NOT NULL` and `schema_version = 2` and collapsing paired partial UNIQUE
     indexes into single canonical UNIQUE indexes. See
-    [Start fresh for migration 0018](docs/operate/maintain.md#start-fresh-for-migration-0018).
+    [Start fresh for migrations 0018 and 0019](docs/operate/maintain.md#start-fresh-for-migrations-0018-and-0019).
   - Bump 23 canonical JSON Schema contract versions (`schemas/`) so published
     Fact, derived-artifact, bundle-evidence, and training-row schemas enforce
     required repository identity on the wire while keeping all earlier

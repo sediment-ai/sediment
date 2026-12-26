@@ -24,7 +24,7 @@ from .postgres_engine import (
     verify_minimum_server_version,
 )
 
-HEAD_REVISION = "0018_repository_interning"
+HEAD_REVISION = "0019_fact_clocks_attestation"
 MIGRATION_LOCK_KEY = 7_315_324_899_385_581_412
 # A replica that finds the lock held waits for the one migrating, as
 # coder/coder's startup migration does, then fails with a diagnostic.
@@ -159,18 +159,18 @@ def upgrade_database(
 
 
 def _refuse_unmigratable_facts(connection: Connection) -> None:
-    """Run revision 0018's guard before any pending revision commits.
+    """Run each pending refusal before any pending revision commits.
 
     Alembic commits each revision itself. Without this check, a populated
-    database behind 0017 would change before 0018 refuses it.
+    database behind a refusing revision would change before the refusal.
     """
     current = MigrationContext.configure(connection).get_current_revision()
     if current is None:
         return
     script = ScriptDirectory.from_config(_alembic_config())
     for pending in script.iterate_revisions("head", current):
-        if pending.revision == "0018_repository_interning":
-            pending.module.refuse_facts(connection)
+        if refuse := getattr(pending.module, "refuse_facts", None):
+            refuse(connection)
     connection.commit()
 
 

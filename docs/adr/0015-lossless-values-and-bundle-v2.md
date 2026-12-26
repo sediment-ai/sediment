@@ -1,6 +1,6 @@
 # ADR 0015 — Canonical values survive storage and bundle roundtrip
 
-Status: accepted
+Status: superseded by [ADR 0032](0032-fact-clocks-attestation-and-native-json.md)
 
 Amends [ADR 0009](0009-canonical-attribution-contract.md),
 [ADR 0010](0010-canonical-ci-outcome-facts.md), and

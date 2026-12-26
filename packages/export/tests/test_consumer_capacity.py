@@ -176,6 +176,7 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
                     )
                 ],
                 "observed_at": base.as_of - timedelta(seconds=20 - index),
+                "captured_at": base.as_of - timedelta(seconds=20 - index),
             }
         )
         for index in range(20)
@@ -215,6 +216,7 @@ def test_nemo_projection_refuses_expanded_rows_before_complete_collection(
                 call.org_id,
                 call.session_id,
                 call.observed_at,
+                call.captured_at,
                 tuple(sorted(model_call_ids(call))),
             )
             for call in calls

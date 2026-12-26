@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
@@ -40,11 +39,9 @@ from sediment_core import (
     ToolCallPart,
     FactStore,
 )
-from sediment_core.postgres_engine import DatabaseOperationError
 from sediment_core.postgres_schema import developer_decisions
 from sediment_core.redaction import REDACTION_MARKER
 from sediment_core import store as store_module
-from test_inference_alias_migration import insert_legacy
 
 T0 = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
 
@@ -60,7 +57,6 @@ def _session_commit_observation(**overrides) -> SessionCommitObservation:
         "repository_id": "101",
         "commit_sha": commit_sha,
         "session_id": "session-from-note",
-        "source_push_id": f"local-post-commit:{commit_sha}",
         "captured_at": T0,
     }
     values.update(overrides)
@@ -423,6 +419,7 @@ def _inference_call(**overrides) -> InferenceCall:
         "duration_ms": 50,
         "model_call_id": "model-call-1",
         "observed_at": T0,
+        "captured_at": T0,
         "raw": {"source": "contract-test"},
     }
     values.update(overrides)
@@ -461,8 +458,8 @@ def _observation(**overrides) -> EditObservation:
         "agent_harness": AgentHarness.CODEX,
         "file_path": "src/store.py",
         "call_id": "edit-call-1",
-        "applied_text": "lone=\ud800 null=\x00",
-        "observed_file_text": "lone=\ud800 null=\x00\nkept=True",
+        "applied_text": "café 🙂",
+        "observed_file_text": "café 🙂\nkept=True",
         "external_lines_added": None,
         "external_lines_removed": 0,
         "occurred_at": T0,
@@ -482,7 +479,7 @@ def _rejected_edit(**overrides) -> RejectedEdit:
         "agent_harness": AgentHarness.PI,
         "file_path": "src/store.py",
         "call_id": "reject-call-1",
-        "proposed": "lone=\ud800 null=\x00",
+        "proposed": "café 🙂",
         "occurred_at": T0,
         "captured_at": T0,
         "raw": {"source": "contract-test"},
@@ -536,7 +533,7 @@ def _ci_outcome(**overrides) -> CIOutcome:
         "source_event_id": "delivery-1",
         "pr_number": 7,
         "captured_at": T0,
-        "raw": {"lone": "\ud800", "null": "\x00", "nan": float("nan")},
+        "raw": {"z": 1, "a": [1.0, 10**100, None]},
     }
     values.update(overrides)
     return CIOutcome(**values)
@@ -717,91 +714,6 @@ def test_postgres_fact_inventory_counts_match_individual_counts(
     assert list(session_inventory) == [
         table.value for table in store_module._SESSION_FACT_TABLE_ORDER
     ]
-
-
-def test_postgres_session_commit_observations_require_matching_push(
-    postgres_store: FactStore,
-    postgres_engine,
-) -> None:
-    from sediment_core import RepositoryIdentityConflict
-
-    identity = {
-        "repository_provider": ForgeProvider.GITHUB,
-        "repository_host": "github.com",
-        "repository_id": "12345",
-    }
-    postgres_store.store_push(
-        _push(
-            push_id="batch-source",
-            repo="acme/service",
-            after_sha="a" * 40,
-            **identity,
-        )
-    )
-    first = _session_commit_observation(
-        observation_id="batch-obs-1",
-        source_push_id="batch-source",
-        session_id="session-a",
-        **identity,
-    )
-    second = _session_commit_observation(
-        observation_id="batch-obs-2",
-        source_push_id="batch-source",
-        session_id="session-b",
-        commit_sha="b" * 40,
-        **identity,
-    )
-    duplicate = _session_commit_observation(
-        observation_id="batch-obs-1-redelivery",
-        source_push_id="batch-source",
-        session_id="session-a",
-        **identity,
-    )
-    assert postgres_store.store_session_commit_observation(first)
-    assert postgres_store.store_session_commit_observation(second)
-    assert not postgres_store.store_session_commit_observation(duplicate)
-    assert {
-        row.observation_id
-        for row in postgres_store.read_session_commit_observations("acme")
-    } >= {"batch-obs-1", "batch-obs-2"}
-    with pytest.raises(RepositoryIdentityConflict):
-        postgres_store.store_session_commit_observation(
-            first.model_copy(
-                update={
-                    "observation_id": "batch-obs-conflict",
-                    "session_id": "session-conflict",
-                    "repository_id": "99999",
-                }
-            )
-        )
-
-
-def test_postgres_fact_inventory_releases_connection_on_error(
-    postgres_store: FactStore, monkeypatch
-) -> None:
-    closed = {"count": 0}
-    original_connect = postgres_store._engine.connect
-
-    def connect():
-        connection = original_connect()
-        original_close = connection.close
-
-        def close():
-            closed["count"] += 1
-            return original_close()
-
-        connection.close = close  # type: ignore[method-assign]
-        connection.execute = (  # type: ignore[method-assign]
-            lambda *args, **kwargs: (_ for _ in ()).throw(
-                RuntimeError("inventory boom")
-            )
-        )
-        return connection
-
-    monkeypatch.setattr(postgres_store._engine, "connect", connect)
-    with pytest.raises(RuntimeError, match="inventory boom"):
-        postgres_store.count_fact_inventory("acme")
-    assert closed["count"] == 1
 
 
 def test_postgres_edit_observation_allows_same_call_across_files(
@@ -1096,10 +1008,8 @@ def test_postgres_ci_outcome_round_trip_and_expression_dedup(postgres_engine) ->
         is False
     )
     [stored] = store.read_ci_outcomes("acme")
-    assert stored.model_dump(exclude={"raw"}) == outcome.model_dump(exclude={"raw"})
-    assert stored.raw["lone"] == "\ud800"
-    assert stored.raw["null"] == "\x00"
-    assert math.isnan(stored.raw["nan"])
+    assert stored == outcome
+    assert list(stored.raw) == ["z", "a"]
 
 
 def test_postgres_ci_outcome_exact_run_lookup_distinguishes_attempts(
@@ -1447,11 +1357,17 @@ def test_postgres_session_and_fact_counts(postgres_engine) -> None:
 def test_available_fact_tables_tracks_physical_schema_without_mutation(
     postgres_database_factory,
 ) -> None:
+    from alembic import command
     from sqlalchemy import inspect
-    from sediment_core.postgres_migrations import upgrade_database
+    from sediment_core.postgres_migrations import _alembic_config, upgrade_database
 
-    engine, url = _behind_engine(postgres_database_factory)
+    url = postgres_database_factory(migrated=False)
+    engine = create_engine(url)
     try:
+        with engine.connect() as connection:
+            config = _alembic_config()
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0008_session_commit_observations")
         store = FactStore(engine)
         before = inspect(engine).get_table_names()
         expected = set(FactTable) - {
@@ -1982,7 +1898,9 @@ def test_postgres_bulk_quarantine_filters_and_dry_run_are_atomic(
         inference_call_id="inference-late",
         model_call_id="model-late",
         session_id="session-target",
-        observed_at=T0 + timedelta(days=2),
+        # Observed in the window, but received after it.
+        observed_at=T0,
+        captured_at=T0 + timedelta(days=2),
     )
     for call in (outside_window, other_session, matching):
         store.store_inference_call(call)
@@ -1996,7 +1914,7 @@ def test_postgres_bulk_quarantine_filters_and_dry_run_are_atomic(
     assert store.quarantine_inference_calls_where("acme", dry_run=True, **filters) == 1
     assert store.read_quarantine_log("acme") == []
     assert store.quarantine_inference_calls_where("acme", **filters) == 1
-    assert store.read_inference_calls("acme") == [other_session, outside_window]
+    assert store.read_inference_calls("acme") == [outside_window, other_session]
 
     try:
         store.quarantine_inference_calls_where(
@@ -2258,8 +2176,8 @@ def test_postgres_snapshot_projections_do_not_hydrate_omitted_text(
     with postgres_engine.begin() as connection:
         connection.execute(
             text(
-                "UPDATE inference_calls SET raw = '{broken', "
-                "input_messages = '{also broken'"
+                "UPDATE inference_calls SET raw = '1', "
+                'input_messages = \'{"not": "messages"}\''
             )
         )
 
@@ -2398,7 +2316,7 @@ def test_postgres_snapshot_derivation_projections_omit_unused_raw(
             "edit_observations",
             "ci_outcomes",
         ):
-            connection.execute(text(f"UPDATE {table} SET raw = '{{broken'"))
+            connection.execute(text(f"UPDATE {table} SET raw = '1'"))
 
     statements = []
 
@@ -2468,10 +2386,7 @@ def test_postgres_snapshot_exposes_complete_fact_reads(postgres_engine) -> None:
         assert snapshot.read_rejected_edits("acme") == [rejected]
         assert snapshot.read_retry_linkages("acme") == [retry_linkage]
         [stored_outcome] = snapshot.read_ci_outcomes("acme")
-        assert stored_outcome.model_dump(exclude={"raw"}) == outcome.model_dump(
-            exclude={"raw"}
-        )
-        assert math.isnan(stored_outcome.raw["nan"])
+        assert stored_outcome == outcome
         assert snapshot.read_pushes("acme") == [push]
         assert snapshot.read_pull_request_merges("acme") == [merge]
         assert snapshot.read_pull_request_revisions("acme") == [revision]
@@ -2591,246 +2506,27 @@ def test_postgres_push_gc_iteration_is_keyset_bounded_and_quarantine_aware(
             list(snapshot.iter_push_gc_rows("acme", batch_size=0))
 
 
-def _behind_engine(postgres_database_factory):
-    """Create a database migrated to 0008 (one revision below head) and engine.
-
-    The live FactStore writers encode ``_SerializedText`` values on bind; the
-    0009 migration re-encodes existing rows. A pre-0009 database is the
-    double-encoding window, so tests of the writer-side AT_HEAD gate build
-    their store against this behind schema.
-    """
-    from alembic import command
-
-    from sediment_core.postgres_migrations import (
-        RevisionState,
-        _alembic_config,
-        inspect_revision,
+def test_quarantine_reasons_are_native_text(postgres_store, postgres_engine) -> None:
+    store = postgres_store
+    store.store_inference_call(_inference_call(inference_call_id="call-1"))
+    for write, reason in (
+        (store.quarantine_fact, '"quoted" é'),
+        (store.release_fact, "verified"),
+    ):
+        write("acme", FactTable.INFERENCE_CALLS, "call-1", reason=reason)
+    assert (
+        store.quarantine_inference_calls_where(
+            "acme", session_id="session-inference", reason="incident"
+        )
+        == 1
     )
-
-    url = postgres_database_factory(migrated=False)
-    engine = create_engine(url)
-    with engine.connect() as connection:
-        config = _alembic_config()
-        config.attributes["connection"] = connection
-        command.upgrade(config, "0008_session_commit_observations")
-    assert inspect_revision(url).state is RevisionState.BEHIND
-    return engine, url
-
-
-@pytest.mark.parametrize(
-    ("method", "action"),
-    [
-        ("quarantine_fact", QuarantineAction.QUARANTINE),
-        ("release_fact", QuarantineAction.RELEASE),
-    ],
-)
-def test_postgres_quarantine_writers_refuse_pre_0009_database(
-    postgres_database_factory, method: str, action: QuarantineAction
-) -> None:
-    """The single-fact quarantine verbs refuse a behind database.
-
-    Regression for the CLI one-shot write path: ``_append_quarantine`` writes
-    ``fact_quarantine.reason`` through ``_SerializedText`` before the 0009
-    migration re-encodes every existing row, so a pre-upgrade write would be
-    double-encoded. The writer-side AT_HEAD gate refuses the write instead
-    of letting the migration corrupt the audit value.
-    """
-    engine, _url = _behind_engine(postgres_database_factory)
-    try:
-        store = FactStore(engine)
-        with pytest.raises(DatabaseOperationError) as exc:
-            getattr(store, method)(
-                "acme",
-                FactTable.INFERENCE_CALLS,
-                "call-1",
-                reason="review",
-            )
-        assert action.value in str(exc.value)
-        assert "run `sediment db upgrade`" in str(exc.value)
-        with engine.connect() as connection:
-            assert (
-                connection.exec_driver_sql(
-                    "SELECT count(*) FROM fact_quarantine"
-                ).scalar_one()
-                == 0
-            )
-    finally:
-        engine.dispose()
-
-
-def test_postgres_bulk_quarantine_apply_refuses_pre_0009_database(
-    postgres_database_factory,
-) -> None:
-    """The bulk quarantine ``--apply`` verb refuses a behind database."""
-    engine, _url = _behind_engine(postgres_database_factory)
-    try:
-        store = FactStore(engine)
-        with engine.begin() as connection:
-            insert_legacy(connection, _inference_call(inference_call_id="call-1"))
-        with pytest.raises(DatabaseOperationError, match="quarantine-inference-calls"):
-            store.quarantine_inference_calls_where("acme", reason="incident")
-        with pytest.raises(DatabaseOperationError, match="quarantine-inference-calls"):
-            store.quarantine_inference_calls_where(
-                "acme",
-                session_id="session-inference",
-                reason="incident",
-            )
-        with engine.connect() as connection:
-            assert (
-                connection.exec_driver_sql(
-                    "SELECT count(*) FROM fact_quarantine"
-                ).scalar_one()
-                == 0
-            )
-    finally:
-        engine.dispose()
-
-
-def test_postgres_bulk_quarantine_dry_run_still_works_against_pre_0009_database(
-    postgres_database_factory,
-) -> None:
-    """The bulk quarantine dry-run is a read and stays usable pre-upgrade.
-
-    A staged rollout may preview how many facts would be quarantined before
-    running ``sediment db upgrade``. The gate scopes to the write path; the
-    dry-run branch only reads ``inference_calls`` and writes nothing, so it
-    keeps working against a behind database.
-    """
-    engine, _url = _behind_engine(postgres_database_factory)
-    try:
-        store = FactStore(engine)
-        with engine.begin() as connection:
-            insert_legacy(connection, _inference_call(inference_call_id="call-1"))
-        assert (
-            store.quarantine_inference_calls_where(
-                "acme",
-                session_id="session-inference",
-                reason="incident",
-                dry_run=True,
-            )
-            == 1
-        )
-        with engine.connect() as connection:
-            assert (
-                connection.exec_driver_sql(
-                    "SELECT count(*) FROM fact_quarantine"
-                ).scalar_one()
-                == 0
-            )
-    finally:
-        engine.dispose()
-
-
-def test_postgres_quarantine_pre_0009_write_blocked_prevents_double_encoding(
-    postgres_database_factory,
-) -> None:
-    """End-to-end regression for the double-encoding corruption.
-
-    Before the writer-side AT_HEAD gate, a pre-upgrade ``quarantine`` write
-    encoded ``reason`` once through ``_SerializedText`` and the 0009
-    migration encoded it again, so ``read_quarantine_log`` returned the
-    literal value with extra quote characters. With the gate, the
-    pre-upgrade write is refused, nothing is left for the migration to
-    re-encode, and the post-upgrade write lands exactly once.
-    """
-    from alembic import command
-
-    from sediment_core.postgres_migrations import (
-        RevisionState,
-        _alembic_config,
-        inspect_revision,
-        upgrade_database,
-    )
-
-    url = postgres_database_factory(migrated=False)
-    engine = create_engine(url)
-    try:
-        with engine.connect() as connection:
-            config = _alembic_config()
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0008_session_commit_observations")
-        assert inspect_revision(url).state is RevisionState.BEHIND
-        store = FactStore(engine)
-
-        # The pre-upgrade write is refused; no audit row is persisted.
-        with pytest.raises(DatabaseOperationError, match="run `sediment db upgrade`"):
-            store.quarantine_fact(
-                "acme",
-                FactTable.INFERENCE_CALLS,
-                "call-1",
-                reason="review",
-            )
-        with engine.connect() as connection:
-            assert (
-                connection.exec_driver_sql(
-                    "SELECT count(*) FROM fact_quarantine"
-                ).scalar_one()
-                == 0
-            )
-
-        upgrade_database(url)
-        assert inspect_revision(url).state is RevisionState.AT_HEAD
-
-        # The post-upgrade write lands exactly once and reads back unchanged.
-        store.quarantine_fact(
-            "acme",
-            FactTable.INFERENCE_CALLS,
-            "call-1",
-            reason="review",
-        )
-        records = store.read_quarantine_log("acme")
-        assert len(records) == 1
-        assert records[0].reason == "review"
-        with engine.connect() as connection:
-            raw = connection.execute(
-                text("SELECT reason FROM fact_quarantine")
-            ).scalar_one()
-        # The physical bytes are the single-encoded form, not double-encoded.
-        assert raw == '"review"'
-        assert raw != '"\\"review\\""'
-    finally:
-        engine.dispose()
-
-
-def test_postgres_quarantine_writers_succeed_against_head_database(
-    postgres_database_factory,
-) -> None:
-    """The AT_HEAD gate never blocks a fully upgraded database.
-
-    A fresh database migrated to head accepts every quarantine write verb;
-    this guards against the gate over-firing on a healthy deployment.
-    """
-    url = postgres_database_factory(migrated=True)
-    engine = create_engine(url)
-    try:
-        store = FactStore(engine)
-        store.store_inference_call(_inference_call(inference_call_id="call-1"))
-        store.quarantine_fact(
-            "acme",
-            FactTable.INFERENCE_CALLS,
-            "call-1",
-            reason="review",
-        )
-        store.release_fact(
-            "acme",
-            FactTable.INFERENCE_CALLS,
-            "call-1",
-            reason="verified",
-        )
-        assert (
-            store.quarantine_inference_calls_where(
-                "acme", session_id="session-inference", reason="incident"
-            )
-            == 1
-        )
-        records = store.read_quarantine_log("acme")
-        assert [record.reason for record in records] == [
-            "review",
-            "verified",
-            "incident",
-        ]
-    finally:
-        engine.dispose()
+    expected = ['"quoted" é', "verified", "incident"]
+    assert [record.reason for record in store.read_quarantine_log("acme")] == expected
+    with postgres_engine.connect() as connection:
+        stored = connection.scalars(
+            text("SELECT reason FROM fact_quarantine ORDER BY quarantine_revision")
+        ).all()
+    assert stored == expected
 
 
 def test_count_fact_inventory_runs_in_one_sql_statement(

@@ -127,7 +127,7 @@ def test_retrieval_stream_preserves_occurrences_under_every_permutation():
 
 
 def test_discovery_stream_counts_distinct_matches_and_commit_only_sessions():
-    witness = core.ContextCommitMatch("observation", "push", T0)
+    witness = core.ContextCommitMatch("observation", T0)
     value = discovery_source(
         session(
             "text", (item("parser failure", "z"), item("parser failure", "a")), None
@@ -240,7 +240,7 @@ def test_discovery_keeps_oversized_best_preview_even_with_smaller_match(commit):
         session(
             "s",
             (item("parser failure " + "x" * 5000, "a"), item("parser", "b")),
-            core.ContextCommitMatch("observation", "push", T0) if commit else None,
+            core.ContextCommitMatch("observation", T0) if commit else None,
         )
     )
     result = assert_parity(value, "parser failure", budget=4096)

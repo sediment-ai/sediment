@@ -20,8 +20,13 @@ from typing import Literal
 
 from fastapi import Depends, Header, HTTPException, Request
 from sediment_capture import verify_signature
-from sediment_core import EVIDENCE_REQUEST_BYTES_LIMIT, FactStore, NonEmptyId, ForgeHost
-from sediment_core.store import VerifiedSource
+from sediment_core import (
+    AttestationSource,
+    EVIDENCE_REQUEST_BYTES_LIMIT,
+    FactStore,
+    NonEmptyId,
+    ForgeHost,
+)
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import IngestScope, settings
@@ -154,16 +159,18 @@ def verify_token(authorization: str | None = Header(None)) -> CredentialIdentity
     return identity
 
 
-_SOURCES: dict[IngestScope, VerifiedSource] = {
-    "ingest:client": VerifiedSource.CLIENT,
-    "ingest:gateway": VerifiedSource.GATEWAY,
-    "ingest:ci": VerifiedSource.CI,
-    "ingest:compute": VerifiedSource.PLATFORM,
+_SOURCES: dict[IngestScope, AttestationSource] = {
+    "ingest:client": AttestationSource.CLIENT,
+    "ingest:gateway": AttestationSource.GATEWAY,
+    "ingest:ci": AttestationSource.CI,
+    "ingest:compute": AttestationSource.PLATFORM,
 }
 
 
-def require_ingest(scope: IngestScope) -> Callable[..., VerifiedSource]:
-    def verify(identity: CredentialIdentity = Depends(verify_token)) -> VerifiedSource:
+def require_ingest(scope: IngestScope) -> Callable[..., AttestationSource]:
+    def verify(
+        identity: CredentialIdentity = Depends(verify_token),
+    ) -> AttestationSource:
         if identity.authority != scope:
             raise HTTPException(status_code=403, detail=f"{scope} authority required")
         return _SOURCES[scope]
@@ -248,7 +255,7 @@ async def _read_body_capped(request: Request, limit: int) -> bytearray:
 class VerifiedWebhook:
     payload: dict[str, object]
     host: ForgeHost
-    source: VerifiedSource = VerifiedSource.FORGE
+    source: AttestationSource = AttestationSource.FORGE
 
 
 def _matches_forge_url(key: str, url: str, host: str) -> bool:

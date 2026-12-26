@@ -152,9 +152,9 @@ def test_cursor_agent_harness_contracts_publish_v2_successors() -> None:
         (REPO_ROOT / "schemas" / family / slug / "v2.json").is_file()
         for family, slug in _CURSOR_V2_CONTRACTS
     )
-    assert contracts[("training-rows", "nemo-gym-metadata")].version == 6
-    assert contracts[("training-rows", "sediment-rlvr-task")].version == 5
-    assert contracts[("training-rows", "swe-bench-task")].version == 5
+    assert contracts[("training-rows", "nemo-gym-metadata")].version == 7
+    assert contracts[("training-rows", "sediment-rlvr-task")].version == 6
+    assert contracts[("training-rows", "swe-bench-task")].version == 6
 
 
 def test_cursor_v2_contracts_preserve_published_v1_schemas() -> None:
@@ -173,16 +173,16 @@ def test_observation_successors_embed_exact_training_row_identities() -> None:
     sediment_fields = SedimentRolloutRow.__dataclass_fields__
     nemo_fields = NemoGymMetadata.__dataclass_fields__
 
-    assert sediment_fields["schema_version"].default == 6
+    assert sediment_fields["schema_version"].default == 7
     assert sediment_fields["schema_id"].default.endswith(
-        "/training-rows/sediment-rlvr-rollout/v6.json"
+        "/training-rows/sediment-rlvr-rollout/v7.json"
     )
-    assert nemo_fields["schema_version"].default == 6
+    assert nemo_fields["schema_version"].default == 7
     assert nemo_fields["schema_id"].default.endswith(
-        "/training-rows/nemo-gym-rollout/v6.json"
+        "/training-rows/nemo-gym-rollout/v7.json"
     )
-    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 5
-    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 5
+    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 6
+    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 6
 
 
 def test_committed_catalog_matches_the_code_owned_registry() -> None:
@@ -366,7 +366,7 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 6,
+        "bundle_schema_version": 7,
         "repository_population": "scoped-repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
         "unique_alias_owners": [],
@@ -396,7 +396,7 @@ def _valid_bundle_manifest() -> dict:
             "attribution": AttributionPolicy().policy_version,
             "attributed_completion": AttributedCompletionPolicy().policy_version,
             "rollout": RolloutPolicy().policy_version,
-            "repository_identity": "2",
+            "repository_identity": "3",
         },
         "quarantine_revision": 0,
         "as_of": "2026-08-22T00:00:00+00:00",
@@ -481,13 +481,13 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
     owners = {
         AttributionPolicy: "3",
         AttributedCompletionPolicy: "5",
-        RolloutPolicy: "4",
+        RolloutPolicy: "5",
         RecoveryPolicy: "5",
         AbandonmentPolicy: "6",
         MergeRetentionPolicy: "3",
         LifecycleReportPolicy: "3",
         OutcomeReportPolicy: "5",
-        CIResolutionPolicy: "2",
+        CIResolutionPolicy: "3",
         LabelConfidencePolicy: "4",
         FatePolicy: "1",
         AttributionSharePolicy: "2",
@@ -512,8 +512,8 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
         "abandonment": ("6",),
         "attribution": ("3",),
         "attributed_completion": ("5",),
-        "rollout": ("4",),
-        "repository_identity": ("2",),
+        "rollout": ("5",),
+        "repository_identity": ("3",),
     }
     for contract in CONTRACTS:
         schema = json.loads((REPO_ROOT / contract.output_path).read_text())

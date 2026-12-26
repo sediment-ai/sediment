@@ -88,7 +88,7 @@ from sediment_derive.attachment import (
 )
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.ci_resolution import derive_ci_resolution_result
-from sediment_derive.inference_call import inference_fact_id, inference_observed_at
+from sediment_derive.inference_call import inference_fact_id
 from sediment_derive.repository_context import (
     resolve_derivation_context,
     validate_context_boundary,
@@ -721,7 +721,7 @@ def _assemble_attributed_completions_result(
         implicit_latest=lambda ctx: max(
             ctx.as_of,
             max(
-                (inference_observed_at(item).astimezone(UTC) for item in completions),
+                (item.captured_at.astimezone(UTC) for item in completions),
                 default=datetime.min.replace(tzinfo=UTC),
             ),
             max(
@@ -741,9 +741,7 @@ def _assemble_attributed_completions_result(
     )
     boundary = context.as_of
     completions = [
-        item
-        for item in completions
-        if inference_observed_at(item).astimezone(UTC) <= boundary
+        item for item in completions if item.captured_at.astimezone(UTC) <= boundary
     ]
     decisions = [
         item for item in decisions if item.captured_at.astimezone(UTC) <= boundary
@@ -757,7 +755,7 @@ def _assemble_attributed_completions_result(
         decision_identities = [
             item
             for item in decision_identities
-            if item.observed_at.astimezone(UTC) <= boundary
+            if item.captured_at.astimezone(UTC) <= boundary
         ]
     decisions = drop_subsumed_codex_decisions(
         attach_edit_retention(decisions, edit_observations, four_gram_containment)

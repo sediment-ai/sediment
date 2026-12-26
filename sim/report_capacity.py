@@ -35,30 +35,30 @@ from sediment_export.outcome_report import (
     derive_model_report_attribution_share,
     generate_operational_model_report,
 )
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 
 from scripts.release_rehearsal import scratch_database
 
 from .capacity import instrument, stats
 from .capacity_capture import ORG, expected
 from .capacity_metrics import phase
-from .capacity_storage import ci_history, history, training_fixture
+from .capacity_storage import create_engine, ci_history, history, training_fixture
 from .capacity_workload import START, payloads
 
 # ``<id>`` stands for the key interned for that Repository ID.
 GROWTH = {
     "ci": """INSERT INTO ci_outcomes
-(repository_pk,schema_version,outcome_id,org_id,
- provider,run_id,repo,commit_sha,branch,result,workflow_name,captured_at,raw)
-SELECT <'123'>,2,k,org_id,'github_actions',k,'synthetic/unrelated',sha,'main','passed','""',t,'{}' FROM h""",
+(repository_pk,outcome_id,org_id,
+ provider,run_id,repo,commit_sha,branch,result,workflow_name,captured_at,raw,attestation)
+SELECT <'123'>,k,org_id,'github_actions',k,'synthetic/unrelated',sha,'main','passed','',t,'{}','ci_integration' FROM h""",
     "push": """INSERT INTO pushes
-(schema_version,repository_pk,push_id,org_id,
- repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
-SELECT 2,<'123'>,k,org_id,'synthetic/unrelated','""','refs/heads/main',repeat('0',40),sha,false,t FROM h""",
+(repository_pk,push_id,org_id,
+ repo,clone_url,ref,before_sha,after_sha,forced,captured_at,commit_coverage)
+SELECT <'123'>,k,org_id,'synthetic/unrelated','','refs/heads/main',NULL,sha,false,t,'unknown' FROM h""",
     "notes": """INSERT INTO session_commit_observations
-(repository_pk,schema_version,observation_id,
- org_id,repo,commit_sha,session_id,source_push_id,captured_at)
-SELECT <'520'>,2,k,org_id,'synthetic/tasks',sha,'prior-0','push-520',t FROM h""",
+(repository_pk,observation_id,
+ org_id,repo,commit_sha,session_id,attestation,captured_at)
+SELECT <'520'>,k,org_id,'synthetic/tasks',sha,'prior-0','client_self_asserted',t FROM h""",
     "decisions": """INSERT INTO developer_decisions
 (decision_id,org_id,session_id,agent_harness,file_path,
  accepted,explicit,interaction_mode,call_id,occurred_at,captured_at,raw)
@@ -76,29 +76,29 @@ GROWTH["repos"] = (
 
 GROWTH["distinct_repos"] = GROWTH["repos"].replace("i%100", "i")
 GROWTH["late_push"] = GROWTH["push"].replace(
-    "false,t FROM", "false,t+interval '75 days' FROM"
+    "false,t,'unknown' FROM", "false,t+interval '75 days','unknown' FROM"
 )
 GROWTH["same_commit"] = GROWTH["notes"].replace(
-    "sha,'prior-0','push-520',t",
+    "sha,'prior-0','client_self_asserted',t",
     """(SELECT after_sha FROM pushes WHERE push_id='push-520'),
-'other-'||i,'push-520',t+interval '60 days'""",
+'other-'||i,'client_self_asserted',t+interval '60 days'""",
 )
 GROWTH["forks"] = """INSERT INTO pull_request_revisions
-(schema_version,repository_pk,head_repository_pk,
+(repository_pk,head_repository_pk,
  revision_id,org_id,repo,pr_number,
  head_repo,head_ref,head_sha,base_ref,base_sha,captured_at)
-SELECT 2,<'900'>,<(1000+i)::text>,k,org_id,
+SELECT <'900'>,<(1000+i)::text>,k,org_id,
  'synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t FROM h"""
 
 
 GROWTH["inactive_baseline"] = GROWTH["push"].replace(
-    "false,t FROM", "false,t+interval '50 days' FROM"
+    "false,t,'unknown' FROM", "false,t+interval '50 days','unknown' FROM"
 )
 GROWTH["candidate_forks"] = """INSERT INTO pull_request_merges
-(schema_version,repository_pk,head_repository_pk,
+(repository_pk,head_repository_pk,
  merge_id,org_id,repo,pr_number,
  head_repo,head_ref,head_sha,base_ref,base_sha,captured_at,merged_at,merge_commit_sha)
-SELECT 2,<'123'>,<(1000+i)::text>,k,org_id,
+SELECT <'123'>,<(1000+i)::text>,k,org_id,
  'synthetic/unrelated',i,'fork/r'||i,'topic',sha,'main',repeat('a',40),t,t,sha FROM h"""
 
 
@@ -109,9 +109,9 @@ GROWTH["linked_revisions"] = (
     .replace("'synthetic/unrelated',i", "'synthetic/tasks',1")
 )
 GROWTH["unlinked_calls"] = """INSERT INTO inference_calls
-(schema_version,inference_call_id,org_id,session_id,gateway_provider,input_messages,
- output_messages,call_alias_count,observed_at,raw)
-SELECT 1,k,org_id,'unrelated-'||i,'litellm','[]','[]',0,t+interval '55 days','{}' FROM h"""
+(inference_call_id,org_id,session_id,gateway_provider,input_messages,
+ output_messages,call_alias_count,observed_at,captured_at,raw)
+SELECT k,org_id,'unrelated-'||i,'litellm','[]','[]',0,t+interval '55 days',t+interval '55 days','{}' FROM h"""
 GROWTH["one_day_calls"] = GROWTH["unlinked_calls"].replace("55 days", "59 days")
 GROWTH["future_calls"] = GROWTH["unlinked_calls"].replace("55 days", "61 days 1 second")
 
@@ -165,7 +165,7 @@ def populate(store, root, *, collision=False):
                     repo="synthetic/tasks",
                     commit_sha=head,
                     run_attempt=attempt,
-                    pr_number=1,
+                    pr_numbers=[1],
                     result=CIResult(result),
                     captured_at=START + timedelta(hours=attempt),
                 )
@@ -190,20 +190,20 @@ ON CONFLICT DO NOTHING""".replace("%", "%%"),
         if name == "future_calls":
             conn.exec_driver_sql(
                 """INSERT INTO pushes
-(schema_version,repository_pk,push_id,org_id,
- repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
-SELECT schema_version,repository_pk,'at-cutoff',org_id,
- repo,clone_url,'refs/heads/again',before_sha,after_sha,forced,%s
+(repository_pk,push_id,org_id,
+ repo,clone_url,ref,before_sha,after_sha,forced,captured_at,commit_coverage)
+SELECT repository_pk,'at-cutoff',org_id,
+ repo,clone_url,'refs/heads/again',before_sha,after_sha,forced,%s,commit_coverage
 FROM pushes WHERE org_id=%s AND push_id='push-520'""",
                 (START + timedelta(days=1), ORG),
             )
         if name in ("candidate_forks", "unscored_baseline"):
             conn.exec_driver_sql(
                 """INSERT INTO pushes
-(schema_version,repository_pk,push_id,org_id,
- repo,clone_url,ref,before_sha,after_sha,forced,captured_at)
-VALUES (2,(SELECT repository_pk FROM repositories WHERE org_id=%s AND provider='github' AND host='github.com' AND provider_repository_id='123'),'candidate',%s,'synthetic/unrelated',
-'""','refs/heads/main',repeat('0',40),repeat('a',40),false,%s)""",
+(repository_pk,push_id,org_id,
+ repo,clone_url,ref,before_sha,after_sha,forced,captured_at,commit_coverage)
+VALUES ((SELECT repository_pk FROM repositories WHERE org_id=%s AND provider='github' AND host='github.com' AND provider_repository_id='123'),'candidate',%s,'synthetic/unrelated',
+'','refs/heads/main',NULL,repeat('a',40),false,%s,'unknown')""",
                 (ORG, ORG, START),
             )
         if name in GROWTH:
@@ -391,11 +391,11 @@ def note_probes(engine, store, count):
     with engine.begin() as conn:
         conn.exec_driver_sql(
             """INSERT INTO inference_calls
-(schema_version,inference_call_id,org_id,session_id,gateway_provider,input_messages,
- output_messages,call_alias_count,observed_at,raw)
-SELECT 1,'old-'||i,%s,'prior-'||i,'litellm','[]','[]',0,%s,'{}'
+(inference_call_id,org_id,session_id,gateway_provider,input_messages,
+ output_messages,call_alias_count,observed_at,captured_at,raw)
+SELECT 'old-'||i,%s,'prior-'||i,'litellm','[]','[]',0,%s,%s,'{}'
 FROM generate_series(1,2000) i""",
-            (ORG, START - timedelta(days=1)),
+            (ORG, START - timedelta(days=1), START - timedelta(days=1)),
         )
     positives = []
     for index in (0, 99, 999):

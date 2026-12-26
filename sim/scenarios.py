@@ -800,7 +800,6 @@ class SimWorld:
                             "repository_id": str(REPOSITORY_ID),
                             "commit_sha": commit_sha,
                             "session_id": session_id,
-                            "source_push_id": push_id,
                         }
                         for commit_sha, session_id in sorted(set(pending))
                     ],
@@ -922,7 +921,7 @@ class SimWorld:
                 repository_context.as_of,
                 max(
                     (
-                        call.observed_at.astimezone(UTC)
+                        call.captured_at.astimezone(UTC)
                         for call in snapshot.read_inference_call_summaries(ORG)
                     ),
                     default=datetime.min.replace(tzinfo=UTC),

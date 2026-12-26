@@ -9,24 +9,28 @@ from pathlib import Path
 from pydantic import SecretStr
 
 from sediment_api.config import Settings, settings, IngestCredential
-from sediment_core.store import VerifiedSource
+from sediment_core.store import AttestationSource
 from sediment_api.deps import get_store
 from sediment_api.main import app
 
 INGEST = {
     "/ingest/gateway": (
         "gateway",
-        VerifiedSource.GATEWAY,
+        AttestationSource.GATEWAY,
         "store_inference_call_receipt",
     ),
-    "/ingest/ci": ("ci", VerifiedSource.CI, "store_ci_outcome_receipt"),
+    "/ingest/ci": ("ci", AttestationSource.CI, "store_ci_outcome_receipt"),
     "/ingest/compute": (
         "compute",
-        VerifiedSource.PLATFORM,
+        AttestationSource.PLATFORM,
         "store_compute_allocation_receipt",
     ),
-    "/v1/logs": ("client", VerifiedSource.CLIENT, "store_decisions"),
-    "/v1/events": ("client", VerifiedSource.CLIENT, "store_session_commit_observation"),
+    "/v1/logs": ("client", AttestationSource.CLIENT, "store_decisions"),
+    "/v1/events": (
+        "client",
+        AttestationSource.CLIENT,
+        "store_session_commit_observation",
+    ),
 }
 TOKENS = {
     "client": "alice-capture-secret",
@@ -139,7 +143,6 @@ def _claims():
                     repo,
                     kind="session_commit_observation",
                     session_id="scope-session",
-                    source_push_id="local-post-commit:" + "a" * 40,
                 )
             ],
         },

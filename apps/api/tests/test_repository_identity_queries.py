@@ -235,7 +235,6 @@ def _observation(
         repo=repo,
         commit_sha=SHA,
         session_id=session_id,
-        source_push_id=push.push_id,
         captured_at=T0,
         **(identity if observation_identity is None else observation_identity),
     )

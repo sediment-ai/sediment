@@ -33,6 +33,7 @@ from sediment_core import (
     DeveloperDecision,
     FactStore,
     InferenceMessage,
+    IngestTransformation,
     TextPart,
     ReasoningPart,
     ToolCallPart,
@@ -60,7 +61,9 @@ from .inference_call import (
     inference_input_messages,
     inference_observed_at,
     inference_tool_calls,
+    message_transformations,
     render_scoring_text,
+    transformed_messages,
 )
 from .mirror import MirrorError, MirrorManager, RepoMirror, _git
 from .provenance import Provenance
@@ -80,9 +83,12 @@ from datetime import UTC, datetime
 
 logger = logging.getLogger("sediment.derive.rollout")
 
-ROLLOUT_IMPLEMENTATION_VERSION = "4"
+ROLLOUT_IMPLEMENTATION_VERSION = "5"
 RolloutFragmentReason = Literal[
-    "prior_output_absent", "input_history_changed", "prior_output_not_replayed"
+    "prior_output_absent",
+    "input_history_changed",
+    "prior_output_not_replayed",
+    "transformed_content",
 ]
 
 
@@ -96,6 +102,9 @@ class Turn:
     decisions: tuple[DeveloperDecision, ...]  # joined by call_id, unique-or-drop
     inference_call_id: str
     tool_calls: tuple[ToolCallPart, ...] = ()
+    # What ingest changed in this call's messages. Projections decline the Turn
+    # rather than train on a value that the model never produced.
+    ingest_transformations: tuple[IngestTransformation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -275,10 +284,7 @@ def _derive_rollout_result(
         implicit_latest=lambda ctx: max(
             ctx.as_of,
             max(
-                (
-                    inference_observed_at(call).astimezone(UTC)
-                    for call in call_summaries
-                ),
+                (call.captured_at.astimezone(UTC) for call in call_summaries),
                 default=ctx.as_of,
             ),
             max(
@@ -312,7 +318,7 @@ def _derive_rollout_result(
         call_summaries = [
             call
             for call in call_summaries
-            if inference_observed_at(call).astimezone(UTC) <= as_of.astimezone(UTC)
+            if call.captured_at.astimezone(UTC) <= as_of.astimezone(UTC)
         ]
     if not call_summaries:
         return result
@@ -391,7 +397,7 @@ def _derive_rollout_result(
     for session_id in sorted(session_ids):
         segments, attachment_skips, fragmented = project_session_turns(
             store.read_session_inference_calls(
-                org_id, session_id, observed_through=as_of
+                org_id, session_id, captured_through=as_of
             ),
             decs_by_session.get(session_id, []),
         )
@@ -527,6 +533,7 @@ def project_session_turns(
                 decisions=turn_decisions,
                 inference_call_id=inference_fact_id(c),
                 tool_calls=tuple(inference_tool_calls(c)),
+                ingest_transformations=message_transformations(c),
             )
         )
     return (
@@ -553,6 +560,14 @@ def rollout_fragment_reason(
     expected = before + _canonical_history(previous.output_messages)
     if after[: len(expected)] != expected:
         return "prior_output_not_replayed"
+    # Two different originals can store equal replacements, so equality of a
+    # changed value doesn't prove replay.
+    replayed = len(previous.input_messages) + len(previous.output_messages)
+    if message_transformations(previous) or any(
+        index < replayed
+        for index in transformed_messages(message_transformations(current), "input")
+    ):
+        return "transformed_content"
     return None
 
 

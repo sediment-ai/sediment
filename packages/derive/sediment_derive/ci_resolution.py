@@ -57,7 +57,7 @@ class CIResolutionPolicy:
     clean_reliability: float = 1.0
     suspected_flake_reliability: float = 0.0
     non_verdict_reliability: float = 1.0
-    policy_version: str = "2"
+    policy_version: str = "3"
 
     def __post_init__(self) -> None:
         for name in (
@@ -327,11 +327,13 @@ def _run_identity(
 def _run_key(outcome: CIOutcome) -> tuple[str, ...]:
     # CI provider and repository provider are distinct captured namespaces. ID
     # stays outside this key: one run cannot claim two repository lifetimes.
+    # Attestation stays outside too: independent receipts describe one attempt.
     return (
         outcome.org_id,
         outcome.provider.value,
         str(outcome.repository_provider),
         outcome.repository_host,
+        outcome.ci_instance_host or "",
         outcome.run_id,
     )
 

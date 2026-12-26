@@ -61,7 +61,7 @@ def test_context_returns_exact_evidence_only_from_configured_session(retrieval):
         for item in items
     )
     assert any(
-        item["evidence"]["part"].get("content") == "goal\x00\ud800" for item in items
+        item["evidence"]["part"].get("content") == "goal\ufffd\ufffd" for item in items
     )
     assert sum(value["skipped"].values()) + len(items) == 5
     assert b"private-user" not in result.content
@@ -169,7 +169,7 @@ def test_context_streaming_body_limit_before_decode(retrieval, extra, status):
     assert result.status_code == status
 
 
-def test_context_counts_nonfinite_without_refusing_finite_evidence(retrieval):
+def test_context_matches_beside_a_nulled_number(retrieval):
     retrieval.app.state.fact_store.store_inference_call(
         _call(
             output_messages=[
@@ -184,7 +184,7 @@ def test_context_counts_nonfinite_without_refusing_finite_evidence(retrieval):
         )
     )
     value = post(retrieval).json()
-    assert value["skipped"]["non_finite_number"] == 1
+    assert value["skipped"]["non_finite_number"] == 0
     assert value["status"] == "matched"
 
 

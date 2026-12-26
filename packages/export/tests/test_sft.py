@@ -140,6 +140,36 @@ def _attributed_completion(
     )
 
 
+@pytest.mark.parametrize("echo", [True, False])
+def test_gateway_metadata_credential_only_declines_echoed_content(echo):
+    from sediment_capture.gateway import LiteLLMAdapter
+    from sediment_core.redaction import REDACTION_MARKER, redact_fact
+
+    credential = "synthetic-example-value"
+    payload = {
+        "metadata": {"api_key": credential},
+        "model": MODEL,
+        "messages": [{"role": "user", "content": "write fib"}],
+        "response": credential if echo else "def fib(): ...",
+    }
+    fact = LiteLLMAdapter().normalize(
+        payload, session_id="sess-1", user_id="dev", org_id=ORG
+    )
+    call, _ = redact_fact(fact)
+    assert credential not in call.model_dump_json()
+    assert call.raw["metadata"]["api_key"] == REDACTION_MARKER
+    cid = call.inference_call_id
+    row = _attributed_completion(cid, decisions=[_decision(accepted=True)])
+    projected = _project_sft([row], {cid: call})
+    if echo:
+        assert call.output_messages[0].parts[0].content == REDACTION_MARKER
+        assert projected.rows == []
+        assert projected.skipped == {"transformed_content": 1}
+    else:
+        assert len(projected.rows) == 1
+        assert not projected.skipped
+
+
 def _abandoned_attributed_completion(inference_call_id: str) -> AttributedCompletion:
     now = datetime.now(UTC)
     return AttributedCompletion(
@@ -758,7 +788,6 @@ def test_sft_v1_selected_target_preserves_only_matching_observation_ids(recipe):
         session_id="sess-1",
         repo=REPO,
         commit_sha=SHA,
-        source_push_id=f"local-post-commit:{SHA}",
         **REPO_IDENTITY,
     )
     unrelated = fact.model_copy(

@@ -129,7 +129,7 @@ def _scenario(
         repo=REPO,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         captured_at=T0 + timedelta(minutes=10),
         **REPO_IDENTITY,
@@ -145,7 +145,6 @@ def _scenario(
                 repo=REPO,
                 commit_sha=head,
                 session_id=inference_calls[0].session_id,
-                source_push_id=push.push_id,
                 captured_at=T0,
                 **REPO_IDENTITY,
             )
@@ -184,7 +183,7 @@ def test_complete_bundle_defaults_to_every_user_in_the_organization(
         bundle.attributed_completions[0].provenance.policy_digest
         == bundle.policy.digest
     )
-    assert bundle.rollouts[0].provenance.policy_version == "4"
+    assert bundle.rollouts[0].provenance.policy_version == "5"
     assert bundle.rollouts[0].provenance.policy_digest == bundle.policy.digest
 
 
@@ -423,7 +422,7 @@ def test_inference_call_round_trips_through_bundle(
         user_id="alice",
         org_id=ORG,
     )
-    call = translated.model_copy(update={"observed_at": T0})
+    call = translated.model_copy(update={"observed_at": T0, "captured_at": T0})
     source_text = (
         'FILE_PATH = "/home/dev/project/app/math_utils.py"\n'
         'OLD_STRING = "a"\n'
@@ -497,7 +496,7 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v6(
 
     assert bundle.attributed_completions[0].ci_outcomes == [outcome]
     assert bundle.rollouts[0].terminal_outcomes == [outcome]
-    assert manifest["bundle_schema_version"] == 6
+    assert manifest["bundle_schema_version"] == 7
     assert manifest["implementation_versions"]["attribution"] == "3"
     assert read_derived_bundle(destination) == bundle
 
@@ -517,7 +516,7 @@ def test_rollout_fragmentation_and_owner_version_reach_bundle(
     store, mirrors = _scenario(tmp_path, postgres_store, [first, second])
     bundle = build_derived_bundle(store, mirrors, ORG)
     assert bundle.fragmented == {"prior_output_not_replayed": 1}
-    assert bundle.rollouts[0].provenance.policy_version == "4"
+    assert bundle.rollouts[0].provenance.policy_version == "5"
     assert "prior_output_not_replayed" not in bundle.skipped
 
 
@@ -554,7 +553,6 @@ def test_bundle_boundary_includes_carried_session_observation_capture(
         session_id="session",
         repo=REPO,
         commit_sha=push.after_sha,
-        source_push_id=push.push_id,
         captured_at=T0 + timedelta(days=20),
         **REPO_IDENTITY,
     )
@@ -584,7 +582,6 @@ def test_builder_sets_observation_boundary_before_artifact_derivation(
         repo=REPO,
         commit_sha=push.after_sha,
         session_id="session-1",
-        source_push_id=push.push_id,
         captured_at=T0 + timedelta(days=5),
         **REPO_IDENTITY,
     )
@@ -676,7 +673,7 @@ def _identified_scenario(tmp_path, postgres_store):
         repo=REPO,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=head,
         captured_at=T0,
         **identity,
@@ -699,7 +696,6 @@ def _identified_scenario(tmp_path, postgres_store):
         repo=REPO,
         commit_sha=head,
         session_id="session-1",
-        source_push_id=push.push_id,
         captured_at=T0,
         **identity,
     )
@@ -749,9 +745,9 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
     destination = write_derived_bundle(bundle, tmp_path / "bundle")
     assert read_derived_bundle(destination) == bundle
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["bundle_schema_version"] == 6
+    assert manifest["bundle_schema_version"] == 7
     assert manifest["repository_population"] == "scoped-repository-witnesses-v1"
-    assert manifest["implementation_versions"]["repository_identity"] == "2"
+    assert manifest["implementation_versions"]["repository_identity"] == "3"
     assert set(manifest["files"]) == {
         "attributed_completions",
         "rollouts",
@@ -1107,7 +1103,7 @@ def test_user_scoped_bundle_excludes_unrelated_org_repositories_in_window(
             repository_id="999",
             clone_url="https://github.com/acme/unrelated.git",
             ref="refs/heads/main",
-            before_sha="0" * 40,
+            before_sha=None,
             after_sha="9" * 40,
             captured_at=T0,
         )

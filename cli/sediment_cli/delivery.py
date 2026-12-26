@@ -375,7 +375,7 @@ def _ack(req: DeliveryRequest, response: HTTPResponse) -> Disposition:
             case {"fact_id": str(fid), "stored": bool(ok)}:
                 _require(req.channel == "gateway" and len(data) == 2)
                 valid = r"[^\x00-\x1f\ud800-\udfff]{1,1024}"
-                _require(fid.strip() == fid and re.fullmatch(valid, fid))
+                _require(fid.strip(" \t\n\r") == fid and re.fullmatch(valid, fid))
                 reason = "gateway_stored" if ok else "gateway_duplicate"
                 return Disposition(did, "acknowledged", reason, fid, ok)
     return Disposition(did, "pending", "invalid_acknowledgment")

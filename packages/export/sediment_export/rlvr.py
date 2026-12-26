@@ -64,6 +64,7 @@ from .trainer import (
     TRAINING_REPRESENTATION_SKIP_REASONS,
     TrainingRepresentationSkipReason,
     TrainerMappingError,
+    require_captured_content,
     validate_training_representation,
 )
 from .jsonl import ExportRow, _json_value, write_jsonl
@@ -108,6 +109,7 @@ SedimentTaskSkipReason = (
     CIResolutionSkipReason
     | TrainingRepresentationSkipReason
     | Literal[
+        "transformed_content",
         "no_attributed_commit",
         "missing_verifier_evidence",
         "mirror_absent",
@@ -122,6 +124,7 @@ SWEBenchSkipReason = (
     CIResolutionSkipReason
     | TrainingRepresentationSkipReason
     | Literal[
+        "transformed_content",
         "no_attributed_commit",
         "missing_verifier_evidence",
         "failed_reference_patch",
@@ -134,12 +137,15 @@ SWEBenchSkipReason = (
 )
 
 RolloutSkipReason = (
-    CIResolutionSkipReason | TrainingRepresentationSkipReason | Literal["no_segments"]
+    CIResolutionSkipReason
+    | TrainingRepresentationSkipReason
+    | Literal["transformed_content", "no_segments"]
 )
 
 SEDIMENT_TASK_SKIP_REASONS: tuple[SedimentTaskSkipReason, ...] = (
     *CI_RESOLUTION_SKIP_REASONS,
     *TRAINING_REPRESENTATION_SKIP_REASONS,
+    "transformed_content",
     "no_attributed_commit",
     "missing_verifier_evidence",
     "mirror_absent",
@@ -151,6 +157,7 @@ SEDIMENT_TASK_SKIP_REASONS: tuple[SedimentTaskSkipReason, ...] = (
 SWE_BENCH_SKIP_REASONS: tuple[SWEBenchSkipReason, ...] = (
     *CI_RESOLUTION_SKIP_REASONS,
     *TRAINING_REPRESENTATION_SKIP_REASONS,
+    "transformed_content",
     "no_attributed_commit",
     "missing_verifier_evidence",
     "failed_reference_patch",
@@ -163,6 +170,7 @@ SWE_BENCH_SKIP_REASONS: tuple[SWEBenchSkipReason, ...] = (
 ROLLOUT_SKIP_REASONS: tuple[RolloutSkipReason, ...] = (
     *CI_RESOLUTION_SKIP_REASONS,
     *TRAINING_REPRESENTATION_SKIP_REASONS,
+    "transformed_content",
     "no_segments",
 )
 
@@ -226,7 +234,7 @@ class SedimentTaskRow:
     repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[SEDIMENT_TASK_ROW_SCHEMA_ID] = SEDIMENT_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[5] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[6] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -250,7 +258,7 @@ class SedimentRolloutRow:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SEDIMENT_ROLLOUT_ROW_SCHEMA_ID] = SEDIMENT_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[6] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[7] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -269,7 +277,7 @@ class SWEBenchMetadata:
     repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[SWE_BENCH_TASK_ROW_SCHEMA_ID] = SWE_BENCH_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[5] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[6] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -304,7 +312,7 @@ class NemoGymMetadata:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[6] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[7] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -357,6 +365,7 @@ def _first_user_message(rollout: Rollout) -> str:
         for turn in segment:
             for message in turn.new_messages:
                 if message.role == "user":
+                    require_captured_content(turn.ingest_transformations, output=False)
                     return "\n".join(
                         part.content if isinstance(part, TextPart) else _OMITTED_MARKER
                         for part in message.parts
@@ -578,6 +587,11 @@ def _project_tasks(
             assert reason is not None
             out.skipped[reason] += 1
             continue
+        try:
+            problem_statement = _first_user_message(rollout)
+        except TrainerMappingError as exc:
+            out.skipped[exc.reason] += 1
+            continue
         reward_source = _reward_source(resolution)
         assert (
             reward_source == "resolved_ci_pass"
@@ -603,7 +617,7 @@ def _project_tasks(
             instance_id=f"{rollout.org_id}-{rollout.session_id}-{evidence.first_commit[:7]}",
             repo=evidence.repo,
             base_commit=evidence.base_commit,
-            problem_statement=_first_user_message(rollout),
+            problem_statement=problem_statement,
         )
         row: object = (
             SWEBenchTaskRow(
@@ -756,6 +770,9 @@ def _project_rollouts(
             )
             verification = _nemo_verification(rollout, verifier_commands, resolution)
         for index, segment in enumerate(rollout.segments):
+            if any(turn.ingest_transformations for turn in segment):
+                out.skipped["transformed_content"] += 1
+                continue
             base = dict(
                 instance_id=f"{rollout.org_id}-{rollout.session_id}-seg{index}",
                 recipe_id=RLVR_RECIPE_ID,

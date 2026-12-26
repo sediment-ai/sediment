@@ -30,13 +30,13 @@ Fact and Derivation boundary. [CONTEXT.md](../../CONTEXT.md) defines domain term
 
 | Group | Types |
 |---|---|
-| Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
+| Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
 | External inputs | [`PriceManifest`](#pricemanifest) |
 | Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`CIWorkflowResolution`](#ciworkflowresolution), [`Provenance`](#provenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
 | Trainer message objects | [`TrainerFunctionCall`](#trainerfunctioncall), [`TrainerToolCall`](#trainertoolcall), [`TrainerTextMessage`](#trainertextmessage), [`TrainerAssistantContentMessage`](#trainerassistantcontentmessage), [`TrainerAssistantThinkingMessage`](#trainerassistantthinkingmessage), [`TrainerAssistantToolCallMessage`](#trainerassistanttoolcallmessage), [`TrainerToolMessage`](#trainertoolmessage) |
 | Training rows | [`DPOPair`](#dpopair), [`DPOMetadata`](#dpometadata), [`DPOProvenance`](#dpoprovenance), [`SFTSample`](#sftsample), [`SFTMetadata`](#sftmetadata), [`DiffSFTSample`](#diffsftsample), [`DiffSFTMetadata`](#diffsftmetadata), [`SourceIds`](#sourceids), [`RecoveryRow`](#recoveryrow), [`Verification`](#verification), [`RLVRDecisionRow`](#rlvrdecisionrow), [`RLVRInferenceMessageRow`](#rlvrinferencemessagerow), [`RLVRTurnRow`](#rlvrturnrow), [`NemoGymResponsesCreateParams`](#nemogymresponsescreateparams), [`NemoGymResponse`](#nemogymresponse), [`SedimentTaskRow`](#sedimenttaskrow), [`SedimentRolloutRow`](#sedimentrolloutrow), [`SWEBenchTaskRow`](#swebenchtaskrow), [`SWEBenchMetadata`](#swebenchmetadata), [`NemoGymRolloutRow`](#nemogymrolloutrow), [`NemoGymMetadata`](#nemogymmetadata) |
 | Derived bundle | [`BundleManifest`](#bundlemanifest), [`InferenceCallIdentity`](#inferencecallidentity), [`RepositoryIdentityEvidence`](#repositoryidentityevidence), [`BundleRecord`](#bundlerecord), [`BundleFileMetadata`](#bundlefilemetadata) |
-| Enumerations | [`GatewayProvider`](#gatewayprovider), [`AgentHarness`](#agentharness), [`InteractionMode`](#interactionmode), [`CIProvider`](#ciprovider), [`CIResult`](#ciresult), [`ForgeProvider`](#forgeprovider), [`FactTable`](#facttable), [`ComputeAllocationSource`](#computeallocationsource), [`QuarantineAction`](#quarantineaction), [`AttributionSource`](#attributionsource), [`EditFate`](#editfate) |
+| Enumerations | [`GatewayProvider`](#gatewayprovider), [`AgentHarness`](#agentharness), [`InteractionMode`](#interactionmode), [`CIProvider`](#ciprovider), [`CIResult`](#ciresult), [`ForgeProvider`](#forgeprovider), [`FactTable`](#facttable), [`ComputeAllocationSource`](#computeallocationsource), [`AttestationSource`](#attestationsource), [`PushCommitCoverage`](#pushcommitcoverage), [`TransformationOperation`](#transformationoperation), [`TransformationReason`](#transformationreason), [`QuarantineAction`](#quarantineaction), [`AttributionSource`](#attributionsource), [`EditFate`](#editfate) |
 
 ## Facts
 
@@ -46,7 +46,7 @@ Immutable records of things that happened, and the only persisted state (ADR 000
 
 One model call.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/facts/inference-call/v2.json). ID: `https://sediment.so/schemas/facts/inference-call/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/facts/inference-call/v3.json). ID: `https://sediment.so/schemas/facts/inference-call/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -65,7 +65,10 @@ Canonical schema: [JSON Schema, version 2](../../schemas/facts/inference-call/v2
 | `duration_ms` | integer or null | Call duration in milliseconds. Null when unreported. |
 | `model_call_id` | string or null | The model service's per-call id and dedup key when present. It is separate from the ids on tool-call parts. |
 | `observed_at` | string (RFC 3339) | When Sediment observed the call, stamped at capture. |
+| `occurred_at` | string (RFC 3339) or null | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
+| `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### InferenceMessage
 
@@ -126,11 +129,24 @@ Canonical schema: [JSON Schema, version 2](../../schemas/facts/tool-call-respons
 | `id` | string | The tool-call id this result answers. |
 | `result` | any JSON value | The structured tool result supplied to the model. |
 
+### IngestTransformation
+
+One audited change that ingest made to captured content.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/facts/ingest-transformation/v1.json). ID: `https://sediment.so/schemas/facts/ingest-transformation/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `location` | string | JSON-pointer-like path to the changed value. It stops at captured objects because their keys are content. |
+| `operation` | [`TransformationOperation`](#transformationoperation) | What ingest did to the value. |
+| `reason` | [`TransformationReason`](#transformationreason) | Closed reason code; never the original value. |
+| `count` | integer | Number of changes with this operation and reason at this location. |
+
 ### DeveloperDecision
 
 One developer accept or reject decision.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/developer-decision/v3.json). ID: `https://sediment.so/schemas/facts/developer-decision/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/developer-decision/v4.json). ID: `https://sediment.so/schemas/facts/developer-decision/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -150,12 +166,13 @@ Canonical schema: [JSON Schema, version 3](../../schemas/facts/developer-decisio
 | `occurred_at` | string (RFC 3339) | When the developer acted, stamped client-side. Required — it is what makes a redelivery collapse, and is never backfilled. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### EditObservation
 
 One applied edit and later file observation.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/facts/edit-observation/v4.json). ID: `https://sediment.so/schemas/facts/edit-observation/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/facts/edit-observation/v5.json). ID: `https://sediment.so/schemas/facts/edit-observation/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -174,12 +191,13 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/edit-observation/
 | `occurred_at` | string (RFC 3339) | When the edit was observed, stamped client-side. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### RejectedEdit
 
 One refused AI edit.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/rejected-edit/v3.json). ID: `https://sediment.so/schemas/facts/rejected-edit/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/rejected-edit/v4.json). ID: `https://sediment.so/schemas/facts/rejected-edit/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -194,12 +212,13 @@ Canonical schema: [JSON Schema, version 3](../../schemas/facts/rejected-edit/v3.
 | `occurred_at` | string (RFC 3339) | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### RetryLinkage
 
 One human-directed correction retry after a refused AI edit.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/retry-linkage/v3.json). ID: `https://sediment.so/schemas/facts/retry-linkage/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/retry-linkage/v4.json). ID: `https://sediment.so/schemas/facts/retry-linkage/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -215,12 +234,13 @@ Canonical schema: [JSON Schema, version 3](../../schemas/facts/retry-linkage/v3.
 | `occurred_at` | string (RFC 3339) | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### ComputeAllocation
 
 One Session execution environment's CPU and memory limits.
 
-Canonical schema: [JSON Schema, version 1](../../schemas/facts/compute-allocation/v1.json). ID: `https://sediment.so/schemas/facts/compute-allocation/v1.json`.
+Canonical schema: [JSON Schema, version 2](../../schemas/facts/compute-allocation/v2.json). ID: `https://sediment.so/schemas/facts/compute-allocation/v2.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -231,13 +251,15 @@ Canonical schema: [JSON Schema, version 1](../../schemas/facts/compute-allocatio
 | `cpu_millicores` | integer or null | CPU limit in millicores; 1000 is one CPU. Null means the sender reported no CPU limit, never zero. |
 | `memory_bytes` | integer or null | Memory limit in bytes. Null means the sender reported no memory limit, never zero. |
 | `occurred_at` | string (RFC 3339) | When the allocation took effect, by the sender's clock. Derivations order a Session's allocations by it and never compare it with gateway-observed time. |
+| `allocation_seq` | integer or null | Sender's resize counter for allocations that share an occurrence time; null when the platform has none. |
+| `attestation` | [`AttestationSource`](#attestationsource) | Authenticated source that the receiving API verified, assigned by the store over any payload claim. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 
 ### CIOutcome
 
 One CI run attempt.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/facts/ci-outcome/v5.json). ID: `https://sediment.so/schemas/facts/ci-outcome/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/facts/ci-outcome/v6.json). ID: `https://sediment.so/schemas/facts/ci-outcome/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -249,6 +271,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/ci-outcome/v5.jso
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `provider` | [`CIProvider`](#ciprovider) | The normalized CI system selected by a capture adapter or declared by the bearer-authenticated vendor integration. |
 | `run_id` | string | The CI provider's pipeline-run ID. Identified runs also carry a forge provider and host; run_attempt distinguishes attempts. |
+| `ci_instance_host` | string or null | Host of the CI system, which can differ from the forge; null when the sender names none. |
 | `run_attempt` | integer or null | The positive provider attempt number. Null when the provider omits it. |
 | `repo` | string or null | `owner/repo`, lowercased. Null when the sender omitted it. |
 | `commit_sha` | string | Full-length commit sha, lowercased. |
@@ -264,15 +287,18 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/ci-outcome/v5.jso
 | `source_event_type` | string or null | The source contract and event type. Null when unreported. |
 | `source_spec_version` | string or null | The source contract version. Null when unreported. |
 | `source_event_id` | string or null | The provider or standard source event identity. Null when unreported. |
-| `pr_number` | integer or null | The pull request the run belongs to, when there is one. |
+| `pr_numbers` | array of integer | Pull requests that the provider associates with the run, ascending and unique; empty when it names none. |
+| `attestation` | [`AttestationSource`](#attestationsource) | Authenticated source that the receiving API verified, assigned by the store over any payload claim. |
+| `occurred_at` | string (RFC 3339) or null | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### Push
 
 One forge push receipt.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/facts/push/v5.json). ID: `https://sediment.so/schemas/facts/push/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/facts/push/v6.json). ID: `https://sediment.so/schemas/facts/push/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -286,16 +312,21 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/push/v5.json). ID
 | `repo` | string or null | `owner/repo`, lowercased. Null when the sender omitted it. |
 | `clone_url` | string | Where the mirror fetches this repo from. |
 | `ref` | string | The ref that moved, e.g. `refs/heads/main`. |
-| `before_sha` | string | The ref's tip before the push. |
+| `before_sha` | string or null | The ref's tip before the push; null when the push created the branch. |
 | `after_sha` | string | The ref's tip after the push. |
 | `forced` | boolean | Whether the push rewrote history. |
+| `commit_shas` | array of string | Commits that the forge listed for the Push, in its order. Absence proves nothing unless coverage is `complete`. |
+| `commit_coverage` | [`PushCommitCoverage`](#pushcommitcoverage) | Whether `commit_shas` names every pushed commit (`complete`), some (`partial`), or an unknown share (`unknown`). |
+| `declared_commit_count` | integer or null | Number of commits that the forge says the Push contains; null when it reports none. |
+| `occurred_at` | string (RFC 3339) or null | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### PullRequestMerge
 
 One pull request merge boundary.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/facts/pull-request-merge/v5.json). ID: `https://sediment.so/schemas/facts/pull-request-merge/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/facts/pull-request-merge/v6.json). ID: `https://sediment.so/schemas/facts/pull-request-merge/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -319,13 +350,14 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/pull-request-merg
 | `merge_commit_sha` | string | The provider-reported merged commit boundary. |
 | `merged_at` | string (RFC 3339) | When the forge recorded the pull request merge. |
 | `source_event_id` | string or null | The provider delivery identity when supplied. |
+| `occurred_at` | string (RFC 3339) or null | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 
 ### PullRequestRevision
 
 One observed pull request head revision.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/facts/pull-request-revision/v5.json). ID: `https://sediment.so/schemas/facts/pull-request-revision/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/facts/pull-request-revision/v6.json). ID: `https://sediment.so/schemas/facts/pull-request-revision/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -348,13 +380,14 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/pull-request-revi
 | `base_sha` | string | The target branch commit when observed. |
 | `previous_head_sha` | string or null | The previously observed pull request head commit, or null when absent. |
 | `source_event_id` | string or null | The provider delivery identity when supplied. |
+| `occurred_at` | string (RFC 3339) or null | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 
 ### SessionCommitObservation
 
 The first observed Git-note Session-to-commit edge.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/facts/session-commit-observation/v4.json). ID: `https://sediment.so/schemas/facts/session-commit-observation/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/facts/session-commit-observation/v5.json). ID: `https://sediment.so/schemas/facts/session-commit-observation/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -367,7 +400,8 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/session-commit-ob
 | `repo` | string | The non-empty `owner/repo` that owns the observed commit, lowercased. |
 | `commit_sha` | string | Full-length commit sha, lowercased. |
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
-| `source_push_id` | string | The Push that triggered this Git-note observation. |
+| `attestation` | [`AttestationSource`](#attestationsource) | Authenticated source that the receiving API verified, assigned by the store over any payload claim. |
+| `occurred_at` | string (RFC 3339) or null | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 
 ### QuarantineRecord
@@ -482,7 +516,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/attri
 
 One canonical attributed completion.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/derived-artifacts/attributed-completion/v6.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/derived-artifacts/attributed-completion/v7.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -507,7 +541,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/derived-artifacts/attri
 
 One canonical session trajectory.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/derived-artifacts/rollout/v6.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/derived-artifacts/rollout/v7.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -537,7 +571,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/commi
 
 One rollout turn.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/turn/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/turn/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/turn/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/turn/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -546,6 +580,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/turn/
 | `decisions` | array of [`DeveloperDecision`](#developerdecision) | The developer decisions recorded against this completion. |
 | `inference_call_id` | string | Id of the inference call this record belongs to. |
 | `tool_calls` | array of [`ToolCallPart`](#toolcallpart) | The tool calls this turn's response made. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
 ### CIResolution
 
@@ -758,15 +793,15 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/compu
 
 One Session's final Compute allocation and Inference call timing.
 
-Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/session-compute-timing/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/session-compute-timing/v1.json`.
+Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/session-compute-timing/v2.json). ID: `https://sediment.so/schemas/derived-artifacts/session-compute-timing/v2.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
-| `final_allocation` | [`ComputeArm`](#computearm) | The allocation with the latest `occurred_at`: the arm the compute report groups this Session under. |
+| `final_allocation` | [`ComputeArm`](#computearm) | The last allocation by `occurred_at`, then `allocation_seq`: the arm the compute report groups this Session under. |
 | `allocation_changed` | boolean | True when the Session's allocations carry more than one arm, so its timing covers more than one allocation. |
-| `allocations` | array of [`ComputeAllocation`](#computeallocation) | Every visible Compute allocation for the Session, in `occurred_at` order. |
+| `allocations` | array of [`ComputeAllocation`](#computeallocation) | Every distinct visible Compute allocation for the Session, ordered by `occurred_at`, then `allocation_seq`. |
 | `inference_calls` | integer | Visible Inference calls in the Session; each carries `duration_ms`. |
 | `started_at` | string (RFC 3339) | The earliest call start: `observed_at` minus `duration_ms`. |
 | `ended_at` | string (RFC 3339) | The latest call `observed_at`. |
@@ -1134,7 +1169,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/nemo-gym-
 
 One Sediment RLVR task.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/sediment-rlvr-task/v5.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/sediment-rlvr-task/v6.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1154,14 +1189,14 @@ Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/sediment-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v5.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `5` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v6.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `6` | The positive integer version of the canonical row schema. |
 
 ### SedimentRolloutRow
 
 One Sediment RLVR rollout segment.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/sediment-rlvr-rollout/v6.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/sediment-rlvr-rollout/v7.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1181,14 +1216,14 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/sediment-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching emitted CI resolutions and source Rollout Session. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v6.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `6` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v7.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `7` | The positive integer version of the canonical row schema. |
 
 ### SWEBenchTaskRow
 
 One SWE-bench task.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/swe-bench-task/v5.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-task/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench-task/v6.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-task/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1203,7 +1238,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/swe-bench
 
 Sediment evidence for one SWE-bench task.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/swe-bench-metadata/v5.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-metadata/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench-metadata/v6.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-metadata/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1218,14 +1253,14 @@ Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/swe-bench
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/swe-bench-task/v5.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `5` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/swe-bench-task/v6.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `6` | The positive integer version of the canonical row schema. |
 
 ### NemoGymRolloutRow
 
 One NeMo Gym rollout mapping.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/nemo-gym-rollout/v6.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/nemo-gym-rollout/v7.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1238,7 +1273,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/nemo-gym-
 
 Sediment evidence for one NeMo Gym rollout.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/nemo-gym-metadata/v6.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/nemo-gym-metadata/v7.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1257,8 +1292,8 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/nemo-gym-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v6.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `6` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v7.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `7` | The positive integer version of the canonical row schema. |
 
 ## Derived bundle
 
@@ -1268,11 +1303,11 @@ The manifest and integrity metadata beside canonical artifact JSONL files.
 
 The top-level derived-bundle manifest.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/derived-bundle/manifest/v6.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/derived-bundle/manifest/v7.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `bundle_schema_version` | `6` | The derived-bundle container version. Canonical bundles use 6. |
+| `bundle_schema_version` | `7` | The derived-bundle container version. Canonical bundles use 6. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
 | `unique_alias_owners` | array of string | Sorted distinct SHA-256 digests of canonical [Decision call ID, Inference call ID] pairs verified unique across visible organization history. |
 | `identity_population` | `session-and-alias-witnesses-v1` | The producer-declared complete selected Session identities and historical alias witnesses through inclusive `as_of`; not proof of undisclosed external Facts. |
@@ -1295,7 +1330,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/derived-bundle/manifest
 
 One declared source identity and its distinct attachment aliases.
 
-Canonical schema: [JSON Schema, version 1](../../schemas/derived-bundle/inference-call-identity/v1.json). ID: `https://sediment.so/schemas/derived-bundle/inference-call-identity/v1.json`.
+Canonical schema: [JSON Schema, version 2](../../schemas/derived-bundle/inference-call-identity/v2.json). ID: `https://sediment.so/schemas/derived-bundle/inference-call-identity/v2.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1303,13 +1338,14 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-bundle/inferenc
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `observed_at` | string (RFC 3339) | When Sediment observed the call, stamped at capture. |
+| `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `call_ids` | array of string | Sorted distinct provider-call and output tool-call aliases belonging to this Fact. |
 
 ### RepositoryIdentityEvidence
 
 One captured repository role and its exact source Fact.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-bundle/repository-identity-evidence/v3.json). ID: `https://sediment.so/schemas/derived-bundle/repository-identity-evidence/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-bundle/repository-identity-evidence/v4.json). ID: `https://sediment.so/schemas/derived-bundle/repository-identity-evidence/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1322,7 +1358,6 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-bundle/reposito
 | `repository_host` | string | Configured lowercase forge host. |
 | `repository_id` | string | Immutable provider repository ID within its forge host. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
-| `source_push_id` | string or null | The Push that triggered this Git-note observation. |
 
 ### BundleRecord
 
@@ -1396,6 +1431,30 @@ Values: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull
 Who chose a Compute allocation. Only `randomized` supports a causal comparison between allocations.
 
 Values: `default`, `agent_request`, `operator`, `randomized`
+
+### AttestationSource
+
+Which authenticated source the receiving API verified. The store assigns it; a payload can't choose it.
+
+Values: `client_self_asserted`, `gateway`, `ci_integration`, `platform`, `forge_hmac`
+
+### PushCommitCoverage
+
+How much of a Push its captured commit list names.
+
+Values: `complete`, `partial`, `unknown`
+
+### TransformationOperation
+
+What ingest did to one captured value.
+
+Values: `redacted`, `replaced`, `nulled`
+
+### TransformationReason
+
+Why ingest changed one captured value.
+
+Values: `structured_credential`, `authorization_header`, `api_key_assignment`, `bearer_token`, `provider_key`, `url_credentials`, `nul_code_point`, `unpaired_surrogate`, `non_finite_number`, `number_out_of_range`
 
 ### QuarantineAction
 

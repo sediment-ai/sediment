@@ -97,6 +97,7 @@ def _inference_call(
         ],
         model_call_id=model_call_id,
         observed_at=observed_at,
+        captured_at=observed_at,
     )
 
 

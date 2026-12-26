@@ -225,6 +225,7 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
     assert "read_inference_calls" not in reads
     assert reads["read_inference_call_summaries"] == {
         "observed_between": (scope.cohort_start, scope.cohort_end),
+        "captured_through": scope.as_of,
         "limit": scope.max_inference_calls,
     }
     assert reads["read_decisions"]["captured_through"] == scope.as_of
@@ -252,6 +253,7 @@ def test_scoped_lifecycle_excludes_other_cohorts_and_late_evidence(
         output_messages=[],
         model_call_id="call-included",
         observed_at=as_of.replace(day=4),
+        captured_at=as_of.replace(day=4),
     )
     outside = included.model_copy(
         update={
@@ -259,6 +261,7 @@ def test_scoped_lifecycle_excludes_other_cohorts_and_late_evidence(
             "session_id": "session-outside",
             "model_call_id": "call-outside",
             "observed_at": as_of.replace(month=7),
+            "captured_at": as_of.replace(month=7),
         }
     )
     postgres_store.store_inference_call(outside)
@@ -331,6 +334,7 @@ def test_scoped_lifecycle_rejects_inference_cohort_overflow(
                 input_messages=[],
                 output_messages=[],
                 observed_at=as_of.replace(day=4),
+                captured_at=as_of.replace(day=4),
             )
         )
 
@@ -491,6 +495,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             output_messages=[],
             model_call_id=f"call-{stage}",
             observed_at=observed_at,
+            captured_at=observed_at,
         )
         for stage in stages
     ]
@@ -690,7 +695,6 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
                     repo=item.repo,
                     commit_sha=item.commit_sha,
                     session_id=item.session_id,
-                    source_push_id=f"local-post-commit:{item.commit_sha}",
                     captured_at=datetime(2026, 9, 1, tzinfo=UTC),
                     repository_provider=item.repository_identity.provider,
                     repository_host=item.repository_identity.host,
@@ -708,9 +712,9 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
         def read_pull_request_revisions(self, org_id, **kwargs):
             return []
 
-        def read_report_inference_calls(self, org_id, *, observed_through):
+        def read_report_inference_calls(self, org_id, *, captured_through):
             return [
-                call for call in reversed(calls) if call.observed_at <= observed_through
+                call for call in reversed(calls) if call.observed_at <= captured_through
             ]
 
         def read_decisions(self, org_id, **kwargs):

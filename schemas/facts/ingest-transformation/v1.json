@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/facts/ingest-transformation/v1.json",
+  "title": "IngestTransformation",
+  "description": "One audited change that ingest made to captured content.",
+  "type": "object",
+  "properties": {
+    "location": {
+      "type": "string",
+      "pattern": "^(/[a-z_]+|/[0-9]+)+$",
+      "description": "JSON-pointer-like path to the changed value. It stops at captured objects because their keys are content."
+    },
+    "operation": {
+      "enum": [
+        "redacted",
+        "replaced",
+        "nulled"
+      ],
+      "type": "string",
+      "description": "What ingest did to the value."
+    },
+    "reason": {
+      "enum": [
+        "structured_credential",
+        "authorization_header",
+        "api_key_assignment",
+        "bearer_token",
+        "provider_key",
+        "url_credentials",
+        "nul_code_point",
+        "unpaired_surrogate",
+        "non_finite_number",
+        "number_out_of_range"
+      ],
+      "type": "string",
+      "description": "Closed reason code; never the original value."
+    },
+    "count": {
+      "type": "integer",
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "description": "Number of changes with this operation and reason at this location."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "location",
+    "operation",
+    "reason",
+    "count"
+  ]
+}

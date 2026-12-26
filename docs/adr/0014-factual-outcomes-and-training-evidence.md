@@ -7,7 +7,7 @@ matching with captured provider identity. Factual and recipe boundaries remain.
 
 Amends [ADR 0009](0009-canonical-attribution-contract.md) and
 [ADR 0011](0011-training-objectives-own-evidence-interpretation.md).
-Builds on [ADR 0013](0013-git-note-observation-facts.md).
+Builds on [ADR 0032](0032-fact-clocks-attestation-and-native-json.md).
 
 ## Context
 
@@ -83,7 +83,7 @@ observation can coexist with `attribution_source="jaccard"`, because those field
 state different claims. Factual consumers validate the matching Fact rather
 than testing the tuple's truthiness or changing the Attribution source.
 
-[ADR 0015](0015-lossless-values-and-bundle-v2.md) embeds these Facts in bundle v2.
+[ADR 0015](0015-lossless-values-and-bundle-v2.md) embedded these Facts in bundle v2.
 No fourth artifact file or duplicate persisted observation shape is introduced.
 
 ### Evidence recipes and exact metadata
@@ -134,7 +134,7 @@ provenance gap, not a fabricated source or an observed-identity requirement.
 
 Training metadata IDs reference the canonical artifacts. They don't supply
 standalone proof of a qualified relationship without those source Facts. Bundle
-validation verifies the embedded Facts under ADR 0015.
+validation verifies the embedded Facts under ADR 0016.
 
 ### Consumer boundary
 
@@ -158,7 +158,7 @@ observations remains useful for direct metrics, labeled diagnostics, and the
 existing training recipes. It can't establish a factual negative outcome.
 
 Published canonical schemas change independently of recipe versions.
-[Version ownership](0015-lossless-values-and-bundle-v2.md#version-ownership)
+[Version ownership](0032-fact-clocks-attestation-and-native-json.md#version-ownership)
 identifies the maintained owners and compatibility checks. Changes update their
 affected generated contracts and documentation together.
 
@@ -185,7 +185,7 @@ result. Each row identifies the maintained owner and its observable boundary.
 | Matcher precision and Push diagnostics: [precision harness](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/derive/sediment_derive/precision_harness.py), [precision report](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/derive/sediment_derive/precision_report.py), and [forge routes](../../apps/api/sediment_api/routers/forge.py) | Retain scorer evaluation and structured Attribution logs, including report and simulation consumers. Capturing a Session-to-commit observation remains a distinct Fact-producing path. | [Harness tests](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/derive/tests/test_precision_harness.py), [precision-report tests](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/derive/tests/test_precision_report.py), [Push tests](../../apps/api/tests/test_push_mirror.py) |
 | Confidence and dataset diagnostics: [Confidence](../../packages/export/sediment_export/label_confidence.py), [inspection](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/export/sediment_export/label_confidence_inspection.py), [sensitivity](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/export/sediment_export/label_confidence_sensitivity.py), [dataset diagnostics](../../packages/export/sediment_export/dataset_diagnostics.py), and [calibration](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/export/sediment_export/calibration.py) | Retain recipe/source strata and the Jaccard Confidence discount. Unknown relationships remain explicit or counted exclusions, never factual zero outcomes or delivery claims. | [Owning export tests](../../packages/export/tests/) |
 | Direct Developer decisions, usage, Edit observations, and final Fate: [decision latency](https://github.com/sediment-ai/sediment/blob/c81d97eccfa188ad465a5cf35efff01fc6f4d1a8/packages/export/sediment_export/decision_latency.py), [survival](../../packages/derive/sediment_derive/survival.py), [scoring](../../packages/derive/sediment_derive/survival_scoring.py), and [CI resolution](../../packages/derive/sediment_derive/ci_resolution.py) | Their exact attachment, timestamps, retention, and provider-run CI requirements need no Session-to-commit observation. Attribution-selected populations stay labeled. Fate means file retention, not delivery or merge. | [Attachment tests](../../packages/derive/tests/test_attachment.py), [Derivation tests](../../packages/derive/tests/), [export tests](../../packages/export/tests/) |
-| Training projections: [DPO](../../packages/export/sediment_export/dpo.py), [SFT](../../packages/export/sediment_export/sft.py), [diff-SFT](../../packages/export/sediment_export/diff_sft.py), [Recovery](../../packages/export/sediment_export/recovery.py), [RLVR](../../packages/export/sediment_export/rlvr.py), and [trainer mapping](../../packages/export/sediment_export/trainer.py) | Every shipped version 1 recipe retains its inferred eligibility. Source metadata describes selected evidence, including both DPO sides and both Recovery enrichment sides. [ADR 0015](0015-lossless-values-and-bundle-v2.md#training-representation) governs representation exclusions. | [Recipe tests](../../packages/export/tests/test_objective_evidence_recipes.py) and each projector's tests |
+| Training projections: [DPO](../../packages/export/sediment_export/dpo.py), [SFT](../../packages/export/sediment_export/sft.py), [diff-SFT](../../packages/export/sediment_export/diff_sft.py), [Recovery](../../packages/export/sediment_export/recovery.py), [RLVR](../../packages/export/sediment_export/rlvr.py), and [trainer mapping](../../packages/export/sediment_export/trainer.py) | Every shipped version 1 recipe retains its inferred eligibility. Source metadata describes selected evidence, including both DPO sides and both Recovery enrichment sides. [ADR 0032](0032-fact-clocks-attestation-and-native-json.md#changed-content-doesnt-train) governs representation exclusions. | [Recipe tests](../../packages/export/tests/test_objective_evidence_recipes.py) and each projector's tests |
 
 ## Contract checks
 
@@ -212,4 +212,4 @@ checks cover the relationships that supply those populations.
 | Typed Rollout continuity | [Rollouts](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/agents/derivations.md#rollouts-rolloutpy); [continuity tests](../../packages/derive/tests/test_rollout.py) retain every Turn, exact typed content, and one reason per fragmented boundary. |
 | Shared Git patch grammar | [Attribution deltas](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/agents/derivations.md#attribution-deltas-beyond-docsexplanationattributionmd); [real-Git parser tests](../../packages/derive/tests/test_diff.py) preserve exact paths/additions and prevent malformed sections from borrowing adjacent evidence. [Diff-SFT tests](../../packages/export/tests/test_diff_sft.py) check the public consumer. |
 | Capture grammar and isolation | [Capture clients](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/agents/capture-clients.md) and [Translators](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/agents/capture-translators.md); [transcript tests](../../cli/tests/test_transcript.py) cover execution directory, native content, authored increments, retention, and anchored status using the [documented fixture grammar](../../cli/tests/fixtures/transcripts/README.md). [Authenticated isolation tests](../../apps/api/tests/test_capture_record_isolation.py) retain valid siblings while storage failures roll back the batch. |
-| Representation, selection, and publication | [Representation and version checks](0015-lossless-values-and-bundle-v2.md#contract-checks) cover lossless storage, exceptional trainer values, deterministic evidence selection, literal text, and source/schema consistency. |
+| Representation, selection, and publication | [Representation and version checks](0032-fact-clocks-attestation-and-native-json.md#contract-checks) cover lossless storage, exceptional trainer values, deterministic evidence selection, literal text, and source/schema consistency. |

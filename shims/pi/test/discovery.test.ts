@@ -90,7 +90,7 @@ test("discovery validates full normalized commit identity and commit-only eviden
   globalThis.fetch = async (_url, init) => {
     assert.deepEqual(JSON.parse(init!.body as string).commit, anchor);
     const value = discoveryBody(); value.commit = anchor;
-    value.items[0] = { session_id: "observed-session", score: 0, matched_parts: 0, preview: null, commit_match: { observation_id: "observation", source_push_id: "push", captured_at: "2026-09-22T12:00:00Z" } };
+    value.items[0] = { session_id: "observed-session", score: 0, matched_parts: 0, preview: null, commit_match: { observation_id: "observation", captured_at: "2026-09-22T12:00:00Z" } };
     value.coverage.matched_parts = 0; value.skipped.unmatched_part = 2;
     return new Response(exact(value), { headers: { "Content-Type": "application/json" } });
   };
@@ -122,13 +122,13 @@ test("selected request bytes are capped before transport even for a valid long i
   } finally { globalThis.fetch = previous; }
 });
 
-test("selected identity normalization matches canonical Python whitespace without erasing a BOM", async () => {
+test("selected identity normalization trims only the canonical ASCII whitespace", async () => {
   const previous = globalThis.fetch;
   try {
-    for (const [input, canonical] of [["\u0085source\u001c", "source"], ["\ufeffsource", "\ufeffsource"]]) {
+    for (const [input, canonical] of [[" \t\r\nsource\n", "source"], ["\u0085source\u00a0", "\u0085source\u00a0"], ["\ufeffsource", "\ufeffsource"]]) {
       globalThis.fetch = async (_url, init) => {
         assert.equal(JSON.parse(init!.body as string).session_id, canonical);
-        return new Response(exact(selectedBody(canonical)).replaceAll("\ufeff", "\\ufeff"), { headers: { "Content-Type": "application/json" } });
+        return new Response(exact(selectedBody(canonical)).replace(/[\u0080-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")), { headers: { "Content-Type": "application/json" } });
       };
       const result = await selected({ query: "shipment", session_id: input });
       assert.equal(result.content[0]?.type, "text");
@@ -153,7 +153,8 @@ test("whole discovery envelope, counts, unique Sessions, anchors, and preview in
       (v) => { v.items[0].preview.reference.part_index = -1; },
       (v) => { v.items[0].preview.observed_at = "2026-02-30T12:00:00Z"; },
       (v) => { v.skipped.unmatched_session = 0; v.skipped.candidate_limit = 1; },
-      (v) => { v.items[0].commit_match = { observation_id: "o", source_push_id: "p", captured_at: "2026-09-22T12:00:00Z" }; },
+      (v) => { v.items[0].commit_match = { observation_id: "o", captured_at: "2026-09-22T12:00:00Z" }; },
+      (v) => { v.items[0].session_id = "session\n"; },
       (v) => { v.commit = anchor; }, (v) => { v.status = "no_match"; },
       (v) => { v.skipped.unmatched_session = 0; v.skipped.response_budget = 1; },
     ];

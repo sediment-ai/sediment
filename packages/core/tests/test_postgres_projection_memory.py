@@ -47,6 +47,7 @@ def _call(index: int) -> InferenceCall:
         ],
         model_call_id=f"model-call-{index:03d}",
         observed_at=_T0 + timedelta(seconds=index),
+        captured_at=_T0 + timedelta(seconds=index),
         raw={"payload": _raw_payload(index)},
     )
 

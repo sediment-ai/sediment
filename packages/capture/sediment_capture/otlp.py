@@ -65,6 +65,7 @@ from sediment_core import (
     DeveloperDecision,
     InteractionMode,
     normalize_commit_sha,
+    trim_identity,
 )
 
 logger = logging.getLogger("sediment.capture.otlp")
@@ -146,7 +147,7 @@ def _id_or_none(value: object) -> str | None:
     value = _str_or_none(value)
     if value is None:
         return None
-    return value.strip() or None
+    return trim_identity(value) or None
 
 
 def _str_or_none(value: object) -> str | None:

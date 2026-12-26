@@ -32,6 +32,7 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import CoreSchema
 from sediment_core.models import (
     AgentHarness,
+    AttestationSource,
     CIProvider,
     CIResult,
     ComputeAllocationSource,
@@ -39,7 +40,10 @@ from sediment_core.models import (
     ForgeProvider,
     GatewayProvider,
     InteractionMode,
+    PushCommitCoverage,
     QuarantineAction,
+    TransformationOperation,
+    TransformationReason,
 )
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.survival import EditFate
@@ -98,6 +102,10 @@ ENUMS: list[tuple[type[enum.Enum], str]] = [
         ForgeProvider,
         FactTable,
         ComputeAllocationSource,
+        AttestationSource,
+        PushCommitCoverage,
+        TransformationOperation,
+        TransformationReason,
         QuarantineAction,
         AttributionSource,
         EditFate,

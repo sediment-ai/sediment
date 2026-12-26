@@ -296,7 +296,7 @@ def _derive_recovery_result(
         repository_context=repository_context,
         implicit_latest=lambda ctx: max(
             (
-                row.observed_at.astimezone(UTC)
+                row.captured_at.astimezone(UTC)
                 for row in store.read_inference_call_summaries(org_id)
             ),
             default=ctx.as_of,

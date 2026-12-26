@@ -35,7 +35,7 @@ def _population(store):
         provider="github",
         repo="acme/old",
         ref="refs/heads/main",
-        before_sha="0" * 40,
+        before_sha=None,
         after_sha=SHA,
         clone_url="https://github.com/acme/old.git",
         captured_at=AT,
@@ -67,7 +67,6 @@ def _population(store):
         repo=push.repo,
         commit_sha=SHA,
         session_id="session",
-        source_push_id=push.push_id,
         captured_at=AT,
         **IDENTITY,
     )

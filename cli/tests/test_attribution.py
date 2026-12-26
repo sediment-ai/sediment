@@ -309,7 +309,6 @@ def test_cursor_native_workspace_write_reaches_commit_observation(
                 "repository_id": "101",
                 "commit_sha": head,
                 "session_id": payload["conversation_id"],
-                "source_push_id": f"local-post-commit:{head}",
             }
         ],
     }
@@ -736,7 +735,6 @@ def test_stamp_delivers_session_commit_observations_and_clears_markers(
                 "repository_id": "101",
                 "commit_sha": head,
                 "session_id": "sess-1",
-                "source_push_id": f"local-post-commit:{head}",
             },
             {
                 "kind": "session_commit_observation",
@@ -746,7 +744,6 @@ def test_stamp_delivers_session_commit_observations_and_clears_markers(
                 "repository_id": "101",
                 "commit_sha": head,
                 "session_id": "sess-2",
-                "source_push_id": f"local-post-commit:{head}",
             },
         ],
     }
@@ -1765,7 +1762,6 @@ def test_end_to_end_commit_delivers_observation(
             "repository_id": "101",
             "commit_sha": head,
             "session_id": "sess-e2e",
-            "source_push_id": f"local-post-commit:{head}",
         }
     ]
     assert not marker_file(repo).exists()
