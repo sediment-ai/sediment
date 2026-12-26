@@ -76,8 +76,8 @@ it doesn't hydrate raw/input content or cast SQL JSON.
 ### Relationships
 
 The shared unique-or-drop attachment owner verifies every carried Decision.
-Attributed completions use the entire organization identity population.
-Rollouts use the identity population for their Session. An attachment must
+In v8, both Attributed completions and Rollouts resolve each call reference
+within its complete visible Session identity population. An attachment must
 resolve to the artifact's exact Inference call. Missing, unmatched, ambiguous,
 subsumed, or inconsistent attachments fail validation with the artifact and
 failed relationship. Validation doesn't invent absent Decisions or establish

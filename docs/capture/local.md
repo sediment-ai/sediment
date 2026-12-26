@@ -135,8 +135,8 @@ Use pi 0.84.1+ with Node 24.5–24.x or 22.20–22.x. Check the extension in
 `pi --provider sediment --model '<model ID>'`. Successful and failed `edit`
 and `write` calls mark Sessions.
 [Transcript extraction](../../shims/pi/README.md#opt-in-to-edit-observations)
-runs at shutdown. Keep fork parents beside transcripts. The first
-observation wins.
+runs at shutdown. Keep fork parents beside transcripts. Each extraction
+stores a dated snapshot, and Derivations score the latest one.
 
 ### GitHub Copilot Chat
 

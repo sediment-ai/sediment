@@ -57,8 +57,9 @@ export SEDIMENT_PI_TRANSCRIPTS=1
 
 Only `1` enables extraction. Endpoint and token alone enable decisions.
 Any nonempty `SEDIMENT_EXTRACT_ON_SETTLE` also extracts on `agent_settled`
-when transcripts are enabled. Reserve this for one-Session-per-task hosts.
-The first observation wins even if an interactive Session resumes editing.
+when transcripts are enabled. Reserve this for one-Session-per-task hosts,
+because each extraction stores another dated snapshot of the Session's edits
+and Derivations score the latest one.
 
 ## Retrieve context from one previous Session
 

@@ -26,7 +26,7 @@ export interface DeveloperDecisionEvent {
   call_ref_kind: "tool_call";
   call_ref_id: string;
   tool_name: string;
-  occurred_at: string;
+  occurred_at?: string;
 }
 
 export interface EventsPayload {
@@ -41,7 +41,7 @@ export interface DecisionInput {
   toolName: string;
   verdictKind: VerdictKind;
   filePath: string;
-  occurredAt: string;
+  occurredAt?: string | null;
   userId?: string | null;
 }
 
@@ -57,10 +57,10 @@ export function buildDecisionEvent(
     call_ref_kind: "tool_call",
     call_ref_id: input.callId,
     tool_name: input.toolName,
-    occurred_at: input.occurredAt,
   };
-  // An unknown path is absent, never "".
+  // Omit unknown paths and source event times; never fill from receipt time.
   if (input.filePath) event.file_path = input.filePath;
+  if (input.occurredAt) event.occurred_at = input.occurredAt;
   if (input.userId) event.user_id = input.userId;
   return event;
 }

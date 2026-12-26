@@ -1084,7 +1084,7 @@ def _codex_payload(
     ``observedTimeUnixNano``), and the per-file fan-out comes from the
     result's V4A patch ``arguments``. ``decision_only=True`` drops the
     ``tool_result`` record — the redelivery shape whose missing arguments
-    collapse the fan to one ``file_path=""`` row."""
+    collapse the fan to one ``file_path=None`` row."""
     payload = _fixture("otlp/codex/accept_apply_patch.json")
     stamp = _otlp_stamp(observed_ns)
     for resource_logs in payload["resourceLogs"]:

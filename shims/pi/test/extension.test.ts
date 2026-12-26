@@ -174,8 +174,8 @@ test("applied edit tool posts a decision and fires the stamper", async () => {
     call_ref_kind: "tool_call",
     call_ref_id: "call-1",
     tool_name: "write",
-    occurred_at: new Date(1782578510649).toISOString(),
   });
+  assert.equal("occurred_at" in record, false);
 
   // mark fires with the session marker on stdin (PostToolUse parity).
   assert.equal(run.kind, "run");
@@ -459,7 +459,7 @@ test("a failing post never throws into the harness", async () => {
 
 test("agent_settled ships pairs only when the host and content capture opt in", async () => {
   // Default (interactive pi): settling is not session end, so extracting
-  // there would freeze an early state that first-write-wins makes permanent.
+  // there would ship an extra snapshot after every turn.
   const plain = fakePi();
   register(plain as never, fakeDeps({ SEDIMENT_PI_TRANSCRIPTS: "1" }).deps);
   assert.equal(plain.handlers.has("agent_settled"), false);

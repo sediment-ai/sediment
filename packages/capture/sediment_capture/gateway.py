@@ -116,15 +116,36 @@ def _tool_call_input(arguments: object) -> dict[str, object] | None:
     return arguments if isinstance(arguments, dict) else None
 
 
+def _is_scalar_identity(value: str) -> bool:
+    """Match ``ScalarIdentity``: no NUL or unpaired UTF-16 surrogates."""
+    if "\x00" in value:
+        return False
+    if not value.isascii():
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+    return True
+
+
 def _usable_id(value: object) -> bool:
-    """A tool-call id that can join something: a non-blank string."""
-    return isinstance(value, str) and bool(trim_identity(value))
+    """A tool-call id that can join something: a storable non-blank string."""
+    return (
+        isinstance(value, str)
+        and bool(trim_identity(value))
+        and _is_scalar_identity(value)
+    )
 
 
 def _optional_text(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     return trim_identity(value) or None
+
+
+def _optional_identity(value: object) -> str | None:
+    trimmed = _optional_text(value)
+    return trimmed if trimmed is not None and _is_scalar_identity(trimmed) else None
 
 
 def _decoded_json(value: object) -> object:
@@ -492,7 +513,7 @@ class LiteLLMAdapter:
         if not _usable_id(model_call_id):
             model_call_id = None
 
-        model = _optional_text(payload.get("model")) or _optional_text(
+        model = _optional_identity(payload.get("model")) or _optional_identity(
             response.get("model")
         )
         return InferenceCall(
@@ -500,7 +521,7 @@ class LiteLLMAdapter:
             user_id=user_id,
             org_id=org_id,
             gateway_provider=GatewayProvider.LITELLM,
-            model_provider=_optional_text(payload.get("custom_llm_provider")),
+            model_provider=_optional_identity(payload.get("custom_llm_provider")),
             model=model,
             input_messages=input_messages,
             output_messages=output_messages,

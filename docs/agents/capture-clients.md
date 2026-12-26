@@ -47,7 +47,7 @@ All marker writers use short generation transactions under a worktree-local mark
 Pin HEAD and snapshot marker generations before sending outside the lock.
 After queueing or acknowledgement, remove only those generations. A concurrent
 refresh survives. If delivery is interrupted, [compare HEAD before retrying](../capture/local.md#repair-or-recover-capture).
-`_CAPTURE_FAILURE_REASONS` in `cli/sediment_cli/attribution.py` owns closed content-free diagnostics; doctor treats their historical log entries as informational.
+`_MISSES` in `cli/sediment_cli/attribution.py` owns closed content-free diagnostics; doctor treats their historical log entries as informational.
 
 ## 3. Edit observations — `edit_observation` (opt-in)
 
@@ -130,7 +130,7 @@ for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 | variable | meaning |
 |---|---|
-| `SEDIMENT_EVENTS_ENDPOINT` | explicit ingest origin, `/v1/events`, or legacy `/v1/logs` URL, generated from authenticated login. First-party hooks normalize all three forms to `/v1/events`. The vendor OTLP delivery channel accepts the same three forms and rewrites them to `/v1/logs`. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, `[::1]`, or an IPv4-mapped loopback address. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
+| `SEDIMENT_EVENTS_ENDPOINT` | explicit ingest origin or `/v1/events` URL, generated from authenticated login. First-party hooks normalize both forms to `/v1/events`. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, `[::1]`, or an IPv4-mapped loopback address. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
 | `SEDIMENT_INGEST_TOKEN` | bearer token; falls back to an `Authorization: Bearer` entry in `OTEL_EXPORTER_OTLP_HEADERS`, only ever sent to the explicit `SEDIMENT_EVENTS_ENDPOINT` |
 | `SEDIMENT_PI_TRANSCRIPTS` | only `1` permits pi transcript extraction. `install --transcripts` writes it; ordinary reinstall preserves a generated opt-in. `--no-env` requires manual setup. Decisions and Attribution remain independent. |
 | `SEDIMENT_DELIVERY_DIR` | explicit opt-in to private prepared-payload storage; doesn't enable capture. Unset or whitespace-only selects best-effort delivery. Storage faults permit one visible direct fallback; capacity/identity declines don't. Pi and workstation transcript clients require a supervised replay worker. |
@@ -141,7 +141,7 @@ for limits, private storage, worker enrollment, and acknowledgment meanings.
 ## Register a harness
 
 Add the client to `AgentHarness` and match `DeveloperDecisionEvent` in
-`apps/api/sediment_api/routers/events.py`. Unregistered events count as
+`packages/capture/sediment_capture/events.py`. Unregistered events count as
 `invalid_event`. Document unsupported evidence. Cursor implements only
 decisions and markers.
 
@@ -151,5 +151,5 @@ decisions and markers.
   the stamper.
 - Raw transcript upload: rejected while no consumer exists that a narrow
   extraction can't serve (ADR 0007).
-- Per-agent event names such as `pi.tool_decision`. Identity rides the `agent`
-  attribute, and a shim must not impersonate a vendor's event name.
+- Per-agent event names such as `pi.tool_decision`. Identity rides the
+  `agent_harness` field, and a shim must not impersonate a vendor's event name.

@@ -821,3 +821,72 @@ def test_history_decision_limit_only_charges_sessions_with_visible_calls(
     )
     with pytest.raises(OperationalReportLimitExceeded, match="Developer decision"):
         history()
+
+
+def test_history_report_ambiguity_sees_visible_call_with_future_observed_at(
+    postgres_store, tmp_path
+):
+    from sediment_derive import Provenance
+    from sediment_derive.attribution import AttributionSource
+    from sediment_derive.repository_identity import RepositoryIdentity
+    from sediment_derive.survival import EditRetention
+    from sediment_export.attributed_completions import AttributedCompletion
+    from sediment_export.outcome_report import scope_model_report_evidence
+
+    boundary = datetime(2026, 10, 1, tzinfo=UTC)
+    inside, outside, decisions = _population(
+        postgres_store,
+        boundary,
+        outside_at=boundary + timedelta(minutes=5),
+    )
+    # Re-seed `outside` with captured_at <= boundary but observed_at > boundary
+    # (gateway clock skew) — unscoped report must still treat the ref as ambiguous.
+    postgres_store.quarantine_fact(
+        "acme", FactTable.INFERENCE_CALLS, outside.inference_call_id, reason="swap"
+    )
+    skewed = outside.model_copy(
+        update={
+            "inference_call_id": "skewed",
+            "model_call_id": "skewed-provider",
+            "observed_at": boundary + timedelta(minutes=5),
+            "captured_at": boundary - timedelta(seconds=1),
+        }
+    )
+    assert postgres_store.store_inference_call(skewed)
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    history = generate_model_report_result(
+        postgres_store, mirrors, "acme", now=boundary
+    )
+    assert history.rows[0].completions == 1
+    assert history.rows[0].explicit_accepts == 0
+    assert history.rows[0].explicit_rejects == 0
+
+    # scope_model_report_evidence must drop EditRetention for decisions after as_of.
+    late_decision = decisions[0].model_copy(
+        update={
+            "decision_id": "d-late",
+            "verdict_kind": DecisionVerdictKind.IMPLICIT_APPLY,
+            "captured_at": boundary + timedelta(hours=1),
+        }
+    )
+    row = AttributedCompletion(
+        org_id="acme",
+        session_id=inside.session_id,
+        inference_call_id=inside.inference_call_id,
+        repo="acme/repo",
+        commit_sha="a" * 40,
+        file_path="a.py",
+        similarity_score=1.0,
+        attribution_source=AttributionSource.GIT_NOTES,
+        decisions=[late_decision],
+        edit_retentions=(EditRetention("d-late", 0.9, "edit_observation", ("obs-1",)),),
+        ci_outcomes=[],
+        provenance=Provenance("6", 0),
+        split="train",
+        repository_identity=RepositoryIdentity("github", "github.com", "1"),
+        source_push_id="push-1",
+    )
+    scope = OperationalReportScope.trailing_days(30, as_of=boundary)
+    _, scoped_rows = scope_model_report_evidence([inside], [row], scope)
+    assert scoped_rows[0].decisions == []
+    assert scoped_rows[0].edit_retentions == ()

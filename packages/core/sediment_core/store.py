@@ -2715,13 +2715,11 @@ def _retained_session_facts(
     """Find the row that kept each Fact out, and whether its content differs.
 
     One statement per key joins every missed Fact, so a full retry of a large
-    batch doesn't add a round trip per Fact.
+    batch doesn't add a round trip per Fact. A primary-key fallback matches
+    only within the same tenant; a foreign-tenant ID stays unresolved so the
+    caller rejects it as an identity conflict.
     """
-    keys = (
-        *schema.SESSION_FACT_KEYS[table.name],
-        # Last, because a reused Fact ID says nothing about the event.
-        schema.SessionFactKey("primary", (primary_key,), lambda _: None),
-    )
+    keys = schema.SESSION_FACT_KEYS[table.name]
     content = [
         column
         for column in table.c
@@ -2790,6 +2788,42 @@ def _retained_session_facts(
         for row in connection.execute(statement).mappings():
             position = positions[row["position"] - 1]
             retained.setdefault(position, (row["retained_id"], row["conflict"]))
+    remaining = {pos: row for pos, row in missed.items() if pos not in retained}
+    if remaining:
+        rem_positions = list(remaining)
+        pk_columns = [table.c[primary_key], table.c["org_id"]]
+        incoming = (
+            func.unnest(
+                *(
+                    literal(
+                        [row[c.name] for row in remaining.values()], type_=ARRAY(c.type)
+                    )
+                    for c in pk_columns
+                )
+            )
+            .table_valued(
+                *(sql_column(c.name, c.type) for c in pk_columns),
+                with_ordinality="position",
+            )
+            .render_derived(name="incoming")
+        )
+        statement = (
+            select(
+                incoming.c.position,
+                table.c[primary_key].label("retained_id"),
+            )
+            .select_from(incoming)
+            .join(
+                table,
+                and_(
+                    table.c[primary_key] == incoming.c[primary_key],
+                    table.c["org_id"] == incoming.c["org_id"],
+                ),
+            )
+        )
+        for row in connection.execute(statement).mappings():
+            position = rem_positions[row["position"] - 1]
+            retained.setdefault(position, (row["retained_id"], False))
     return retained
 
 
@@ -2833,6 +2867,10 @@ def _insert_session_rows(
         if did_store:
             receipts.append(SessionFactReceipt(rows[position][primary_key], True))
         else:
+            if position not in retained:
+                raise ValueError(
+                    f"{fact_table.value} ID conflicts with a retained Fact"
+                )
             retained_id, conflict = retained[position]
             receipts.append(SessionFactReceipt(retained_id, False, conflict))
     return receipts

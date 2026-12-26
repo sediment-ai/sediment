@@ -893,3 +893,48 @@ def test_latest_snapshot_uses_the_instant_across_a_repeated_hour():
         )
         assert fate.observation_id == late.observation_id
         assert fate.score == 0.0
+
+
+def test_delete_operation_skips_instead_of_scoring_unmodified(caplog) -> None:
+    from sediment_core import EditOperation
+    from sediment_derive.survival_scoring import four_gram_containment
+
+    deleted = _outcome(
+        observation_id="obs-delete",
+        operation=EditOperation.DELETE,
+        applied_text="",
+        removed_text="def keep(): return 1\n",
+        observed_file_text="def keep(): return 1\n",
+    )
+    with caplog.at_level("WARNING", logger="sediment.derive.survival"):
+        fate_result = derive_fate_result([deleted], four_gram_containment)
+    assert fate_result.fates == []
+    assert fate_result.skipped == Counter({"unsupported_operation": 1})
+
+    decision = _decision(verdict_kind="implicit_apply")
+    assert derive_edit_retention([decision], [deleted], four_gram_containment) == {}
+
+
+def test_external_lines_after_multipart_representative_is_order_independent() -> None:
+    part0 = _window(
+        "toolu-1", 0, 1, 2, observation_id="o-0", file_path="app.py", edit_part_index=0
+    )
+    part1 = _window(
+        "toolu-1", 0, 5, 6, observation_id="o-1", file_path="app.py", edit_part_index=1
+    )
+    assert external_lines_after([part0, part1]) == external_lines_after([part1, part0])
+    assert external_lines_after([part0, part1])[_key("toolu-1", "app.py")] == (1, 2)
+
+
+def test_derive_edit_retention_skips_refused_decisions_and_bool_scores() -> None:
+    obs = _outcome(observation_id="obs-1", applied_text="x", observed_file_text="x")
+    refused = _decision(decision_id="d-refused", verdict_kind="explicit_reject")
+    denied = _decision(decision_id="d-denied", verdict_kind="policy_deny")
+    applied = _decision(decision_id="d-applied", verdict_kind="implicit_apply")
+
+    retained = derive_edit_retention(
+        [refused, denied, applied], [obs, obs], lambda _a, _b: 0.75
+    )
+    assert set(retained) == {"d-applied"}
+    assert retained["d-applied"].observation_ids == ("obs-1",)
+    assert derive_edit_retention([applied], [obs], lambda _a, _b: True) == {}

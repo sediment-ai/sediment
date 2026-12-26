@@ -89,8 +89,9 @@ def facts(
     description=(
         '`{"session_id": "<session id>", "tables": {"<session table>": {"total": '
         '<int>, "visible": <int>}}}`. The tables are inference calls, developer '
-        "decisions, edit observations, rejected edits, retry linkages, Compute "
-        "allocations and Session-to-commit observations. The "
+        "decisions, edit observations, rejected edits, retry linkages, vendor "
+        "retention observations, Compute allocations and Session-to-commit "
+        "observations. The "
         "demo command uses these counts so unrelated organization-wide facts "
         "cannot mask a dropped demo record."
     ),

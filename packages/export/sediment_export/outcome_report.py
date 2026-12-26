@@ -232,10 +232,16 @@ def scope_model_report_evidence(
             )
         ):
             continue
+        kept_decision_ids = {decision.decision_id for decision in decisions}
         scoped_rows.append(
             replace(
                 row,
                 decisions=decisions,
+                edit_retentions=tuple(
+                    item
+                    for item in row.edit_retentions
+                    if item.decision_id in kept_decision_ids
+                ),
                 ci_outcomes=[
                     outcome
                     for outcome in row.ci_outcomes

@@ -42,9 +42,8 @@ logs it under `conflicts`. The comparison excludes the local Fact ID, `captured_
 and the server's audit fields. PostgreSQL compares the content and returns
 the retained ID and conflict flag without sending the stored text back.
 
-A single transaction stores the Developer decisions and Vendor retention
-observations from one OTLP batch. If a write fails, retries see neither half
-of that batch.
+A single transaction stores all Session Facts from one `POST /v1/events` or
+OTLP batch. If a write fails, retries see no half of that batch.
 
 ### Identity matrix
 

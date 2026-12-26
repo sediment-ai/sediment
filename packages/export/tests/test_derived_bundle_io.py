@@ -1788,3 +1788,61 @@ def test_retention_requires_nonempty_distinct_ordered_evidence(tmp_path, ids):
     )
     with pytest.raises(BundleValidationError, match="retention"):
         read_derived_bundle(destination)
+
+
+def test_bundle_rejects_duplicate_decisions_split_subsets_and_cross_artifact_subsumption():
+    from sediment_export import validate_derived_bundle
+
+    base = _bundle()
+    d_accept = _decision(
+        decision_id="d-accept",
+        verdict_kind="explicit_accept",
+        file_path="a.py",
+    )
+    d_reject = _decision(
+        decision_id="d-reject",
+        verdict_kind="explicit_reject",
+        file_path="b.py",
+    )
+    # 1. Duplicate edit retention for the same decision_id is rejected at construction.
+    with pytest.raises(ValueError, match="distinct decision_id"):
+        replace(
+            base.attributed_completions[0],
+            decisions=[d_accept, d_accept],
+            edit_retentions=(
+                EditRetention("d-accept", 0.9, "edit_observation", ("o1",)),
+                EditRetention("d-accept", 0.1, "edit_observation", ("o2",)),
+            ),
+        )
+    # 2. Duplicate decision_id on an AttributedCompletion fails validation.
+    dup_row = replace(base.attributed_completions[0], decisions=[d_accept, d_accept])
+    with pytest.raises(BundleValidationError, match="Decision attachment"):
+        validate_derived_bundle(
+            replace(base, rollouts=(), attributed_completions=(dup_row,))
+        )
+    # 3. Divergent decision subsets across rows for one call fail validation.
+    row_a = replace(
+        base.attributed_completions[0], file_path="a.py", decisions=[d_accept]
+    )
+    row_b = replace(
+        base.attributed_completions[0], file_path="b.py", decisions=[d_reject]
+    )
+    split_bundle = replace(base, rollouts=(), attributed_completions=(row_a, row_b))
+    with pytest.raises(BundleValidationError, match="Decision attachment"):
+        validate_derived_bundle(split_bundle)
+    # 4. Cross-artifact subsumed pathless decision fails validation.
+    d_pathless = _decision(
+        decision_id="d-pathless",
+        verdict_kind="explicit_accept",
+        file_path=None,
+    )
+    pathed_turn = replace(base.rollouts[0].segments[0][0], decisions=(d_accept,))
+    pathed_rollout = replace(base.rollouts[0], segments=[[pathed_turn]])
+    pathless_attr = replace(base.attributed_completions[0], decisions=[d_pathless])
+    subsumed_bundle = replace(
+        base,
+        attributed_completions=(pathless_attr,),
+        rollouts=(pathed_rollout,),
+    )
+    with pytest.raises(BundleValidationError, match="Decision attachment"):
+        validate_derived_bundle(subsumed_bundle)

@@ -1274,3 +1274,126 @@ def test_first_party_sediment_otlp_records_stay_untranslated() -> None:
         result.records_untranslated,
         result.records_malformed,
     ) == (4, 0, 4, 0)
+
+
+def test_otlp_tool_result_correlation_is_session_scoped() -> None:
+    cc_decision = _fixture("claude_code", "tool_decision_reject_user.json")[
+        "resourceLogs"
+    ][0]["scopeLogs"][0]["logRecords"][0]
+    cc_accept = _fixture("claude_code", "tool_decision_accept_user.json")[
+        "resourceLogs"
+    ][0]["scopeLogs"][0]["logRecords"]
+    cc_result = next(
+        r for r in cc_accept if r["body"]["stringValue"] == "claude_code.tool_result"
+    )
+    for attrs_target, sid in ((cc_decision, "sess-a"), (cc_result, "sess-b")):
+        for attr in attrs_target["attributes"]:
+            if attr["key"] == "session.id":
+                attr["value"] = {"stringValue": sid}
+            elif attr["key"] == "tool_use_id":
+                attr["value"] = {"stringValue": "shared-call-1"}
+    cc_batch = {
+        "resourceLogs": [{"scopeLogs": [{"logRecords": [cc_decision, cc_result]}]}]
+    }
+    [cc_fact] = _translate(cc_batch)
+    assert cc_fact.session_id == "sess-a"
+    assert cc_fact.file_path is None
+    assert cc_fact.raw["result"] is None
+
+    cx_decision = _cx_record(
+        **{
+            "event.name": "codex.tool_decision",
+            "conversation.id": "conv-a",
+            "call_id": "shared-call-1",
+            "tool_name": "exec_command",
+            "decision": "approved",
+            "source": "user",
+        }
+    )
+    cx_result = _cx_record(
+        **{
+            "event.name": "codex.tool_result",
+            "conversation.id": "conv-b",
+            "call_id": "shared-call-1",
+            "arguments": json.dumps(
+                {
+                    "cmd": "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: b.py\n+x\n*** End Patch\nEOF"
+                }
+            ),
+        }
+    )
+    assert _translate(_cx_batch(cx_decision, cx_result)) == []
+
+
+def test_otlp_whitespace_record_session_falls_back_to_resource_and_rejects_bool_intvalue(
+    caplog,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="sediment.capture.otlp")
+    record = _cx_record(
+        **{
+            "event.name": "codex.tool_decision",
+            "conversation.id": "   ",
+            "call_id": "call-1",
+            "tool_name": "apply_patch",
+            "decision": "denied",
+            "source": "auto_reviewer",
+        }
+    )
+    payload = _cx_batch(record, resource={"conversation.id": "conv-resource"})
+    [decision] = _translate(payload)
+    assert decision.session_id == "conv-resource"
+    assert decision.verdict_kind is DecisionVerdictKind.POLICY_DENY
+    assert any(r.message == "otlp_record_unknown_source" for r in caplog.records)
+
+    # Boolean inside OTLP intValue must not coerce into a valid score.
+    bool_int_payload = {
+        "resourceLogs": [
+            {
+                "resource": {"attributes": _otlp_attrs({"session.id": "sess-1"})},
+                "scopeLogs": [
+                    {
+                        "logRecords": [
+                            {
+                                "timeUnixNano": "1782578510649000000",
+                                "attributes": [
+                                    {
+                                        "key": "event.name",
+                                        "value": {
+                                            "stringValue": "copilot_chat.edit.survival"
+                                        },
+                                    },
+                                    {
+                                        "key": "edit_source",
+                                        "value": {"stringValue": "apply_patch"},
+                                    },
+                                    {
+                                        "key": "survival_rate_no_revert",
+                                        "value": {"intValue": True},
+                                    },
+                                    {
+                                        "key": "request_id",
+                                        "value": {"stringValue": "req-1"},
+                                    },
+                                    {
+                                        "key": "copilot_chat.file.relative_path",
+                                        "value": {"stringValue": "a.py"},
+                                    },
+                                ],
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    assert _capture(bool_int_payload).decisions == []
+
+    # Out-of-bounds no_revert without four_gram skips; four_gram alone survives.
+    bad_only = _survival(
+        survival_rate_no_revert=float("nan"), survival_rate_four_gram=None
+    )
+    assert _capture(bad_only).decisions == []
+    four_gram_only = _survival(
+        survival_rate_no_revert=None, survival_rate_four_gram=0.75
+    )
+    assert _retention(four_gram_only) == {"four_gram_symmetric": (0.75, 5000)}

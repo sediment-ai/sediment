@@ -729,6 +729,10 @@
             "invalid_score": {
               "type": "integer",
               "minimum": 0
+            },
+            "unsupported_operation": {
+              "type": "integer",
+              "minimum": 0
             }
           },
           "additionalProperties": false,

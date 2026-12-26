@@ -1646,9 +1646,10 @@ paths:
       summary: Session-scoped fact counts for write verification.
       description: '`{"session_id": "<session id>", "tables": {"<session table>":
         {"total": <int>, "visible": <int>}}}`. The tables are inference calls, developer
-        decisions, edit observations, rejected edits, retry linkages, Compute allocations
-        and Session-to-commit observations. The demo command uses these counts so
-        unrelated organization-wide facts cannot mask a dropped demo record.'
+        decisions, edit observations, rejected edits, retry linkages, vendor retention
+        observations, Compute allocations and Session-to-commit observations. The
+        demo command uses these counts so unrelated organization-wide facts cannot
+        mask a dropped demo record.'
       operationId: session_facts_v1_facts_session__session_id__get
       parameters:
       - name: session_id

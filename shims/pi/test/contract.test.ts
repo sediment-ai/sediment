@@ -49,11 +49,11 @@ test("buildEventsPayload wraps events and omits absent fields", () => {
     toolName: "edit",
     verdictKind: "explicit_reject",
     filePath: "",
-    occurredAt: "2026-06-27T17:21:50.649Z",
     userId: null,
   });
   assert.equal("user_id" in event, false);
   assert.equal("file_path" in event, false);
+  assert.equal("occurred_at" in event, false);
   assert.equal(event.verdict_kind, "explicit_reject");
   assert.deepEqual(buildEventsPayload([event]), {
     schema_version: 1,

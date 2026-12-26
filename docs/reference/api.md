@@ -718,7 +718,7 @@ Status codes:
 
 ## GET /v1/facts/session/{session_id}
 
-`{"session_id": "<session id>", "tables": {"<session table>": {"total": <int>, "visible": <int>}}}`. The tables are inference calls, developer decisions, edit observations, rejected edits, retry linkages, Compute allocations and Session-to-commit observations. The demo command uses these counts so unrelated organization-wide facts cannot mask a dropped demo record.
+`{"session_id": "<session id>", "tables": {"<session table>": {"total": <int>, "visible": <int>}}}`. The tables are inference calls, developer decisions, edit observations, rejected edits, retry linkages, vendor retention observations, Compute allocations and Session-to-commit observations. The demo command uses these counts so unrelated organization-wide facts cannot mask a dropped demo record.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN`. Missing or invalid credentials return 401; ingest or retrieval authority returns 403.
 

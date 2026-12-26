@@ -228,15 +228,14 @@ def load_operational_cohort(
         session_ids=session_ids,
         limit=supporting_fact_limit,
     )
-    # History already includes every visible call. A bounded cohort can omit a
-    # call of its own Sessions, which would hide a second owner.
-    decision_identities = None
-    if scope is not None:
-        decision_identities = snapshot.read_inference_call_identity_witnesses(
-            org_id,
-            call_refs={d.call_ref for d in decisions if d.call_ref is not None},
-            captured_through=as_of,
-        )
+    # Resolve each decision against every visible call in its Session through
+    # as_of, without an observed_at filter: gateway clock skew can place a
+    # visible call's observed_at after as_of even when captured_at <= as_of.
+    decision_identities = snapshot.read_inference_call_identity_witnesses(
+        org_id,
+        call_refs={d.call_ref for d in decisions if d.call_ref is not None},
+        captured_through=as_of,
+    )
     push_lower = (
         bounds[0] - timedelta(minutes=attribution_policy.post_push_grace_period_minutes)
         if scope

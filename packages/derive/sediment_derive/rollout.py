@@ -394,6 +394,11 @@ def _derive_rollout_result(
     result.skipped.update(ci_index.skipped)
     ci_by_commit = ci_index.outcomes_by_commit
 
+    for session_id in sorted(decs_by_session.keys() - session_ids):
+        result.skipped.update(
+            join_decisions_by_call_ref_result((), decs_by_session[session_id]).skipped
+        )
+
     for session_id in sorted(session_ids):
         segments, attachment_skips, fragmented = project_session_turns(
             store.read_session_inference_calls(

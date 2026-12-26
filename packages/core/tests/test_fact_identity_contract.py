@@ -529,3 +529,26 @@ def test_mixed_session_fact_receipts_follow_input_order(postgres_store):
         (score.retention_observation_id, False, True),
         (choice.decision_id, False, False),
     ]
+
+
+def test_primary_key_collision_requires_matching_tenant(postgres_store):
+    original = decision(decision_id="fixed-id", verdict_kind="explicit_accept")
+    [first] = receipts(postgres_store, original)
+    assert first.stored
+    # Same-tenant primary-key retry resolves to the retained Fact.
+    [same] = receipts(postgres_store, original)
+    assert (same.fact_id, same.stored, same.conflict) == ("fixed-id", False, False)
+    # Cross-tenant primary-key collisions must raise instead of returning a foreign receipt.
+    with pytest.raises(ValueError, match="conflicts with a retained Fact"):
+        receipts(
+            postgres_store,
+            decision(decision_id="fixed-id", org_id="other"),
+        )
+
+
+def test_vendor_retention_score_rejects_bool_and_string_coercion():
+    from pydantic import ValidationError
+
+    for bad in (True, False, "0.5"):
+        with pytest.raises(ValidationError):
+            retention(score=bad)

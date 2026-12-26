@@ -301,6 +301,8 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     client, postgres_engine, caplog
 ):
     caplog.set_level("INFO", logger="sediment.api.events")
+    # Include a keyless decision (undated explicit human accept) so a partial
+    # commit before edit_observations fails would duplicate it on retry.
     decision_event = {
         "kind": "developer_decision",
         "session_id": "accounting-session",
@@ -309,7 +311,6 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
         "verdict_kind": "explicit_accept",
         "call_ref_kind": "tool_call",
         "call_ref_id": "first",
-        "occurred_at": "2026-07-08T21:55:25.478460+00:00",
     }
     good_obs = {
         "kind": "edit_observation",
@@ -336,9 +337,10 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     assert response.json()["detail"]["code"] == "database_operation_failed"
     assert not any(r.message.startswith("events_received") for r in caplog.records)
     store = app.state.fact_store
-    [decision] = store.read_decisions(settings.org_id)
-    assert decision.call_ref_id == "first"
+    # All Session Facts in the batch commit or roll back atomically (ADR 0003).
+    assert store.read_decisions(settings.org_id) == []
     assert store.read_edit_observations(settings.org_id) == []
+    assert store.read_sessions(settings.org_id) == []
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER TABLE edit_observations DROP CONSTRAINT reject_later_observation"
@@ -346,8 +348,9 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     caplog.clear()
     replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
-    assert replay.json() == {"stored": 2, "duplicates": 1, "skipped": {}}
-    assert store.read_decisions(settings.org_id) == [decision]
+    assert replay.json() == {"stored": 3, "duplicates": 0, "skipped": {}}
+    [decision] = store.read_decisions(settings.org_id)
+    assert decision.call_ref_id == "first"
     assert {o.call_ref_id for o in store.read_edit_observations(settings.org_id)} == {
         "edit",
         "blocked-observation",

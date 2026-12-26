@@ -115,7 +115,7 @@ for (const installed of [false, true]) {
     assert.equal(parsed.schema_version, 1);
     const [event] = parsed.events;
     assert.equal(event.kind, "developer_decision");
-    assert.equal(event.occurred_at, new Date(observedMs).toISOString());
+    assert.equal("occurred_at" in event, false);
     assert.equal(event.call_ref_id, "call-original");
     assert.equal(event.session_id, "session-original");
     if (installed) {
@@ -157,7 +157,7 @@ for (const installed of [false, true]) {
     assert.equal(Date.parse(header.captured_at), observedMs);
     const [event] = JSON.parse(body.toString()).events;
     assert.equal(event.kind, "developer_decision");
-    assert.equal(event.occurred_at, new Date(observedMs).toISOString());
+    assert.equal("occurred_at" in event, false);
     assert.equal(event.call_ref_id, "call-original");
     assert.doesNotMatch(body.toString(), new RegExp(privateText));
     const restarted = await runExtension(root, env, { startup: true, tool: false });

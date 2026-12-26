@@ -91,15 +91,20 @@ def _store_native_facts(
                 commit_stored += 1
         except RepositoryIdentityConflict:
             commit_conflicts += 1
-    counts = []
-    event_conflicts = 0
-    for name, facts in (
+    session_groups = (
         ("developer_decisions", validated.decisions),
         ("edit_observations", validated.edit_observations),
         ("rejected_edits", validated.rejected_edits),
         ("retry_linkages", validated.retry_linkages),
-    ):
-        receipts = store.store_session_facts(facts, source=source)
+    )
+    all_session_facts = [fact for _, group in session_groups for fact in group]
+    all_receipts = store.store_session_facts(all_session_facts, source=source)
+    counts = []
+    event_conflicts = 0
+    offset = 0
+    for name, facts in session_groups:
+        receipts = all_receipts[offset : offset + len(facts)]
+        offset += len(facts)
         conflicts = sum(receipt.conflict for receipt in receipts)
         event_conflicts += conflicts
         counts.append(

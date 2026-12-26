@@ -1696,7 +1696,7 @@ class _BundleConsistencyState:
     attempts_by_commit: dict[CommitKey, set[str]] = field(default_factory=dict)
     artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
     retention_claims: dict[str, bytes | None] = field(default_factory=dict)
-    attributed_decisions: dict[str, DeveloperDecision] = field(default_factory=dict)
+    all_decisions: dict[str, DeveloperDecision] = field(default_factory=dict)
     referenced: set[str] = field(default_factory=set)
 
     def remember(self, fact: BaseModel, field_name: str, identity: str) -> None:
@@ -1778,10 +1778,9 @@ class _BundleConsistencyState:
                     f"{identity}: Decision captured_at exceeds as_of"
                 )
             self.remember(decision, "decision_id", identity)
-            if attributed:
-                self.attributed_decisions[decision.decision_id] = decision.model_copy(
-                    update={"raw": {}}
-                )
+            self.all_decisions[decision.decision_id] = decision.model_copy(
+                update={"raw": {}}
+            )
         attempts: dict[CommitKey, set[str]] = {key: set() for key in commits}
         for outcome in outcomes:
             repo_key = self.context.resolve_fact(outcome).key
@@ -1849,6 +1848,10 @@ class _BundleConsistencyState:
                 item.decision_id: _canonical_digest(item)
                 for item in row.edit_retentions
             }
+            if len(claims) != len(row.edit_retentions):
+                raise BundleValidationError(
+                    f"{identity}: duplicate edit retention decision_id"
+                )
             for decision in row.decisions:
                 key = decision.decision_id
                 claim = claims.get(key)
@@ -1946,19 +1949,27 @@ class _BundleConsistencyState:
                 f"bundle contains an unreferenced inference call: {sorted(self.calls.keys() - self.referenced)!r}"
             )
         attached = join_decisions_by_call_ref_result(
-            self.identities.values(), self.attributed_decisions.values()
+            self.identities.values(), self.all_decisions.values()
         ).decisions_by_completion
         attached_ids = {
             call_id: {d.decision_id for d in decs} for call_id, decs in attached.items()
         }
+        attributed_decisions: dict[str, set[str]] = {}
         for row in self.bundle.attributed_completions:
-            for decision in row.decisions:
-                if decision.decision_id not in attached_ids.get(
-                    row.inference_call_id, ()
-                ):
-                    raise BundleValidationError(
-                        f"Attributed completion {row.inference_call_id!r}: Decision {decision.decision_id!r} attachment does not match"
-                    )
+            row_decision_ids = {d.decision_id for d in row.decisions}
+            if len(row_decision_ids) != len(row.decisions) or not (
+                row_decision_ids <= attached_ids.get(row.inference_call_id, set())
+            ):
+                raise BundleValidationError(
+                    f"Attributed completion {row.inference_call_id!r}: Decision attachment does not match"
+                )
+            if (
+                attributed_decisions.setdefault(row.inference_call_id, row_decision_ids)
+                != row_decision_ids
+            ):
+                raise BundleValidationError(
+                    f"Attributed completion {row.inference_call_id!r}: inconsistent Decision attachment across rows"
+                )
         for rollout in self.bundle.rollouts:
             name = f"Rollout Session {rollout.session_id!r}"
             turns = [turn for segment in rollout.segments for turn in segment]
@@ -1982,6 +1993,23 @@ class _BundleConsistencyState:
                 for cid in turn_ids
             ):
                 raise BundleValidationError(f"{name}: no Turn in time scope")
+            for turn in turns:
+                turn_decision_ids = {d.decision_id for d in turn.decisions}
+                if len(turn_decision_ids) != len(turn.decisions) or not (
+                    turn_decision_ids <= attached_ids.get(turn.inference_call_id, set())
+                ):
+                    raise BundleValidationError(
+                        f"{name}: Turn {turn.inference_call_id!r} Decision attachment does not match"
+                    )
+                attributed_for_call = attributed_decisions.get(turn.inference_call_id)
+                if (
+                    attributed_for_call
+                    and turn_decision_ids
+                    and attributed_for_call != turn_decision_ids
+                ):
+                    raise BundleValidationError(
+                        f"{name}: Turn {turn.inference_call_id!r} Decision attachment disagrees with Attributed completion"
+                    )
             decisions = list(
                 {d.decision_id: d for turn in turns for d in turn.decisions}.values()
             )

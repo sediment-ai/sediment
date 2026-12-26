@@ -146,7 +146,11 @@ class AttributedCompletion:
     edit_retentions: tuple[EditRetention, ...] = ()
 
     def __post_init__(self) -> None:
-        # Both are ordered, so one pass finds an unknown, repeated or moved score.
+        # Both are ordered and unique, so one pass finds any duplicate, unknown,
+        # repeated or moved score.
+        retention_ids = [item.decision_id for item in self.edit_retentions]
+        if len(retention_ids) != len(set(retention_ids)):
+            raise ValueError("edit retention must have distinct decision_id values")
         decision_ids = iter(decision.decision_id for decision in self.decisions)
         if not all(item.decision_id in decision_ids for item in self.edit_retentions):
             raise ValueError("edit retention must follow the row's decisions")

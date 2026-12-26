@@ -127,10 +127,13 @@ def _scalar(value: object) -> object:
         if key in value:
             return value[key]
     if "intValue" in value:  # OTLP/JSON encodes int64 as a string
+        raw_int = value["intValue"]
+        if isinstance(raw_int, bool):
+            return raw_int
         try:
-            return int(value["intValue"])
+            return int(raw_int)
         except (TypeError, ValueError, OverflowError):
-            return value["intValue"]
+            return raw_int
     return value
 
 
@@ -268,8 +271,10 @@ def _outcome(
         # with copilot_chat.inline.done.
         if attrs.get("edit_source") != "apply_patch":
             return None
-        rate = attrs.get("survival_rate_no_revert")
-        if not isinstance(rate, (int, float)) or isinstance(rate, bool):
+        if (
+            _in_range(attrs.get("survival_rate_no_revert"), 1.0) is None
+            and _in_range(attrs.get("survival_rate_four_gram"), 1.0) is None
+        ):
             return None  # malformed vendor retention rate — don't guess
         # Copilot measures survival only for an edit that it applied. How much
         # stayed, even nothing, is a VendorRetentionObservation, not a verdict.
@@ -413,9 +418,13 @@ def _copilot_decisions(
                 occurred_at=occurred,
                 raw=record,
             )
+            retentions = (
+                _copilot_retention(attrs, decision)
+                if event_name == "copilot_chat.edit.survival"
+                else []
+            )
             facts.append(decision)
-            if event_name == "copilot_chat.edit.survival":
-                facts.extend(_copilot_retention(attrs, decision))
+            facts.extend(retentions)
             if _translated_records is not None:
                 _translated_records.add(position)
         except Exception:
@@ -511,7 +520,7 @@ def _claude_code_decisions(
     ``tool_use_id`` is unique per call, so the ``tool_call`` reference keeps
     the dedup key precise without a path.
     """
-    results: dict[str, tuple[dict[str, object], dict[str, object]]] = {}
+    results: dict[tuple[str, str], tuple[dict[str, object], dict[str, object]]] = {}
     decisions: list[
         tuple[int, dict[str, object], dict[str, object], dict[str, object]]
     ] = []
@@ -519,9 +528,12 @@ def _claude_code_decisions(
         body = _body(record)
         if body == _CC_RESULT:
             attrs = _attrs(record.get("attributes"))
-            tool_use_id = attrs.get("tool_use_id")
-            if isinstance(tool_use_id, str) and tool_use_id:
-                results[tool_use_id] = (record, attrs)
+            tool_use_id = _id_or_none(attrs.get("tool_use_id"))
+            session_id = _id_or_none(attrs.get(_SESSION)) or _id_or_none(
+                resource.get(_SESSION)
+            )
+            if session_id is not None and tool_use_id is not None:
+                results[(session_id, tool_use_id)] = (record, attrs)
         elif body == _CC_DECISION:
             decisions.append(
                 (position, resource, record, _attrs(record.get("attributes")))
@@ -567,14 +579,19 @@ def _claude_code_decisions(
         # is an anonymous per-install hash; the resource user.id comes from
         # OTEL_RESOURCE_ATTRIBUTES and is the reliable identity when set).
         session_id = _required(
-            _str_or_none(attrs.get(_SESSION)) or _str_or_none(resource.get(_SESSION)),
+            _id_or_none(attrs.get(_SESSION)) or _id_or_none(resource.get(_SESSION)),
             "session",
             "claude-code",
             org_id,
         )
         if occurred is None or session_id is None:
             continue
-        result = results.get(tool_use_id) if tool_use_id else None
+        normalized_tool_use_id = _id_or_none(tool_use_id)
+        result = (
+            results.get((session_id, normalized_tool_use_id))
+            if normalized_tool_use_id is not None
+            else None
+        )
         decision_source = attrs.get("source")
         explicit = (
             isinstance(decision_source, str) and decision_source in _CC_EXPLICIT_SOURCES
@@ -744,7 +761,7 @@ def _codex_decisions(
     Non-patch tools (``exec_command`` reads) are ignored. Best-effort per
     record.
     """
-    results: dict[str, dict[str, object]] = {}
+    results: dict[tuple[str, str], dict[str, object]] = {}
     decisions: list[
         tuple[int, dict[str, object], dict[str, object], dict[str, object]]
     ] = []
@@ -752,9 +769,12 @@ def _codex_decisions(
         attrs = _attrs(record.get("attributes"))
         name = attrs.get("event.name")
         if name == _CX_RESULT:
-            call_id = attrs.get("call_id")
-            if isinstance(call_id, str) and call_id:
-                results[call_id] = attrs
+            call_id = _id_or_none(attrs.get("call_id"))
+            session_id = _id_or_none(attrs.get(_CX_CONV)) or _id_or_none(
+                resource.get(_CX_CONV)
+            )
+            if session_id is not None and call_id is not None:
+                results[(session_id, call_id)] = attrs
         elif name == _CX_DECISION:
             decisions.append((position, resource, record, attrs))
 
@@ -798,15 +818,23 @@ def _codex_decisions(
             )
             continue  # unknown verdict — don't guess
         source = attrs.get("source")
-        explicit = isinstance(source, str) and source.casefold() == "user"
-        call_id = _str_or_none(attrs.get("call_id"))
-        result = results.get(call_id) if call_id else None
-        patch = result.get("arguments") if result else None
-        if tool_name == _CX_SHELL_TOOL:
-            patch = _v4a_from_shell_arguments(patch)
-            if patch is None:
-                continue
-        files = _files_from_v4a(patch)
+        normalized_source = source.casefold() if isinstance(source, str) else None
+        explicit = normalized_source == "user"
+        call_id = _id_or_none(attrs.get("call_id"))
+        if normalized_source not in ("user", "config"):
+            logger.warning(
+                "otlp_record_unknown_source",
+                extra={
+                    "org_id": org_id,
+                    "source": "codex",
+                    "call_id": call_id,
+                    "decision_source": source,
+                    "record_position": position,
+                    "reason": "unsupported_discriminator"
+                    if isinstance(source, str)
+                    else "malformed_discriminator",
+                },
+            )
         # Codex sends timeUnixNano="0" (unset — _occurred_at maps it to None);
         # the real event time is in observedTimeUnixNano.
         occurred = _occurred_at(record.get("timeUnixNano")) or _occurred_at(
@@ -814,13 +842,20 @@ def _codex_decisions(
         )
         occurred = _required(occurred, "time", "codex", org_id)
         session_id = _required(
-            _str_or_none(attrs.get(_CX_CONV)) or _str_or_none(resource.get(_CX_CONV)),
+            _id_or_none(attrs.get(_CX_CONV)) or _id_or_none(resource.get(_CX_CONV)),
             "session",
             "codex",
             org_id,
         )
         if occurred is None or session_id is None:
             continue
+        result = results.get((session_id, call_id)) if call_id is not None else None
+        patch = result.get("arguments") if result else None
+        if tool_name == _CX_SHELL_TOOL:
+            patch = _v4a_from_shell_arguments(patch)
+            if patch is None:
+                continue
+        files = _files_from_v4a(patch)
         for file_path in files or [None]:  # one decision per patched file
             try:
                 out.append(

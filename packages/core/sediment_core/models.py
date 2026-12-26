@@ -721,8 +721,8 @@ class VendorRetentionObservation(_EditFact):
         default=None, ge=0, le=2**63 - 1, strict=True
     )
     metric_kind: VendorRetentionMetric
-    # The bounds also reject NaN and infinity.
-    score: float = Field(ge=0.0, le=1.0)
+    # The bounds also reject NaN and infinity; strict rejects bool/string coercion.
+    score: float = Field(ge=0.0, le=1.0, strict=True)
     occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)

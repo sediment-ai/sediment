@@ -23,7 +23,7 @@ from .packing import Reader, drain, expression, setup
 def probes(conn, packed):
     sql = conn.exec_driver_sql
     keys = sql(
-        "select inference_call_id,org_id,gateway_provider,model_call_id from inference_calls order by inference_call_id"
+        "select inference_call_id,org_id,session_id,gateway_provider,model_call_id from inference_calls order by inference_call_id"
     ).all()
     samples = random.Random(524).choices(keys, k=100)
     alias = tuple(
@@ -77,7 +77,7 @@ def probes(conn, packed):
         )
         measure(
             "model_call",
-            "select inference_call_id from inference_calls where org_id=%s and gateway_provider=%s and model_call_id=%s",
+            "select inference_call_id from inference_calls where org_id=%s and session_id=%s and gateway_provider=%s and model_call_id=%s",
             [tuple(k[1:]) for k in samples],
         )
         for f in FIELDS:

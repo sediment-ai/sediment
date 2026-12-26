@@ -33,6 +33,7 @@ from sediment_core import (
     CallRefKind,
     DeveloperDecision,
     EditObservation,
+    EditOperation,
     NonEmptyId,
     OrgId,
     VendorRetentionMetric,
@@ -93,7 +94,7 @@ class Fate:
     provenance: Provenance
 
 
-FateSkipReason = Literal["scorer_error", "invalid_score"]
+FateSkipReason = Literal["scorer_error", "invalid_score", "unsupported_operation"]
 
 
 def latest_snapshots(observations: Iterable[EditObservation]) -> list[EditObservation]:
@@ -126,7 +127,13 @@ def latest_snapshots(observations: Iterable[EditObservation]) -> list[EditObserv
     for item in observations:
         key = part(item)
         latest[key] = max(latest.get(key, order(item)), order(item))
-    return [item for item in observations if order(item) == latest[part(item)]]
+    seen: set[str] = set()
+    selected: list[EditObservation] = []
+    for item in observations:
+        if order(item) == latest[part(item)] and item.observation_id not in seen:
+            seen.add(item.observation_id)
+            selected.append(item)
+    return selected
 
 
 @dataclass
@@ -179,6 +186,17 @@ def derive_fate_result(
     external_totals = external_lines_after(observations)
 
     for observation in observations:
+        if observation.operation is EditOperation.DELETE:
+            result.skipped["unsupported_operation"] += 1
+            logger.warning(
+                "fate_unsupported_operation",
+                extra={
+                    "org_id": observation.org_id,
+                    "observation_id": observation.observation_id,
+                    "operation": observation.operation.value,
+                },
+            )
+            continue
         try:
             raw_score = scorer(
                 observation.applied_text,
@@ -282,9 +300,18 @@ def _participates_in_external_timeline(observation: EditObservation) -> bool:
 
 
 def _file_timeline(observations: list[EditObservation]) -> list[EditObservation]:
-    """Keep-first representative per call and file, preferring counts."""
+    """Keep-first deterministic representative per call and file, preferring counts."""
+    ordered = sorted(
+        observations,
+        key=lambda o: (
+            o.occurred_at.astimezone(UTC),
+            o.call_ref,
+            -1 if o.edit_part_index is None else o.edit_part_index,
+            o.observation_id,
+        ),
+    )
     representatives: dict[tuple[CallRef, str], EditObservation] = {}
-    for observation in observations:
+    for observation in ordered:
         if not _participates_in_external_timeline(observation):
             continue
         key = _timeline_slot_key(observation)
@@ -305,9 +332,10 @@ def _file_timeline(observations: list[EditObservation]) -> list[EditObservation]
     return sorted(
         representatives.values(),
         key=lambda o: (
-            o.occurred_at,
+            o.occurred_at.astimezone(UTC),
             o.call_ref,
             -1 if o.edit_part_index is None else o.edit_part_index,
+            o.observation_id,
         ),
     )
 
@@ -461,7 +489,7 @@ def _vendor_score(
         return None
     return (
         min(item.score for item in used),
-        tuple(sorted(item.retention_observation_id for item in used)),
+        tuple(sorted({item.retention_observation_id for item in used})),
     )
 
 
@@ -472,8 +500,14 @@ def _transcript_score(
     scores: list[float] = []
     ids: list[str] = []
     for item in observations:
+        if item.operation is EditOperation.DELETE:
+            continue
         score = scorer(item.applied_text, item.observed_file_text)
-        if not isinstance(score, (int, float)) or not math.isfinite(score):
+        if (
+            not isinstance(score, (int, float))
+            or isinstance(score, bool)
+            or not math.isfinite(score)
+        ):
             logger.warning(
                 "edit_retention_scorer_non_finite",
                 extra={"org_id": item.org_id, "observation_id": item.observation_id},
@@ -481,7 +515,7 @@ def _transcript_score(
             continue
         scores.append(max(0.0, min(1.0, float(score))))
         ids.append(item.observation_id)
-    return (sum(scores) / len(scores), tuple(sorted(ids))) if scores else None
+    return (sum(scores) / len(scores), tuple(sorted(set(ids)))) if scores else None
 
 
 def derive_edit_retention(
@@ -525,7 +559,7 @@ def derive_edit_retention(
 
     out: dict[str, EditRetention] = {}
     for decision in decisions:
-        if decision.call_ref is None:
+        if decision.call_ref is None or not decision.verdict_kind.applied:
             continue
         key = (decision.org_id, decision.agent_harness, decision.call_ref)
         paths = frozenset(siblings.get(key, ()))

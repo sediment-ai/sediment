@@ -362,8 +362,8 @@ def probes(conn, layout):
         run("metadata", meta, [(k[1],) for k in sample])
         run(
             "natural",
-            "select inference_call_id from inference_calls where org_id=%s and gateway_provider=%s and model_call_id=%s",
-            [tuple(k[1:4]) for k in sample],
+            "select inference_call_id from inference_calls where org_id=%s and session_id=%s and gateway_provider=%s and model_call_id=%s",
+            [(k[1], k[4], k[2], k[3]) for k in sample],
         )
         run(
             "alias",

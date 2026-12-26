@@ -382,7 +382,7 @@ def _print_facts(raw: object) -> None:
     rows = {table.value: data.tables.get(table.value) for table in FactTable}
     revision = ui.styled_revision(data.quarantine_revision)
     if ui.on():
-        row = "  {:<28} {:>12} {:>12}".format
+        row = "  {:<30} {:>12} {:>12}".format
         footer = f"\n  Quarantine revision  {revision}"
         if not data.sessions and all(c and not c.total for c in rows.values()):
             print("  No Facts recorded yet.")

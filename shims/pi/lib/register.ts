@@ -180,8 +180,7 @@ export function register(pi: PiLike, deps: Deps): void {
         // skip the attribution mark below — the mark is local and feeds the
         // post-commit observation/jaccard backstop, covering an ingest outage.
         try {
-          const observedMs = deps.now();
-          const occurredAt = new Date(observedMs).toISOString();
+          const capturedAt = new Date(deps.now()).toISOString();
           const eventRecord = buildDecisionEvent({
             agent: "pi",
             sessionId: ctx.sessionManager.getSessionId(),
@@ -189,7 +188,6 @@ export function register(pi: PiLike, deps: Deps): void {
             toolName: event.toolName,
             verdictKind: verdict,
             filePath,
-            occurredAt,
             userId: resourceUserId(deps.env),
           });
           const payload = buildEventsPayload([eventRecord]);
@@ -203,7 +201,7 @@ export function register(pi: PiLike, deps: Deps): void {
                   channel: "events",
                   destination: url,
                   body_base64: Buffer.from(JSON.stringify(payload)).toString("base64"),
-                  captured_at: occurredAt,
+                  captured_at: capturedAt,
                   delivery_id: deliveryId,
                 }, true,
               );
