@@ -259,8 +259,12 @@ def group_bytes(part):
         sort_keys=True,
         separators=(",", ":"),
     )
+    return len(key) + item_bytes(part) + 512
+
+
+def item_bytes(part):
     candidate = retrieval.ContextRetrievalItem(1, part)
-    return len(key) + len(encode_evidence_json(candidate, type(candidate))) + 512
+    return len(encode_evidence_json(candidate, type(candidate)))
 
 
 @pytest.mark.parametrize("discovery", [False, True])
@@ -275,7 +279,7 @@ def test_state_reservation_is_exact_monotone_and_permutation_independent(
         else source(small, large)
     )
     _, occurrences = value
-    size = group_bytes(large) + (512 if discovery else 0)
+    size = item_bytes(large) + 2 * 512 if discovery else group_bytes(large)
     for order in itertools.permutations(occurrences):
         monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size, raising=False)
         assert_parity(value, order=order, repeats=1)
@@ -362,7 +366,11 @@ def test_state_bounds_the_aggregate_of_distinct_groups_or_sessions(
         if discovery
         else source(*parts)
     )
-    size = sum(map(group_bytes, parts)) + (2 * 512 if discovery else 0)
+    size = (
+        sum(map(item_bytes, parts)) + 4 * 512
+        if discovery
+        else sum(map(group_bytes, parts))
+    )
     _, occurrences = value
     for order in itertools.permutations(occurrences):
         monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size)
@@ -529,7 +537,11 @@ def test_chunked_stream_matches_eager_text_selection_at_exact_limits(
         if discovery
         else representatives
     )
-    state = sum(map(group_bytes, eager.values())) + (512 if discovery else 0)
+    state = (
+        max(map(item_bytes, eager.values())) + (1 + len(eager)) * 512
+        if discovery
+        else sum(map(group_bytes, eager.values()))
+    )
     budget = 2048 + len(b",".join(encode_evidence_json(i, type(i)) for i in expected))
     for order in itertools.permutations(occurrences):
         for width in (1, 2, 3):
@@ -603,3 +615,15 @@ def test_captured_output_and_its_input_echo_count_once(discovery):
             assert result.items[0].matched_parts == 2
         else:
             assert result.skipped.repeated_content == len(result.items) == 2
+
+
+def test_discovery_state_grows_by_one_entry_per_distinct_match(monkeypatch):
+    parts = tuple(item(f"parser {n:03} " + "x" * 4096, f"{n:03}") for n in range(100))
+    value = discovery_source(session("s", parts, None))
+    size = item_bytes(parts[0]) + 101 * 512
+    assert size < sum(map(group_bytes, parts)) // 10
+    monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size)
+    assert assert_parity(value).items[0].matched_parts == 100
+    monkeypatch.setattr(retrieval, "CONTEXT_STATE_BYTES_LIMIT", size - 1)
+    with pytest.raises(EvidenceReadError):
+        streamed(value)

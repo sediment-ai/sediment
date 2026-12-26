@@ -86,10 +86,12 @@ the three part exclusions (`reasoning_part`, `non_finite_number` and
 `unmatched_part`) to recover the number of suppressed matches. The response
 keeps schema version 1 and reports policy version 2.
 
-Reserve 512 bytes per found Session, including empty Sessions. Share one
-32 MiB budget across these reservations and every distinct group's complete
-key, largest encoded retrieval item and 512 bytes of overhead. A smaller
-winner never releases a reservation. Commit witnesses stay in bounded scan
+Discovery keeps a SHA-256 digest of each group's key and one best preview per
+Session. It doesn't retain the other matching parts. Reserve 512 bytes per
+found Session, including empty Sessions, and 512 bytes per distinct group.
+Also reserve the largest encoded matching item in each Session. These share
+one 32 MiB budget. Groups can use at most 8 MiB of it at the scan's part limit.
+A smaller winner never releases a reservation. Commit witnesses stay in bounded scan
 metadata. Refuse overflow with `retrieval_state_limit` and no partial counts.
 An oversized best preview never falls back to a smaller part.
 

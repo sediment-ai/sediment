@@ -204,9 +204,10 @@ function validDiscovery(value: unknown, requested: Anchor | null): boolean {
       if (item.score !== 0 || item.matched_parts !== 0 || item.commit_match === null) return false;
     } else if (item.score === 0 || item.matched_parts === 0) return false;
   }
-  return skipped.candidate_limit || skipped.response_budget
-    ? matchedParts <= coverage.matched_parts
-    : matchedParts === coverage.matched_parts;
+  const omitted = skipped.candidate_limit + skipped.response_budget;
+  if (omitted === 0) return matchedParts === coverage.matched_parts;
+  // Without an anchor, every omitted candidate has at least one match.
+  return matchedParts + (requested === null ? omitted : 0) <= coverage.matched_parts;
 }
 
 function validGrant(value: unknown): boolean {

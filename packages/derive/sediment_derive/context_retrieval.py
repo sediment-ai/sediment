@@ -7,8 +7,9 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Annotated, Literal
 
 from pydantic import BeforeValidator, ConfigDict, Field
@@ -368,7 +369,14 @@ def _validate_response_budget(max_bytes: int) -> None:
         raise ValueError("invalid context response budget")
 
 
-type _Groups = dict[str, tuple[ContextRetrievalItem, int]]
+@dataclass
+class _SessionMatches:
+    """Distinct keys and retained winners, each with its largest encoded size."""
+
+    keys: set[str | bytes] = field(default_factory=set)
+    best: dict[str | bytes | None, tuple[ContextRetrievalItem, int]] = field(
+        default_factory=dict
+    )
 
 
 def _distinct_matches(
@@ -378,11 +386,13 @@ def _distinct_matches(
     skipped: Counter[str],
     *,
     discovery: bool,
-) -> tuple[dict[NonEmptyId, _Groups], int]:
-    """Keep one representative per Session and content key across the entire scan."""
-    sessions: dict[NonEmptyId, _Groups] = {
-        session.session_id: {} for session in metadata.sessions
-    }
+) -> tuple[dict[NonEmptyId, _SessionMatches], int]:
+    """Count content keys per Session across the entire scan.
+
+    Retrieval keeps one winner per key. Discovery needs only a count and one
+    preview, so it keeps key digests and one winner per Session.
+    """
+    sessions = {session.session_id: _SessionMatches() for session in metadata.sessions}
     unmatched_reason = "unmatched_part" if discovery else "no_match"
     state_bytes = len(sessions) * CONTEXT_STATE_ENTRY_BYTES if discovery else 0
     _check_state_bytes(state_bytes)
@@ -394,26 +404,29 @@ def _distinct_matches(
         candidate = _candidate(item, query_tokens, skipped, unmatched_reason)
         if candidate is None:
             continue
-        groups = sessions[identifier]
-        key = _content_key(item)
-        size = _state_encoding_size(candidate)
-        previous = groups.get(key)
-        if previous is None:
+        matches = sessions[identifier]
+        content = _content_key(item)
+        key = sha256(content.encode("ascii")).digest() if discovery else content
+        if key not in matches.keys:
             distinct += 1
             if distinct > CONTEXT_SCAN_PART_LIMIT:
                 raise EvidenceReadError(
                     "retrieval_state_limit", limit_bytes=CONTEXT_STATE_BYTES_LIMIT
                 )
-            state_bytes += len(key) + size + CONTEXT_STATE_ENTRY_BYTES
-            _check_state_bytes(state_bytes)
-            groups[key] = candidate, size
-        else:
-            if not discovery:
-                skipped["repeated_content"] += 1
-            best, reserved = previous
-            state_bytes += max(0, size - reserved)
-            _check_state_bytes(state_bytes)
-            groups[key] = min(best, candidate, key=_rank_key), max(size, reserved)
+            # The entry allowance covers a digest.
+            state_bytes += CONTEXT_STATE_ENTRY_BYTES + (0 if discovery else len(key))
+            matches.keys.add(key)
+        elif not discovery:
+            skipped["repeated_content"] += 1
+        size = _state_encoding_size(candidate)
+        slot = None if discovery else key
+        best, reserved = matches.best.get(slot, (candidate, 0))
+        state_bytes += max(0, size - reserved)
+        _check_state_bytes(state_bytes)
+        matches.best[slot] = (
+            min(best, candidate, key=_rank_key),
+            max(size, reserved),
+        )
     return sessions, scanned_parts
 
 
@@ -434,7 +447,7 @@ def retrieve_context_stream(
     sessions, scanned_parts = _distinct_matches(
         metadata, items, query_tokens, skipped, discovery=False
     )
-    groups = sessions[session_id]
+    groups = sessions[session_id].best
     selected, skipped["item_limit"], skipped["response_budget"] = _pack_candidates(
         sorted((best for best, _ in groups.values()), key=_rank_key),
         ContextRetrievalItem,
@@ -479,11 +492,11 @@ def discover_context_stream(
     sessions, scanned_parts = _distinct_matches(
         metadata, items, query_tokens, skipped, discovery=True
     )
-    matched_parts = sum(map(len, sessions.values()))
+    matched_parts = sum(len(matches.keys) for matches in sessions.values())
     candidates = []
     for session in metadata.sessions:
-        groups = sessions[session.session_id]
-        best = min((item for item, _ in groups.values()), key=_rank_key, default=None)
+        matches = sessions[session.session_id]
+        best, _ = matches.best.get(None, (None, 0))
         if best is None and session.commit_match is None:
             skipped["unmatched_session"] += 1
             continue
@@ -491,7 +504,7 @@ def discover_context_stream(
             ContextDiscoveryItem(
                 session.session_id,
                 best.score if best else 0,
-                len(groups),
+                len(matches.keys),
                 best.evidence if best else None,
                 session.commit_match,
             )

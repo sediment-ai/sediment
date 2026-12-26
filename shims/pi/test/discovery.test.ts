@@ -155,6 +155,7 @@ test("whole discovery envelope, counts, unique Sessions, anchors, and preview in
       (v) => { v.skipped.unmatched_session = 0; v.skipped.candidate_limit = 1; },
       (v) => { v.items[0].commit_match = { observation_id: "o", source_push_id: "p", captured_at: "2026-09-22T12:00:00Z" }; },
       (v) => { v.commit = anchor; }, (v) => { v.status = "no_match"; },
+      (v) => { v.skipped.unmatched_session = 0; v.skipped.response_budget = 1; },
     ];
     for (const mutate of mutations) {
       const value = discoveryBody(); mutate(value);
