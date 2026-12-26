@@ -510,7 +510,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     """
     from datetime import timedelta
 
-    from sediment_core import FactStore, FactTable
+    from sediment_core import AttestationSource, FactStore, FactTable
     from sediment_derive import split_of
     from sediment_export import (
         SFTPolicy,
@@ -664,6 +664,8 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     )
     assert ci.status_code == 200
     store = app.state.fact_store
+    [outcome] = store.read_ci_outcomes(settings.org_id)
+    assert outcome.attestation == AttestationSource.CI
     [observation] = store.read_session_commit_observations(settings.org_id)
     assert (
         observation.org_id,
@@ -697,8 +699,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     try:
         reversed_store = FactStore(engine)
         reversed_store.store_decision(decision)
-        for fact in reversed(store.read_ci_outcomes(settings.org_id)):
-            reversed_store.store_ci_outcome(fact)
+        reversed_store.store_ci_outcome_receipt(outcome, source=AttestationSource.CI)
         for fact in reversed(store.read_pushes(settings.org_id)):
             reversed_store.store_push(fact)
         reversed_store.store_session_commit_observation(observation)
@@ -792,7 +793,6 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     ] + [
         ("store_decision", decision),
         ("store_push", store.read_pushes(settings.org_id)[0]),
-        ("store_ci_outcome", store.read_ci_outcomes(settings.org_id)[0]),
         (
             "store_pull_request_merge",
             store.read_pull_request_merges(settings.org_id)[0],
@@ -802,6 +802,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         engine = create_engine(postgres_database_factory())
         try:
             population = FactStore(engine)
+            population.store_ci_outcome_receipt(outcome, source=AttestationSource.CI)
             for method, fact in reversed(source_facts):
                 getattr(population, method)(fact)
             if change is not None:
