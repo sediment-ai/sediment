@@ -75,10 +75,10 @@ def _seed_compatibility_join() -> None:
             session_id="sess-v1-1",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="module.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="tool-inference-v1-1",
+            call_ref_kind="tool_call",
+            call_ref_id="tool-inference-v1-1",
             occurred_at=observed_at,
         )
     )
@@ -89,7 +89,9 @@ def _seed_compatibility_join() -> None:
             session_id="sess-v1-1",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="module.py",
-            call_id="tool-inference-v1-1",
+            call_ref_kind="tool_call",
+            call_ref_id="tool-inference-v1-1",
+            operation="replace",
             applied_text="after",
             observed_file_text="after",
             occurred_at=observed_at,
@@ -186,6 +188,7 @@ def test_session_facts_counts_only_the_named_session(client: TestClient) -> None
             "edit_observations": {"total": 0, "visible": 0},
             "rejected_edits": {"total": 0, "visible": 0},
             "retry_linkages": {"total": 0, "visible": 0},
+            "vendor_retention_observations": {"total": 0, "visible": 0},
             "compute_allocations": {"total": 0, "visible": 0},
             "session_commit_observations": {"total": 0, "visible": 0},
         },
@@ -245,16 +248,17 @@ def test_session_compatibility_evidence_exposes_only_join_fields(
         "developer_decisions": [
             {
                 "agent_harness": "claude-code",
-                "accepted": True,
-                "explicit": True,
+                "verdict_kind": "explicit_accept",
                 "interaction_mode": "agent",
-                "call_id": "tool-inference-v1-1",
+                "call_ref_kind": "tool_call",
+                "call_ref_id": "tool-inference-v1-1",
             }
         ],
         "edit_observations": [
             {
                 "agent_harness": "claude-code",
-                "call_id": "tool-inference-v1-1",
+                "call_ref_kind": "tool_call",
+                "call_ref_id": "tool-inference-v1-1",
             }
         ],
     }

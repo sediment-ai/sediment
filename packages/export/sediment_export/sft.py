@@ -50,7 +50,7 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from typing import Literal, Never
 
 from pydantic import BaseModel
-from sediment_core import CIResult, InferenceCall, NonEmptyId
+from sediment_core import CIResult, DecisionVerdictKind, InferenceCall, NonEmptyId
 from sediment_derive import Provenance, Split
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.ci_resolution import (
@@ -195,11 +195,17 @@ class Projection:
 
 
 def _explicit_accept(attributed_completion: AttributedCompletion) -> bool:
-    return any(d.explicit and d.accepted for d in attributed_completion.decisions)
+    return any(
+        d.verdict_kind is DecisionVerdictKind.EXPLICIT_ACCEPT
+        for d in attributed_completion.decisions
+    )
 
 
 def _explicit_reject(attributed_completion: AttributedCompletion) -> bool:
-    return any(d.explicit and not d.accepted for d in attributed_completion.decisions)
+    return any(
+        d.verdict_kind is DecisionVerdictKind.EXPLICIT_REJECT
+        for d in attributed_completion.decisions
+    )
 
 
 def _eligibility_source(
@@ -235,11 +241,15 @@ def _eligibility_source(
 
     if _explicit_accept(attributed_completion):
         return "explicit_accept", None
-    if any(
-        decision.accepted
-        and decision.edit_retention_score is not None
-        and decision.edit_retention_score >= SFT_CURATED_V1_STRONG_RETENTION_THRESHOLD
+    applied = {
+        decision.decision_id
         for decision in attributed_completion.decisions
+        if decision.verdict_kind.applied
+    }
+    if any(
+        item.decision_id in applied
+        and item.edit_retention_score >= SFT_CURATED_V1_STRONG_RETENTION_THRESHOLD
+        for item in attributed_completion.edit_retentions
     ):
         return "edit_retention", None
     return None, "no_eligibility_source"

@@ -129,7 +129,7 @@ def test_build_merge_retention_report_reconstructs_source_counts_and_thresholds(
         result,
         explicit_accepted_inference_call_ids={"a", "c"},
         attribution_skipped=Counter({"no_match": 4}),
-        decision_attachment_skipped=Counter({"ambiguous_decision_call_id": 2}),
+        decision_attachment_skipped=Counter({"ambiguous_decision_call_ref": 2}),
         attribution_provenance=Provenance(policy_version="2", quarantine_revision=3),
     )
 
@@ -140,7 +140,7 @@ def test_build_merge_retention_report_reconstructs_source_counts_and_thresholds(
     assert report.scored_pull_requests == 2
     assert report.membership == {}
     assert report.scoring_skips == {"binary_file": 1}
-    assert report.decision_attachment_skips == {"ambiguous_decision_call_id": 2}
+    assert report.decision_attachment_skips == {"ambiguous_decision_call_ref": 2}
     assert report.head.distribution.mean == pytest.approx(0.8)
     assert report.head.distribution.median == 0.9
     assert report.head.distribution.p10 == pytest.approx(0.58)
@@ -282,10 +282,10 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             user_id="developer-1",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="math_utils.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="call-1",
+            call_ref_kind="model_call",
+            call_ref_id="call-1",
             occurred_at=T0,
             captured_at=T0,
         )
@@ -391,16 +391,16 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             session_id="wrong-session",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="math_utils.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="call-1",
+            call_ref_kind="model_call",
+            call_ref_id="call-1",
             occurred_at=T0,
         )
     )
     mismatched = generate_merge_retention_report(postgres_store, mirrors, ORG)
     assert mismatched.explicit_accept_rows == 1
-    assert mismatched.decision_attachment_skips == {"decision_session_mismatch": 1}
+    assert mismatched.decision_attachment_skips == {"unmatched_decision_call_ref": 1}
 
     postgres_store.store_inference_call(
         InferenceCall(
@@ -408,7 +408,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             org_id=ORG,
             session_id="session-2",
             user_id="developer-2",
-            gateway_provider=GatewayProvider.PORTKEY,
+            gateway_provider=GatewayProvider.LITELLM,
             model="model-2",
             input_messages=[
                 InferenceMessage(role="user", parts=[TextPart(content="Unrelated")])
@@ -424,12 +424,8 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
         )
     )
 
-    ambiguous_report = generate_merge_retention_report(postgres_store, mirrors, ORG)
-
-    assert ambiguous_report.explicit_accept_rows == 0
-    assert ambiguous_report.decision_attachment_skips == {
-        "ambiguous_decision_call_id": 2
-    }
+    # An equal ID in another Session names another call.
+    assert generate_merge_retention_report(postgres_store, mirrors, ORG) == mismatched
 
 
 def test_direct_merge_report_declines_rows_without_observed_session_sources():

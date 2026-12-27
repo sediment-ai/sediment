@@ -16,8 +16,6 @@ from sediment_core import (
     CIResult,
     PullRequestMerge,
     FactStore,
-    InferenceMessage,
-    ToolCallPart,
 )
 from sediment_core.postgres_migrations import upgrade_database
 from sediment_core.store import OperationalReportLimitExceeded
@@ -61,12 +59,12 @@ SELECT <'123'>,k,org_id,'synthetic/unrelated','','refs/heads/main',NULL,sha,fals
 SELECT <'520'>,k,org_id,'synthetic/tasks',sha,'prior-0','client_self_asserted',t FROM h""",
     "decisions": """INSERT INTO developer_decisions
 (decision_id,org_id,session_id,agent_harness,file_path,
- accepted,explicit,interaction_mode,call_id,occurred_at,captured_at,raw)
-SELECT k,org_id,'prior-0','claude-code','test.py',true,true,'agent',k,t,t,'{}' FROM h""",
+ verdict_kind,interaction_mode,call_ref_kind,call_ref_id,occurred_at,captured_at,raw)
+SELECT k,org_id,'prior-0','claude-code','test.py','explicit_accept','agent','tool_call',k,t,t,'{}' FROM h""",
     "edits": """INSERT INTO edit_observations
-(observation_id,org_id,session_id,agent_harness,file_path,call_id,
- applied_text,observed_file_text,occurred_at,captured_at,raw)
-SELECT k,org_id,'prior-0','claude-code','test.py',k,'a','b',t,t,'{}' FROM h""",
+(observation_id,org_id,session_id,agent_harness,file_path,call_ref_kind,call_ref_id,
+ operation,applied_text,observed_file_text,context_coverage,occurred_at,captured_at,raw)
+SELECT k,org_id,'prior-0','claude-code','test.py','tool_call',k,'replace','a','b','unknown',t,t,'{}' FROM h""",
 }
 GROWTH["repos"] = (
     GROWTH["ci"]
@@ -110,8 +108,8 @@ GROWTH["linked_revisions"] = (
 )
 GROWTH["unlinked_calls"] = """INSERT INTO inference_calls
 (inference_call_id,org_id,session_id,gateway_provider,input_messages,
- output_messages,call_alias_count,observed_at,captured_at,raw)
-SELECT k,org_id,'unrelated-'||i,'litellm','[]','[]',0,t+interval '55 days',t+interval '55 days','{}' FROM h"""
+ output_messages,observed_at,captured_at,raw)
+SELECT k,org_id,'unrelated-'||i,'litellm','[]','[]',t+interval '55 days',t+interval '55 days','{}' FROM h"""
 GROWTH["one_day_calls"] = GROWTH["unlinked_calls"].replace("55 days", "59 days")
 GROWTH["future_calls"] = GROWTH["unlinked_calls"].replace("55 days", "61 days 1 second")
 
@@ -121,13 +119,10 @@ def populate(store, root, *, collision=False):
     prior = next(history(1))
     if collision:
         prior = prior.model_copy(
+            # A second owner of the accepted decision's reference.
             update={
-                "output_messages": [
-                    InferenceMessage(
-                        role="assistant",
-                        parts=[ToolCallPart(id=calls[1].model_call_id, name="edit")],
-                    )
-                ]
+                "session_id": calls[1].session_id,
+                "output_messages": calls[1].output_messages,
             }
         )
     for call in [*calls, prior]:
@@ -392,8 +387,8 @@ def note_probes(engine, store, count):
         conn.exec_driver_sql(
             """INSERT INTO inference_calls
 (inference_call_id,org_id,session_id,gateway_provider,input_messages,
- output_messages,call_alias_count,observed_at,captured_at,raw)
-SELECT 'old-'||i,%s,'prior-'||i,'litellm','[]','[]',0,%s,%s,'{}'
+ output_messages,observed_at,captured_at,raw)
+SELECT 'old-'||i,%s,'prior-'||i,'litellm','[]','[]',%s,%s,'{}'
 FROM generate_series(1,2000) i""",
             (ORG, START - timedelta(days=1), START - timedelta(days=1)),
         )

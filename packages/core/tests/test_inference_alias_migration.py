@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Physical alias upgrades preserve canonical evidence and reject stale writers."""
+"""The historical alias upgrade preserves canonical evidence (ADR 0023)."""
 
 import json
 
 from alembic import command
 import pytest
 from sqlalchemy import Engine, MetaData, Table, create_engine, event, inspect, text
-from sediment_core.postgres_schema import inference_calls
-from sqlalchemy.exc import IntegrityError
 
 from sediment_core import (
     TextPart,
@@ -145,13 +143,3 @@ def test_failed_alias_migration_rolls_back_and_can_retry(postgres_database_facto
             )
     finally:
         engine.dispose()
-
-
-def test_insert_without_alias_count_fails_atomically(postgres_engine):
-    values = call("stale", ["tool"]).model_dump(exclude={"schema_version"})
-    with pytest.raises(IntegrityError):
-        with postgres_engine.begin() as connection:
-            connection.execute(inference_calls.insert().values(**values))
-    with postgres_engine.connect() as connection:
-        for table in ("inference_calls", "inference_call_aliases"):
-            assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0

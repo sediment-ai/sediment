@@ -265,11 +265,24 @@ def test_streaming_semantic_failure_never_exposes_unchecked_records(tmp_path):
 
 def test_validation_keeps_compact_decision_and_outcome_indices(tmp_path):
     from test_derived_bundle_io import _decision, _outcome
+    from sediment_derive.inference_call import inference_call_identity
     from sediment_derive.repository_identity import repository_identity_evidence_of
 
     base = replace(_bundle(), rollouts=())
+    # Rows for one call share its decisions, so each distinct decision needs a call.
+    calls = tuple(
+        base.inference_calls[0].model_copy(
+            update={
+                "inference_call_id": f"inference-{index}",
+                "model_call_id": f"call-{index}",
+            }
+        )
+        for index in range(32)
+    )
     bundle = replace(
         base,
+        inference_calls=calls,
+        inference_call_identities=tuple(inference_call_identity(c) for c in calls),
         repository_identities=(
             *base.repository_identities,
             *(
@@ -286,11 +299,13 @@ def test_validation_keeps_compact_decision_and_outcome_indices(tmp_path):
             rows.append(
                 replace(
                     bundle.attributed_completions[0],
+                    inference_call_id=calls[index].inference_call_id,
                     file_path=f"file-{index}.py",
                     commit_sha=f"{index + 1:040x}",
                     decisions=[
                         _decision(
                             decision_id=f"decision-{index}",
+                            call_ref_id=calls[index].model_call_id,
                             raw={"value": "d" * (256 * 1024)},
                         )
                     ],
@@ -350,7 +365,7 @@ def _session_capacity_bundle(*, prompt_bytes=0, raw_bytes=0):
         replace(
             bundle.inference_call_identities[0],
             inference_call_id=call.inference_call_id,
-            call_ids=(call.model_call_id,),
+            model_call_id=call.model_call_id,
         )
         for call in calls
     )

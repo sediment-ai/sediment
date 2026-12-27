@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/derived-bundle/inference-call-identity/v3.json",
+  "title": "InferenceCallIdentity",
+  "description": "One declared source identity and its distinct attachment aliases.",
+  "type": "object",
+  "properties": {
+    "inference_call_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Id of the inference call this record belongs to."
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The deployment's tenant id, normalized. Bound to the server."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The coding-agent session this belongs to (ADR 0002)."
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When Sediment observed the call, stamped at capture."
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When Sediment stored the fact, stamped server-side. Windows and ordering anchor on this, never on a client clock."
+    },
+    "model_call_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The gateway's ID for this call. Null when it reported none."
+    },
+    "tool_call_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+      },
+      "description": "Sorted distinct IDs of the tool calls in this call's response."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "inference_call_id",
+    "org_id",
+    "session_id",
+    "observed_at",
+    "captured_at",
+    "model_call_id",
+    "tool_call_ids"
+  ]
+}

@@ -136,7 +136,8 @@ applications from creating roles.
 | Runtime role | `SELECT` on all tables and `INSERT` on Fact tables, `sessions`, `inference_call_aliases`, `push_commits` and `repositories`. Only `USAGE` on the repository key sequence. No table or column `UPDATE`, memberships, ownership, elevated attributes, grant options or reachable functions. |
 | Operator role | The existing policy, unchanged: `SELECT` on every table, `INSERT` on `fact_quarantine`, and `USAGE` on its identity sequence. |
 
-Migration 0020 removes the Session summary columns. The migrator reconciles
+Migration 0020 removes the Session summary columns. Migration 0021 adds
+`vendor_retention_observations`, a Fact table with the same grants. The migrator reconciles
 grants and the runtime validator rejects any remaining `UPDATE` privilege,
 including a grant on one column. The effective-permission queries use `pg_roles`,
 `pg_auth_members`, `pg_has_role`, and the `has_*_privilege` functions, which

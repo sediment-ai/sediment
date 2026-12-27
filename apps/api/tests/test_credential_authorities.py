@@ -25,7 +25,7 @@ INGEST = {
         AttestationSource.PLATFORM,
         "store_compute_allocation_receipt",
     ),
-    "/v1/logs": ("client", AttestationSource.CLIENT, "store_decisions"),
+    "/v1/logs": ("client", AttestationSource.CLIENT, "store_session_facts"),
     "/v1/events": (
         "client",
         AttestationSource.CLIENT,
@@ -175,7 +175,8 @@ def test_valid_claims_only_reach_storage_with_verified_source(
     assert not received
     response = client.post(path, headers=auth(scope), json=payload)
     assert response.status_code == 200
-    assert received == [source]
+    # One OTLP batch can write more than one Fact type.
+    assert set(received) == {source}
     assert any(
         item["total"]
         for item in store.count_fact_inventory(credentials.org_id)["tables"].values()

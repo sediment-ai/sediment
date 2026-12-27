@@ -178,12 +178,12 @@ def test_complete_bundle_defaults_to_every_user_in_the_organization(
         bundle.mirror_revisions[MIRROR_REVISION_KEY]["refs/heads/main"]
         == bundle.attributed_completions[0].commit_sha
     )
-    assert bundle.attributed_completions[0].provenance.policy_version == "5"
+    assert bundle.attributed_completions[0].provenance.policy_version == "6"
     assert (
         bundle.attributed_completions[0].provenance.policy_digest
         == bundle.policy.digest
     )
-    assert bundle.rollouts[0].provenance.policy_version == "5"
+    assert bundle.rollouts[0].provenance.policy_version == "6"
     assert bundle.rollouts[0].provenance.policy_digest == bundle.policy.digest
 
 
@@ -352,7 +352,7 @@ def test_scoped_bundle_retains_complete_alias_evidence_and_quarantine(
             )
         )
     store, mirrors = _scenario(tmp_path, postgres_store, calls)
-    store.store_decision(_decision(call_id="shared"))
+    store.store_decision(_decision(call_ref_kind="tool_call", call_ref_id="shared"))
     scope = DerivationScope(users=("alice",))
     bundle = build_derived_bundle(store, mirrors, ORG, scope=scope)
     assert {item.inference_call_id for item in bundle.inference_call_identities} == {
@@ -368,7 +368,8 @@ def test_scoped_bundle_retains_complete_alias_evidence_and_quarantine(
         "alice"
     }
     assert [
-        decision.call_id for decision in restored.attributed_completions[0].decisions
+        decision.call_ref_id
+        for decision in restored.attributed_completions[0].decisions
     ] == ["shared"]
 
 
@@ -496,7 +497,7 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v6(
 
     assert bundle.attributed_completions[0].ci_outcomes == [outcome]
     assert bundle.rollouts[0].terminal_outcomes == [outcome]
-    assert manifest["bundle_schema_version"] == 7
+    assert manifest["bundle_schema_version"] == 8
     assert manifest["implementation_versions"]["attribution"] == "3"
     assert read_derived_bundle(destination) == bundle
 
@@ -516,7 +517,7 @@ def test_rollout_fragmentation_and_owner_version_reach_bundle(
     store, mirrors = _scenario(tmp_path, postgres_store, [first, second])
     bundle = build_derived_bundle(store, mirrors, ORG)
     assert bundle.fragmented == {"prior_output_not_replayed": 1}
-    assert bundle.rollouts[0].provenance.policy_version == "5"
+    assert bundle.rollouts[0].provenance.policy_version == "6"
     assert "prior_output_not_replayed" not in bundle.skipped
 
 
@@ -627,10 +628,10 @@ def test_bundle_preserves_attributed_retention_fill_and_captured_rollout_decisio
         user_id="alice",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="math_utils.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id=call.model_call_id,
+        call_ref_kind="model_call",
+        call_ref_id=call.model_call_id,
         occurred_at=T0,
         captured_at=T0,
     )
@@ -641,7 +642,9 @@ def test_bundle_preserves_attributed_retention_fill_and_captured_rollout_decisio
         user_id="alice",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="math_utils.py",
-        call_id=call.model_call_id,
+        call_ref_kind="model_call",
+        call_ref_id=call.model_call_id,
+        operation="replace",
         applied_text=FIB,
         observed_file_text=FIB,
         occurred_at=T0,
@@ -650,12 +653,13 @@ def test_bundle_preserves_attributed_retention_fill_and_captured_rollout_decisio
     store.store_decision(decision)
     store.store_edit_observation(observation)
     bundle = build_derived_bundle(store, mirrors, ORG)
-    assert bundle.attributed_completions[0].decisions[0].edit_retention_score == 1.0
-    assert bundle.rollouts[0].segments[0][0].decisions[0].edit_retention_score is None
+    [row] = bundle.attributed_completions
+    assert [r.edit_retention_score for r in row.edit_retentions] == [1.0]
+    assert row.decisions == list(bundle.rollouts[0].segments[0][0].decisions)
     destination = tmp_path / "retention-bundle"
     write_derived_bundle(bundle, destination)
     assert read_derived_bundle(destination) == bundle
-    assert store.read_decisions(ORG)[0].edit_retention_score is None
+    assert store.read_decisions(ORG) == row.decisions
 
 
 def _identified_scenario(tmp_path, postgres_store):
@@ -745,7 +749,7 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
     destination = write_derived_bundle(bundle, tmp_path / "bundle")
     assert read_derived_bundle(destination) == bundle
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["bundle_schema_version"] == 7
+    assert manifest["bundle_schema_version"] == 8
     assert manifest["repository_population"] == "scoped-repository-witnesses-v1"
     assert manifest["implementation_versions"]["repository_identity"] == "3"
     assert set(manifest["files"]) == {

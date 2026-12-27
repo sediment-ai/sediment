@@ -10,7 +10,7 @@ from sqlalchemy import event
 from sediment_core import AgentHarness, DeveloperDecision, FactTable, InteractionMode
 from sediment_core.store import _FactSnapshot
 from sediment_derive import MirrorManager, project_session_turns
-from sediment_derive.attachment import join_decisions_by_call_id_result
+from sediment_derive.attachment import join_decisions_by_call_ref_result
 from sediment_export.operational_scope import OperationalReportScope
 from sediment_export.outcome_report import (
     OutcomeReportPolicy,
@@ -41,16 +41,16 @@ def _call(index, org, session, provider, tools, observed):
     )
 
 
-def _decision(index, org, session, key, accepted, captured):
+def _decision(index, org, session, key, accepted, captured, kind="tool_call"):
     return DeveloperDecision(
         decision_id=f"d{index}",
         org_id=org,
         session_id=session,
-        call_id=key,
+        call_ref_kind=key and kind,
+        call_ref_id=key,
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path=f"{index}.py",
-        accepted=accepted,
-        explicit=True,
+        verdict_kind=("explicit_accept" if accepted else "explicit_reject"),
         interaction_mode=InteractionMode.AGENT,
         occurred_at=captured,
         captured_at=captured,
@@ -78,7 +78,12 @@ def _rows(result):
     ),
     st.lists(
         st.tuples(
-            ORGS, st.sampled_from(["s", "t", "alone"]), KEYS, st.booleans(), TIMES
+            ORGS,
+            st.sampled_from(["s", "t", "alone"]),
+            KEYS,
+            st.booleans(),
+            TIMES,
+            st.sampled_from(["model_call", "tool_call"]),
         ),
         min_size=1,
         max_size=6,
@@ -93,7 +98,7 @@ def test_attachment_and_model_rows(call_specs, decision_specs, data):
         (calls, decisions),
         (data.draw(st.permutations(calls)), data.draw(st.permutations(decisions))),
     ):
-        joined = join_decisions_by_call_id_result(candidates, votes)
+        joined = join_decisions_by_call_ref_result(candidates, votes)
         assert (joined.decisions_by_completion, dict(joined.skipped)) == expected
 
         local = [c for c in candidates if c.org_id == "acme" and c.session_id == "s"]

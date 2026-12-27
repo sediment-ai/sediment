@@ -273,12 +273,12 @@ def test_schema_dump_detects_constraint_and_index_drift(
     partial_index_engine = create_engine(partial_index_clone, poolclass=NullPool)
     try:
         with partial_index_engine.begin() as connection:
-            connection.execute(text("DROP INDEX uq_decisions_keyed"))
+            connection.execute(text("DROP INDEX uq_decisions_timed"))
             connection.execute(
                 text(
-                    "CREATE UNIQUE INDEX uq_decisions_keyed ON developer_decisions "
-                    "(org_id, agent_harness, session_id, accepted, explicit, "
-                    "interaction_mode, occurred_at, call_id)"
+                    "CREATE UNIQUE INDEX uq_decisions_timed ON developer_decisions "
+                    "(org_id, agent_harness, session_id, occurred_at, call_ref_kind, "
+                    "call_ref_id, file_path, verdict_kind, interaction_mode)"
                 )
             )
     finally:

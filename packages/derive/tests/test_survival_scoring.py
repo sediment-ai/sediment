@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from sediment_capture import parse_otlp_decisions
+from sediment_capture import parse_otlp_logs
 from sediment_derive.survival_scoring import (
     four_gram_containment,
     four_gram_survival,
@@ -45,12 +45,17 @@ def test_four_gram_matches_copilot_fixture_consumed_value() -> None:
     # The local Copilot OTLP fixture does not include original/final text, only
     # Copilot's already-computed survival_rate_four_gram=1. Match that
     # consumed value with an equivalent unchanged edit pair.
-    [decision] = parse_otlp_decisions(
+    capture = parse_otlp_logs(
         _fixture("copilot", "edit_survival.json"), org_id="acme-corp"
     )
+    [observation] = [
+        item
+        for item in capture.vendor_retention_observations
+        if item.metric_kind == "four_gram_symmetric"
+    ]
     original = "return render_report(rows)\n"
-    assert decision.edit_retention_score == 1.0
-    assert four_gram_survival(original, original) == decision.edit_retention_score
+    assert observation.score == 1.0
+    assert four_gram_survival(original, original) == observation.score
 
 
 def test_empty_strings_are_full_survival() -> None:

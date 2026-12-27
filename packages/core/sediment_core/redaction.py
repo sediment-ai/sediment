@@ -34,6 +34,7 @@ from .models import (
     ToolCallResponsePart,
     TransformationOperation,
     TransformationReason,
+    VendorRetentionObservation,
 )
 
 REDACTION_MARKER = "[REDACTED_CREDENTIAL]"
@@ -45,6 +46,7 @@ RedactableFact = (
     | EditObservation
     | RejectedEdit
     | RetryLinkage
+    | VendorRetentionObservation
     | CIOutcome
     | Push
 )
@@ -519,10 +521,17 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[TransformationReason]]:
         updates = {"raw": audit.json("/raw", fact.raw)}
         fields: tuple[str, ...] = ()
         if isinstance(fact, EditObservation):
-            fields = ("applied_text", "observed_file_text")
+            fields = (
+                "applied_text",
+                "removed_text",
+                "context_before",
+                "context_after",
+                "observed_file_text",
+            )
         elif isinstance(fact, RejectedEdit):
             fields = ("proposed",)
         for name in fields:
-            updates[name] = audit.text(f"/{name}", getattr(fact, name), _redact_text)
+            if (value := getattr(fact, name)) is not None:
+                updates[name] = audit.text(f"/{name}", value, _redact_text)
     updates["ingest_transformations"] = [*fact.ingest_transformations, *audit.entries]
     return cast(FactT, fact.model_copy(update=updates)), audit.totals

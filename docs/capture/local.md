@@ -135,8 +135,8 @@ Use pi 0.84.1+ with Node 24.5–24.x or 22.20–22.x. Check the extension in
 `pi --provider sediment --model '<model ID>'`. Successful and failed `edit`
 and `write` calls mark Sessions.
 [Transcript extraction](../../shims/pi/README.md#opt-in-to-edit-observations)
-runs at shutdown. Keep fork parents beside transcripts. The first
-observation wins.
+runs at shutdown. Keep fork parents beside transcripts. Each extraction
+stores a dated snapshot, and Derivations score the latest one.
 
 ### GitHub Copilot Chat
 
@@ -202,8 +202,9 @@ printf '{"session_id":"%s","transcript_path":"%s"}' "$SID" "$FILE" \
   | sediment transcript --agent claude-code
 ```
 
-Reruns deduplicate Facts. The extractor reads current files, so later edits
-can lower retention.
+Reruns deduplicate refusals and retry linkages. Each rerun adds a dated reading of
+the current files. Scores use the latest reading, so later edits can lower
+retention.
 
 ### Preserve prepared payloads through outages
 

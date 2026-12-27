@@ -573,7 +573,8 @@ def _doctor_markers(label: str, git_dir: Path) -> Finding:
 
 class _Event(BaseModel):
     fact_id: str = Field(min_length=1)
-    occurred_at: AwareDatetime
+    # The server omits it when the source documents no event time.
+    occurred_at: AwareDatetime | None = None
     event_type: str = Field(min_length=1)
     agent_harness: str | None = None
 

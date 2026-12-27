@@ -18,7 +18,7 @@ import pytest
 from sediment_capture import validate_native_events
 from sediment_cli import transcript
 from sediment_core import AgentHarness, DeveloperDecision, InteractionMode
-from sediment_derive.survival import attach_edit_retention
+from sediment_derive.survival import derive_edit_retention
 from sediment_derive.survival import derive_fate_result
 from sediment_derive.survival_scoring import four_gram_containment
 
@@ -158,7 +158,7 @@ def extract(tmp_path, monkeypatch):
 def _assert_retained(capture, call_id, content):
     assert not capture.skips
     [observation] = capture.edit_observations
-    assert observation.call_id == call_id
+    assert observation.call_ref_id == call_id
     assert observation.session_id == SESSION
     assert observation.occurred_at == datetime.fromisoformat(TIMESTAMP)
     assert observation.applied_text == observation.observed_file_text == content
@@ -169,15 +169,15 @@ def _assert_retained(capture, call_id, content):
         org_id=observation.org_id,
         agent_harness=observation.agent_harness,
         session_id=SESSION,
-        call_id=call_id,
-        accepted=True,
-        explicit=False,
+        call_ref_kind="tool_call",
+        call_ref_id=call_id,
+        verdict_kind="implicit_apply",
         interaction_mode=InteractionMode.AGENT,
         occurred_at=observation.occurred_at,
         file_path=observation.file_path,
     )
-    [joined] = attach_edit_retention([decision], [observation], four_gram_containment)
-    assert joined.edit_retention_score == 1.0
+    retentions = derive_edit_retention([decision], [observation], four_gram_containment)
+    assert retentions[decision.decision_id].edit_retention_score == 1.0
 
 
 @pytest.mark.parametrize("unrelated", [False, True])

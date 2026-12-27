@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from export_factories import inference_call, message
+from export_factories import inference_call, message, tool_call
 from sediment_core import (
     AgentHarness,
     CIOutcome,
@@ -32,12 +32,13 @@ from sediment_core import (
     EditObservation,
     FactTable,
     ForgeProvider,
-    GatewayProvider,
     InferenceCall,
     InferenceMessage,
     InteractionMode,
     Push,
     SessionCommitObservation,
+    ToolCallPart,
+    VendorRetentionObservation,
 )
 from sediment_core.store import FactStore
 from sediment_derive import (
@@ -168,13 +169,13 @@ def _completion(
     *,
     call_id: str | None = None,
     captured_at: datetime | None = None,
-    provider: GatewayProvider = GatewayProvider.LITELLM,
+    tool_calls: list[ToolCallPart] | None = None,
 ) -> InferenceCall:
     return inference_call(
         inference_call_id=None,
         org_id=ORG,
         session_id=session_id,
-        gateway_provider=provider,
+        tool_calls=tool_calls,
         model="claude-sonnet-5",
         input_messages=messages,
         output=completion,
@@ -192,7 +193,6 @@ def _decision(
     file_path: str = "math_utils.py",
     agent_harness: AgentHarness = AgentHarness.CLAUDE_CODE,
     occurred_at: datetime | None = None,
-    edit_retention_score: float | None = None,
 ) -> DeveloperDecision:
     decision_time = occurred_at if occurred_at is not None else _recent()
     return DeveloperDecision(
@@ -201,13 +201,16 @@ def _decision(
         user_id="dev",
         agent_harness=agent_harness,
         file_path=file_path,
-        accepted=accepted,
-        explicit=explicit,
+        verdict_kind=(
+            ("explicit_accept" if accepted else "explicit_reject")
+            if explicit
+            else ("implicit_apply" if accepted else "policy_deny")
+        ),
         interaction_mode=InteractionMode.AGENT,
-        call_id=call_id,
+        call_ref_kind=call_id and "model_call",
+        call_ref_id=call_id,
         occurred_at=decision_time,
         captured_at=decision_time,
-        edit_retention_score=edit_retention_score,
     )
 
 
@@ -224,7 +227,9 @@ def _edit_observation(
         user_id="dev",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="math_utils.py",
-        call_id=call_id,
+        call_ref_kind=call_id and "model_call",
+        call_ref_id=call_id,
+        operation="replace",
         applied_text=applied_text,
         observed_file_text=observed_file_text,
         occurred_at=_recent(),
@@ -446,14 +451,16 @@ def _historical_abandonment(store: FactStore) -> AbandonmentResult:
         for item in store.read_decisions(ORG)
         if item.session_id == "sess-abandoned"
     ]
-    accepted = [item for item in decisions if item.accepted]
+    accepted = [item for item in decisions if item.verdict_kind.applied]
     return AbandonmentResult(
         sessions=[
             SessionAbandonment(
                 org_id=ORG,
                 session_id="sess-abandoned",
                 accepted_decisions=len(accepted),
-                explicit_accepted_decisions=sum(item.explicit for item in accepted),
+                explicit_accepted_decisions=sum(
+                    item.verdict_kind.explicit for item in accepted
+                ),
                 last_decision_at=max(item.occurred_at for item in decisions),
                 as_of=datetime(2026, 2, 10, tzinfo=UTC),
                 provenance=_provenance("4"),
@@ -487,7 +494,7 @@ def test_explicit_abandonment_emits_one_uncorrelated_attributed_completion(
     assert row.similarity_score is None
     assert row.attribution_source is None
     assert row.ci_outcomes == []
-    assert row.provenance == _provenance("5")
+    assert row.provenance == _provenance("6")
     assert result.abandonment_skipped == {}
 
 
@@ -542,7 +549,7 @@ def test_subsumed_codex_redelivery_is_not_counted_as_unjoined(
         _decision(
             "sess-abandoned",
             "call-1",
-            file_path="",
+            file_path=None,
             agent_harness=AgentHarness.CODEX,
             occurred_at=old,
         ),
@@ -582,7 +589,7 @@ def test_assembly_uses_one_fact_snapshot_during_concurrent_ingest(
         file_path="concurrent.py",
         occurred_at=old + timedelta(seconds=1),
     )
-    original_attach = attributed_completions_module.attach_edit_retention
+    original_attach = attributed_completions_module.derive_edit_retention
 
     def ingest_after_initial_read(*args: object, **kwargs: object) -> list:
         attached = original_attach(*args, **kwargs)
@@ -591,7 +598,7 @@ def test_assembly_uses_one_fact_snapshot_during_concurrent_ingest(
 
     monkeypatch.setattr(
         attributed_completions_module,
-        "attach_edit_retention",
+        "derive_edit_retention",
         ingest_after_initial_read,
     )
     result = attributed_completions_module.assemble_attributed_completions_result(
@@ -838,7 +845,7 @@ def test_attribution_with_decision_and_ci_becomes_one_fully_populated_attributed
     assert attributed_completion.attribution_source == AttributionSource.GIT_NOTES
     assert attributed_completion.decisions == [decision]
     assert attributed_completion.ci_outcomes == [outcome]
-    assert attributed_completion.provenance.policy_version == "5"
+    assert attributed_completion.provenance.policy_version == "6"
     assert attributed_completion.split == "train"
 
 
@@ -846,9 +853,8 @@ def test_ambiguous_call_id_shared_by_two_completions_drops_decision(
     tmp_path: Path,
     postgres_store_factory,
 ) -> None:
-    # Unique-or-drop at completion/org scope: two completions across the org
-    # share "dup", so a decision keyed on it cannot bind to either — even
-    # though only one of them (the noted one) actually attributes to a commit.
+    # Two calls of one Session carry the same tool call ID, so the decision binds
+    # to neither, although only the noted one attributes to a commit.
     work = _work_repo(tmp_path)
     (work / "math_utils.py").write_text(FIB)
     head = _commit(work, "add fibonacci")
@@ -860,27 +866,25 @@ def test_ambiguous_call_id_shared_by_two_completions_drops_decision(
         "sess-1",
         [message(role="user", content="write fib")],
         FIB,
-        call_id="dup",
-        provider=GatewayProvider.LITELLM,
+        tool_calls=[tool_call("dup", "Edit", {})],
     )
     store.store_inference_call(attributed)
-    # A second completion, unrelated session, sharing the same call_id (the
-    # UNIQUE index is per-provider, so both persist).
     store.store_inference_call(
         _completion(
-            "sess-2",
+            "sess-1",
             [message(role="user", content="unrelated")],
             "unrelated output",
-            call_id="dup",
-            provider=GatewayProvider.PORTKEY,
+            tool_calls=[tool_call("dup", "Edit", {})],
         )
     )
-    store.store_decision(_decision("sess-1", "dup"))
+    store.store_decision(
+        _decision("sess-1", "dup").model_copy(update={"call_ref_kind": "tool_call"})
+    )
 
     result = assemble_attributed_completions_result(store, mirrors, ORG)
     attributed_completion = _only(result.rows, attributed.inference_call_id)
     assert attributed_completion.decisions == []
-    assert result.skipped == {"ambiguous_decision_call_id": 1}
+    assert result.skipped == {"ambiguous_decision_call_ref": 1}
 
 
 def test_ci_outcome_for_same_sha_in_a_different_repo_is_not_attached(
@@ -937,7 +941,7 @@ def _filled_scenario(
     postgres_store_factory,
     tmp_path: Path,
     *,
-    edit_retention_score: float | None,
+    vendor_score: float | None,
 ) -> tuple[FactStore, MirrorManager, str]:
     """Attributed inference call + decision (call-1) ready for a survival fill.
     Returns ``(store, mirrors, inference_call_id)``."""
@@ -953,13 +957,22 @@ def _filled_scenario(
         session_id, [message(role="user", content="write fib")], FIB, call_id="call-1"
     )
     store.store_inference_call(completion)
-    store.store_decision(
-        _decision(
-            session_id,
-            "call-1",
-            edit_retention_score=edit_retention_score,
+    store.store_decision(_decision(session_id, "call-1"))
+    if vendor_score is not None:
+        store.store_vendor_retention_observation(
+            VendorRetentionObservation(
+                org_id=ORG,
+                session_id=session_id,
+                agent_harness=AgentHarness.CLAUDE_CODE,
+                call_ref_kind="model_call",
+                call_ref_id="call-1",
+                file_path="math_utils.py",
+                metric_kind="four_gram_symmetric",
+                score=vendor_score,
+                occurred_at=_recent(),
+                captured_at=_recent(),
+            )
         )
-    )
     return store, mirrors, completion.inference_call_id
 
 
@@ -967,7 +980,7 @@ def test_matching_edit_observation_fills_edit_retention_score(
     tmp_path: Path, postgres_store_factory
 ) -> None:
     store, mirrors, inference_call_id = _filled_scenario(
-        postgres_store_factory, tmp_path, edit_retention_score=None
+        postgres_store_factory, tmp_path, vendor_score=None
     )
     # The applied snippet survives verbatim inside the session-end file.
     store.store_edit_observation(
@@ -982,14 +995,17 @@ def test_matching_edit_observation_fills_edit_retention_score(
     attributed_completion = _only(
         assemble_attributed_completions(store, mirrors, ORG), inference_call_id
     )
-    assert [d.edit_retention_score for d in attributed_completion.decisions] == [1.0]
+    assert [
+        (r.edit_retention_score, r.retention_source)
+        for r in attributed_completion.edit_retentions
+    ] == [(1.0, "edit_observation")]
 
 
 def test_vendor_supplied_edit_retention_score_stands(
     tmp_path: Path, postgres_store_factory
 ) -> None:
     store, mirrors, inference_call_id = _filled_scenario(
-        postgres_store_factory, tmp_path, edit_retention_score=0.5
+        postgres_store_factory, tmp_path, vendor_score=0.5
     )
     # A perfect-containment pair that would fill 1.0 — must not overwrite.
     store.store_edit_observation(
@@ -1004,7 +1020,10 @@ def test_vendor_supplied_edit_retention_score_stands(
     attributed_completion = _only(
         assemble_attributed_completions(store, mirrors, ORG), inference_call_id
     )
-    assert [d.edit_retention_score for d in attributed_completion.decisions] == [0.5]
+    assert [
+        (r.edit_retention_score, r.retention_source)
+        for r in attributed_completion.edit_retentions
+    ] == [(0.5, "vendor_retention")]
 
 
 def test_quarantined_decision_is_excluded_and_provenance_reflects_state(
@@ -1089,7 +1108,7 @@ def test_rerunning_over_the_same_facts_is_byte_identical(
     assert first == second
     assert len(first) == 1
     assert len(first[0].decisions) == 1
-    assert first[0].decisions[0].edit_retention_score == 1.0
+    assert first[0].edit_retentions[0].edit_retention_score == 1.0
     assert len(first[0].ci_outcomes) == 1
 
 
@@ -1194,7 +1213,7 @@ def test_attributed_completion_policy_requires_one_attribution_definition() -> N
         attribution=attribution,
         abandonment=AbandonmentPolicy(attribution=attribution),
     )
-    assert policy.policy_version == "5"
+    assert policy.policy_version == "6"
 
 
 def test_no_attributions_yields_no_attributed_completions(
@@ -1241,8 +1260,8 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
     result = assemble_attributed_completions_result(first_store, mirrors, ORG)
     row = _only(result.rows, call.inference_call_id)
     assert row.decisions == (decisions[1:] if matched else [])
-    assert result.skipped == {"decision_session_mismatch": 1}
-    assert row.provenance.policy_version == "5"
+    assert result.skipped == {"unmatched_decision_call_ref": 1}
+    assert row.provenance.policy_version == "6"
     assert assemble_attributed_completions_result(first_store, mirrors, ORG) == result
     assert (
         assemble_attributed_completions_result(shuffled_store, mirrors, ORG) == result

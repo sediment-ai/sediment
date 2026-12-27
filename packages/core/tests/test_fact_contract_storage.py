@@ -298,8 +298,15 @@ def test_failed_commit_list_rolls_back_its_push(postgres_store, postgres_engine)
         connection.exec_driver_sql(
             "ALTER TABLE push_commits ADD CONSTRAINT refuse CHECK (ordinal < 1)"
         )
-    with pytest.raises(IntegrityError):
-        postgres_store.store_push(push(commit_shas=[OTHER, HEAD]))
+    try:
+        with pytest.raises(IntegrityError):
+            postgres_store.store_push(push(commit_shas=[OTHER, HEAD]))
+    finally:
+        # Later tests on this worker share the database.
+        with postgres_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE push_commits DROP CONSTRAINT refuse"
+            )
     assert postgres_store.read_pushes(ORG) == []
 
 

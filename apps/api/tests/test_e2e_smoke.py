@@ -136,9 +136,9 @@ def test_gateway_hostile_numerics_degrade_not_500(client: TestClient) -> None:
     assert (c.input_tokens, c.output_tokens, c.duration_ms) == (None, None, None)
 
 
-def test_gateway_unsupported_provider_is_400(client: TestClient) -> None:
+def test_gateway_unsupported_provider_is_refused(client: TestClient) -> None:
     body = {
-        "provider": "portkey",  # stub adapter: deliberately unregistered
+        "provider": "portkey",  # no adapter, so not in the vocabulary
         "session_id": "s",
         "user_id": "u",
         "payload": {},
@@ -149,7 +149,7 @@ def test_gateway_unsupported_provider_is_400(client: TestClient) -> None:
             json=body,
             headers={"Authorization": "Bearer test-gateway-credential-3a7e-9d21"},
         ).status_code
-        == 400
+        == 422
     )
 
 
@@ -202,7 +202,7 @@ def test_otlp_fixtures_to_decision_facts(client: TestClient) -> None:
     }
     assert all(d.org_id == settings.org_id for d in decisions)
     assert all(d.session_id for d in decisions)  # no placeholders (ADR 0002)
-    assert {d.accepted for d in decisions} == {True, False}
+    assert {d.verdict_kind.applied for d in decisions} == {True, False}
 
     # Redelivery of the whole batch set: every record collapses.
     for path in OTLP_FIXTURES:
@@ -265,11 +265,11 @@ def test_claude_code_account_identity_removed_before_storage(
         "new_string": f"Bearer {REDACTION_MARKER}",
     }
     assert decision.file_path == tool_input["file_path"]
-    assert decision.call_id == "toolu_0000000000000002"
+    assert decision.call_ref_id == "toolu_0000000000000002"
     assert decision.session_id == "11111111-1111-1111-1111-111111111111"
     assert decision.user_id == "spike-dev"
-    assert decision.accepted is True
-    assert decision.explicit is False
+    assert decision.verdict_kind.applied is True
+    assert decision.verdict_kind.explicit is False
     assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
     assert _store().read_decisions(settings.org_id) == [decision]
 
@@ -301,9 +301,11 @@ def test_native_edit_observation_to_fact(client: TestClient) -> None:
             {
                 "kind": "edit_observation",
                 "session_id": "sess-eo",
-                "call_id": "toolu-eo",
+                "call_ref_kind": "tool_call",
+                "call_ref_id": "toolu-eo",
                 "tool_name": "Edit",
                 "file_path": "/repo/app.py",
+                "operation": "replace",
                 "applied_text": "x = 1",
                 "observed_file_text": "x = 2",
                 "agent_harness": "claude-code",
@@ -315,7 +317,7 @@ def test_native_edit_observation_to_fact(client: TestClient) -> None:
     assert resp.status_code == 200
     assert resp.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
     [observation] = _store().read_edit_observations(settings.org_id)
-    assert (observation.session_id, observation.call_id) == ("sess-eo", "toolu-eo")
+    assert (observation.session_id, observation.call_ref_id) == ("sess-eo", "toolu-eo")
     assert (observation.applied_text, observation.observed_file_text) == (
         "x = 1",
         "x = 2",
@@ -333,9 +335,11 @@ def test_native_rejected_edit_to_fact(client: TestClient) -> None:
             {
                 "kind": "edit_observation",
                 "session_id": "sess-mix",
-                "call_id": "toolu-applied",
+                "call_ref_kind": "tool_call",
+                "call_ref_id": "toolu-applied",
                 "tool_name": "Edit",
                 "file_path": "/repo/app.py",
+                "operation": "replace",
                 "applied_text": "x = 1",
                 "observed_file_text": "x = 1",
                 "agent_harness": "claude-code",
@@ -344,9 +348,11 @@ def test_native_rejected_edit_to_fact(client: TestClient) -> None:
             {
                 "kind": "rejected_edit",
                 "session_id": "sess-mix",
-                "call_id": "toolu-refused",
+                "call_ref_kind": "tool_call",
+                "call_ref_id": "toolu-refused",
                 "tool_name": "Edit",
                 "file_path": "/repo/other.py",
+                "operation": "replace",
                 "proposed": "def worse(): ...",
                 "agent_harness": "claude-code",
                 "occurred_at": "2026-06-27T17:21:50.649000+00:00",
@@ -357,10 +363,10 @@ def test_native_rejected_edit_to_fact(client: TestClient) -> None:
     assert resp.status_code == 200
     assert resp.json() == {"stored": 2, "duplicates": 0, "skipped": {}}
     [rejected] = _store().read_rejected_edits(settings.org_id)
-    assert (rejected.session_id, rejected.call_id) == ("sess-mix", "toolu-refused")
+    assert (rejected.session_id, rejected.call_ref_id) == ("sess-mix", "toolu-refused")
     assert rejected.proposed == "def worse(): ..."
     [observation] = _store().read_edit_observations(settings.org_id)
-    assert observation.call_id == "toolu-applied"
+    assert observation.call_ref_id == "toolu-applied"
 
     replay = client.post("/v1/events", json=payload, headers=_auth())
     assert replay.status_code == 200

@@ -578,10 +578,10 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                 "kind": "developer_decision",
                 "agent_harness": "pi",
                 "session_id": session_id,
-                "call_id": "corpus-call-0",
+                "call_ref_kind": "model_call",
+                "call_ref_id": "corpus-call-0",
                 "tool_name": "write",
-                "accepted": True,
-                "explicit": True,
+                "verdict_kind": "explicit_accept",
                 "file_path": "a.py",
                 "occurred_at": first_call.observed_at.isoformat(),
             }
@@ -592,7 +592,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         == 200
     )
     [decision] = app.state.fact_store.read_decisions(settings.org_id)
-    assert decision.call_id == "corpus-call-0"
+    assert decision.call_ref_id == "corpus-call-0"
     push = _post_push(client, _push_payload(str(remote), head))
     assert push.status_code == 200
     obs_resp = client.post(
@@ -691,8 +691,8 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         assert artifact.provenance.quarantine_revision == 0
     assert {
         row.provenance.policy_version for row in captured.attributed_completions
-    } == {"5"}
-    assert captured.rollouts[0].provenance.policy_version == "5"
+    } == {"6"}
+    assert captured.rollouts[0].provenance.policy_version == "6"
 
     populations = [captured]
     engine = create_engine(postgres_database_factory())

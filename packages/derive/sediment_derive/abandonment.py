@@ -73,7 +73,7 @@ class AbandonmentPolicy:
     attribution: AttributionPolicy = field(default_factory=AttributionPolicy)
     mirror_gc: MirrorGCPolicy = field(default_factory=MirrorGCPolicy)
     grace_horizon_days: int = 14
-    policy_version: str = "6"
+    policy_version: str = "7"
 
     def __post_init__(self) -> None:
         if self.grace_horizon_days < 1:
@@ -93,7 +93,8 @@ class SessionAbandonment:
     session_id: str
     accepted_decisions: int  # how many accepts went unshipped
     explicit_accepted_decisions: int  # how many were human gestures
-    last_decision_at: datetime  # the anchor the horizon is measured from
+    # Latest documented decision time. None when no source documented one.
+    last_decision_at: datetime | None
     as_of: datetime  # the fact set's newest timestamp — see the module docstring
     provenance: Provenance
 
@@ -106,7 +107,7 @@ class AcceptedSessionOutcome:
     session_id: NonEmptyId
     accepted_decisions: int
     explicit_accepted_decisions: int
-    last_decision_at: datetime
+    last_decision_at: datetime | None
     as_of: datetime
     status: AcceptedSessionStatus
     provenance: Provenance
@@ -138,8 +139,9 @@ def _as_of(
     """
     stamps: list[datetime] = []
     for d in decisions:
-        stamps.append(d.occurred_at)
         stamps.append(d.captured_at)
+        if d.occurred_at is not None:
+            stamps.append(d.occurred_at)
     stamps.extend(p.captured_at for p in pushes)
     stamps.extend(call.captured_at for call in completions)
     return max(stamp.astimezone(UTC) for stamp in stamps) if stamps else None
@@ -254,7 +256,7 @@ def _derive_abandonment(
         ) <= effective_as_of.astimezone(UTC):
             decs_by_session[decision.session_id].append(decision)
     for session_id, decs in sorted(decs_by_session.items()):
-        accepted = [item for item in decs if item.accepted]
+        accepted = [item for item in decs if item.verdict_kind.applied]
         observed = session_id in observed_sessions
         reason = session_skip_reason(accepted=bool(accepted), observed=observed)
         result.skipped[reason] += 1
@@ -265,8 +267,17 @@ def _derive_abandonment(
                 org_id=org_id,
                 session_id=session_id,
                 accepted_decisions=len(accepted),
-                explicit_accepted_decisions=sum(item.explicit for item in accepted),
-                last_decision_at=max(item.occurred_at.astimezone(UTC) for item in decs),
+                explicit_accepted_decisions=sum(
+                    item.verdict_kind.explicit for item in accepted
+                ),
+                last_decision_at=max(
+                    (
+                        item.occurred_at.astimezone(UTC)
+                        for item in decs
+                        if item.occurred_at is not None
+                    ),
+                    default=None,
+                ),
                 as_of=effective_as_of,
                 status="committed" if observed else "attribution_unavailable",
                 provenance=provenance,

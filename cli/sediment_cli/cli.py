@@ -382,7 +382,7 @@ def _print_facts(raw: object) -> None:
     rows = {table.value: data.tables.get(table.value) for table in FactTable}
     revision = ui.styled_revision(data.quarantine_revision)
     if ui.on():
-        row = "  {:<28} {:>12} {:>12}".format
+        row = "  {:<30} {:>12} {:>12}".format
         footer = f"\n  Quarantine revision  {revision}"
         if not data.sessions and all(c and not c.total for c in rows.values()):
             print("  No Facts recorded yet.")
@@ -512,10 +512,10 @@ def _demo_decision() -> dict[str, object]:
         "user_id": DEMO_SESSION_ID,
         "agent_harness": "claude-code",
         "file_path": "/sediment-demo/greet.py",
-        "accepted": True,
-        "explicit": True,
+        "verdict_kind": "explicit_accept",
         "interaction_mode": "agent",
-        "call_id": DEMO_CALL_ID,
+        "call_ref_kind": "model_call",
+        "call_ref_id": DEMO_CALL_ID,
         "tool_name": "Edit",
         "occurred_at": DEMO_EVENT_TIME,
     }

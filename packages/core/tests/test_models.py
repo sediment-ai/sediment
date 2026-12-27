@@ -32,6 +32,7 @@ from sediment_core import (
     Push,
     PullRequestMerge,
     PullRequestRevision,
+    RejectedEdit,
     RetryLinkage,
     SessionCommitObservation,
     RepositoryRename,
@@ -41,6 +42,7 @@ from sediment_core import (
     ToolCallPart,
     ToolCallResponsePart,
     TextPart,
+    VendorRetentionObservation,
 )
 
 T0 = datetime(2026, 7, 10, 12, 0, 0, tzinfo=UTC)
@@ -121,8 +123,7 @@ def _decision(**over) -> DeveloperDecision:
         user_id="dev-1",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="app/math.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
         occurred_at=T0,
     )
@@ -255,9 +256,13 @@ def test_padded_identity_normalizes_to_stripped(value: str) -> None:
     assert _inference_call(user_id=value.replace("sess", "dev")).user_id == "dev-1"
 
 
-def test_decision_empty_file_path_stays_allowed() -> None:
-    # Deliberate: rejects carry no path; "" is the documented degrade.
-    assert _decision(file_path="").file_path == ""
+def test_unknown_decision_path_and_tool_are_absent_never_empty() -> None:
+    assert _decision(file_path=None, tool_name=None).file_path is None
+    # Padding is part of a file name.
+    assert _decision(file_path=" a.py ").file_path == " a.py "
+    for field in ("file_path", "tool_name"):
+        with pytest.raises(ValidationError, match="absent instead of empty"):
+            _decision(**{field: ""})
 
 
 def test_retry_linkage_requires_distinct_non_empty_call_ids() -> None:
@@ -272,10 +277,11 @@ def test_retry_linkage_requires_distinct_non_empty_call_ids() -> None:
         occurred_at=T0,
     )
     linkage = RetryLinkage(**base)
+    assert RetryLinkage(**{**base, "tool_name": "apply_patch"}).tool_name
     assert linkage.rejected_call_id == "toolu-rejected"
     assert linkage.accepted_call_id == "toolu-accepted"
     with pytest.raises(ValidationError):
-        RetryLinkage(**{**base, "tool_name": "Bash"})
+        RetryLinkage(**{**base, "tool_name": "  "})
     with pytest.raises(ValidationError, match="file path must be non-empty"):
         RetryLinkage(**{**base, "file_path": "   "})
     for field in ("rejected_call_id", "accepted_call_id"):
@@ -339,27 +345,89 @@ def test_compute_allocation_requires_a_positive_strict_limit() -> None:
             )
 
 
-def test_decision_edit_retention_fields_default_to_none() -> None:
-    # Nullable graded fields — every non-Copilot construction site (and
-    # every existing fixture/test) is unaffected without passing them.
-    d = _decision()
-    assert d.edit_retention_score is None
-    assert d.observation_delay_ms is None
+def _edit(**over) -> EditObservation:
+    return EditObservation(
+        **{
+            "org_id": "acme",
+            "session_id": "sess-1",
+            "agent_harness": AgentHarness.CLAUDE_CODE,
+            "call_ref_kind": "tool_call",
+            "call_ref_id": "toolu-1",
+            "operation": "delete",
+            "file_path": "app.py",
+            "applied_text": "",
+            "observed_file_text": "",
+            "occurred_at": T0,
+            **over,
+        }
+    )
 
 
-def test_decision_edit_retention_fields_accept_real_values() -> None:
-    # Copilot's edit.survival translator populates these from
-    # survival_rate_four_gram / time_delay_ms.
-    d = _decision(edit_retention_score=0.73, observation_delay_ms=30_000)
-    assert d.edit_retention_score == 0.73
-    assert d.observation_delay_ms == 30_000
+@pytest.mark.parametrize(
+    ("kind", "applied", "explicit"),
+    [
+        ("explicit_accept", True, True),
+        ("explicit_reject", False, True),
+        ("implicit_apply", True, False),
+        ("policy_deny", False, False),
+        ("auto_classifier_deny", False, False),
+    ],
+)
+def test_verdicts_keep_who_decided_apart_from_what_happened(
+    kind, applied, explicit
+) -> None:
+    verdict = _decision(verdict_kind=kind).verdict_kind
+    assert (verdict.applied, verdict.explicit) == (applied, explicit)
 
 
-def test_decision_edit_retention_score_zero_is_not_none() -> None:
-    # 0.0 is a present, meaningful value distinct from no retention data.
-    d = _decision(edit_retention_score=0.0, observation_delay_ms=0)
-    assert d.edit_retention_score == 0.0
-    assert d.observation_delay_ms == 0
+def test_decision_reference_needs_both_parts() -> None:
+    assert _decision(call_ref_kind=None, call_ref_id=None).call_ref is None
+    assert _decision(call_ref_kind="tool_call", call_ref_id="t").call_ref == (
+        "sess-1",
+        "tool_call",
+        "t",
+    )
+    for kind, identifier in ((None, "t"), ("tool_call", None), ("request", "t")):
+        with pytest.raises(ValidationError):
+            _decision(call_ref_kind=kind, call_ref_id=identifier)
+
+
+def test_edit_context_separates_an_empty_file_from_a_missing_capture() -> None:
+    missing = _edit(removed_text="x")
+    assert (missing.context_before, missing.context_coverage) == (None, "unknown")
+    whole = _edit(
+        removed_text="x",
+        context_before="",
+        context_after="",
+        context_coverage="complete",
+    )
+    assert whole.context_before == ""
+    _edit(context_before="a", context_coverage="partial")
+    for fields in (
+        {"context_before": ""},
+        {"context_coverage": "complete", "context_before": ""},
+        {"context_coverage": "partial"},
+    ):
+        with pytest.raises(ValidationError, match="context coverage"):
+            _edit(**fields)
+
+
+def test_vendor_retention_score_bounds() -> None:
+    base = dict(
+        org_id="acme",
+        session_id="sess-1",
+        agent_harness=AgentHarness.COPILOT,
+        call_ref_kind="model_call",
+        call_ref_id="request-1",
+        file_path="app.py",
+        metric_kind="four_gram_symmetric",
+    )
+    assert VendorRetentionObservation(**base, score=0.0).score == 0.0
+    for score in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            VendorRetentionObservation(**base, score=score)
+    with pytest.raises(ValidationError):
+        VendorRetentionObservation(**{**base, "call_ref_kind": None}, score=0.5)
 
 
 # ── CommitSha: the join key gets one definition, at the schema ───────────
@@ -666,9 +734,9 @@ def test_model_call_id_is_non_empty_when_present() -> None:
 
 def test_decision_call_id_is_non_empty_when_present() -> None:
     with pytest.raises(ValidationError):
-        _decision(call_id="   ")
-    assert _decision(call_id=None).call_id is None
-    assert _decision(call_id=" x ").call_id == "x"
+        _decision(call_ref_kind="tool_call", call_ref_id="   ")
+    assert _decision(call_ref_kind=None, call_ref_id=None).call_ref_id is None
+    assert _decision(call_ref_kind="tool_call", call_ref_id=" x ").call_ref_id == "x"
 
 
 def test_run_url_rejects_empty_accepts_none() -> None:
@@ -886,6 +954,10 @@ WAIVED: dict[tuple[str, str], str] = {
     ("EditObservation", "applied_text"): (
         "content — edit tool's new_string as applied"
     ),
+    ("EditObservation", "removed_text"): "content that the edit removed",
+    ("EditObservation", "context_before"): "content before the removed span",
+    ("EditObservation", "context_after"): "content after the removed span",
+    ("RejectedEdit", "proposed"): "content that a developer refused",
     ("EditObservation", "observed_file_text"): (
         'content — file content at session end; "" = file deleted'
     ),
@@ -904,6 +976,8 @@ FACT_MODELS: tuple[type[BaseModel], ...] = (
     InferenceCall,
     DeveloperDecision,
     EditObservation,
+    RejectedEdit,
+    VendorRetentionObservation,
     RetryLinkage,
     ComputeAllocation,
     CIOutcome,
@@ -997,7 +1071,9 @@ def test_edit_observation_edit_part_index_bounds() -> None:
         session_id="sess-1",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="app.py",
-        call_id="toolu-1",
+        call_ref_kind="tool_call",
+        call_ref_id="toolu-1",
+        operation="replace",
         applied_text="x",
         observed_file_text="x",
         occurred_at=datetime(2026, 7, 10, 12, 0, 0, tzinfo=UTC),
@@ -1023,7 +1099,9 @@ def test_edit_observation_external_counts_reject_negative() -> None:
         user_id="dev-1",
         agent_harness="claude-code",
         file_path="app.py",
-        call_id="toolu-1",
+        call_ref_kind="tool_call",
+        call_ref_id="toolu-1",
+        operation="replace",
         applied_text="a",
         observed_file_text="b",
         occurred_at=datetime(2026, 7, 24, tzinfo=UTC),

@@ -81,7 +81,8 @@ def attach_events_openapi_schema(spec: dict[str, object]) -> None:
 
 def _store_native_facts(
     store: FactStore, validated: NativeEventsResult, source: AttestationSource
-) -> tuple[list[tuple[str, int, int]], int]:
+) -> tuple[list[tuple[str, int, int]], int, int]:
+    """Return per-type counts without conflicts, then the two conflict totals."""
     commit_stored = 0
     commit_conflicts = 0
     for observation in validated.session_commit_observations:
@@ -90,38 +91,37 @@ def _store_native_facts(
                 commit_stored += 1
         except RepositoryIdentityConflict:
             commit_conflicts += 1
-    counts = [
-        (
-            "developer_decisions",
-            len(validated.decisions),
-            sum(store.store_decisions(validated.decisions, source=source)),
-        ),
-        (
-            "edit_observations",
-            len(validated.edit_observations),
-            sum(
-                store.store_edit_observations(
-                    validated.edit_observations, source=source
-                )
-            ),
-        ),
-        (
-            "rejected_edits",
-            len(validated.rejected_edits),
-            sum(store.store_rejected_edits(validated.rejected_edits, source=source)),
-        ),
-        (
-            "retry_linkages",
-            len(validated.retry_linkages),
-            sum(store.store_retry_linkages(validated.retry_linkages, source=source)),
-        ),
+    session_groups = (
+        ("developer_decisions", validated.decisions),
+        ("edit_observations", validated.edit_observations),
+        ("rejected_edits", validated.rejected_edits),
+        ("retry_linkages", validated.retry_linkages),
+    )
+    all_session_facts = [fact for _, group in session_groups for fact in group]
+    all_receipts = store.store_session_facts(all_session_facts, source=source)
+    counts = []
+    event_conflicts = 0
+    offset = 0
+    for name, facts in session_groups:
+        receipts = all_receipts[offset : offset + len(facts)]
+        offset += len(facts)
+        conflicts = sum(receipt.conflict for receipt in receipts)
+        event_conflicts += conflicts
+        counts.append(
+            (
+                name,
+                len(receipts) - conflicts,
+                sum(receipt.stored for receipt in receipts),
+            )
+        )
+    counts.append(
         (
             "session_commit_observations",
             len(validated.session_commit_observations) - commit_conflicts,
             commit_stored,
-        ),
-    ]
-    return counts, commit_conflicts
+        )
+    )
+    return counts, event_conflicts, commit_conflicts
 
 
 @router.post(
@@ -158,11 +158,13 @@ async def ingest_events(
         raise RequestValidationError(exc.errors()) from None
 
     validated = validate_native_events(envelope.events, org_id=settings.org_id)
-    counts, commit_conflicts = await run_in_threadpool(
+    counts, event_conflicts, commit_conflicts = await run_in_threadpool(
         _store_native_facts, store, validated, source
     )
 
     skips = validated.skips
+    if event_conflicts:
+        skips[EventSkipReason.SOURCE_EVENT_CONFLICT] += event_conflicts
     if commit_conflicts:
         skips[EventSkipReason.REPOSITORY_IDENTITY_CONFLICT] += commit_conflicts
         logger.warning(

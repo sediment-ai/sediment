@@ -344,7 +344,6 @@ def test_stream_cleanup_on_incomplete_consumption(
         values.update(
             input_messages=[{"parts": "not a list"}],
             output_messages=[],
-            call_alias_count=0,
         )
         values.pop("schema_version")
         with postgres_engine.begin() as connection:
@@ -546,7 +545,6 @@ def test_stream_never_parses_content_outside_visible_grant(
         values.update(
             input_messages=[{"parts": "not a list"}],
             output_messages=[],
-            call_alias_count=0,
         )
         values.pop("schema_version")
         with postgres_engine.begin() as connection:

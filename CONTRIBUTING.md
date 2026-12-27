@@ -120,7 +120,7 @@ case to the PR that implements it. Extend the listed tests as each change lands.
 | --- | --- | --- |
 | #595 | Keep a repository lifetime across renames. Exclude reused names, forks, other tenants and quarantined names. | `packages/derive/tests/test_repository_identity_resolution.py`, `packages/export/tests/test_ontology_contract.py` |
 | #596 | Replay receipt cutoffs, user conflicts, full Session exclusion and release in both insertion orders. | `packages/core/tests/test_store.py`, `packages/export/tests/test_ontology_contract.py` |
-| #597 | Scope model and tool references by Session and namespace. Decline two owners in one scope. | `packages/derive/tests/test_attachment.py`, `packages/derive/tests/test_rollout.py` |
+| #597 | Scope model and tool references by Session and namespace. Decline two owners in one scope. Collapse concurrent retries, keep distinct keyless Facts, and report source conflicts. | `packages/core/tests/test_fact_identity_contract.py`, `packages/derive/tests/test_attachment.py`, `packages/export/tests/test_ontology_contract.py` |
 | #599 | Preserve source references and distinct keyless observations across translation. Collapse retries. | `packages/capture/tests/test_otlp.py`, `packages/core/tests/test_store.py` |
 | #600 | Replay hook and pi deliveries with repeated references, retries and keyless observations. | `cli/tests/test_transcript.py`, `shims/pi/test/delivery.test.ts` |
 | #603 | Keep earlier snapshots stable after late delivery. Count declines for partial Push lists. | `packages/export/tests/test_repository_identity_assembly.py`, `packages/derive/tests/test_derive_attribution.py` |

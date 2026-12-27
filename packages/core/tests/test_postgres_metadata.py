@@ -20,6 +20,7 @@ from sediment_core.models import (
     RejectedEdit,
     RetryLinkage,
     SessionCommitObservation,
+    VendorRetentionObservation,
 )
 from sediment_core.postgres_schema import metadata
 
@@ -38,6 +39,7 @@ _FACT_MODELS = {
     "fact_quarantine": QuarantineRecord,
     "repository_renames": RepositoryRename,
     "compute_allocations": ComputeAllocation,
+    "vendor_retention_observations": VendorRetentionObservation,
 }
 
 
@@ -72,7 +74,6 @@ def test_postgres_metadata_defines_complete_fact_and_session_schema() -> None:
             columns.remove("quarantine_revision")
         if table_name == "inference_calls":
             columns -= {
-                "call_alias_count",
                 "input_messages_bytes",
                 "output_messages_bytes",
                 "raw_bytes",
@@ -83,7 +84,9 @@ def test_postgres_metadata_defines_complete_fact_and_session_schema() -> None:
         "inference_call_id",
         "ordinal",
         "org_id",
-        "call_id",
+        "session_id",
+        "alias_kind",
+        "call_ref_id",
     }
 
     assert set(metadata.tables["sessions"].columns.keys()) == {
@@ -141,10 +144,15 @@ def test_postgres_metadata_stores_content_as_native_text_and_json() -> None:
 def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
     expected = {
         "uq_inference_calls_model_call",
-        "uq_decisions_keyed",
-        "uq_decisions_natural",
-        "uq_edit_observations_call",
-        "uq_rejected_edits_call",
+        "uq_decisions_source",
+        "uq_decisions_timed",
+        "uq_decisions_applied",
+        "uq_edit_observations_source",
+        "uq_edit_observations_snapshot",
+        "uq_rejected_edits_source",
+        "uq_rejected_edits_part",
+        "uq_vendor_retention_source",
+        "uq_vendor_retention_window",
         "uq_retry_linkages_calls",
         "uq_ci_run",
         "uq_pushes_natural",
@@ -165,13 +173,11 @@ def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
     inference_sql = _postgres_sql(CreateIndex(indexes["uq_inference_calls_model_call"]))
     assert "where model_call_id is not null" in inference_sql
 
-    keyed_sql = _postgres_sql(CreateIndex(indexes["uq_decisions_keyed"]))
-    assert "where call_id is not null" in keyed_sql
-    assert "agent_harness = 'claude-code'" in keyed_sql
-
-    natural_sql = _postgres_sql(CreateIndex(indexes["uq_decisions_natural"]))
-    assert "coalesce(call_id, '')" in natural_sql
-    assert "coalesce(observation_delay_ms, -1)" in natural_sql
+    # No key names a harness, and no key turns an absent value into a real one.
+    for index in indexes.values():
+        sql = _postgres_sql(CreateIndex(index))
+        assert "claude-code" not in sql
+        assert "coalesce" not in sql
 
     ci_sql = _postgres_sql(CreateIndex(indexes["uq_ci_run"]))
     assert "coalesce" not in ci_sql
@@ -192,8 +198,8 @@ def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
     ):
         assert "attestation" in sql
 
-    edit_sql = _postgres_sql(CreateIndex(indexes["uq_edit_observations_call"]))
-    assert "file_path" in edit_sql
+    edit_sql = _postgres_sql(CreateIndex(indexes["uq_edit_observations_snapshot"]))
+    assert "file_path, edit_part_index, observed_at) nulls not distinct" in edit_sql
 
 
 def test_postgres_metadata_names_domain_check_constraints() -> None:
@@ -205,7 +211,10 @@ def test_postgres_metadata_names_domain_check_constraints() -> None:
     }
     assert {
         "ck_inference_calls_usage",
-        "ck_decisions_edit_retention_score",
+        "ck_decisions_call_ref_complete",
+        "ck_decisions_verdict_kind",
+        "ck_edit_observations_context_coverage",
+        "ck_vendor_retention_score",
         "ck_edit_observations_external_counts",
         "ck_ci_outcomes_run_attempt",
         "ck_ci_outcomes_pr_numbers",

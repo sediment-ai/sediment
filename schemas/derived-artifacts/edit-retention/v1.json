@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/derived-artifacts/edit-retention/v1.json",
+  "title": "EditRetention",
+  "description": "The score of one decision's edit and the Facts behind it.",
+  "type": "object",
+  "properties": {
+    "decision_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The decision in this row whose edit was scored."
+    },
+    "edit_retention_score": {
+      "type": "number",
+      "description": "The share of the applied text that was left, in [0, 1]."
+    },
+    "retention_source": {
+      "enum": [
+        "edit_observation",
+        "vendor_retention"
+      ],
+      "type": "string",
+      "description": "`vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived."
+    },
+    "observation_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+      },
+      "description": "The Facts behind the score, in ID order."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "decision_id",
+    "edit_retention_score",
+    "retention_source",
+    "observation_ids"
+  ]
+}

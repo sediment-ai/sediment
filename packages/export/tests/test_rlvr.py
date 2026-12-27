@@ -308,7 +308,7 @@ def test_task_row_shape_and_reference_patch_match_real_git(
     assert "verification" not in body
     assert body["attribution_source"] == "git_notes"
     assert body["split"] == "train"
-    assert body["provenance"]["policy_version"] == "5"
+    assert body["provenance"]["policy_version"] == "6"
 
     assert result.rows[0].body["session_commit_observation_ids"] == (
         f"obs-{head[:12]}",
@@ -694,10 +694,10 @@ def test_rollout_row_shape_turns_decisions_and_verifier_results(
             user_id="dev",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="math_utils.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id="r2",
+            call_ref_kind="model_call",
+            call_ref_id="r2",
             occurred_at=_recent(),
         )
     )
@@ -731,8 +731,7 @@ def test_rollout_row_shape_turns_decisions_and_verifier_results(
     # The decision joined its turn by call_id.
     assert turns[1]["decisions"] == [
         {
-            "accepted": True,
-            "explicit": True,
+            "verdict_kind": "explicit_accept",
             "agent_harness": "claude-code",
             "interaction_mode": "agent",
             "file_path": "math_utils.py",

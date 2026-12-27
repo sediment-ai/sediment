@@ -33,6 +33,16 @@ the evaluated population. They no longer count unrelated Sessions.
 
 ## Offline contract
 
+Amendment, 2026-12-26: bundle v8 replaces the alias declaration in this section.
+[ADR 0023](0023-indexed-call-identifiers.md) limits a call reference to its own
+Session, and a bundle already holds every visible call of each selected Session.
+The manifest declares `complete-sessions-v1` and no longer carries
+`unique_alias_owners`. Identity records hold `model_call_id` and `tool_call_ids`
+separately. The reader replays the join for Attributed completions and Rollouts
+under one rule. Each Rollout's Session coverage exposes a missing owner. The
+producer still attests completeness. Rebuild earlier bundles from Facts. The
+paragraphs that follow record the v5 through v7 contract.
+
 Bundle v5 declares `session-and-alias-witnesses-v1`. For every non-null
 Decision identifier in the expanded Sessions, look up owners across visible
 organization history through the inclusive cutoff. Zero owners cannot attach.

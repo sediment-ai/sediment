@@ -9,9 +9,8 @@ import json
 import pytest
 
 from sediment_core import InferenceMessage, TextPart, ToolCallPart, GatewayProvider
-from sediment_core.store import InferenceCallIdentity
 from sediment_derive import project_session_turns
-from sediment_derive.inference_call import model_call_ids
+from sediment_derive.inference_call import inference_call_identity
 from sediment_export import (
     BundleValidationError,
     read_derived_bundle,
@@ -22,24 +21,15 @@ from sediment_export import (
 from test_derived_bundle_io import _bundle, _decision, _rewrite_record, _tree_bytes
 
 
-def _identity(call):
-    return InferenceCallIdentity(
-        inference_call_id=call.inference_call_id,
-        org_id=call.org_id,
-        session_id=call.session_id,
-        observed_at=call.observed_at,
-        captured_at=call.captured_at,
-        call_ids=tuple(sorted(model_call_ids(call))),
-    )
-
-
 def _calls_bundle(calls, decisions=()):
     bundle = _bundle()
     segments, _, fragmented = project_session_turns(list(calls), list(decisions))
     return replace(
         bundle,
         inference_calls=tuple(calls),
-        inference_call_identities=tuple(_identity(call) for call in calls),
+        inference_call_identities=tuple(
+            inference_call_identity(call) for call in calls
+        ),
         as_of=max(call.observed_at for call in calls),
         rollouts=(replace(bundle.rollouts[0], segments=segments),),
         fragmented=dict(fragmented),
@@ -50,7 +40,7 @@ def _calls_bundle(calls, decisions=()):
 @pytest.mark.parametrize("call_id", ["unrelated-call", None])
 def test_bundle_rejects_unmatched_decision_before_training(tmp_path, boundary, call_id):
     bundle = _bundle()
-    decision = _decision(call_id=call_id, accepted=True, explicit=True)
+    decision = _decision(call_ref_kind=call_id and "model_call", call_ref_id=call_id)
     destination = tmp_path / "bundle"
     if boundary == "write":
         bundle = replace(
@@ -114,9 +104,7 @@ def test_direct_cli_bundle_export_validates_before_projection(tmp_path, monkeypa
         attributed_completions=(
             replace(
                 bundle.attributed_completions[0],
-                decisions=[
-                    _decision(call_id="unrelated-call", accepted=True, explicit=True)
-                ],
+                decisions=[_decision(call_ref_id="unrelated-call")],
             ),
         ),
     )
@@ -135,9 +123,13 @@ def test_direct_cli_bundle_export_validates_before_projection(tmp_path, monkeypa
 @pytest.mark.parametrize(
     "collision", ["provider-provider", "tool-tool", "tool-provider"]
 )
-def test_complete_identity_population_keeps_outside_cohort_ambiguity(
+def test_complete_identity_population_keeps_every_owner_in_the_session(
     tmp_path, same_session, collision
 ):
+    kind = "tool_call" if collision.startswith("tool") else "model_call"
+    decision = _decision(call_ref_kind=kind)
+    # Another Session, or the other namespace, holds a different reference.
+    ambiguous = same_session and collision != "tool-provider"
     bundle = _bundle()
     call = bundle.inference_calls[0]
     if collision.startswith("tool"):
@@ -161,7 +153,7 @@ def test_complete_identity_population_keeps_outside_cohort_ambiguity(
             "observed_at": call.observed_at - timedelta(days=60),
             "captured_at": call.observed_at - timedelta(days=60),
             "session_id": call.session_id if same_session else "outside-session",
-            "gateway_provider": GatewayProvider.PORTKEY,
+            "gateway_provider": GatewayProvider.LITELLM,
             "output_messages": [
                 InferenceMessage(
                     role="assistant",
@@ -173,14 +165,20 @@ def test_complete_identity_population_keeps_outside_cohort_ambiguity(
             "model_call_id": "other-provider" if collision == "tool-tool" else "call-1",
         }
     )
-    row = replace(bundle.attributed_completions[0], decisions=[_decision()])
+    row = replace(bundle.attributed_completions[0], decisions=[decision])
     partial = replace(
         bundle,
         rollouts=(),
         inference_calls=(call,),
         attributed_completions=(row,),
-        inference_call_identities=(_identity(call), _identity(hidden)),
+        inference_call_identities=(
+            inference_call_identity(call),
+            inference_call_identity(hidden),
+        ),
     )
+    if not ambiguous:
+        validate_derived_bundle(partial)
+        return
     with pytest.raises(BundleValidationError, match="attachment"):
         write_derived_bundle(partial, tmp_path / "ambiguous")
     # Explicit partial artifacts still retain complete source identity evidence.
@@ -192,13 +190,13 @@ def test_complete_identity_population_keeps_outside_cohort_ambiguity(
     _rewrite_record(
         tmp_path / "partial",
         "attributed_completions",
-        lambda record: record.update(decisions=[_decision().model_dump(mode="json")]),
+        lambda record: record.update(decisions=[decision.model_dump(mode="json")]),
     )
     with pytest.raises(BundleValidationError, match="attachment"):
         read_derived_bundle(tmp_path / "partial")
     # Repeated provider/tool aliases within one Fact don't invent ambiguity.
     validate_derived_bundle(
-        replace(partial, inference_call_identities=(_identity(call),))
+        replace(partial, inference_call_identities=(inference_call_identity(call),))
     )
 
 
@@ -216,13 +214,13 @@ def test_rollout_attachment_retains_its_session_scope(tmp_path):
     )
     write_derived_bundle(bundle, tmp_path / "rollout")
     [turn] = read_derived_bundle(tmp_path / "rollout").rollouts[0].segments[0]
-    assert [decision.call_id for decision in turn.decisions] == ["call-1"]
+    assert [decision.call_ref_id for decision in turn.decisions] == ["call-1"]
 
 
 def test_unique_attachment_to_another_call_cannot_supply_this_artifacts_label():
     bundle = _calls_bundle(_continued_calls())
     row = replace(
-        bundle.attributed_completions[0], decisions=[_decision(call_id="call-2")]
+        bundle.attributed_completions[0], decisions=[_decision(call_ref_id="call-2")]
     )
     with pytest.raises(BundleValidationError, match="attachment"):
         validate_derived_bundle(replace(bundle, attributed_completions=(row,)))
@@ -234,7 +232,8 @@ def test_unique_attachment_to_another_call_cannot_supply_this_artifacts_label():
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("call_ids", ("wrong",)),
+        ("model_call_id", "wrong"),
+        ("tool_call_ids", ("wrong",)),
         ("session_id", "wrong-session"),
         ("inference_call_id", "missing"),
         ("org_id", "other-org"),
@@ -435,7 +434,7 @@ def test_subsumed_codex_claim_is_checked_across_carried_attributed_rows(tmp_path
 
     bundle = _bundle()
     pathless = _decision(
-        decision_id="pathless", agent_harness=AgentHarness.CODEX, file_path=""
+        decision_id="pathless", agent_harness=AgentHarness.CODEX, file_path=None
     )
     keyed = pathless.model_copy(update={"decision_id": "keyed", "file_path": "math.py"})
     row = bundle.attributed_completions[0]
@@ -455,7 +454,7 @@ def test_subsumed_codex_claim_is_checked_across_carried_attributed_rows(tmp_path
 
 @pytest.mark.parametrize(
     "change",
-    ["population", "missing-owners", "missing-file", "old-version", "duplicate-alias"],
+    ["population", "missing-file", "old-version", "duplicate-alias"],
 )
 def test_reader_requires_versioned_complete_identity_contract(tmp_path, change):
     destination = tmp_path / "bundle"
@@ -464,17 +463,15 @@ def test_reader_requires_versioned_complete_identity_contract(tmp_path, change):
     manifest = json.loads(manifest_path.read_text())
     if change == "population":
         manifest.pop("identity_population")
-    elif change == "missing-owners":
-        manifest.pop("unique_alias_owners")
     elif change == "missing-file":
         (destination / "inference_call_identities.jsonl").unlink()
     elif change == "old-version":
-        manifest["bundle_schema_version"] = 4
+        manifest["bundle_schema_version"] = 7
     else:
         _rewrite_record(
             destination,
             "inference_call_identities",
-            lambda row: row.update(call_ids=["call-1", "call-1"]),
+            lambda row: row.update(tool_call_ids=["call-1", "call-1"]),
         )
     if change != "duplicate-alias":
         manifest_path.write_text(json.dumps(manifest))
@@ -590,8 +587,12 @@ def test_repeated_hour_bundle_roundtrip_preserves_chronology_and_export(
             )
         ]
         decisions = [
-            _decision(decision_id="z-earlier", occurred_at=early, accepted=False),
-            _decision(decision_id="a-later", occurred_at=late, accepted=True),
+            _decision(
+                decision_id="z-earlier",
+                occurred_at=early,
+                verdict_kind="explicit_reject",
+            ),
+            _decision(decision_id="a-later", occurred_at=late),
         ]
         if evidence == "codex_redelivery":
             decisions = [
@@ -599,7 +600,7 @@ def test_repeated_hour_bundle_roundtrip_preserves_chronology_and_export(
                     decision_id="empty",
                     agent_harness=AgentHarness.CODEX,
                     occurred_at=early,
-                    file_path="",
+                    file_path=None,
                 ),
                 _decision(
                     decision_id="keyed",
@@ -644,7 +645,7 @@ def test_repeated_hour_bundle_roundtrip_preserves_chronology_and_export(
     assert all(value == exports[0] for value in exports)
 
 
-def test_scoped_offline_collision_after_history_growth(
+def test_scoped_offline_collision_inside_the_session(
     postgres_store, postgres_engine, tmp_path
 ):
     from sediment_core import FactTable
@@ -655,8 +656,11 @@ def test_scoped_offline_collision_after_history_growth(
     selected = _inference_call(
         "session-1", "alice", inference_call_id="1", captured_at=T0
     )
+    selected.output_messages[0].parts.append(
+        ToolCallPart(id="call-1", name="Edit", arguments={})
+    )
     store, mirrors = _scenario(tmp_path, postgres_store, [selected])
-    store.store_decision(_decision())
+    store.store_decision(_decision(call_ref_kind="tool_call"))
     scope = DerivationScope(since=T0, until=T0 + timedelta(seconds=1))
 
     def build():
@@ -666,8 +670,8 @@ def test_scoped_offline_collision_after_history_growth(
     assert reference.attributed_completions[0].decisions
     add_unrelated_history(postgres_engine, ORG, T0 - timedelta(days=60))
     hidden = _inference_call(
-        "outside",
-        "bob",
+        "session-1",
+        "alice",
         inference_call_id="collision",
         captured_at=T0 - timedelta(days=30),
     )
@@ -685,7 +689,6 @@ def test_scoped_offline_collision_after_history_growth(
     )
     collided = build()
     assert not collided.attributed_completions[0].decisions
-    assert collided.rollouts == reference.rollouts
     assert len(collided.inference_call_identities) == 2
     write_derived_bundle(collided, tmp_path / "frozen")
     store.quarantine_fact(ORG, FactTable.INFERENCE_CALLS, "collision", reason="control")
@@ -699,9 +702,9 @@ def test_scoped_offline_collision_after_history_growth(
         validate_derived_bundle(
             replace(frozen, attributed_completions=reference.attributed_completions)
         )
-    # Removing the second owner and transplanting a unique Decision used to
-    # manufacture an attachment even though the lookup returned two owners.
-    with pytest.raises(BundleValidationError, match="attachment"):
+    # Dropping the second owner can't make the reference look unique: the
+    # Rollout still covers that call.
+    with pytest.raises(BundleValidationError, match="absent"):
         validate_derived_bundle(
             replace(
                 frozen,
@@ -713,12 +716,10 @@ def test_scoped_offline_collision_after_history_growth(
     assert not build().attributed_completions[0].decisions
 
 
-@pytest.mark.parametrize("kind", ["user", "time", "unchecked", "late"])
+@pytest.mark.parametrize("kind", ["user", "time", "unmatched", "late"])
 def test_offline_reader_rejects_unsupported_claims(tmp_path, kind):
     """Rehashing a member cannot extend the scope or mint a checked attachment."""
     bundle = _bundle()
-    if kind == "unchecked":
-        bundle = replace(bundle, unique_alias_owners=())
     destination = tmp_path / "bundle"
     write_derived_bundle(bundle, destination)
     if kind in {"user", "time"}:
@@ -730,7 +731,7 @@ def test_offline_reader_rejects_unsupported_claims(tmp_path, kind):
             manifest["scope"]["until"] = manifest["as_of"]
         path.write_text(json.dumps(manifest))
     else:
-        decision = _decision()
+        decision = _decision(call_ref_id="absent" if kind == "unmatched" else "call-1")
         if kind == "late":
             decision = decision.model_copy(
                 update={"captured_at": bundle.as_of + timedelta(seconds=1)}

@@ -4,16 +4,38 @@
 
 ### Breaking changes
 
+- Migration `0021_typed_call_refs` needs a fresh PostgreSQL 17 database. It
+  refuses a database that holds Facts and changes nothing. Upgrade the server and
+  capture clients together. See
+  [Start fresh for migrations 0018 through 0021](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0021)
+  (#597).
+- Replace `call_id` with `call_ref_kind` and `call_ref_id` on Developer decisions,
+  Edit observations and Rejected edits. The kind is `model_call` or `tool_call`.
+  A reference attaches only within its Session and namespace, so equal IDs in two
+  Sessions no longer drop both decisions (#597).
+- Replace `accepted` and `explicit` on Developer decisions with `verdict_kind`,
+  which separates human choices, automatic applies, policy denials and classifier
+  denials. `file_path`, `tool_name` and `occurred_at` are `null` when unknown
+  (#597).
+- Remove `edit_retention_score` and `observation_delay_ms` from Developer
+  decisions. Attributed completions list derived scores in `edit_retentions`.
+  Copilot scores are Vendor retention observations (#597).
+- Require `operation` on Edit observations and Rejected edits (#597).
+- Accept only `litellm` as a gateway provider. `POST /ingest/gateway` returns 422
+  for another one (#597).
+- Bundles use v8 and drop `unique_alias_owners`. Changed Fact, Attributed
+  completion, Rollout, RLVR and bundle schemas have new major versions; earlier
+  versions stay published (#597).
 - Migration `0020_session_identity` requires an empty PostgreSQL 17 database.
   It removes stored Session summaries and runtime update grants. Session reads
   now derive user conflicts and receipt bounds from visible Facts, including
   Session-to-commit observations. Sessions without visible Facts disappear
   from inventory, dossiers and context. Use `as_of` to bound a dossier by
-  receipt time. See [Start fresh](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)
+  receipt time. See [Start fresh](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0021)
   (#596).
 - Migration `0019_fact_clocks_attestation` needs a fresh PostgreSQL 17 database.
   It refuses a database that holds Facts and changes nothing. See
-  [Start fresh for migrations 0018 through 0020](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)
+  [Start fresh for migrations 0018 through 0021](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0021)
   (#598).
 - Decline content that capture redacted or repaired from SFT, DPO, diff-SFT and
   RLVR as `transformed_content`. Such a message also starts a new Rollout segment
@@ -31,7 +53,7 @@
   from identities (#598).
 - Migration `0018_repository_interning` needs a fresh PostgreSQL 17 database. It
   refuses a database that holds Facts and changes nothing. See
-  [Start fresh for migrations 0018 through 0020](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020)
+  [Start fresh for migrations 0018 through 0021](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0021)
   (#595).
 - `Push.repo` and `CIOutcome.repo` are `null` when the source sent no name,
   instead of `""`. `POST /ingest/ci` and the Python models reject an empty name
@@ -43,6 +65,17 @@
 
 ### Changed
 
+- Deduplicate client Facts by the producer's event ID, then by the fields that
+  name one occurrence. Keep every other Fact. A reused event ID with different
+  content counts as `source_event_conflict`
+  ([ADR 0003](docs/adr/0003-database-enforced-fact-identity.md)) (#597).
+- Keep every dated reading of an edited file, and score the latest one. Accept
+  removed text and bounded context on Edit observations, and several parts of one
+  refused call (#597).
+- Record a Cursor decision without a time or path, because Cursor supplies
+  neither (#597).
+- Count decisions with a missing, unsupported, unmatched or ambiguous call
+  reference separately (#597).
 - Filter every `as_of` read by server receipt time, so a late delivery never
   changes an earlier result or counts against its read limits
   ([ADR 0032](docs/adr/0032-fact-clocks-attestation-and-native-json.md)) (#598).
@@ -84,6 +117,12 @@
 
 ### Fixed
 
+- Skip invalid edit context without losing valid events. Store OTLP decisions
+  and vendor scores atomically. Check retries without fetching stored file
+  contents (#597).
+- Keep decisions from distinct source events and order snapshots by instant
+  across clock changes. Reject inconsistent retention evidence in v8 bundles
+  (#597).
 - Count distinct matching evidence per Session in discovery. Repeated
   conversation history still counts toward scan limits. Keyword policy 2
   separates retrieval tokenization from Attribution. Update the API and pi
@@ -329,7 +368,7 @@ See the [v5 bundle contract](docs/exports/training-data.md) for details.
     `schema_version <> 2` or NULL-identity row exists before enforcing
     `NOT NULL` and `schema_version = 2` and collapsing paired partial UNIQUE
     indexes into single canonical UNIQUE indexes. See
-    [Start fresh for migrations 0018 through 0020](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0020).
+    [Start fresh for migrations 0018 through 0021](docs/operate/maintain.md#start-fresh-for-migrations-0018-through-0021).
   - Bump 23 canonical JSON Schema contract versions (`schemas/`) so published
     Fact, derived-artifact, bundle-evidence, and training-row schemas enforce
     required repository identity on the wire while keeping all earlier

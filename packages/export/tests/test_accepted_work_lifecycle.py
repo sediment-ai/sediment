@@ -95,7 +95,7 @@ def test_call_ci_verdict_is_conservative_across_attributed_commits() -> None:
 
 def test_lifecycle_schema_excludes_captured_content() -> None:
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v3.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
     )
     serialized = json.dumps(schema, sort_keys=True)
     for forbidden in (
@@ -126,7 +126,7 @@ def test_empty_fact_snapshot_produces_a_complete_zero_report(
     assert all(component.rate is None for component in report.rework)
 
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v3.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))
 
@@ -247,7 +247,7 @@ def test_scoped_lifecycle_excludes_other_cohorts_and_late_evidence(
         inference_call_id="inference-included",
         org_id="acme",
         session_id="session-included",
-        gateway_provider=GatewayProvider.PORTKEY,
+        gateway_provider=GatewayProvider.LITELLM,
         model="model-a",
         input_messages=[],
         output_messages=[],
@@ -272,10 +272,10 @@ def test_scoped_lifecycle_excludes_other_cohorts_and_late_evidence(
         session_id="session-included",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="service.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id="call-included",
+        call_ref_kind="model_call",
+        call_ref_id="call-included",
         occurred_at=as_of.replace(day=4),
         captured_at=as_of,
     )
@@ -329,7 +329,7 @@ def test_scoped_lifecycle_rejects_inference_cohort_overflow(
                 inference_call_id=f"inference-{suffix}",
                 org_id="acme",
                 session_id=f"session-{suffix}",
-                gateway_provider=GatewayProvider.PORTKEY,
+                gateway_provider=GatewayProvider.LITELLM,
                 model="model-a",
                 input_messages=[],
                 output_messages=[],
@@ -359,7 +359,7 @@ def test_lifecycle_schema_rejects_invalid_metrics_vocabularies_and_content(
         postgres_store, MirrorManager(tmp_path / "mirrors"), "acme"
     )
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v3.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
     )
     validator = Draft202012Validator(schema)
     valid = lifecycle.lifecycle_report_payload(report)
@@ -445,7 +445,9 @@ def test_external_line_evidence_survives_unscoreable_fate(
                 session_id=f"session-{suffix}",
                 agent_harness=AgentHarness.CLAUDE_CODE,
                 file_path="service.py",
-                call_id=f"call-{suffix}",
+                call_ref_kind="model_call",
+                call_ref_id=f"call-{suffix}",
+                operation="replace",
                 applied_text="return 1",
                 observed_file_text="return 1",
                 external_lines_added=added,
@@ -489,7 +491,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             inference_call_id=f"inference-{stage}",
             org_id="acme",
             session_id=f"session-{stage}",
-            gateway_provider=GatewayProvider.PORTKEY,
+            gateway_provider=GatewayProvider.LITELLM,
             model=None if stage == "accepted" else "model-a",
             input_messages=[],
             output_messages=[],
@@ -506,10 +508,10 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             session_id=f"session-{stage}",
             agent_harness=AgentHarness.CLAUDE_CODE,
             file_path="service.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             interaction_mode=InteractionMode.AGENT,
-            call_id=f"call-{stage}",
+            call_ref_kind="model_call",
+            call_ref_id=f"call-{stage}",
             occurred_at=observed_at,
         )
         for stage in stages
@@ -529,10 +531,8 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             session_id="session-cursor-implicit",
             agent_harness=AgentHarness.CURSOR,
             file_path="cursor.py",
-            accepted=True,
-            explicit=False,
+            verdict_kind="implicit_apply",
             interaction_mode=InteractionMode.AGENT,
-            call_id=None,
             occurred_at=observed_at,
         )
     )
@@ -863,10 +863,10 @@ def test_lifecycle_counts_cross_session_attachment_without_accepting_call(
         session_id="decision-session",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="a.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode=InteractionMode.AGENT,
-        call_id="unique",
+        call_ref_kind="model_call",
+        call_ref_id="unique",
         occurred_at=datetime.now(UTC),
     )
     _, first = postgres_store_factory()
@@ -878,12 +878,12 @@ def test_lifecycle_counts_cross_session_attachment_without_accepting_call(
     mirrors = MirrorManager(tmp_path / "mirrors")
     report = generate_accepted_work_lifecycle_report(first, mirrors, "acme")
     assert report.accepted_work.accepted_calls == 0
-    assert report.accepted_work.skips == {"decision_session_mismatch": 1}
-    assert report.accepted_work.coverage.missing == {"decision_session_mismatch": 1}
+    assert report.accepted_work.skips == {"unmatched_decision_call_ref": 1}
+    assert report.accepted_work.coverage.missing == {"unmatched_decision_call_ref": 1}
     assert report.policy.policy_version == "3"
     assert generate_accepted_work_lifecycle_report(first, mirrors, "acme") == report
     assert generate_accepted_work_lifecycle_report(shuffled, mirrors, "acme") == report
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v3.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))

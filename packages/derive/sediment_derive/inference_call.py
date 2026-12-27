@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sediment_core import (
+    CallRef,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
@@ -83,19 +84,29 @@ def render_scoring_text(call: InferenceCall) -> str:
     return "\n".join(item for item in text if item)
 
 
-def model_call_ids(call: InferenceCall | InferenceCallIdentity) -> set[str]:
-    """Return explicit provider-call and response tool-call join ids."""
+def call_refs(call: InferenceCall | InferenceCallIdentity) -> set[CallRef]:
+    """Return every typed reference that names this call inside its Session."""
     if isinstance(call, InferenceCallIdentity):
-        return set(call.call_ids)
-    ids = {
-        part.id
-        for message in call.output_messages
-        for part in message.parts
-        if isinstance(part, ToolCallPart)
-    }
+        tool_call_ids: Iterable[str] = call.tool_call_ids
+    else:
+        tool_call_ids = (part.id for part in inference_tool_calls(call))
+    refs = {CallRef(call.session_id, "tool_call", item) for item in tool_call_ids}
     if call.model_call_id is not None:
-        ids.add(call.model_call_id)
-    return ids
+        refs.add(CallRef(call.session_id, "model_call", call.model_call_id))
+    return refs
+
+
+def inference_call_identity(call: InferenceCall) -> InferenceCallIdentity:
+    """Project the identity that an attachment check needs, with UTC times."""
+    return InferenceCallIdentity(
+        inference_call_id=call.inference_call_id,
+        org_id=call.org_id,
+        session_id=call.session_id,
+        observed_at=call.observed_at.astimezone(UTC),
+        captured_at=call.captured_at.astimezone(UTC),
+        model_call_id=call.model_call_id,
+        tool_call_ids=tuple(sorted({part.id for part in inference_tool_calls(call)})),
+    )
 
 
 def inference_input_messages(

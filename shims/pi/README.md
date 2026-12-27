@@ -34,7 +34,7 @@ before relying on capture. To remove the registration, see
 | Trigger | Result |
 | --- | --- |
 | `before_provider_headers` | Sends the current Session ID to the configured provider and API. [Gateway routing](../../docs/capture/team.md#pi) captures Inference calls. |
-| Successful `edit` or `write` | Posts a `developer_decision` to `/v1/events`. Success is an implicit accept (`explicit=false`). |
+| Successful `edit` or `write` | Posts a `developer_decision` to `/v1/events`. Success sends `verdict_kind: "implicit_apply"`. |
 | Successful or failed `edit` or `write` | Runs `sediment mark --tool pi` with `session_id` and `cwd` for the next commit. |
 | Session shutdown, except reload | With consent, runs `sediment transcript --agent pi` with `session_id` and `transcript_path`. |
 
@@ -57,8 +57,9 @@ export SEDIMENT_PI_TRANSCRIPTS=1
 
 Only `1` enables extraction. Endpoint and token alone enable decisions.
 Any nonempty `SEDIMENT_EXTRACT_ON_SETTLE` also extracts on `agent_settled`
-when transcripts are enabled. Reserve this for one-Session-per-task hosts.
-The first observation wins even if an interactive Session resumes editing.
+when transcripts are enabled. Reserve this for one-Session-per-task hosts,
+because each extraction stores another dated snapshot of the Session's edits
+and Derivations score the latest one.
 
 ## Retrieve context from one previous Session
 

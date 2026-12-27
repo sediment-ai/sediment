@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
 from sediment_core import (
@@ -17,6 +17,7 @@ from sediment_core import (
 from sediment_derive import Provenance, RecoverySample, RepositoryIdentity
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.recovery import RECOVERY_SKIP_REASONS
+from sediment_derive.survival import EditRetention
 from sediment_export import (
     DPOPolicy,
     SFTPolicy,
@@ -63,19 +64,20 @@ def _decision(
     accepted: bool,
     *,
     explicit: bool = True,
-    edit_retention_score: float | None = None,
 ) -> DeveloperDecision:
     return DeveloperDecision(
-        decision_id=f"decision-{accepted}-{explicit}-{edit_retention_score}",
+        decision_id=f"decision-{accepted}-{explicit}",
         org_id=ORG,
         session_id="session",
         user_id="developer",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="parser.py",
-        accepted=accepted,
-        explicit=explicit,
+        verdict_kind=(
+            ("explicit_accept" if accepted else "explicit_reject")
+            if explicit
+            else ("implicit_apply" if accepted else "policy_deny")
+        ),
         interaction_mode=InteractionMode.AGENT,
-        edit_retention_score=edit_retention_score,
         occurred_at=datetime(2026, 8, 21, tzinfo=UTC),
     )
 
@@ -208,11 +210,12 @@ def test_sft_curated_is_default_and_ci_pass_alone_cannot_create_eligibility() ->
 
 def test_sft_curated_records_explicit_accept_and_strong_retention_sources() -> None:
     accepted = _attributed("accepted", decisions=[_decision(True)])
-    retained = _attributed(
-        "retained",
-        decisions=[
-            _decision(True, explicit=False, edit_retention_score=0.9),
-        ],
+    applied = _decision(True, explicit=False)
+    retained = replace(
+        _attributed("retained", decisions=[applied]),
+        edit_retentions=(
+            EditRetention(applied.decision_id, 0.9, "edit_observation", ("fact",)),
+        ),
     )
     calls = {"accepted": _call("accepted"), "retained": _call("retained")}
 

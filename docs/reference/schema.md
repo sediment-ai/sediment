@@ -30,13 +30,13 @@ Fact and Derivation boundary. [CONTEXT.md](../../CONTEXT.md) defines domain term
 
 | Group | Types |
 |---|---|
-| Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
+| Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`VendorRetentionObservation`](#vendorretentionobservation), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
 | External inputs | [`PriceManifest`](#pricemanifest) |
-| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`CIWorkflowResolution`](#ciworkflowresolution), [`Provenance`](#provenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
+| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`CIWorkflowResolution`](#ciworkflowresolution), [`Provenance`](#provenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
 | Trainer message objects | [`TrainerFunctionCall`](#trainerfunctioncall), [`TrainerToolCall`](#trainertoolcall), [`TrainerTextMessage`](#trainertextmessage), [`TrainerAssistantContentMessage`](#trainerassistantcontentmessage), [`TrainerAssistantThinkingMessage`](#trainerassistantthinkingmessage), [`TrainerAssistantToolCallMessage`](#trainerassistanttoolcallmessage), [`TrainerToolMessage`](#trainertoolmessage) |
 | Training rows | [`DPOPair`](#dpopair), [`DPOMetadata`](#dpometadata), [`DPOProvenance`](#dpoprovenance), [`SFTSample`](#sftsample), [`SFTMetadata`](#sftmetadata), [`DiffSFTSample`](#diffsftsample), [`DiffSFTMetadata`](#diffsftmetadata), [`SourceIds`](#sourceids), [`RecoveryRow`](#recoveryrow), [`Verification`](#verification), [`RLVRDecisionRow`](#rlvrdecisionrow), [`RLVRInferenceMessageRow`](#rlvrinferencemessagerow), [`RLVRTurnRow`](#rlvrturnrow), [`NemoGymResponsesCreateParams`](#nemogymresponsescreateparams), [`NemoGymResponse`](#nemogymresponse), [`SedimentTaskRow`](#sedimenttaskrow), [`SedimentRolloutRow`](#sedimentrolloutrow), [`SWEBenchTaskRow`](#swebenchtaskrow), [`SWEBenchMetadata`](#swebenchmetadata), [`NemoGymRolloutRow`](#nemogymrolloutrow), [`NemoGymMetadata`](#nemogymmetadata) |
 | Derived bundle | [`BundleManifest`](#bundlemanifest), [`InferenceCallIdentity`](#inferencecallidentity), [`RepositoryIdentityEvidence`](#repositoryidentityevidence), [`BundleRecord`](#bundlerecord), [`BundleFileMetadata`](#bundlefilemetadata) |
-| Enumerations | [`GatewayProvider`](#gatewayprovider), [`AgentHarness`](#agentharness), [`InteractionMode`](#interactionmode), [`CIProvider`](#ciprovider), [`CIResult`](#ciresult), [`ForgeProvider`](#forgeprovider), [`FactTable`](#facttable), [`ComputeAllocationSource`](#computeallocationsource), [`AttestationSource`](#attestationsource), [`PushCommitCoverage`](#pushcommitcoverage), [`TransformationOperation`](#transformationoperation), [`TransformationReason`](#transformationreason), [`QuarantineAction`](#quarantineaction), [`AttributionSource`](#attributionsource), [`EditFate`](#editfate) |
+| Enumerations | [`GatewayProvider`](#gatewayprovider), [`AgentHarness`](#agentharness), [`InteractionMode`](#interactionmode), [`DecisionVerdictKind`](#decisionverdictkind), [`EditOperation`](#editoperation), [`EditContextCoverage`](#editcontextcoverage), [`VendorRetentionMetric`](#vendorretentionmetric), [`CIProvider`](#ciprovider), [`CIResult`](#ciresult), [`ForgeProvider`](#forgeprovider), [`FactTable`](#facttable), [`ComputeAllocationSource`](#computeallocationsource), [`AttestationSource`](#attestationsource), [`PushCommitCoverage`](#pushcommitcoverage), [`TransformationOperation`](#transformationoperation), [`TransformationReason`](#transformationreason), [`QuarantineAction`](#quarantineaction), [`AttributionSource`](#attributionsource), [`EditFate`](#editfate) |
 
 ## Facts
 
@@ -46,7 +46,7 @@ Immutable records of things that happened, and the only persisted state (ADR 000
 
 One model call.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/facts/inference-call/v3.json). ID: `https://sediment.so/schemas/facts/inference-call/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/facts/inference-call/v4.json). ID: `https://sediment.so/schemas/facts/inference-call/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -146,7 +146,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/facts/ingest-transforma
 
 One developer accept or reject decision.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/facts/developer-decision/v4.json). ID: `https://sediment.so/schemas/facts/developer-decision/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/facts/developer-decision/v5.json). ID: `https://sediment.so/schemas/facts/developer-decision/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -155,15 +155,15 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/developer-decisio
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `user_id` | string or null | The developer identity when known. Null when capture omitted it. |
 | `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
-| `file_path` | string | The file edited, or empty string when the client emits none — common on rejects. |
-| `accepted` | boolean | Whether the developer took the change. |
-| `explicit` | boolean | True for a real human gesture; false for auto-applied or inferred. Implicit decisions move confidence but never classify a row. |
+| `source_event_id` | string or null | The producer's own ID for this event. Null when it has no reliable one. |
+| `verdict_kind` | [`DecisionVerdictKind`](#decisionverdictkind) | What happened to the proposed change, and who or what decided it. Only `explicit_accept` and `explicit_reject` come from a person. |
 | `interaction_mode` | [`InteractionMode`](#interactionmode) | Whether the edit interaction was `agent` or `inline`. |
+| `file_path` | string or null | The file that the verdict is about. Null when the source names none, which is common for a refusal. |
+| `tool_name` | string or null | The tool whose change this verdict is about. Null when the source doesn't say. |
 | `commit_sha` | string or null | The commit the client attributed, when it knew one. |
-| `call_id` | string or null | The provider's per-call id, joining this record back to the inference call that produced it. Null when the provider emits none. |
-| `edit_retention_score` | number or null | Graded preference strength in [0, 1]: how much applied edit text remains in a later file observation. Null unless capture or derivation supplies it. |
-| `observation_delay_ms` | integer or null | The delay before the edit retention score was observed. Null unless the harness reports one. |
-| `occurred_at` | string (RFC 3339) | When the developer acted, stamped client-side. Required — it is what makes a redelivery collapse, and is never backfilled. |
+| `call_ref_kind` | `model_call` or `tool_call` or null | The namespace of `call_ref_id`. Null exactly when `call_ref_id` is null. |
+| `call_ref_id` | string or null | The model call or tool call that this record is about. It resolves only inside the record's Session. |
+| `occurred_at` | string (RFC 3339) or null | When the verdict happened, by the source's clock. Null when the source doesn't document a time. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
 | `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
@@ -172,23 +172,32 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/developer-decisio
 
 One applied edit and later file observation.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/facts/edit-observation/v5.json). ID: `https://sediment.so/schemas/facts/edit-observation/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/facts/edit-observation/v6.json). ID: `https://sediment.so/schemas/facts/edit-observation/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `observation_id` | string | Stable id for this edit observation. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `user_id` | string or null | The developer identity when known. Null when capture omitted it. |
 | `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
+| `source_event_id` | string or null | The producer's own ID for this event. Null when it has no reliable one. |
+| `call_ref_kind` | `model_call` or `tool_call` | The namespace of `call_ref_id`: `model_call` or `tool_call`. Equal text in both names two different calls. |
+| `call_ref_id` | string | The model call or tool call that this record is about. It resolves only inside the record's Session. |
+| `observation_id` | string | Stable id for this edit observation. |
+| `tool_name` | string or null | The tool that made the edit. Null when the source doesn't say. |
+| `operation` | [`EditOperation`](#editoperation) | What the edit did to the text it names. A write whose source doesn't say whether the file existed is a `replace`. |
 | `file_path` | string | Repo-relative path of the file the record concerns. |
-| `call_id` | string | The tool-use id of the edit this pair describes. |
+| `edit_part_index` | integer or null | Zero-based position in a multi-part edit. Null when the call has one part. |
 | `applied_text` | string | The replacement text that the edit tool applied. |
+| `removed_text` | string or null | The text that the edit removed. Null when the source doesn't report it. |
+| `context_before` | string or null | Bounded text before the removed span. Null when nobody captured it. Empty when the span starts the file. |
+| `context_after` | string or null | Bounded text after the removed span. Null when nobody captured it. Empty when the span ends the file. |
+| `context_coverage` | [`EditContextCoverage`](#editcontextcoverage) | `complete` when both sides reach the file's boundary, `partial` when a side is cut or missing, `unknown` when no context was captured. |
 | `observed_file_text` | string | The complete file text observed at session end. Empty string means the file was deleted. |
-| `edit_part_index` | integer or null | Zero-based index into a MultiEdit `edits[]` list. Null for every other edit tool. Same-file MultiEdit parts share `call_id` and `file_path`, so the index completes the natural key. |
 | `external_lines_added` | integer or null | Lines added by something other than the agent's edit tools between this edit and the next observation of the file. **External, not human** — a formatter, a linter, a watcher, or the agent's own shell all land here. Null means no window covered the call, which is not the same claim as 0. |
 | `external_lines_removed` | integer or null | Lines removed by something other than the agent's edit tools over the same window. Same caveats as `external_lines_added`. |
-| `occurred_at` | string (RFC 3339) | When the edit was observed, stamped client-side. |
+| `occurred_at` | string (RFC 3339) | When the edit happened, by the source's clock. |
+| `observed_at` | string (RFC 3339) or null | When `observed_file_text` was read. Each time is a separate observation of the edit. Null when the source doesn't say. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
 | `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
@@ -197,17 +206,22 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/edit-observation/
 
 One refused AI edit.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/facts/rejected-edit/v4.json). ID: `https://sediment.so/schemas/facts/rejected-edit/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/facts/rejected-edit/v5.json). ID: `https://sediment.so/schemas/facts/rejected-edit/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `rejection_id` | string | Stable id for this rejected edit. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `user_id` | string or null | The developer identity when known. Null when capture omitted it. |
 | `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
+| `source_event_id` | string or null | The producer's own ID for this event. Null when it has no reliable one. |
+| `call_ref_kind` | `model_call` or `tool_call` | The namespace of `call_ref_id`: `model_call` or `tool_call`. Equal text in both names two different calls. |
+| `call_ref_id` | string | The model call or tool call that this record is about. It resolves only inside the record's Session. |
+| `rejection_id` | string | Stable id for this rejected edit. |
+| `tool_name` | string or null | The tool that proposed the edit. Null when the source doesn't say. |
+| `operation` | [`EditOperation`](#editoperation) | What the edit did to the text it names. A write whose source doesn't say whether the file existed is a `replace`. |
 | `file_path` | string | Repo-relative path of the file the record concerns. |
-| `call_id` | string | The tool-use id of the refused call, joining this to the `DeveloperDecision` that rejected it — which is what makes it usable as a rejected side. |
+| `edit_part_index` | integer or null | Zero-based position in a multi-part edit. Null when the call has one part. |
 | `proposed` | string | The edit the model wrote and the developer declined, as the model wrote it. There is no `observed_file_text` counterpart: a refused edit never reached the file, so there is no file state to observe. |
 | `occurred_at` | string (RFC 3339) | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
@@ -218,7 +232,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/rejected-edit/v4.
 
 One human-directed correction retry after a refused AI edit.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/facts/retry-linkage/v4.json). ID: `https://sediment.so/schemas/facts/retry-linkage/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/facts/retry-linkage/v5.json). ID: `https://sediment.so/schemas/facts/retry-linkage/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -228,10 +242,35 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/retry-linkage/v4.
 | `user_id` | string or null | The developer identity when known. Null when capture omitted it. |
 | `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
 | `file_path` | string | The path the harness reported for both edit attempts. It may be absolute or repo-relative. |
-| `tool_name` | `Edit` or `Write` | The edit tool shared by the rejected call and accepted retry. |
+| `tool_name` | string | The tool that both the rejected call and the accepted retry used. |
 | `rejected_call_id` | string | The refused edit tool-call id that started the retry. |
 | `accepted_call_id` | string | The later accepted edit tool-call id. |
 | `occurred_at` | string (RFC 3339) | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
+| `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
+| `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
+
+### VendorRetentionObservation
+
+One retention score that a vendor measured.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/facts/vendor-retention-observation/v1.json). ID: `https://sediment.so/schemas/facts/vendor-retention-observation/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
+| `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
+| `user_id` | string or null | The developer identity when known. Null when capture omitted it. |
+| `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
+| `source_event_id` | string or null | The producer's own ID for this event. Null when it has no reliable one. |
+| `call_ref_kind` | `model_call` or `tool_call` | The namespace of `call_ref_id`: `model_call` or `tool_call`. Equal text in both names two different calls. |
+| `call_ref_id` | string | The model call or tool call that this record is about. It resolves only inside the record's Session. |
+| `retention_observation_id` | string | Stable ID for this vendor retention Fact. |
+| `file_path` | string | The edited file that the vendor measured. |
+| `observation_delay_ms` | integer or null | The window after the edit that the vendor measured. Null when it doesn't say. |
+| `metric_kind` | [`VendorRetentionMetric`](#vendorretentionmetric) | The vendor's metric. Sediment can't recompute it. |
+| `score` | number | The vendor's score in [0, 1]. It never establishes that a person accepted the change. |
+| `occurred_at` | string (RFC 3339) or null | When the vendor measured the edit. Null when the source doesn't document a time. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
 | `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
@@ -408,7 +447,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/session-commit-ob
 
 One append-only fact quarantine action.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/facts/quarantine-record/v8.json). ID: `https://sediment.so/schemas/facts/quarantine-record/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/facts/quarantine-record/v9.json). ID: `https://sediment.so/schemas/facts/quarantine-record/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -476,7 +515,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/repos
 
 One coverage-aware operational lifecycle report.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/accepted-work-lifecycle/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/accepted-work-lifecycle/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -512,11 +551,24 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/attri
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `source_push_id` | string or null | The Push that triggered this Git-note observation. |
 
+### EditRetention
+
+The score of one decision's edit and the Facts behind it.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/edit-retention/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/edit-retention/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `decision_id` | string | The decision in this row whose edit was scored. |
+| `edit_retention_score` | number | The share of the applied text that was left, in [0, 1]. |
+| `retention_source` | `edit_observation` or `vendor_retention` | `vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived. |
+| `observation_ids` | array of string | The Facts behind the score, in ID order. |
+
 ### AttributedCompletion
 
 One canonical attributed completion.
 
-Canonical schema: [JSON Schema, version 7](../../schemas/derived-artifacts/attributed-completion/v7.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v7.json`.
+Canonical schema: [JSON Schema, version 8](../../schemas/derived-artifacts/attributed-completion/v8.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v8.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -536,12 +588,13 @@ Canonical schema: [JSON Schema, version 7](../../schemas/derived-artifacts/attri
 | `session_commit_observations` | array of [`SessionCommitObservation`](#sessioncommitobservation) | Captured Session-to-commit Facts matching this artifact, ordered by qualified edge, UTC capture time, and observation ID. Empty means no observed relationship; Attribution remains inferred. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
 | `source_push_id` | string or null | The Push that triggered this Git-note observation. |
+| `edit_retentions` | array of [`EditRetention`](#editretention) | Edit retention scores for the row's decisions, in the same order. A decision without a score has no entry. |
 
 ### Rollout
 
 One canonical session trajectory.
 
-Canonical schema: [JSON Schema, version 7](../../schemas/derived-artifacts/rollout/v7.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v7.json`.
+Canonical schema: [JSON Schema, version 8](../../schemas/derived-artifacts/rollout/v8.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v8.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -571,7 +624,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/commi
 
 One rollout turn.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/turn/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/turn/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/turn/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/turn/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -678,7 +731,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/recov
 
 Observation-backed status for an accepted Session.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/accepted-session-outcome/v2.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-session-outcome/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/accepted-session-outcome/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-session-outcome/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -686,7 +739,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/accep
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `accepted_decisions` | integer | How many accepted Developer decisions this Session contains. |
 | `explicit_accepted_decisions` | integer | How many accepted decisions came from an explicit developer gesture. |
-| `last_decision_at` | string (RFC 3339) | The latest occurred_at among the Session's visible Developer decisions. |
+| `last_decision_at` | string (RFC 3339) or null | The latest occurred_at among the Session's visible Developer decisions. Null when no decision documents a time. |
 | `as_of` | string (RFC 3339) | The Derivation's inclusive evidence boundary. |
 | `status` | `committed` or `abandoned` or `in_flight` or `attribution_unavailable` | The Derivation emits committed for a bound Session-to-commit observation or attribution_unavailable without one. The schema also accepts the legacy abandoned and in_flight values. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
@@ -695,7 +748,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/accep
 
 Legacy abandonment evidence retained for schema compatibility. Sediment's Derivation doesn't emit this shape: missing observations remain attribution_unavailable, regardless of the grace horizon.
 
-Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/session-abandonment/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/session-abandonment/v1.json`.
+Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/session-abandonment/v2.json). ID: `https://sediment.so/schemas/derived-artifacts/session-abandonment/v2.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -703,7 +756,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/sessi
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `accepted_decisions` | integer | How many accepted edits this session had that never reached a commit. |
 | `explicit_accepted_decisions` | integer | Accepted decisions from an explicit developer gesture in this legacy record. |
-| `last_decision_at` | string (RFC 3339) | The latest decision time in this legacy record. |
+| `last_decision_at` | string (RFC 3339) or null | The latest decision time in this legacy record. Null when no decision documents a time. |
 | `as_of` | string (RFC 3339) | The evidence boundary recorded by the legacy producer. |
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 
@@ -711,7 +764,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/sessi
 
 One Edit observation's derived final Fate.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/fate/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/fate/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/fate/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/fate/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -719,7 +772,8 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/fate/
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
-| `call_id` | string | The edit tool-call id that joins this Fate to its decision. |
+| `call_ref_kind` | `model_call` or `tool_call` | The namespace of `call_ref_id`: `model_call` or `tool_call`. Equal text in both names two different calls. |
+| `call_ref_id` | string | The model call or tool call that this record is about. It resolves only inside the record's Session. |
 | `score` | number | The scorer result after clamping to [0, 1], before threshold mapping. |
 | `fate` | [`EditFate`](#editfate) | The categorical final Fate assigned from the retention score. |
 | `external_lines_added` | integer or null | Accumulated external lines added from this edit through Session end. Null when any window in the tail lacks coverage. |
@@ -1109,15 +1163,14 @@ Canonical schema: [JSON Schema, version 1](../../schemas/training-rows/verificat
 
 One decision attached to an RLVR turn.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/rlvr-decision/v2.json). ID: `https://sediment.so/schemas/training-rows/rlvr-decision/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/rlvr-decision/v3.json). ID: `https://sediment.so/schemas/training-rows/rlvr-decision/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `accepted` | boolean | Whether the developer took the change. |
-| `explicit` | boolean | Whether a real human gesture produced this decision. |
+| `verdict_kind` | [`DecisionVerdictKind`](#decisionverdictkind) | What happened to the proposed change, and who or what decided it. Only `explicit_accept` and `explicit_reject` come from a person. |
 | `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
 | `interaction_mode` | [`InteractionMode`](#interactionmode) | Whether the edit interaction was `agent` or `inline`. |
-| `file_path` | string | Repo-relative path of the file the record concerns. |
+| `file_path` | string or null | The file that the verdict is about. Null when the source names none. |
 
 ### RLVRInferenceMessageRow
 
@@ -1135,7 +1188,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/rlvr-infe
 
 One RLVR trajectory turn.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/rlvr-turn/v3.json). ID: `https://sediment.so/schemas/training-rows/rlvr-turn/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/rlvr-turn/v4.json). ID: `https://sediment.so/schemas/training-rows/rlvr-turn/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1159,7 +1212,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/nemo-gym-
 
 One NeMo Gym response trajectory.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/nemo-gym-response/v3.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-response/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/nemo-gym-response/v4.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-response/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1196,7 +1249,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/sediment-
 
 One Sediment RLVR rollout segment.
 
-Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/sediment-rlvr-rollout/v7.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v7.json`.
+Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/sediment-rlvr-rollout/v8.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v8.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1216,8 +1269,8 @@ Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/sediment-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching emitted CI resolutions and source Rollout Session. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v7.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `7` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v8.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `8` | The positive integer version of the canonical row schema. |
 
 ### SWEBenchTaskRow
 
@@ -1260,7 +1313,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench
 
 One NeMo Gym rollout mapping.
 
-Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/nemo-gym-rollout/v7.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v7.json`.
+Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/nemo-gym-rollout/v8.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v8.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1273,7 +1326,7 @@ Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/nemo-gym-
 
 Sediment evidence for one NeMo Gym rollout.
 
-Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/nemo-gym-metadata/v7.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v7.json`.
+Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/nemo-gym-metadata/v8.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v8.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1292,8 +1345,8 @@ Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/nemo-gym-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v7.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `7` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v8.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `8` | The positive integer version of the canonical row schema. |
 
 ## Derived bundle
 
@@ -1303,14 +1356,13 @@ The manifest and integrity metadata beside canonical artifact JSONL files.
 
 The top-level derived-bundle manifest.
 
-Canonical schema: [JSON Schema, version 7](../../schemas/derived-bundle/manifest/v7.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v7.json`.
+Canonical schema: [JSON Schema, version 8](../../schemas/derived-bundle/manifest/v8.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v8.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `bundle_schema_version` | `7` | The derived-bundle container version. Canonical bundles use 6. |
+| `bundle_schema_version` | `8` | The derived-bundle container version. Canonical bundles use 6. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
-| `unique_alias_owners` | array of string | Sorted distinct SHA-256 digests of canonical [Decision call ID, Inference call ID] pairs verified unique across visible organization history. |
-| `identity_population` | `session-and-alias-witnesses-v1` | The producer-declared complete selected Session identities and historical alias witnesses through inclusive `as_of`; not proof of undisclosed external Facts. |
+| `identity_population` | `complete-sessions-v1` | The producer-declared identity of every visible Inference call in each selected Session through inclusive `as_of`. |
 | `repository_population` | `scoped-repository-witnesses-v1` | The producer declares each required source role, every name of its Repositories and every claim on those names, through inclusive `as_of`; not proof of undisclosed external Facts. |
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `scope` | object (`BundleScope`) | The inclusive `since`, exclusive `until`, and user allowlist. An absent user allowlist means every user in the configured organization. |
@@ -1330,7 +1382,7 @@ Canonical schema: [JSON Schema, version 7](../../schemas/derived-bundle/manifest
 
 One declared source identity and its distinct attachment aliases.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/derived-bundle/inference-call-identity/v2.json). ID: `https://sediment.so/schemas/derived-bundle/inference-call-identity/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/derived-bundle/inference-call-identity/v3.json). ID: `https://sediment.so/schemas/derived-bundle/inference-call-identity/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1339,7 +1391,8 @@ Canonical schema: [JSON Schema, version 2](../../schemas/derived-bundle/inferenc
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `observed_at` | string (RFC 3339) | When Sediment observed the call, stamped at capture. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
-| `call_ids` | array of string | Sorted distinct provider-call and output tool-call aliases belonging to this Fact. |
+| `model_call_id` | string or null | The gateway's ID for this call. Null when it reported none. |
+| `tool_call_ids` | array of string | Sorted distinct IDs of the tool calls in this call's response. |
 
 ### RepositoryIdentityEvidence
 
@@ -1388,7 +1441,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-bundle/file-met
 
 Which LLM gateway captured an inference call.
 
-Values: `litellm`, `portkey`, `helicone`, `unknown`
+Values: `litellm`
 
 ### AgentHarness
 
@@ -1401,6 +1454,30 @@ Values: `claude-code`, `copilot`, `codex`, `cursor`, `pi`
 Whether the edit interaction was agent or inline.
 
 Values: `agent`, `inline`
+
+### DecisionVerdictKind
+
+What happened to a proposed change, and who or what decided it.
+
+Values: `explicit_accept`, `explicit_reject`, `implicit_apply`, `policy_deny`, `auto_classifier_deny`
+
+### EditOperation
+
+What one edit does to the text it names.
+
+Values: `create`, `replace`, `delete`, `rename`
+
+### EditContextCoverage
+
+How much of the file around a removed span was captured.
+
+Values: `complete`, `partial`, `unknown`
+
+### VendorRetentionMetric
+
+Which retention score a vendor reported.
+
+Values: `four_gram_symmetric`, `no_revert`
 
 ### CIProvider
 
@@ -1424,7 +1501,7 @@ Values: `github`
 
 Which fact table owns a quarantined fact.
 
-Values: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `session_commit_observations`, `repository_renames`, `compute_allocations`
+Values: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `vendor_retention_observations`, `session_commit_observations`, `repository_renames`, `compute_allocations`
 
 ### ComputeAllocationSource
 

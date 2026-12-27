@@ -169,13 +169,13 @@ test("applied edit tool posts a decision and fires the stamper", async () => {
     session_id: "sess-1",
     agent_harness: "pi",
     file_path: "/repo/a.py",
-    accepted: true,
-    explicit: false,
+    verdict_kind: "implicit_apply",
     interaction_mode: "agent",
-    call_id: "call-1",
+    call_ref_kind: "tool_call",
+    call_ref_id: "call-1",
     tool_name: "write",
-    occurred_at: new Date(1782578510649).toISOString(),
   });
+  assert.equal("occurred_at" in record, false);
 
   // mark fires with the session marker on stdin (PostToolUse parity).
   assert.equal(run.kind, "run");
@@ -331,8 +331,7 @@ for (const optIn of [undefined, "0", "false", "1"]) {
       assert.equal(marker.args[0], "/s/sediment_attribution.py");
       const payload = post.args[1] as any;
       const [record] = payload.events;
-      assert.equal(record.accepted, true);
-      assert.equal(record.explicit, false);
+      assert.equal(record.verdict_kind, "implicit_apply");
       assert.doesNotMatch(JSON.stringify(payload), /private edit text/);
       assert.equal(transcriptReads, optIn === "1" ? 1 : 0);
       assert.deepEqual(
@@ -460,7 +459,7 @@ test("a failing post never throws into the harness", async () => {
 
 test("agent_settled ships pairs only when the host and content capture opt in", async () => {
   // Default (interactive pi): settling is not session end, so extracting
-  // there would freeze an early state that first-write-wins makes permanent.
+  // there would ship an extra snapshot after every turn.
   const plain = fakePi();
   register(plain as never, fakeDeps({ SEDIMENT_PI_TRANSCRIPTS: "1" }).deps);
   assert.equal(plain.handlers.has("agent_settled"), false);
@@ -485,7 +484,7 @@ test("agent_settled ships pairs only when the host and content capture opt in", 
   });
 });
 
-test("a settle then a shutdown re-ship identically, so dedup collapses them", async () => {
+test("a settle then a shutdown each extract the same transcript", async () => {
   const pi = fakePi();
   const { calls, deps } = fakeDeps({
     SEDIMENT_EXTRACT_ON_SETTLE: "1",
@@ -501,7 +500,6 @@ test("a settle then a shutdown re-ship identically, so dedup collapses them", as
   const [firstCall, secondCall] = calls;
   assert.ok(firstCall);
   assert.ok(secondCall);
-  // Same session and same transcript => the same (session, call_id) keys
-  // server-side, which is what first-write-wins collapses.
+  // The extractor dates each read of the files, so the server keeps both.
   assert.deepEqual(firstCall.args, secondCall.args);
 });

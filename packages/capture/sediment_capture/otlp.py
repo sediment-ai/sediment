@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Translate external vendor OTLP/JSON *log* exports from coding agents into
-``DeveloperDecision`` facts. Committed sanitized fixtures cover Claude Code
-2.1.200, Copilot Chat, and Codex CLI 0.142.5 wire payloads. First-party
-Sediment clients post native typed JSON to ``POST /v1/events`` instead of
+``DeveloperDecision`` and ``VendorRetentionObservation`` facts. Committed
+sanitized fixtures cover Claude Code 2.1.200, Copilot Chat, and Codex CLI
+0.142.5 wire payloads. First-party Sediment clients post native typed JSON to ``POST /v1/events`` instead of
 wrapping Facts inside OTLP envelopes.
 
 Pure payload→fact translation — no I/O, no storage, no attribution at ingest
@@ -13,12 +13,11 @@ the ingest credential is the routes' job.
 
 The generic plumbing here (``_as_list``, ``_scalar``, ``_attrs``,
 ``_iter_records``, ``_occurred_at``, ``_body``) is source-agnostic. Per-agent
-knowledge lives in *translator* functions listed in ``_TRANSLATORS``;
-``parse_otlp_decisions`` concatenates them. ``parse_otlp_logs`` walks the
-envelope once and returns translated decisions with record and container
-counts.
+knowledge lives in *translator* functions listed in ``_TRANSLATORS``.
+``parse_otlp_logs`` walks the envelope once and returns the translated Facts
+with record and container counts.
 
-A translator is a pure function ``(payload, *, org_id) -> list[DeveloperDecision]``:
+A translator is a pure function ``(payload, *, org_id) -> list[TranslatedFact]``:
 
   - No I/O; unit-tested against committed fixtures.
   - Takes the **whole batch payload** (decision/result pairs correlate by call
@@ -62,13 +61,46 @@ from pydantic import ValidationError
 
 from sediment_core import (
     AgentHarness,
+    CallRefKind,
+    DecisionVerdictKind,
     DeveloperDecision,
     InteractionMode,
+    VendorRetentionMetric,
+    VendorRetentionObservation,
     normalize_commit_sha,
     trim_identity,
 )
 
 logger = logging.getLogger("sediment.capture.otlp")
+
+TranslatedFact = DeveloperDecision | VendorRetentionObservation
+
+
+def _call_reference(kind: CallRefKind, value: object) -> dict[str, str]:
+    """Reference fields for a nullable ID, or none of them when it's absent.
+
+    Each translator states the namespace that its source documents.
+    """
+    identifier = _id_or_none(value)
+    return (
+        {} if identifier is None else {"call_ref_kind": kind, "call_ref_id": identifier}
+    )
+
+
+def _verdict(*, accepted: bool, human: bool) -> DecisionVerdictKind:
+    """Never report an automatic verdict as a person's."""
+    if human:
+        return (
+            DecisionVerdictKind.EXPLICIT_ACCEPT
+            if accepted
+            else DecisionVerdictKind.EXPLICIT_REJECT
+        )
+    return (
+        DecisionVerdictKind.IMPLICIT_APPLY
+        if accepted
+        else DecisionVerdictKind.POLICY_DENY
+    )
+
 
 # OTLP attribute keys (record scope unless noted).
 _FILE = "copilot_chat.file.relative_path"
@@ -95,10 +127,13 @@ def _scalar(value: object) -> object:
         if key in value:
             return value[key]
     if "intValue" in value:  # OTLP/JSON encodes int64 as a string
+        raw_int = value["intValue"]
+        if isinstance(raw_int, bool):
+            return raw_int
         try:
-            return int(value["intValue"])
+            return int(raw_int)
         except (TypeError, ValueError, OverflowError):
-            return value["intValue"]
+            return raw_int
     return value
 
 
@@ -142,8 +177,7 @@ def _occurred_at(time_unix_nano: object) -> datetime | None:
 def _id_or_none(value: object) -> str | None:
     """A nullable join id: non-string or blank degrades to None — absent,
     never a padded id that raises NonEmptyId at the schema and sinks the whole
-    record. For nullable id fields (call_id, user_id); a required id
-    (EditObservation.call_id, the dedup key) keeps the record-level skip."""
+    record. A required ID keeps the record-level skip."""
     value = _str_or_none(value)
     if value is None:
         return None
@@ -215,8 +249,8 @@ def _body(record: dict[str, object]) -> str:
 
 def _outcome(
     event_name: str, attrs: dict[str, object]
-) -> tuple[bool, bool, InteractionMode] | None:
-    """Return (accepted, explicit, interaction mode) for a Copilot decision."""
+) -> tuple[DecisionVerdictKind, InteractionMode] | None:
+    """Return the verdict and interaction mode for a Copilot decision."""
     if event_name == "copilot_chat.edit.feedback":
         outcome = attrs.get("outcome")
         if outcome not in ("accepted", "rejected"):
@@ -226,76 +260,86 @@ def _outcome(
             if attrs.get("edit_surface") == "inline_chat"
             else InteractionMode.AGENT
         )
-        return outcome == "accepted", True, interaction_mode
+        return _verdict(accepted=outcome == "accepted", human=True), interaction_mode
     if event_name == "copilot_chat.inline.done":
         accepted = attrs.get("accepted")
         if not isinstance(accepted, bool):  # untrusted: require a real bool
             return None
-        return accepted, True, InteractionMode.INLINE
+        return _verdict(accepted=accepted, human=True), InteractionMode.INLINE
     if event_name == "copilot_chat.edit.survival":
-        # Implicit-accept backstop for agent (apply_patch) edits only; inline
-        # survival would double-count with copilot_chat.inline.done.
+        # Agent (apply_patch) edits only; inline survival would double-count
+        # with copilot_chat.inline.done.
         if attrs.get("edit_source") != "apply_patch":
             return None
-        rate = attrs.get("survival_rate_no_revert")
-        if not isinstance(rate, (int, float)) or isinstance(rate, bool):
+        if (
+            _in_range(attrs.get("survival_rate_no_revert"), 1.0) is None
+            and _in_range(attrs.get("survival_rate_four_gram"), 1.0) is None
+        ):
             return None  # malformed vendor retention rate — don't guess
-        # Flattened to a bool here; the graded survival_rate_four_gram value
-        # is captured separately onto DeveloperDecision.edit_retention_score by
-        # _edit_retention_fields — this boolean is not derived from it. An explicit
-        # decision and an implicit retention-inferred one for the same edit are
-        # separate facts by design: weighing them and consuming the retention
-        # score as continuous preference strength is derivation work, not capture.
-        return rate > 0, False, InteractionMode.AGENT
+        # Copilot measures survival only for an edit that it applied. How much
+        # stayed, even nothing, is a VendorRetentionObservation, not a verdict.
+        return DecisionVerdictKind.IMPLICIT_APPLY, InteractionMode.AGENT
     return None
 
 
-def _edit_retention_fields(
-    attrs: dict[str, object],
-) -> tuple[float | None, int | None]:
-    """Extract Copilot's graded edit-retention signal from a
-    ``copilot_chat.edit.survival`` record's attributes.
+_COPILOT_METRICS = {
+    "survival_rate_four_gram": VendorRetentionMetric.FOUR_GRAM_SYMMETRIC,
+    "survival_rate_no_revert": VendorRetentionMetric.NO_REVERT,
+}
 
-    ``survival_rate_four_gram`` is the n-gram overlap between the AI output
-    and the developer's subsequent edit, in [0, 1] — the only
-    vendor-supplied *graded* edit-retention signal across all three agents.
-    ``_outcome`` computes the ``accepted = rate > 0`` boolean from the separate
-    ``survival_rate_no_revert`` field. ``time_delay_ms`` is the bucket the rate was measured at —
-    0/5s/30s/2m/5m per the Copilot client source; only the bucket-0 record
-    is wire-captured so far (the committed fixture), and whether the later
-    buckets carry distinct ``timeUnixNano`` values is unverified, which is
-    why the bucket sits in the store's natural dedup key defensively. A
-    missing/malformed rate degrades to ``(None, None)`` rather than
-    guessing; a present rate with a missing/malformed window keeps the rate
-    and drops only the window.
 
-    Malformed includes hostile numerics, not just wrong types: ``json.loads``
-    accepts ``NaN``/``Infinity`` literals, ``int(nan)``/``int(inf)`` raise,
-    and a finite-but-huge window overflows PostgreSQL BIGINT at bind
-    time — any of which would 500 the whole batch instead of degrading one
-    field. So the rate must be finite and in [0, 1] (its documented domain,
-    enforced on the model too) and the window finite and in [0, 2**63).
+def _in_range(value: object, upper: float) -> int | float | None:
+    """A finite number in ``[0, upper]``, or None.
+
+    ``json.loads`` accepts ``NaN`` and ``Infinity``, and a huge integer
+    overflows a float comparison or a BIGINT. One bad field must not sink its
+    record, let alone the batch.
     """
-    rate = attrs.get("survival_rate_four_gram")
-    # Integers are finite without float conversion, which can itself overflow.
-    if (
-        not isinstance(rate, (int, float))
-        or isinstance(rate, bool)
-        or (isinstance(rate, float) and not math.isfinite(rate))
-        or not 0.0 <= rate <= 1.0
-    ):
-        return None, None
-    window = attrs.get("time_delay_ms")
-    if (
-        not isinstance(window, (int, float))
-        or isinstance(window, bool)
-        or (isinstance(window, float) and not math.isfinite(window))
-        or not 0 <= window < 2**63
-    ):
-        window = None
-    else:
-        window = int(window)
-    return float(rate), window
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value if 0 <= value <= upper else None
+
+
+def _copilot_retention(
+    attrs: dict[str, object], decision: DeveloperDecision
+) -> list[VendorRetentionObservation]:
+    """Extract the scores in one ``copilot_chat.edit.survival`` record.
+
+    ``survival_rate_four_gram`` is the n-gram overlap between the applied and
+    the later text. ``survival_rate_no_revert`` is the share that nobody
+    reverted. ``time_delay_ms`` is the window that both were measured at: 0,
+    5 s, 30 s, 2 min or 5 min per the Copilot client source. Only the first is
+    wire-captured so far. A malformed score drops that score, and a malformed
+    window drops only the window.
+    """
+    if decision.call_ref_kind is None or decision.call_ref_id is None:
+        # A score for an unnamed call can never join its edit.
+        logger.warning(
+            "otlp_retention_missing_call_ref",
+            extra={"org_id": decision.org_id, "source": "copilot"},
+        )
+        return []
+    window = _in_range(attrs.get("time_delay_ms"), 2**63 - 1)
+    return [
+        VendorRetentionObservation(
+            org_id=decision.org_id,
+            session_id=decision.session_id,
+            user_id=decision.user_id,
+            agent_harness=decision.agent_harness,
+            call_ref_kind=decision.call_ref_kind,
+            call_ref_id=decision.call_ref_id,
+            file_path=decision.file_path,
+            observation_delay_ms=None if window is None else int(window),
+            metric_kind=metric,
+            score=float(score),
+            occurred_at=decision.occurred_at,
+            raw=decision.raw,
+        )
+        for attribute, metric in _COPILOT_METRICS.items()
+        if (score := _in_range(attrs.get(attribute), 1.0)) is not None
+    ]
 
 
 def _copilot_decisions(
@@ -303,8 +347,8 @@ def _copilot_decisions(
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
-) -> list[DeveloperDecision]:
-    """Translate GitHub Copilot Chat OTLP logs into DeveloperDecisions.
+) -> list[TranslatedFact]:
+    """Translate GitHub Copilot Chat OTLP logs.
 
     Copilot exports the accept/reject decision as OTLP **logs** (not metrics),
     discriminated by an ``event.name`` attribute. Three events carry a usable
@@ -312,31 +356,25 @@ def _copilot_decisions(
 
       - ``copilot_chat.edit.feedback`` — explicit accept/reject (``outcome``)
       - ``copilot_chat.inline.done`` — explicit inline accept/reject (``accepted``)
-      - ``copilot_chat.edit.survival`` — implicit accept (``survival_rate_no_revert``);
-        also the only event carrying the graded ``edit_retention_score``/
-        ``observation_delay_ms`` fields (from ``survival_rate_four_gram`` /
-        ``time_delay_ms``)
+      - ``copilot_chat.edit.survival`` — an implicit apply, plus one
+        VendorRetentionObservation per score that the record carries
+
+    ``request_id`` names the model request, so it is a ``model_call`` reference.
 
     All other event names (``gen_ai.*``, ``tool.call``, ``agent.turn``, …) are
     ignored. Best-effort per record — one bad record never sinks the batch.
     """
-    decisions: list[DeveloperDecision] = []
+    facts: list[TranslatedFact] = []
     for position, (resource, record) in enumerate(_iter_records(payload)):
         attrs = _attrs(record.get("attributes"))
         event_name = str(attrs.get("event.name", ""))
         mapped = _outcome(event_name, attrs)
         if mapped is None:
             continue
-        accepted, explicit, interaction_mode = mapped
-        edit_retention_score, observation_delay_ms = (
-            _edit_retention_fields(attrs)
-            if event_name == "copilot_chat.edit.survival"
-            else (None, None)
-        )
+        verdict_kind, interaction_mode = mapped
 
         # Require a real file path (wire-verified: all three events carry
-        # one): skip rather than store junk (file_path="") that would also
-        # weaken the dedup key, which includes file_path.
+        # one): skip a record that contradicts the wire contract.
         file_path = _required(
             _str_or_none(attrs.get(_FILE)), "file_path", "copilot", org_id
         )
@@ -367,24 +405,26 @@ def _copilot_decisions(
                 commit_sha = None
 
         try:
-            decisions.append(
-                DeveloperDecision(
-                    org_id=org_id,
-                    session_id=session_id,
-                    user_id=_id_or_none(resource.get(_USER)),
-                    agent_harness=AgentHarness.COPILOT,
-                    file_path=file_path,
-                    accepted=accepted,
-                    explicit=explicit,
-                    interaction_mode=interaction_mode,
-                    commit_sha=commit_sha,
-                    call_id=_id_or_none(attrs.get("request_id")),
-                    edit_retention_score=edit_retention_score,
-                    observation_delay_ms=observation_delay_ms,
-                    occurred_at=occurred,
-                    raw=record,
-                )
+            decision = DeveloperDecision(
+                org_id=org_id,
+                session_id=session_id,
+                user_id=_id_or_none(resource.get(_USER)),
+                agent_harness=AgentHarness.COPILOT,
+                file_path=file_path,
+                verdict_kind=verdict_kind,
+                interaction_mode=interaction_mode,
+                commit_sha=commit_sha,
+                **_call_reference("model_call", attrs.get("request_id")),
+                occurred_at=occurred,
+                raw=record,
             )
+            retentions = (
+                _copilot_retention(attrs, decision)
+                if event_name == "copilot_chat.edit.survival"
+                else []
+            )
+            facts.append(decision)
+            facts.extend(retentions)
             if _translated_records is not None:
                 _translated_records.add(position)
         except Exception:
@@ -396,7 +436,7 @@ def _copilot_decisions(
                     "call_id": _str_or_none(attrs.get("request_id")),
                 },
             )
-    return decisions
+    return facts
 
 
 # Claude Code wires. The namespaced event name lives in the record BODY
@@ -422,24 +462,23 @@ _CC_EXPLICIT_SOURCES = frozenset(
 _CC_IMPLICIT_SOURCES = frozenset({"config", "hook"})
 
 
-def _cc_file_path(result_attrs: dict[str, object]) -> str:
+def _cc_file_path(result_attrs: dict[str, object]) -> str | None:
     """Recover file_path from a tool_result's serialized ``tool_input``.
 
     Requires OTEL_LOG_TOOL_DETAILS=1 on the client. Long attribute values are
     truncated in-place ("…[N chars]") but the JSON stays valid and file_path
-    survives (wire-verified); a path we can't parse degrades to "".
+    survives (wire-verified); a path we can't parse is absent.
     """
     tool_input = result_attrs.get("tool_input")
     if not isinstance(tool_input, str):
-        return ""
+        return None
     try:
         parsed = json.loads(tool_input)
     except ValueError:
-        return ""
+        return None
     if not isinstance(parsed, dict):
-        return ""
-    path = parsed.get("file_path") or parsed.get("notebook_path")
-    return path if isinstance(path, str) else ""
+        return None
+    return _str_or_none(parsed.get("file_path") or parsed.get("notebook_path"))
 
 
 def _cc_scrub(record: dict[str, object]) -> dict[str, object]:
@@ -466,22 +505,22 @@ def _claude_code_decisions(
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
-) -> list[DeveloperDecision]:
+) -> list[TranslatedFact]:
     """Translate Claude Code OTLP logs (``claude_code.tool_decision``).
 
     ``tool_decision`` carries ground-truth accept/reject per tool call but no
     file path; the path is joined from the ``tool_result`` sharing the same
-    ``tool_use_id`` **within the batch**. Two wire-verified gaps degrade to
-    ``file_path=""`` rather than dropping the decision (rejects are the
-    scarce, high-value half of the reward):
+    ``tool_use_id`` **within the batch**. Two wire-verified gaps leave the
+    path absent rather than dropping the decision (rejects are the scarce,
+    high-value half of the reward):
 
       - a rejected tool call never emits a ``tool_result`` at all;
       - a decision and its result can straddle an export-batch boundary.
 
-    ``call_id`` (= ``tool_use_id``, unique per call) keeps the dedup key
-    precise despite the empty path.
+    ``tool_use_id`` is unique per call, so the ``tool_call`` reference keeps
+    the dedup key precise without a path.
     """
-    results: dict[str, tuple[dict[str, object], dict[str, object]]] = {}
+    results: dict[tuple[str, str], tuple[dict[str, object], dict[str, object]]] = {}
     decisions: list[
         tuple[int, dict[str, object], dict[str, object], dict[str, object]]
     ] = []
@@ -489,15 +528,18 @@ def _claude_code_decisions(
         body = _body(record)
         if body == _CC_RESULT:
             attrs = _attrs(record.get("attributes"))
-            tool_use_id = attrs.get("tool_use_id")
-            if isinstance(tool_use_id, str) and tool_use_id:
-                results[tool_use_id] = (record, attrs)
+            tool_use_id = _id_or_none(attrs.get("tool_use_id"))
+            session_id = _id_or_none(attrs.get(_SESSION)) or _id_or_none(
+                resource.get(_SESSION)
+            )
+            if session_id is not None and tool_use_id is not None:
+                results[(session_id, tool_use_id)] = (record, attrs)
         elif body == _CC_DECISION:
             decisions.append(
                 (position, resource, record, _attrs(record.get("attributes")))
             )
 
-    out: list[DeveloperDecision] = []
+    out: list[TranslatedFact] = []
     for position, resource, record, attrs in decisions:
         tool_name = attrs.get("tool_name")
         if not isinstance(tool_name, str) or tool_name not in _CC_EDIT_TOOLS:
@@ -537,14 +579,19 @@ def _claude_code_decisions(
         # is an anonymous per-install hash; the resource user.id comes from
         # OTEL_RESOURCE_ATTRIBUTES and is the reliable identity when set).
         session_id = _required(
-            _str_or_none(attrs.get(_SESSION)) or _str_or_none(resource.get(_SESSION)),
+            _id_or_none(attrs.get(_SESSION)) or _id_or_none(resource.get(_SESSION)),
             "session",
             "claude-code",
             org_id,
         )
         if occurred is None or session_id is None:
             continue
-        result = results.get(tool_use_id) if tool_use_id else None
+        normalized_tool_use_id = _id_or_none(tool_use_id)
+        result = (
+            results.get((session_id, normalized_tool_use_id))
+            if normalized_tool_use_id is not None
+            else None
+        )
         decision_source = attrs.get("source")
         explicit = (
             isinstance(decision_source, str) and decision_source in _CC_EXPLICIT_SOURCES
@@ -573,11 +620,13 @@ def _claude_code_decisions(
                     user_id=_id_or_none(resource.get(_USER))
                     or _id_or_none(attrs.get(_USER)),
                     agent_harness=AgentHarness.CLAUDE_CODE,
-                    file_path=_cc_file_path(result[1]) if result else "",
-                    accepted=decision == "accept",
-                    explicit=explicit,
+                    file_path=_cc_file_path(result[1]) if result else None,
+                    tool_name=tool_name,
+                    verdict_kind=_verdict(
+                        accepted=decision == "accept", human=explicit
+                    ),
                     interaction_mode=InteractionMode.AGENT,
-                    call_id=_id_or_none(tool_use_id),
+                    **_call_reference("tool_call", tool_use_id),
                     occurred_at=occurred,
                     raw={
                         "decision": _cc_scrub(record),
@@ -690,7 +739,7 @@ def _codex_decisions(
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
-) -> list[DeveloperDecision]:
+) -> list[TranslatedFact]:
     """Translate Codex CLI OTLP logs (``codex.tool_decision``).
 
     ``tool_decision`` carries the verdict per tool call but no file path. The
@@ -707,12 +756,12 @@ def _codex_decisions(
     ``denied``/``abort`` emit path does exist upstream (codex-rs
     ``tools/orchestrator.rs`` emits whatever ``ReviewDecision`` resolves,
     lowercased) and is reachable via permission-request hooks / policy / the
-    automated reviewer — so the reject branch below is kept, degrading to one
-    ``file_path=""`` decision (the reject convention shared with Claude Code).
+    automated reviewer — so the reject branch below is kept, as one decision
+    without a path (the reject convention shared with Claude Code).
     Non-patch tools (``exec_command`` reads) are ignored. Best-effort per
     record.
     """
-    results: dict[str, dict[str, object]] = {}
+    results: dict[tuple[str, str], dict[str, object]] = {}
     decisions: list[
         tuple[int, dict[str, object], dict[str, object], dict[str, object]]
     ] = []
@@ -720,13 +769,16 @@ def _codex_decisions(
         attrs = _attrs(record.get("attributes"))
         name = attrs.get("event.name")
         if name == _CX_RESULT:
-            call_id = attrs.get("call_id")
-            if isinstance(call_id, str) and call_id:
-                results[call_id] = attrs
+            call_id = _id_or_none(attrs.get("call_id"))
+            session_id = _id_or_none(attrs.get(_CX_CONV)) or _id_or_none(
+                resource.get(_CX_CONV)
+            )
+            if session_id is not None and call_id is not None:
+                results[(session_id, call_id)] = attrs
         elif name == _CX_DECISION:
             decisions.append((position, resource, record, attrs))
 
-    out: list[DeveloperDecision] = []
+    out: list[TranslatedFact] = []
     for position, resource, record, attrs in decisions:
         tool_name = attrs.get("tool_name")
         if not isinstance(tool_name, str) or tool_name not in {
@@ -766,15 +818,23 @@ def _codex_decisions(
             )
             continue  # unknown verdict — don't guess
         source = attrs.get("source")
-        explicit = isinstance(source, str) and source.casefold() == "user"
-        call_id = _str_or_none(attrs.get("call_id"))
-        result = results.get(call_id) if call_id else None
-        patch = result.get("arguments") if result else None
-        if tool_name == _CX_SHELL_TOOL:
-            patch = _v4a_from_shell_arguments(patch)
-            if patch is None:
-                continue
-        files = _files_from_v4a(patch)
+        normalized_source = source.casefold() if isinstance(source, str) else None
+        explicit = normalized_source == "user"
+        call_id = _id_or_none(attrs.get("call_id"))
+        if normalized_source not in ("user", "config"):
+            logger.warning(
+                "otlp_record_unknown_source",
+                extra={
+                    "org_id": org_id,
+                    "source": "codex",
+                    "call_id": call_id,
+                    "decision_source": source,
+                    "record_position": position,
+                    "reason": "unsupported_discriminator"
+                    if isinstance(source, str)
+                    else "malformed_discriminator",
+                },
+            )
         # Codex sends timeUnixNano="0" (unset — _occurred_at maps it to None);
         # the real event time is in observedTimeUnixNano.
         occurred = _occurred_at(record.get("timeUnixNano")) or _occurred_at(
@@ -782,14 +842,21 @@ def _codex_decisions(
         )
         occurred = _required(occurred, "time", "codex", org_id)
         session_id = _required(
-            _str_or_none(attrs.get(_CX_CONV)) or _str_or_none(resource.get(_CX_CONV)),
+            _id_or_none(attrs.get(_CX_CONV)) or _id_or_none(resource.get(_CX_CONV)),
             "session",
             "codex",
             org_id,
         )
         if occurred is None or session_id is None:
             continue
-        for file_path in files or [""]:  # one decision per patched file
+        result = results.get((session_id, call_id)) if call_id is not None else None
+        patch = result.get("arguments") if result else None
+        if tool_name == _CX_SHELL_TOOL:
+            patch = _v4a_from_shell_arguments(patch)
+            if patch is None:
+                continue
+        files = _files_from_v4a(patch)
+        for file_path in files or [None]:  # one decision per patched file
             try:
                 out.append(
                     DeveloperDecision(
@@ -798,10 +865,10 @@ def _codex_decisions(
                         user_id=_id_or_none(resource.get(_USER)),
                         agent_harness=AgentHarness.CODEX,
                         file_path=file_path,
-                        accepted=accepted,
-                        explicit=explicit,
+                        tool_name=tool_name,
+                        verdict_kind=_verdict(accepted=accepted, human=explicit),
                         interaction_mode=InteractionMode.AGENT,
-                        call_id=_id_or_none(call_id),
+                        **_call_reference("tool_call", call_id),
                         occurred_at=occurred,
                         # Store scrubbed flattened attrs (not the raw record):
                         # account identity attributes must not be persisted.
@@ -834,24 +901,27 @@ _TRANSLATORS = [
 ]
 
 
-def parse_otlp_decisions(
+def _translate(
     payload: dict[str, object] | Sequence[tuple[dict[str, object], dict[str, object]]],
     *,
     org_id: str,
     _translated_records: set[int] | None = None,
-) -> list[DeveloperDecision]:
-    """Map an OTLP/JSON ExportLogsServiceRequest into DeveloperDecision facts.
-
-    Concatenates every external vendor translator's output; each self-filters
-    by event name.
-    """
+) -> list[TranslatedFact]:
+    """Concatenate every vendor translator's output; each filters its own events."""
     return [
-        d
+        fact
         for translate in _TRANSLATORS
-        for d in translate(
+        for fact in translate(
             payload, org_id=org_id, _translated_records=_translated_records
         )
     ]
+
+
+def parse_otlp_decisions(
+    payload: dict[str, object], *, org_id: str
+) -> list[DeveloperDecision]:
+    """Map an OTLP/JSON ExportLogsServiceRequest into DeveloperDecision facts."""
+    return parse_otlp_logs(payload, org_id=org_id).decisions
 
 
 @dataclass(frozen=True)
@@ -859,6 +929,7 @@ class OTLPCaptureResult:
     """Parsed external-vendor Facts and record/container counts for one OTLP batch."""
 
     decisions: list[DeveloperDecision]
+    vendor_retention_observations: list[VendorRetentionObservation]
     records_received: int
     records_translated: int
     records_untranslated: int
@@ -872,11 +943,12 @@ def parse_otlp_logs(payload: dict[str, object], *, org_id: str) -> OTLPCaptureRe
     records = list(_iter_records(payload, counts=counts))
     objects = len(records)
     translated: set[int] = set()
-    decisions = parse_otlp_decisions(
-        records, org_id=org_id, _translated_records=translated
-    )
+    facts = _translate(records, org_id=org_id, _translated_records=translated)
     return OTLPCaptureResult(
-        decisions=decisions,
+        decisions=[fact for fact in facts if isinstance(fact, DeveloperDecision)],
+        vendor_retention_observations=[
+            fact for fact in facts if isinstance(fact, VendorRetentionObservation)
+        ],
         records_received=objects + counts["records_malformed"],
         records_translated=len(translated),
         records_untranslated=objects - len(translated),

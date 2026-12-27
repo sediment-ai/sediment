@@ -153,12 +153,15 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
         assert call.model == "test-model"
         assert call.output_messages[0].parts[0].content == "ok"
         decisions = store.read_decisions(settings.org_id)
-        assert {decision.call_id for decision in decisions} == {
+        assert {decision.call_ref_id for decision in decisions} == {
             "outage-call",
             "outage-call-2",
         }
         assert len(decisions) == 2
-        assert all(decision.accepted and decision.explicit for decision in decisions)
+        assert all(
+            decision.verdict_kind.applied and decision.verdict_kind.explicit
+            for decision in decisions
+        )
         assert {json.dumps(decision.raw, sort_keys=True) for decision in decisions} == {
             json.dumps({"decision": record, "result": None}, sort_keys=True)
             for record in records

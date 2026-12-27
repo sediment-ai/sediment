@@ -24,6 +24,7 @@ from sediment_core import (
     RepositoryIdentityEvidence,
     RetryLinkage,
     SessionCommitObservation,
+    VendorRetentionObservation,
     TextPart,
     ToolCallPart,
     ToolCallResponsePart,
@@ -41,7 +42,7 @@ from sediment_derive.abandonment import AcceptedSessionOutcome
 from sediment_derive.ci_resolution import CIResolution, CIWorkflowResolution
 from sediment_derive.compute_timing import ComputeArm, SessionComputeTiming
 from sediment_derive.merge_retention import MergeMembershipOutcome, MergeRetention
-from sediment_derive.survival import Fate
+from sediment_derive.survival import EditRetention, Fate
 
 from sediment_derive.recovery import RecoveryAttributionEvidence
 from sediment_derive.repository_identity import RepositoryIdentity
@@ -138,7 +139,7 @@ CONTRACT_GROUPS: tuple[
         "state (ADR 0001).",
         (
             _contract(
-                InferenceCall, "facts", "inference-call", "One model call.", version=3
+                InferenceCall, "facts", "inference-call", "One model call.", version=4
             ),
             _contract(
                 InferenceMessage,
@@ -179,28 +180,34 @@ CONTRACT_GROUPS: tuple[
                 "facts",
                 "developer-decision",
                 "One developer accept or reject decision.",
-                version=4,
+                version=5,
             ),
             _contract(
                 EditObservation,
                 "facts",
                 "edit-observation",
                 "One applied edit and later file observation.",
-                version=5,
+                version=6,
             ),
             _contract(
                 RejectedEdit,
                 "facts",
                 "rejected-edit",
                 "One refused AI edit.",
-                version=4,
+                version=5,
             ),
             _contract(
                 RetryLinkage,
                 "facts",
                 "retry-linkage",
                 "One human-directed correction retry after a refused AI edit.",
-                version=4,
+                version=5,
+            ),
+            _contract(
+                VendorRetentionObservation,
+                "facts",
+                "vendor-retention-observation",
+                "One retention score that a vendor measured.",
             ),
             _contract(
                 ComputeAllocation,
@@ -239,7 +246,7 @@ CONTRACT_GROUPS: tuple[
                 "facts",
                 "quarantine-record",
                 "One append-only fact quarantine action.",
-                version=8,
+                version=9,
             ),
             _contract(
                 RepositoryRename,
@@ -276,7 +283,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "accepted-work-lifecycle",
                 "One coverage-aware operational lifecycle report.",
-                version=3,
+                version=4,
             ),
             _contract(
                 Attribution,
@@ -286,18 +293,24 @@ CONTRACT_GROUPS: tuple[
                 version=3,
             ),
             _contract(
+                EditRetention,
+                "derived-artifacts",
+                "edit-retention",
+                "The score of one decision's edit and the Facts behind it.",
+            ),
+            _contract(
                 AttributedCompletion,
                 "derived-artifacts",
                 "attributed-completion",
                 "One canonical attributed completion.",
-                version=7,
+                version=8,
             ),
             _contract(
                 Rollout,
                 "derived-artifacts",
                 "rollout",
                 "One canonical session trajectory.",
-                version=7,
+                version=8,
             ),
             _contract(
                 CommitRef,
@@ -311,7 +324,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "turn",
                 "One rollout turn.",
-                version=4,
+                version=5,
             ),
             _contract(
                 CIResolution,
@@ -351,20 +364,21 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "accepted-session-outcome",
                 "One accepted Session's terminal abandonment classification.",
-                version=2,
+                version=3,
             ),
             _contract(
                 SessionAbandonment,
                 "derived-artifacts",
                 "session-abandonment",
                 "One session whose accepted edits reached no commit.",
+                version=2,
             ),
             _contract(
                 Fate,
                 "derived-artifacts",
                 "fate",
                 "One Edit observation's derived final Fate.",
-                version=3,
+                version=4,
             ),
             _contract(
                 MergeMembershipOutcome,
@@ -516,7 +530,7 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "rlvr-decision",
                 "One decision attached to an RLVR turn.",
-                version=2,
+                version=3,
             ),
             _contract(
                 RLVRInferenceMessageRow,
@@ -530,7 +544,7 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "rlvr-turn",
                 "One RLVR trajectory turn.",
-                version=3,
+                version=4,
             ),
             _contract(
                 NemoGymResponsesCreateParams,
@@ -544,7 +558,7 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "nemo-gym-response",
                 "One NeMo Gym response trajectory.",
-                version=3,
+                version=4,
             ),
             _contract(
                 SedimentTaskRow,
@@ -558,7 +572,7 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "sediment-rlvr-rollout",
                 "One Sediment RLVR rollout segment.",
-                version=7,
+                version=8,
             ),
             _contract(
                 SWEBenchTaskRow,
@@ -579,14 +593,14 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "nemo-gym-rollout",
                 "One NeMo Gym rollout mapping.",
-                version=7,
+                version=8,
             ),
             _contract(
                 NemoGymMetadata,
                 "training-rows",
                 "nemo-gym-metadata",
                 "Sediment evidence for one NeMo Gym rollout.",
-                version=7,
+                version=8,
             ),
         ),
     ),
@@ -599,14 +613,14 @@ CONTRACT_GROUPS: tuple[
                 "derived-bundle",
                 "manifest",
                 "The top-level derived-bundle manifest.",
-                version=7,
+                version=8,
             ),
             _contract(
                 InferenceCallIdentity,
                 "derived-bundle",
                 "inference-call-identity",
                 "One declared source identity and its distinct attachment aliases.",
-                version=2,
+                version=3,
             ),
             _contract(
                 RepositoryIdentityEvidence,

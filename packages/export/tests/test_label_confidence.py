@@ -18,9 +18,11 @@ from sediment_core import (
     CIProvider,
     CIResult,
     AgentHarness,
+    DecisionVerdictKind,
     DeveloperDecision,
     InteractionMode,
 )
+from sediment_derive.survival import EditRetention
 from sediment_derive import Provenance, RepositoryIdentity, SessionAbandonment
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.ci_resolution import CIResolutionPolicy
@@ -52,7 +54,6 @@ def _decision(
     explicit: bool,
     agent_harness: AgentHarness = AgentHarness.CLAUDE_CODE,
     call_id: str = "call-1",
-    edit_retention_score: float | None = None,
 ) -> DeveloperDecision:
     return DeveloperDecision(
         org_id=ORG,
@@ -60,11 +61,14 @@ def _decision(
         user_id="dev",
         agent_harness=agent_harness,
         file_path="a.py",
-        accepted=accepted,
-        explicit=explicit,
+        verdict_kind=(
+            ("explicit_accept" if accepted else "explicit_reject")
+            if explicit
+            else ("implicit_apply" if accepted else "policy_deny")
+        ),
         interaction_mode=InteractionMode.AGENT,
-        call_id=call_id,
-        edit_retention_score=edit_retention_score,
+        call_ref_kind=call_id and "model_call",
+        call_ref_id=call_id,
         occurred_at=datetime.now(UTC),
     )
 
@@ -98,6 +102,7 @@ def _ci(
 def _attributed_completion(
     *,
     decisions: list[DeveloperDecision] = (),
+    retention: float | None = None,
     ci_outcomes: list[CIOutcome] = (),
     attribution_source: AttributionSource = AttributionSource.GIT_NOTES,
     similarity_score: float = 1.0,
@@ -112,6 +117,11 @@ def _attributed_completion(
         similarity_score=similarity_score,
         attribution_source=attribution_source,
         decisions=list(decisions),
+        edit_retentions=tuple(
+            EditRetention(d.decision_id, retention, "vendor_retention", ("fact",))
+            for d in decisions
+            if retention is not None
+        ),
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",
@@ -162,7 +172,7 @@ def test_abandonment_precedes_the_attached_explicit_accept() -> None:
 
 
 def test_label_confidence_policy_version_covers_attempt_resolution() -> None:
-    assert LabelConfidencePolicy().policy_version == "4"
+    assert LabelConfidencePolicy().policy_version == "5"
 
 
 def test_no_decision_and_no_ci_resolves_none() -> None:
@@ -284,7 +294,7 @@ def test_claude_code_implicit_accept_is_unchanged_by_the_codex_nuance() -> None:
 def test_edit_retention_one_matches_the_flat_implicit_accept_multiplier() -> None:
     policy = LabelConfidencePolicy()
     t = _attributed_completion(
-        decisions=[_decision(accepted=True, explicit=False, edit_retention_score=1.0)]
+        decisions=[_decision(accepted=True, explicit=False)], retention=1.0
     )
     expected = min(1.0, policy.baseline_confidence * policy.implicit_accept_multiplier)
     assert resolve_confidence(t, policy) == pytest.approx(expected)
@@ -293,7 +303,7 @@ def test_edit_retention_one_matches_the_flat_implicit_accept_multiplier() -> Non
 def test_edit_retention_zero_matches_the_implicit_reject_baseline() -> None:
     policy = LabelConfidencePolicy()
     t = _attributed_completion(
-        decisions=[_decision(accepted=True, explicit=False, edit_retention_score=0.0)]
+        decisions=[_decision(accepted=True, explicit=False)], retention=0.0
     )
     expected = policy.baseline_confidence * policy.implicit_reject_multiplier
     assert resolve_confidence(t, policy) == pytest.approx(expected)
@@ -302,7 +312,7 @@ def test_edit_retention_zero_matches_the_implicit_reject_baseline() -> None:
 def test_edit_retention_half_is_the_exact_midpoint_interpolation() -> None:
     policy = LabelConfidencePolicy()
     t = _attributed_completion(
-        decisions=[_decision(accepted=True, explicit=False, edit_retention_score=0.5)]
+        decisions=[_decision(accepted=True, explicit=False)], retention=0.5
     )
     lerp_factor = (
         policy.implicit_reject_multiplier
@@ -326,7 +336,7 @@ def test_edit_retention_none_falls_back_to_the_flat_multiplier_exactly() -> None
     # the flat multiplier, exactly as it did before the interpolation.
     policy = LabelConfidencePolicy()
     t = _attributed_completion(
-        decisions=[_decision(accepted=True, explicit=False, edit_retention_score=None)]
+        decisions=[_decision(accepted=True, explicit=False)], retention=None
     )
     expected = min(1.0, policy.baseline_confidence * policy.implicit_accept_multiplier)
     assert resolve_confidence(t, policy) == pytest.approx(expected)
@@ -344,9 +354,9 @@ def test_codex_implicit_accept_with_edit_retention_stays_neutral() -> None:
                 accepted=True,
                 explicit=False,
                 agent_harness=AgentHarness.CODEX,
-                edit_retention_score=1.0,
             )
-        ]
+        ],
+        retention=1.0,
     )
     assert resolve_confidence(t, policy) == pytest.approx(policy.baseline_confidence)
 
@@ -357,7 +367,7 @@ def test_low_edit_retention_does_not_trigger_the_reject_tie_break() -> None:
     # into the reject branch, even at edit_retention_score == 0.0.
     policy = LabelConfidencePolicy()
     accept_low_retention = _attributed_completion(
-        decisions=[_decision(accepted=True, explicit=False, edit_retention_score=0.0)]
+        decisions=[_decision(accepted=True, explicit=False)], retention=0.0
     )
     explicit_reject = _attributed_completion(
         decisions=[_decision(accepted=False, explicit=True)]
@@ -654,3 +664,21 @@ def test_label_confidence_settings_reads_its_environment_prefix(
     assert resolved.ci_pass_multiplier == pytest.approx(
         LabelConfidencePolicy().ci_pass_multiplier
     )
+
+
+@pytest.mark.parametrize("denial", ["policy_deny", "auto_classifier_deny"])
+def test_a_denial_keeps_its_own_branch_and_never_becomes_a_human_label(denial) -> None:
+    refused = _decision(accepted=False, explicit=False).model_copy(
+        update={"verdict_kind": DecisionVerdictKind(denial)}
+    )
+    applied = _decision(accepted=True, explicit=False)
+    human = _decision(accepted=True, explicit=True)
+    policy = LabelConfidencePolicy()
+    row = _attributed_completion(decisions=[applied, refused])
+    assert decision_branch(row) == denial
+    assert resolve_confidence(row, policy) == pytest.approx(
+        policy.baseline_confidence * policy.implicit_reject_multiplier
+    )
+    # A person outranks a rule.
+    row = _attributed_completion(decisions=[refused, human])
+    assert decision_branch(row) == "explicit_accept"

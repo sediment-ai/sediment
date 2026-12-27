@@ -32,16 +32,20 @@ source order. For output message sibling fields, readable structured
 `thinking_blocks` take precedence over flattened `reasoning_content`. Opaque
 reasoning skips and counts separately from unknown unsupported content.
 
-`gateway_provider` names the capture gateway. Nullable `model_provider` names the
+`gateway_provider` names the capture gateway. LiteLLM is the only registered
+gateway, because no translator exists for another one. Nullable `model_provider` names the
 model service when the gateway reports it. The remaining observability names are
 `input_tokens`, `output_tokens`, `duration_ms`, and `observed_at`. Unknown user,
 model, model provider, usage, and duration values stay null instead of using
 sentinels.
 
-`model_call_id` identifies the model call and supplies its optional dedup key.
-Tool-call parts carry their own ids. Decision attachment searches both namespaces
-under the unique-or-drop rule, but the fact contract doesn't overload one field
-with both meanings.
+`model_call_id` identifies the model call. With the organization, Session and
+gateway, it supplies the optional dedup key. Tool-call parts carry their own IDs.
+A reference to a call names its namespace: `call_ref_kind` is `model_call` or
+`tool_call`, and `call_ref_id` holds the ID. Both are present or both are absent
+on a Developer decision. Edit Facts require them. Decision attachment searches
+one Session and one namespace under the unique-or-drop rule. Sediment never
+guesses a missing kind.
 
 Attribution uses a pure `render_scoring_text` view. The renderer joins output text
 with string leaves from tool-call arguments in message-part order. It excludes

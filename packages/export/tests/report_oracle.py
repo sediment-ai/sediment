@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Reference rules for explicit decisions without commit observations.
 
-One Fact gets one vote per alias. Resolve uniqueness across all candidates
-before checking ownership. Only Rollouts start with a single Session.
-Report windows restrict rows, never the alias search. History accounts for
+One Fact gets one vote per reference. A reference names a call only inside its
+organization, Session and namespace, across every visible call there.
+Report windows restrict rows, never that search. History accounts for
 every visible decision Session, bounded reports only for cohort Sessions.
 """
 
@@ -22,28 +22,28 @@ def attachments(calls: list[InferenceCall], decisions: list[DeveloperDecision]):
     attached = {}
     skipped = Counter()
     for decision in sorted(decisions, key=lambda d: (d.occurred_at, d.decision_id)):
-        key = decision.call_id
+        kind, key = decision.call_ref_kind, decision.call_ref_id
         if key is None:
-            skipped["missing_decision_call_id"] += 1
+            skipped["missing_decision_call_ref"] += 1
             continue
         owners = [
             call
             for call in calls
-            if call.model_call_id == key
-            or any(
-                isinstance(part, ToolCallPart) and part.id == key
-                for message in call.output_messages
-                for part in message.parts
+            if (call.org_id, call.session_id) == (decision.org_id, decision.session_id)
+            and (
+                call.model_call_id == key
+                if kind == "model_call"
+                else any(
+                    isinstance(part, ToolCallPart) and part.id == key
+                    for message in call.output_messages
+                    for part in message.parts
+                )
             )
         ]
         if not owners:
-            skipped["unmatched_decision_call_id"] += 1
+            skipped["unmatched_decision_call_ref"] += 1
         elif len(owners) != 1:
-            skipped["ambiguous_decision_call_id"] += 1
-        elif owners[0].org_id != decision.org_id:
-            skipped["decision_org_mismatch"] += 1
-        elif owners[0].session_id != decision.session_id:
-            skipped["decision_session_mismatch"] += 1
+            skipped["ambiguous_decision_call_ref"] += 1
         else:
             attached.setdefault(owners[0].inference_call_id, []).append(decision)
     return attached, skipped
@@ -72,10 +72,10 @@ def report(calls, decisions, *, bounded: bool) -> Evidence:
     rows = []
     for call in cohort:
         votes = attached.get(call.inference_call_id, [])
-        accepts = sum(d.accepted for d in votes)
+        accepts = sum(d.verdict_kind.applied for d in votes)
         rows.append((call.model, 1, accepts, len(votes) - accepts))
 
-    accepted = {d.session_id for d in eligible if d.accepted}
+    accepted = {d.session_id for d in eligible if d.verdict_kind.applied}
     skips = Counter(
         "session_commit_unobserved" if session in accepted else "no_accepted_decision"
         for session in {d.session_id for d in eligible}

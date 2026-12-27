@@ -152,7 +152,8 @@ recipe versions are unchanged. A change in `raw` declines nothing.
 ### Bundles and responses
 
 [Bundle v7](../../packages/export/sediment_export/derived_bundle.py) carries the new
-Fact shapes. Its `sediment-record-json-v1` encoding is unchanged: each line is
+Fact shapes. Bundle v8 later changed them for typed call references
+([ADR 0030](0030-scoped-training-evidence.md#offline-contract)). Its `sediment-record-json-v1` encoding is unchanged: each line is
 strict JSON with one `record_json` field that holds the serialized record. Checksums
 cover the exact file bytes, and one semantic validator runs before a write and after
 a read. [ADR 0016](0016-bundle-derivation-consistency.md) owns its layout.

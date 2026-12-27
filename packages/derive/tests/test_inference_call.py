@@ -11,8 +11,8 @@ from sediment_core import (
     ToolCallResponsePart,
 )
 from sediment_derive.inference_call import (
+    call_refs,
     inference_prompt_key,
-    model_call_ids,
     render_scoring_text,
 )
 
@@ -54,7 +54,10 @@ def test_scoring_text_renders_model_output_without_persisted_flattening() -> Non
     assert render_scoring_text(call) == (
         "Applying the change.\ndef add(a, b):\n    return a + b\napp.py"
     )
-    assert model_call_ids(call) == {"model-1", "tool-1"}
+    assert call_refs(call) == {
+        ("session-1", "model_call", "model-1"),
+        ("session-1", "tool_call", "tool-1"),
+    }
     assert "completion" not in call.model_dump()
 
 

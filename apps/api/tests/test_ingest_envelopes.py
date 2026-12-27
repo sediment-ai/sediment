@@ -164,9 +164,9 @@ def test_events_stored_duplicate_and_skipped_bodies(client: TestClient) -> None:
         "session_id": "sess-ev-env",
         "agent_harness": "pi",
         "file_path": "/repo/a.py",
-        "accepted": True,
-        "explicit": False,
-        "call_id": "call-ev-env",
+        "verdict_kind": "implicit_apply",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "call-ev-env",
         "occurred_at": "2026-07-08T21:55:25+00:00",
     }
     first = client.post(

@@ -120,6 +120,7 @@ def seed_every_fact(engine):
         ("store_edit_observation", "_observation"),
         ("store_rejected_edit", "_rejected_edit"),
         ("store_retry_linkage", "_retry_linkage"),
+        ("store_vendor_retention_observation", "_vendor_retention"),
         ("store_ci_outcome", "_ci_outcome"),
         ("store_push", "_push"),
         ("store_repository_rename", "_repository_rename"),
@@ -224,7 +225,7 @@ def mutation_statements(administrator, role):
         "UPDATE sessions SET session_id=session_id",
         "UPDATE sessions SET org_id=org_id",
         "DELETE FROM sessions",
-        "UPDATE inference_call_aliases SET call_id=call_id",
+        "UPDATE inference_call_aliases SET call_ref_id=call_ref_id",
         "DELETE FROM inference_call_aliases",
         "TRUNCATE inference_call_aliases",
         "UPDATE push_commits SET ordinal=ordinal",
@@ -569,9 +570,7 @@ def test_provisioning_catches_unreconciled_column_drift_after_migration(
         # No migration between 0008 and head restores this column, so
         # provisioning must still fail — now from _verify_known_columns()
         # after migration, not from the premature pre-migration check.
-        connection.exec_driver_sql(
-            "ALTER TABLE developer_decisions DROP COLUMN explicit"
-        )
+        connection.exec_driver_sql("ALTER TABLE retry_linkages DROP COLUMN file_path")
     with pytest.raises(
         role_module().DatabasePrivilegeError, match="unexpected columns"
     ):
@@ -914,7 +913,7 @@ def test_check_on_a_behind_schema_names_only_the_revision(role_database):
     assert result.revision.value == "behind"
     assert [str(failure) for failure in result.failures] == [
         "database schema revision is behind; the supported head is "
-        "0020_session_identity; "
+        "0021_typed_call_refs; "
         "fix: run `sediment db upgrade` with the release that supports this schema"
     ]
 

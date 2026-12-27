@@ -174,8 +174,9 @@ def _conversation(session, steps):
                 output_messages=outputs,
             )
         )
-        for identifier in {model, *(tool.id for tool in tools)}:
-            owners.setdefault(identifier, []).append(fact)
+        # A tool can reuse a model call's text. The namespace keeps them apart.
+        for ref in {("model_call", model), *(("tool_call", t.id) for t in tools)}:
+            owners.setdefault(ref, []).append(fact)
         segments[-1].append((fact, suffix, completion, tools))
 
     decisions, attached, skips = _decisions(session, owners, calls)
@@ -186,29 +187,35 @@ def _decisions(session, owners, calls):
     attached = {c.inference_call_id: [] for c in calls}
     skips = Counter()
     decisions = []
-    for n, alias in enumerate(["shared", "other", f"{session}-0"]):
+    refs = [
+        ("tool_call", "shared"),
+        ("tool_call", "other"),
+        ("tool_call", f"{session}-0"),
+        ("model_call", f"{session}-0"),
+    ]
+    for n, (kind, identifier) in enumerate(refs):
         decision = DeveloperDecision(
             org_id="acme",
             session_id=session,
             decision_id=f"{session}-d{n}",
-            call_id=alias,
+            call_ref_kind=kind,
+            call_ref_id=identifier,
             agent_harness=AgentHarness.CLAUDE_CODE,
             interaction_mode=InteractionMode.AGENT,
             file_path=f"{n}.py",
-            accepted=True,
-            explicit=True,
+            verdict_kind="explicit_accept",
             occurred_at=BASE,
             captured_at=BASE,
         )
         decisions.append(decision)
-        matches = owners.get(alias, [])
+        matches = owners.get((kind, identifier), [])
         if len(matches) == 1:
             attached[matches[0]].append(decision)
         else:
             skips[
-                "ambiguous_decision_call_id"
+                "ambiguous_decision_call_ref"
                 if matches
-                else "unmatched_decision_call_id"
+                else "unmatched_decision_call_ref"
             ] += 1
     return decisions, attached, skips
 

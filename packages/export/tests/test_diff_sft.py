@@ -189,8 +189,11 @@ def _decision(*, accepted: bool, explicit: bool = True) -> DeveloperDecision:
         user_id="dev",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path="math_utils.py",
-        accepted=accepted,
-        explicit=explicit,
+        verdict_kind=(
+            ("explicit_accept" if accepted else "explicit_reject")
+            if explicit
+            else ("implicit_apply" if accepted else "policy_deny")
+        ),
         interaction_mode=InteractionMode.AGENT,
         occurred_at=datetime.now(UTC),
     )

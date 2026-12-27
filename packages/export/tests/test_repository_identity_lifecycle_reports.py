@@ -153,13 +153,13 @@ def _setup(tmp_path, store, *, head_id="101", mirror_head=True):
         **IDENTITY,
     )
     decision = DeveloperDecision(
-        call_id="agent-call",
+        call_ref_kind="model_call",
+        call_ref_id="agent-call",
         org_id=ORG,
         session_id="session",
         agent_harness="codex",
         file_path="fibonacci.py",
-        accepted=True,
-        explicit=True,
+        verdict_kind="explicit_accept",
         interaction_mode="agent",
         occurred_at=AT,
         captured_at=AT,

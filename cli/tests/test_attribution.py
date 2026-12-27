@@ -472,17 +472,15 @@ def test_cursor_successful_write_marks_and_emits_implicit_accept(
     assert authorization == "Bearer cursor-token"
     assert body["schema_version"] == 1
     [event] = body["events"]
-    assert event["occurred_at"]
-    assert {k: v for k, v in event.items() if k != "occurred_at"} == {
+    assert event == {
         "kind": "developer_decision",
         "agent_harness": "cursor",
         "session_id": "cursor-session-1",
         "user_id": "cursor-user",
-        "call_id": "cursor-call-1",
+        "call_ref_kind": "tool_call",
+        "call_ref_id": "cursor-call-1",
         "tool_name": "Write",
-        "file_path": "",
-        "accepted": True,
-        "explicit": False,
+        "verdict_kind": "implicit_apply",
         "interaction_mode": "agent",
     }
     serialized = json.dumps(body)

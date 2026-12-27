@@ -77,14 +77,13 @@ def _inference_call(
     *,
     call_id: str | None = None,
     captured_at: datetime | None = None,
-    provider: GatewayProvider = GatewayProvider.LITELLM,
     tool_calls: list[ToolCallPart] | None = None,
 ) -> InferenceCall:
     return InferenceCall(
         org_id=ORG,
         session_id=session_id,
         user_id="dev",
-        gateway_provider=provider,
+        gateway_provider=GatewayProvider.LITELLM,
         model="claude-sonnet-5",
         input_messages=messages,
         output_messages=[
@@ -116,10 +115,10 @@ def _decision(
         user_id="dev",
         agent_harness=AgentHarness.CLAUDE_CODE,
         file_path=file_path,
-        accepted=accepted,
-        explicit=True,
+        verdict_kind=("explicit_accept" if accepted else "explicit_reject"),
         interaction_mode=InteractionMode.AGENT,
-        call_id=call_id,
+        call_ref_kind=call_id and "model_call",
+        call_ref_id=call_id,
         occurred_at=occurred_at if occurred_at is not None else _at(0),
     )
 
@@ -303,7 +302,7 @@ def test_decision_joins_to_its_turn_by_call_id(tmp_path: Path, postgres_store) -
     accept = _decision("s1", "r2", accepted=True)
     store.store_decision(accept)
     # A keyless decision (no call_id) can never join.
-    store.store_decision(_decision("s1", None, accepted=False, file_path=""))
+    store.store_decision(_decision("s1", None, accepted=False, file_path=None))
 
     turns = derive_rollouts(store, _mirrors(tmp_path), ORG)[0].segments[0]
     by_id = {t.inference_call_id: t for t in turns}
@@ -314,19 +313,16 @@ def test_decision_joins_to_its_turn_by_call_id(tmp_path: Path, postgres_store) -
 def test_ambiguous_call_id_is_dropped_not_misattributed(
     tmp_path: Path, postgres_store
 ) -> None:
-    # Unique-or-drop: a call_id resolving to more than one turn cannot be
-    # bound to any of them. Two completions share "dup" across providers (the
-    # UNIQUE index is per provider, so both persist); the decision keyed on it
-    # attaches to neither.
+    # Unique-or-drop: a reference that two turns carry binds to neither. Two
+    # calls can repeat a tool call ID, because storage never deduplicates on it.
     store = postgres_store
     store.store_inference_call(
         _inference_call(
             "s1",
             [_msg("user", "a")],
             FIB_OUT,
-            call_id="dup",
+            tool_calls=[ToolCallPart(id="dup", name="Edit")],
             captured_at=_at(0),
-            provider=GatewayProvider.LITELLM,
         )
     )
     store.store_inference_call(
@@ -334,17 +330,18 @@ def test_ambiguous_call_id_is_dropped_not_misattributed(
             "s1",
             [_msg("user", "b")],
             CART_OUT,
-            call_id="dup",
+            tool_calls=[ToolCallPart(id="dup", name="Edit")],
             captured_at=_at(1),
-            provider=GatewayProvider.PORTKEY,
         )
     )
-    store.store_decision(_decision("s1", "dup"))
+    store.store_decision(
+        _decision("s1", "dup").model_copy(update={"call_ref_kind": "tool_call"})
+    )
 
     result = derive_rollout_result(store, _mirrors(tmp_path), ORG)
     r = result.rollouts[0]
     assert all(t.decisions == () for seg in r.segments for t in seg)
-    assert result.skipped == {"ambiguous_decision_call_id": 1}
+    assert result.skipped == {"ambiguous_decision_call_ref": 1}
 
 
 # ── cache_control normalization ───────────────────────────────────────────
@@ -1141,7 +1138,7 @@ def test_foundation_typed_continuity_retains_turns_and_counts_boundaries(
         expected_messages[1].parts[0].arguments = {"numbers": [None, None, None]}
         assert rollout.segments[-1][-1].ingest_transformations
     assert rollout.segments[-1][-1].new_messages == expected_messages
-    assert rollout.provenance.policy_version == "5"
+    assert rollout.provenance.policy_version == "6"
 
 
 def test_foundation_fragmentation_determinism_and_default_policy(
@@ -1169,7 +1166,7 @@ def test_foundation_fragmentation_determinism_and_default_policy(
     assert expected.fragmented == {"prior_output_not_replayed": 1}
     assert derive_rollout_result(forward, mirrors, ORG) == expected
     assert derive_rollout_result(shuffled, mirrors, ORG) == expected
-    assert RolloutPolicy().policy_version == "5"
+    assert RolloutPolicy().policy_version == "6"
 
 
 def test_rollout_intentionally_checks_ambiguity_within_each_session(
@@ -1181,12 +1178,9 @@ def test_rollout_intentionally_checks_ambiguity_within_each_session(
             [_msg("user", session)],
             FIB_OUT,
             call_id="shared",
-            provider=provider,
             captured_at=_at(index),
         )
-        for index, (session, provider) in enumerate(
-            [("s1", GatewayProvider.LITELLM), ("s2", GatewayProvider.PORTKEY)]
-        )
+        for index, session in enumerate(("s1", "s2"))
     ]
     decision = _decision("s1", "shared")
     for call in calls:
@@ -1204,7 +1198,7 @@ def test_rollout_intentionally_checks_ambiguity_within_each_session(
     }
     assert decisions == {"s1": [decision], "s2": []}
     assert result.skipped == {}
-    assert all(row.provenance.policy_version == "5" for row in result.rollouts)
+    assert all(row.provenance.policy_version == "6" for row in result.rollouts)
 
 
 def test_public_rollout_observation_identity_boundary_and_permutation(

@@ -211,6 +211,7 @@ def test_payload_emits_canonical_content_names() -> None:
         "tool_name": "Edit",
         "file_path": "/repo/app.py",
         "time_unix_nano": 1,
+        "observed_at": "2026-07-24T01:00:00+00:00",
         "applied_text": "canonical applied",
         "observed_file_text": "canonical observed",
     }
@@ -336,7 +337,7 @@ def test_payload_cross_pins_with_server_translator(tmp_path: Path) -> None:
     assert not validated.skips
     [outcome] = validated.edit_observations
     assert outcome.session_id == "sess-42"
-    assert outcome.call_id == "toolu-1"
+    assert outcome.call_ref_id == "toolu-1"
     assert outcome.file_path == str(target)
     assert (outcome.applied_text, outcome.observed_file_text) == (
         "original text",
@@ -595,7 +596,7 @@ def test_codex_multi_file_reingestion_is_idempotent_and_joins_retention(
 ) -> None:
     from sediment_capture import validate_native_events
     from sediment_core import DeveloperDecision, InteractionMode
-    from sediment_derive.survival import attach_edit_retention
+    from sediment_derive.survival import derive_edit_retention
     from sediment_derive.survival_scoring import four_gram_containment
 
     first = tmp_path / "calc.py"
@@ -622,7 +623,7 @@ def test_codex_multi_file_reingestion_is_idempotent_and_joins_retention(
     assert not validated.skips
     facts = validated.edit_observations
     assert {fact.file_path for fact in facts} == {"calc.py", "util.py"}
-    assert all(fact.call_id == "call-multi" for fact in facts)
+    assert all(fact.call_ref_id == "call-multi" for fact in facts)
 
     assert sum(postgres_store.store_edit_observation(fact) for fact in facts) == 2
     assert sum(postgres_store.store_edit_observation(fact) for fact in facts) == 0
@@ -637,10 +638,10 @@ def test_codex_multi_file_reingestion_is_idempotent_and_joins_retention(
             session_id="sess-codex",
             agent_harness=AgentHarness.CODEX,
             file_path=name,
-            accepted=True,
-            explicit=False,
+            verdict_kind="implicit_apply",
             interaction_mode=InteractionMode.AGENT,
-            call_id="call-multi",
+            call_ref_kind="tool_call",
+            call_ref_id="call-multi",
             occurred_at=facts[0].occurred_at,
         )
         for name in ("calc.py", "util.py")
@@ -649,8 +650,10 @@ def test_codex_multi_file_reingestion_is_idempotent_and_joins_retention(
         fact.model_copy(update={"file_path": str(tmp_path / fact.file_path)})
         for fact in facts
     ]
-    filled = attach_edit_retention(decisions, absolute, four_gram_containment)
-    assert {d.file_path: d.edit_retention_score for d in filled} == {
+    retentions = derive_edit_retention(decisions, absolute, four_gram_containment)
+    assert {
+        d.file_path: retentions[d.decision_id].edit_retention_score for d in decisions
+    } == {
         "calc.py": 1.0,
         "util.py": 1.0,
     }
@@ -670,7 +673,9 @@ def test_codex_shell_patch_predicate_matches_the_decision_translator() -> None:
         "*** End Patch\n"
         "PATCH"
     )
-    assert mod._codex_shell_patch(heredoc) == [("calc.py", "calc.py", "value = True")]
+    assert mod._codex_shell_patch(heredoc) == [
+        ("calc.py", "calc.py", "value = True", "replace")
+    ]
     assert mod._codex_shell_patch("echo apply_patch <<'PATCH'") is None
     assert (
         mod._codex_shell_patch(
@@ -700,8 +705,11 @@ def test_payload_privacy_contract(tmp_path: Path, monkeypatch) -> None:
     assert set(event) == {
         "kind",
         "session_id",
-        "call_id",
+        "call_ref_kind",
+        "call_ref_id",
         "tool_name",
+        "operation",
+        "observed_at",
         "file_path",
         "applied_text",
         "observed_file_text",
@@ -1803,8 +1811,10 @@ def test_payload_carries_both_record_types(tmp_path: Path, monkeypatch) -> None:
     assert set(refused) == {
         "kind",
         "session_id",
-        "call_id",
+        "call_ref_kind",
+        "call_ref_id",
         "tool_name",
+        "operation",
         "file_path",
         "proposed",
         "agent_harness",
@@ -1831,10 +1841,12 @@ def test_rejected_payload_cross_pins_with_server_translator() -> None:
     observations = validated.edit_observations
     [rejected] = validated.rejected_edits
     assert rejected.session_id == "sess-42"
-    assert rejected.call_id == "toolu-no"
+    assert rejected.call_ref_id == "toolu-no"
     assert rejected.proposed == "def worse(): ..."
     assert rejected.file_path == "/repo/app.py"
-    assert rejected.raw == {"tool_name": "Edit"}
+    assert rejected.tool_name == "Edit"
+    assert rejected.operation == "replace"
+    assert rejected.raw == {}
     # A refusal is not an edit observation — no fabricated pair rides along.
     assert observations == []
 
@@ -1975,7 +1987,7 @@ def test_end_to_end_hook_ships_refusals_too(tmp_path: Path, capture_server) -> N
     assert "rejected_edit" in kinds, "refusals lost on the real path"
     refused = next(e for e in events if e["kind"] == "rejected_edit")
     assert refused["proposed"] == "def refused(): ..."
-    assert refused["call_id"] == "toolu-no"
+    assert refused["call_ref_id"] == "toolu-no"
 
 
 def test_refusal_only_session_still_posts(tmp_path: Path, capture_server) -> None:
@@ -2063,7 +2075,7 @@ def test_codex_native_variants_preserve_authored_increment_and_retention(tmp_pat
     assert not validated.skips
     facts = validated.edit_observations
     assert len(facts) == 2
-    updated = next(fact for fact in facts if fact.call_id == "native-update")
+    updated = next(fact for fact in facts if fact.call_ref_id == "native-update")
     assert (
         four_gram_containment(updated.applied_text, updated.observed_file_text) == 1.0
     )
@@ -2407,8 +2419,10 @@ def _large_transcript(tmp_path, count=32):
                 "session_id": "sess-1",
                 "agent_harness": "claude-code",
                 "file_path": str(target),
-                "call_id": call_id,
+                "call_ref_kind": "tool_call",
+                "call_ref_id": call_id,
                 "tool_name": "Edit",
+                "operation": "replace",
                 "applied_text": "X",
                 "observed_file_text": observed,
                 "occurred_at": "2026-07-24T01:00:00+00:00",
@@ -2438,9 +2452,9 @@ def test_32_observation_hook_posts_complete_bounded_requests(tmp_path, capture_s
     assert all(len(body) <= MAX_ENTRY_BYTES for body in _Capture.bodies)
     decoded = [json.loads(body) for body in _Capture.bodies]
     assert all(payload["schema_version"] == 1 for payload in decoded)
-    assert [
-        event for payload in decoded for event in payload["events"]
-    ] == expected_with_user
+    events = [event for payload in decoded for event in payload["events"]]
+    assert all(event.pop("observed_at") for event in events)
+    assert events == expected_with_user
 
 
 @pytest.mark.parametrize("headroom", [0, -1])
@@ -2472,6 +2486,7 @@ def test_transcript_packing_preserves_mixed_records_and_encodes_each_once(monkey
             "tool_name": "Edit",
             "file_path": "a.py",
             "applied_text": "é\\\n",
+            "observed_at": "2026-07-24T01:00:00+00:00",
             "observed_file_text": '"kept"',
             "external_lines_added": 2,
             "external_lines_removed": 0,
@@ -2566,7 +2581,7 @@ def _small_emission(tmp_path, monkeypatch, count=4):
             )
         ),
     )
-    monkeypatch.setattr(mod.delivery, "MAX_ENTRY_BYTES", 450)
+    monkeypatch.setattr(mod.delivery, "MAX_ENTRY_BYTES", 560)
     return target, transcript
 
 
@@ -2739,9 +2754,9 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
         assert len(originals) == 2
         assert received == []
         assert not list(delta_cache.rglob("*.json"))
-        assert [
-            event for body in originals for event in json.loads(body)["events"]
-        ] == expected
+        events = [event for body in originals for event in json.loads(body)["events"]]
+        assert all(event.pop("observed_at") for event in events)
+        assert events == expected
         target.write_text("changed after enqueue")
         transcript.unlink()
 
@@ -2761,7 +2776,7 @@ def test_multirequest_process_replay_preserves_postgres_facts_after_lost_ack(
         assert received == originals
         retained = postgres_store.read_edit_observations("acme")
         assert len(retained) == 32
-        assert {fact.call_id for fact in retained} == {
+        assert {fact.call_ref_id for fact in retained} == {
             f"large-{index}" for index in range(32)
         }
         assert all(
@@ -2830,7 +2845,7 @@ def test_buffered_transcript_replays_original_observation(
     [(_, _, payload)] = _Capture.requests
     [event] = payload["events"]
     assert event["observed_file_text"] == "captured\n"
-    assert event["call_id"] == "toolu-1"
+    assert event["call_ref_id"] == "toolu-1"
     assert event["session_id"] == "sess-1"
     assert event["occurred_at"] == "2026-07-24T01:00:00+00:00"
 
@@ -2866,7 +2881,7 @@ def test_storage_fault_clears_snapshots_only_after_direct_acknowledgment(
         event = _Capture.requests[0][2]["events"][0]
         assert event["observed_file_text"] == "captured\n"
         assert event["session_id"] == "sess-1"
-        assert event["call_id"] == "toolu-1"
+        assert event["call_ref_id"] == "toolu-1"
         assert event["occurred_at"] == "2026-07-24T01:00:00+00:00"
     assert list(directory.iterdir()) == []
 
@@ -3411,7 +3426,7 @@ def test_multiedit_payload_ships_edit_part_index(tmp_path: Path) -> None:
     events = payload["events"]
     assert len(events) == 2
     for index, event in enumerate(events):
-        assert event["call_id"] == "toolu-wire"
+        assert event["call_ref_id"] == "toolu-wire"
         assert event["edit_part_index"] == index
 
 

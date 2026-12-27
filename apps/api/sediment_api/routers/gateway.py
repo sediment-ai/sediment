@@ -69,7 +69,6 @@ class GatewayIngestRequest(BaseModel):
     responses=BODY_TOO_LARGE
     | DATABASE_UNAVAILABLE
     | {
-        400: {"description": "`provider` names a gateway with no adapter."},
         409: {
             "description": (
                 "Primary and natural Inference call identities conflict; `detail.code` is "
@@ -83,22 +82,11 @@ def ingest_gateway(
     source: AttestationSource = Depends(require_ingest("ingest:gateway")),
     store: FactStore = Depends(get_store),
 ) -> IngestReceipt | IngestSkipped:
-    adapter = ADAPTERS.get(body.provider)
-    if adapter is None:
-        raise HTTPException(
-            status_code=400, detail=f"Unsupported provider: {body.provider}"
-        )
-
+    adapter = ADAPTERS[body.provider]
     session_id, user_id = body.session_id, body.user_id
     if session_id is None or user_id is None:
-        # Server-side resolution is LiteLLM-SLO-specific: another
-        # provider's payload must never have those heuristics run over it —
-        # its missing ids go straight to the no_session skip.
-        identity = (
-            resolve_identity(body.payload)
-            if body.provider == GatewayProvider.LITELLM
-            else None
-        )
+        # These heuristics read LiteLLM's payload. A second gateway needs its own.
+        identity = resolve_identity(body.payload)
         if identity is not None:
             session_id = session_id or identity.session_id
             user_id = user_id or identity.user_id

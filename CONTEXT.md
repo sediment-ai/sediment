@@ -20,7 +20,7 @@ When the source says the event happened, or null when it doesn't say. _Avoid:_ f
 The aggregate root for developer Facts. The table holds only the organization and Session ID. Visible Facts determine whether a Session exists, its earliest and latest receipt times and its user. Multiple known users clear `user_id` and set `user_id_conflict` until the conflict leaves the visible evidence. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 
 ### Training bundle
-A frozen Derivation run for offline export. [Bundle v7](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities, historical alias witnesses and evidence for the repositories it names.
+A frozen Derivation run for offline export. [Bundle v8](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities and evidence for the repositories it names.
 
 ### Inference call (`InferenceCall`)
 One model exchange with ordered, typed input and output messages. _Avoid:_ "completion" for the Fact, "log", "trace", "request", "gateway event".
@@ -32,10 +32,10 @@ The storage guard replaces recognized keys and bearer credentials with `[REDACTE
 The audit of one change that capture made to content: a redaction, or a replacement for a value that PostgreSQL can't store. Changed content doesn't train. _Avoid:_ copying the original value into it.
 
 ### Model call id (`model_call_id`)
-The model service's identifier for an Inference call. When present, it supports deduplication. _Avoid:_ `call_id` for this field, because that name also appears on developer decisions.
+The model service's identifier for an Inference call. When present, it supports deduplication within its Session. _Avoid:_ `call_id`, which doesn't say which namespace it means.
 
-### Decision call id (`DeveloperDecision.call_id`)
-The agent's reference to a model or tool call. For Attributed completions and reports, check that the identifier uniquely matches an Inference call across the supplied candidates before checking organization and Session. Rollout attachment checks uniqueness within the Session. _Avoid:_ assuming this field occupies only the model-call namespace.
+### Call reference (`call_ref_kind`, `call_ref_id`)
+A pointer from a decision or an edit to one call in the same Session. The kind is `model_call` or `tool_call`. It attaches only when exactly one visible call in the Session has that ID in that namespace. _Avoid:_ guessing a missing kind; matching equal text across namespaces or Sessions; narrowing to a cohort before checking uniqueness.
 
 ### Tool-call part (`ToolCallPart`)
 An ordered response part with `type="tool_call"`, `id`, `name`, and `arguments`. _Avoid:_ "function call" (the OpenAI wire name for one source shape, not the normalized part), `input` on the canonical contract.
@@ -47,7 +47,7 @@ A readable `type="reasoning"` part with `content`. Opaque continuation data stay
 A source adapter that maps wire data to normalized Facts. _Avoid:_ "parser" (a translator normalizes onto the Fact shape, not merely parses the wire payload).
 
 ### Keyed / keyless Fact
-A keyed Fact has a natural key for a UNIQUE index. Keyless Facts insert freely.
+A source-keyed Fact carries the producer's event ID. A naturally keyed Fact has other fields that name only one occurrence. A UNIQUE index enforces both. Keyless Facts insert freely, because nothing proves that two deliveries are one event. A reused event ID with different content is a `source_event_conflict`, not a duplicate. See the [identity matrix](docs/adr/0003-database-enforced-fact-identity.md#identity-matrix). _Avoid:_ an identity made from a receipt time, a missing field or a payload digest.
 
 ### Agent harness (`AgentHarness`, `agent_harness`)
 The coding agent that captured a decision, observation, refusal, or retry. _Avoid:_ bare `source` for this provenance.
@@ -56,16 +56,19 @@ The coding agent that captured a decision, observation, refusal, or retry. _Avoi
 The edit interface, either `agent` or `inline`. _Avoid:_ `surface`, harness names as interaction modes.
 
 ### Developer decision (`DeveloperDecision`)
-An explicit human or implicit accept or reject of a proposed change. _Avoid:_ "feedback", "signal" (retired "developer signal").
+What happened to a proposed change. Its `verdict_kind` says who decided. A person gives `explicit_accept` or `explicit_reject`. The harness gives `implicit_apply` without asking. A configured rule gives `policy_deny`, and an automated classifier gives `auto_classifier_deny`. _Avoid:_ treating a denial by a rule or classifier as human judgment; treating an automatic apply as approval; "feedback", "signal" (retired "developer signal").
 
 ### Edit observation (`EditObservation`)
-The applied replacement and the later file contents for one edit. _Avoid:_ "edit outcome", "survival fact". The score is derived unless Copilot supplies its vendor grade on the decision.
+One part of an applied edit and the file contents at one later moment. A later reading is another observation. The `operation` is `create`, `replace`, `delete` or `rename`. _Avoid:_ "edit outcome", "survival fact"; claiming `create` when the source doesn't say that the file was new.
+
+### Vendor retention observation (`VendorRetentionObservation`)
+A retention score that a vendor measured and reported, with its metric and window. _Avoid:_ reading it as a decision or as human approval.
 
 ### External line counts (`external_lines_added` / `external_lines_removed`)
 Counts of lines changed outside agent edits during an observation window. Missing coverage leaves counts absent. _Avoid:_ "human edits" and "manual corrections". Never read absent as zero.
 
 ### Rejected edit (`RejectedEdit`)
-The proposed text of an edit that a developer refused. _Avoid:_ "failed edit", because a tool failure is not a refusal. Do not assume it is already a DPO rejected side.
+One part of the proposed text of an edit that a developer refused. _Avoid:_ "failed edit", because a tool failure is not a refusal. Do not assume it is already a DPO rejected side.
 
 ### Retry linkage (`RetryLinkage`)
 A human refusal and a later accepted retry in the same Session and Agent harness. _Avoid:_ "retry pair" when referring to the Fact, and any claim that the relationship is a training label.
@@ -76,8 +79,8 @@ The platform's report of Session CPU and memory limits. _Avoid:_ "resource reque
 ### Allocation source (`ComputeAllocationSource`, `allocation_source`)
 Who chose the allocation. Compare sources separately to limit selection bias. _Avoid:_ reading an `agent_request` difference as the effect of compute.
 
-### Edit retention score (`edit_retention_score`)
-The fraction of applied text retained, from 0 to 1. Copilot can supply its own grade. _Avoid:_ `survival_rate` or `survival_window_ms` as normalized Fact fields; those names describe vendor wire data, not the canonical value.
+### Edit retention score (`EditRetention`, `edit_retention_score`)
+The derived fraction of applied text retained, from 0 to 1. A Vendor retention observation supplies it when one exists. _Avoid:_ `survival_rate` or `survival_window_ms` as normalized Fact fields; those names describe vendor wire data, not the canonical value.
 
 ### Fate (`Fate`, `EditFate`)
 A diagnostic classification of retention as `deleted`, `partially_modified`, or `unmodified`. _Avoid:_ treating Fate as a training label or interpreting external line changes as human changes.

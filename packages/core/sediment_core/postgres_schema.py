@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
+from typing import get_args
 
 from sqlalchemy import (
     BigInteger,
@@ -23,7 +26,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     and_,
-    func,
     or_,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSON, array
@@ -35,13 +37,17 @@ from .models import (
     AttestationSource,
     CIProvider,
     CIResult,
+    CallRefKind,
     ComputeAllocationSource,
+    DecisionVerdictKind,
+    EditOperation,
     FactTable,
     ForgeProvider,
     GatewayProvider,
     InteractionMode,
     PushCommitCoverage,
     QuarantineAction,
+    VendorRetentionMetric,
 )
 
 
@@ -156,6 +162,104 @@ def _session_fact_checks(
             )
         )
     return checks
+
+
+def _call_reference(*, nullable: bool = False) -> list[Column]:
+    return [
+        Column("call_ref_kind", Text, nullable=nullable),
+        Column("call_ref_id", Text, nullable=nullable),
+    ]
+
+
+def _call_ref_kind_check(prefix: str, column: str = "call_ref_kind"):
+    kinds = ", ".join(f"{kind!r}" for kind in get_args(CallRefKind))
+    return CheckConstraint(f"{column} IN ({kinds})", name=f"ck_{prefix}_{column}")
+
+
+def _edit_checks(prefix: str) -> list[CheckConstraint]:
+    """Checks on the columns that every Fact about one edit shares."""
+    return [
+        _call_ref_kind_check(prefix),
+        CheckConstraint(
+            _nullable_non_empty_sql("source_event_id"),
+            name=f"ck_{prefix}_source_event_id",
+        ),
+        CheckConstraint(
+            _nullable_non_empty_sql("call_ref_id"), name=f"ck_{prefix}_call_ref_id"
+        ),
+        # Exact, so padding stays part of the name. Absence is NULL, never ''.
+        CheckConstraint("file_path <> ''", name=f"ck_{prefix}_file_path"),
+    ]
+
+
+def _edit_part_columns() -> list[Column]:
+    return [
+        Column("tool_name", Text),
+        Column("operation", Text, nullable=False),
+        Column("file_path", Text, nullable=False),
+        Column("edit_part_index", BigInteger),
+    ]
+
+
+def _edit_part_checks(prefix: str) -> list[CheckConstraint]:
+    return [
+        CheckConstraint("tool_name <> ''", name=f"ck_{prefix}_tool_name"),
+        CheckConstraint(
+            _enum_sql("operation", EditOperation), name=f"ck_{prefix}_operation"
+        ),
+        CheckConstraint(
+            "edit_part_index IS NULL OR edit_part_index >= 0",
+            name=f"ck_{prefix}_edit_part_index",
+        ),
+    ]
+
+
+@dataclass(frozen=True)
+class SessionFactKey:
+    """One way that a Session Fact proves its identity (ADR 0003).
+
+    ``applies`` takes any relation's columns, so the UNIQUE index and the lookup
+    of a retained row share one rule. ``optional`` names the components whose
+    absence is itself equal to another absence. The rule excludes a NULL in the
+    others.
+    """
+
+    name: str
+    columns: tuple[str, ...]
+    applies: Callable[[object], object]
+    optional: frozenset[str] = frozenset()
+    source: bool = False
+
+
+SESSION_FACT_KEYS: dict[str, tuple[SessionFactKey, ...]] = {}
+
+
+def _session_fact_keys(table: Table, *keys: SessionFactKey) -> None:
+    for key in keys:
+        applies = key.applies(table.c)
+        Index(
+            key.name,
+            *(table.c[column] for column in key.columns),
+            unique=True,
+            postgresql_nulls_not_distinct=bool(key.optional),
+            **({} if applies is None else {"postgresql_where": applies}),
+        )
+    SESSION_FACT_KEYS[table.name] = keys
+
+
+# A producer's event ID means nothing outside its organization, harness and Session.
+_EVENT_SCOPE = ("org_id", "agent_harness", "session_id")
+
+
+def _source_key(name: str, *parts: str, optional: set[str]) -> SessionFactKey:
+    """One event can emit several Facts, which ``parts`` tell apart."""
+    return SessionFactKey(
+        name,
+        (*_EVENT_SCOPE, "source_event_id", *parts),
+        lambda c: c.source_event_id.is_not(None),
+        optional=frozenset(optional),
+        source=True,
+    )
 
 
 def _session_time_index(
@@ -283,7 +387,6 @@ inference_calls = Table(
     Column("output_tokens", BigInteger),
     Column("duration_ms", BigInteger),
     Column("model_call_id", Text),
-    Column("call_alias_count", BigInteger, nullable=False),
     Column("observed_at", DateTime(timezone=True), nullable=False),
     Column("occurred_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
@@ -292,9 +395,6 @@ inference_calls = Table(
     *(
         _content_bytes(column)
         for column in ("input_messages", "output_messages", "raw")
-    ),
-    CheckConstraint(
-        "call_alias_count >= 0", name="ck_inference_calls_call_alias_count"
     ),
     *_session_fact_checks("inference_calls", "inference_call_id"),
     CheckConstraint(
@@ -312,9 +412,11 @@ inference_calls = Table(
         name="ck_inference_calls_model_call_id",
     ),
 )
+# The gateway assigns the ID. Two Sessions can carry the same one.
 Index(
     "uq_inference_calls_model_call",
     inference_calls.c.org_id,
+    inference_calls.c.session_id,
     inference_calls.c.gateway_provider,
     inference_calls.c.model_call_id,
     unique=True,
@@ -349,20 +451,35 @@ inference_call_aliases = Table(
     ),
     Column("ordinal", BigInteger, nullable=False),
     Column("org_id", Text, nullable=False),
-    Column("call_id", Text, nullable=False),
+    Column("session_id", Text, nullable=False),
+    Column("alias_kind", Text, nullable=False),
+    Column("call_ref_id", Text, nullable=False),
     PrimaryKeyConstraint(
         "inference_call_id", "ordinal", name="pk_inference_call_aliases"
     ),
     CheckConstraint("ordinal >= 0", name="ck_inference_call_aliases_ordinal"),
     CheckConstraint(_org_sql(), name="ck_inference_call_aliases_org_id"),
     CheckConstraint(
-        _non_empty_sql("call_id"), name="ck_inference_call_aliases_call_id"
+        _non_empty_sql("session_id"), name="ck_inference_call_aliases_session_id"
+    ),
+    _call_ref_kind_check("inference_call_aliases", "alias_kind"),
+    CheckConstraint(
+        _non_empty_sql("call_ref_id"), name="ck_inference_call_aliases_call_ref_id"
     ),
 )
+# Neither ID has a length ceiling, and a B-tree entry stops at 2,704 bytes. A
+# hash entry fits every ID. Equality on the array still decides each match.
 Index(
     "ix_inference_call_aliases_lookup",
     Grouping(
-        array([inference_call_aliases.c.org_id, inference_call_aliases.c.call_id])
+        array(
+            [
+                inference_call_aliases.c.org_id,
+                inference_call_aliases.c.session_id,
+                inference_call_aliases.c.alias_kind,
+                inference_call_aliases.c.call_ref_id,
+            ]
+        )
     ),
     postgresql_using="hash",
 )
@@ -375,19 +492,28 @@ developer_decisions = Table(
     Column("session_id", Text, nullable=False),
     Column("user_id", Text),
     Column("agent_harness", Text, nullable=False),
-    Column("file_path", Text, nullable=False),
-    Column("accepted", Boolean, nullable=False),
-    Column("explicit", Boolean, nullable=False),
+    Column("source_event_id", Text),
+    Column("verdict_kind", Text, nullable=False),
     Column("interaction_mode", Text, nullable=False),
+    Column("file_path", Text),
+    Column("tool_name", Text),
     Column("commit_sha", Text),
-    Column("call_id", Text),
-    Column("edit_retention_score", Float),
-    Column("observation_delay_ms", BigInteger),
-    Column("occurred_at", DateTime(timezone=True), nullable=False),
+    *_call_reference(nullable=True),
+    Column("occurred_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
     Column("raw", JSON, nullable=False),
     _transformations(),
     *_session_fact_checks("decisions", "decision_id", with_harness=True),
+    *_edit_checks("decisions"),
+    CheckConstraint(
+        "(call_ref_kind IS NULL) = (call_ref_id IS NULL)",
+        name="ck_decisions_call_ref_complete",
+    ),
+    CheckConstraint(
+        _enum_sql("verdict_kind", DecisionVerdictKind),
+        name="ck_decisions_verdict_kind",
+    ),
+    CheckConstraint("tool_name <> ''", name="ck_decisions_tool_name"),
     CheckConstraint(
         _enum_sql("interaction_mode", InteractionMode),
         name="ck_decisions_interaction_mode",
@@ -396,48 +522,41 @@ developer_decisions = Table(
         f"commit_sha IS NULL OR ({_sha_sql('commit_sha')})",
         name="ck_decisions_commit_sha",
     ),
-    CheckConstraint(_nullable_non_empty_sql("call_id"), name="ck_decisions_call_id"),
-    CheckConstraint(
-        "edit_retention_score IS NULL OR edit_retention_score BETWEEN 0.0 AND 1.0",
-        name="ck_decisions_edit_retention_score",
-    ),
-    CheckConstraint(
-        "observation_delay_ms IS NULL OR observation_delay_ms >= 0",
-        name="ck_decisions_observation_delay_ms",
-    ),
 )
-Index(
-    "uq_decisions_keyed",
-    developer_decisions.c.org_id,
-    developer_decisions.c.agent_harness,
-    developer_decisions.c.session_id,
-    developer_decisions.c.accepted,
-    developer_decisions.c.explicit,
-    developer_decisions.c.interaction_mode,
-    developer_decisions.c.occurred_at,
-    developer_decisions.c.call_id,
-    unique=True,
-    postgresql_where=and_(
-        developer_decisions.c.call_id.is_not(None),
-        developer_decisions.c.agent_harness == AgentHarness.CLAUDE_CODE.value,
+_session_fact_keys(
+    developer_decisions,
+    _source_key("uq_decisions_source", "file_path", optional={"file_path"}),
+    # One instant holds one verdict on a named call or file.
+    SessionFactKey(
+        "uq_decisions_timed",
+        (
+            *_EVENT_SCOPE,
+            "occurred_at",
+            "call_ref_kind",
+            "call_ref_id",
+            "file_path",
+            "verdict_kind",
+            "interaction_mode",
+        ),
+        lambda c: and_(
+            c.source_event_id.is_(None),
+            c.occurred_at.is_not(None),
+            or_(c.call_ref_id.is_not(None), c.file_path.is_not(None)),
+        ),
+        optional=frozenset({"call_ref_kind", "call_ref_id", "file_path"}),
     ),
-)
-Index(
-    "uq_decisions_natural",
-    developer_decisions.c.org_id,
-    developer_decisions.c.agent_harness,
-    developer_decisions.c.session_id,
-    developer_decisions.c.file_path,
-    developer_decisions.c.accepted,
-    developer_decisions.c.explicit,
-    developer_decisions.c.interaction_mode,
-    developer_decisions.c.occurred_at,
-    func.coalesce(developer_decisions.c.call_id, ""),
-    func.coalesce(developer_decisions.c.observation_delay_ms, -1),
-    unique=True,
-    postgresql_where=or_(
-        developer_decisions.c.call_id.is_(None),
-        developer_decisions.c.agent_harness != AgentHarness.CLAUDE_CODE.value,
+    # A tool call applies its change to a file once, so it needs no time. A
+    # person can answer twice, so an untimed gesture has no key.
+    SessionFactKey(
+        "uq_decisions_applied",
+        (*_EVENT_SCOPE, "call_ref_id", "file_path"),
+        lambda c: and_(
+            c.source_event_id.is_(None),
+            c.occurred_at.is_(None),
+            c.call_ref_kind == "tool_call",
+            c.verdict_kind == DecisionVerdictKind.IMPLICIT_APPLY.value,
+        ),
+        optional=frozenset({"file_path"}),
     ),
 )
 _session_time_index("ix_decisions_session_time", developer_decisions, "decision_id")
@@ -450,38 +569,62 @@ edit_observations = Table(
     Column("session_id", Text, nullable=False),
     Column("user_id", Text),
     Column("agent_harness", Text, nullable=False),
-    Column("file_path", Text, nullable=False),
-    Column("call_id", Text, nullable=False),
+    Column("source_event_id", Text),
+    *_call_reference(),
+    *_edit_part_columns(),
     Column("applied_text", Text, nullable=False),
+    Column("removed_text", Text),
+    Column("context_before", Text),
+    Column("context_after", Text),
+    Column("context_coverage", Text, nullable=False),
     Column("observed_file_text", Text, nullable=False),
-    Column("edit_part_index", BigInteger),
     Column("external_lines_added", BigInteger),
     Column("external_lines_removed", BigInteger),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
+    Column("observed_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
     Column("raw", JSON, nullable=False),
     _transformations(),
     *_session_fact_checks("edit_observations", "observation_id", with_harness=True),
-    CheckConstraint(_non_empty_sql("call_id"), name="ck_edit_observations_call_id"),
+    *_edit_checks("edit_observations"),
+    *_edit_part_checks("edit_observations"),
+    CheckConstraint(
+        "CASE context_coverage "
+        "WHEN 'complete' THEN num_nulls(context_before, context_after) = 0 "
+        "WHEN 'partial' THEN num_nulls(context_before, context_after) < 2 "
+        "WHEN 'unknown' THEN num_nulls(context_before, context_after) = 2 "
+        "ELSE false END",
+        name="ck_edit_observations_context_coverage",
+    ),
     CheckConstraint(
         "(external_lines_added IS NULL OR external_lines_added >= 0) AND "
         "(external_lines_removed IS NULL OR external_lines_removed >= 0)",
         name="ck_edit_observations_external_counts",
     ),
-    CheckConstraint(
-        "edit_part_index IS NULL OR edit_part_index >= 0",
-        name="ck_edit_observations_edit_part_index",
-    ),
 )
-Index(
-    "uq_edit_observations_call",
-    edit_observations.c.org_id,
-    edit_observations.c.agent_harness,
-    edit_observations.c.session_id,
-    edit_observations.c.call_id,
-    edit_observations.c.file_path,
-    func.coalesce(edit_observations.c.edit_part_index, -1),
-    unique=True,
+_session_fact_keys(
+    edit_observations,
+    _source_key(
+        "uq_edit_observations_source",
+        "file_path",
+        "edit_part_index",
+        optional={"edit_part_index"},
+    ),
+    # One read of the file per edit part and instant. A producer that sends no
+    # ``observed_at`` claims a single observation of each part.
+    SessionFactKey(
+        "uq_edit_observations_snapshot",
+        (
+            *_EVENT_SCOPE,
+            "call_ref_kind",
+            "call_ref_id",
+            "file_path",
+            "edit_part_index",
+            "observed_at",
+        ),
+        lambda c: c.source_event_id.is_(None),
+        optional=frozenset({"edit_part_index", "observed_at"}),
+    ),
 )
 _session_time_index(
     "ix_edit_observations_session_time", edit_observations, "observation_id"
@@ -495,25 +638,105 @@ rejected_edits = Table(
     Column("session_id", Text, nullable=False),
     Column("user_id", Text),
     Column("agent_harness", Text, nullable=False),
-    Column("file_path", Text, nullable=False),
-    Column("call_id", Text, nullable=False),
+    Column("source_event_id", Text),
+    *_call_reference(),
+    *_edit_part_columns(),
     Column("proposed", Text, nullable=False),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
     Column("raw", JSON, nullable=False),
     _transformations(),
     *_session_fact_checks("rejected_edits", "rejection_id", with_harness=True),
-    CheckConstraint(_non_empty_sql("call_id"), name="ck_rejected_edits_call_id"),
+    *_edit_checks("rejected_edits"),
+    *_edit_part_checks("rejected_edits"),
 )
-Index(
-    "uq_rejected_edits_call",
-    rejected_edits.c.org_id,
-    rejected_edits.c.agent_harness,
-    rejected_edits.c.session_id,
-    rejected_edits.c.call_id,
-    unique=True,
+_session_fact_keys(
+    rejected_edits,
+    _source_key(
+        "uq_rejected_edits_source",
+        "file_path",
+        "edit_part_index",
+        optional={"edit_part_index"},
+    ),
+    # A call proposes each of its parts once.
+    SessionFactKey(
+        "uq_rejected_edits_part",
+        (
+            *_EVENT_SCOPE,
+            "call_ref_kind",
+            "call_ref_id",
+            "file_path",
+            "edit_part_index",
+        ),
+        lambda c: c.source_event_id.is_(None),
+        optional=frozenset({"edit_part_index"}),
+    ),
 )
 _session_time_index("ix_rejected_edits_session_time", rejected_edits, "rejection_id")
+
+vendor_retention_observations = Table(
+    "vendor_retention_observations",
+    metadata,
+    Column("retention_observation_id", Text, primary_key=True),
+    Column("org_id", Text, nullable=False),
+    Column("session_id", Text, nullable=False),
+    Column("user_id", Text),
+    Column("agent_harness", Text, nullable=False),
+    Column("source_event_id", Text),
+    *_call_reference(),
+    Column("file_path", Text, nullable=False),
+    Column("observation_delay_ms", BigInteger),
+    Column("metric_kind", Text, nullable=False),
+    Column("score", Float, nullable=False),
+    Column("occurred_at", DateTime(timezone=True)),
+    Column("captured_at", DateTime(timezone=True), nullable=False),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
+    *_session_fact_checks(
+        "vendor_retention", "retention_observation_id", with_harness=True
+    ),
+    *_edit_checks("vendor_retention"),
+    CheckConstraint(
+        _enum_sql("metric_kind", VendorRetentionMetric),
+        name="ck_vendor_retention_metric_kind",
+    ),
+    CheckConstraint("score BETWEEN 0.0 AND 1.0", name="ck_vendor_retention_score"),
+    CheckConstraint(
+        "observation_delay_ms IS NULL OR observation_delay_ms >= 0",
+        name="ck_vendor_retention_observation_delay_ms",
+    ),
+)
+_session_fact_keys(
+    vendor_retention_observations,
+    _source_key(
+        "uq_vendor_retention_source",
+        "file_path",
+        "metric_kind",
+        "observation_delay_ms",
+        optional={"observation_delay_ms"},
+    ),
+    # Two edits of one file can share a call and a window, so only the event
+    # time proves one measurement. Without it, each delivery is a new Fact.
+    SessionFactKey(
+        "uq_vendor_retention_window",
+        (
+            *_EVENT_SCOPE,
+            "occurred_at",
+            "call_ref_kind",
+            "call_ref_id",
+            "file_path",
+            "metric_kind",
+            "observation_delay_ms",
+        ),
+        lambda c: and_(c.source_event_id.is_(None), c.occurred_at.is_not(None)),
+        optional=frozenset({"observation_delay_ms"}),
+    ),
+)
+_session_time_index(
+    "ix_vendor_retention_session_time",
+    vendor_retention_observations,
+    "retention_observation_id",
+)
 
 retry_linkages = Table(
     "retry_linkages",
@@ -533,9 +756,7 @@ retry_linkages = Table(
     _transformations(),
     *_session_fact_checks("retry_linkages", "retry_linkage_id", with_harness=True),
     CheckConstraint(_non_empty_sql("file_path"), name="ck_retry_linkages_file_path"),
-    CheckConstraint(
-        "tool_name IN ('Edit', 'Write')", name="ck_retry_linkages_tool_name"
-    ),
+    CheckConstraint(_non_empty_sql("tool_name"), name="ck_retry_linkages_tool_name"),
     CheckConstraint(
         _non_empty_sql("rejected_call_id"), name="ck_retry_linkages_rejected_call_id"
     ),
@@ -547,16 +768,20 @@ retry_linkages = Table(
         name="ck_retry_linkages_distinct_calls",
     ),
 )
-Index(
-    "uq_retry_linkages_calls",
-    retry_linkages.c.org_id,
-    retry_linkages.c.agent_harness,
-    retry_linkages.c.session_id,
-    retry_linkages.c.tool_name,
-    retry_linkages.c.file_path,
-    retry_linkages.c.rejected_call_id,
-    retry_linkages.c.accepted_call_id,
-    unique=True,
+_session_fact_keys(
+    retry_linkages,
+    # The two calls are the linkage, so it needs no time and no event ID.
+    SessionFactKey(
+        "uq_retry_linkages_calls",
+        (
+            *_EVENT_SCOPE,
+            "tool_name",
+            "file_path",
+            "rejected_call_id",
+            "accepted_call_id",
+        ),
+        lambda c: None,
+    ),
 )
 _session_time_index(
     "ix_retry_linkages_session_time", retry_linkages, "retry_linkage_id"

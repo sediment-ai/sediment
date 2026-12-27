@@ -15,6 +15,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from sediment_capture import LiteLLMAdapter
 from sediment_core import (
     GatewayProvider,
@@ -129,12 +131,14 @@ def test_keyed_redelivery_collapses_and_keyless_does_not(postgres_store) -> None
     assert store.store_inference_call(first) is True
     assert store.store_inference_call(redelivered) is False
 
-    # The dedup key is provider-scoped: the same call_id under another
-    # provider is a different call, never a "redelivery".
-    other_provider = redelivered.model_copy(
-        update={"gateway_provider": GatewayProvider.HELICONE}
+    # The dedup key is Session-scoped: the same call ID in another Session is a
+    # different call, never a "redelivery".
+    assert (
+        store.store_inference_call(
+            redelivered.model_copy(update={"session_id": "other"})
+        )
+        is True
     )
-    assert store.store_inference_call(other_provider) is True
 
     keyless_payload = _payload()
     del keyless_payload["litellm_call_id"]
@@ -415,3 +419,25 @@ def test_tool_calls_survive_the_store_round_trip(postgres_store) -> None:
     )
     assert store.store_inference_call(fact) is True
     assert store.read_inference_calls("acme")[0] == fact
+
+
+@pytest.mark.parametrize("bad", ["bad\x00id", "bad\ud800id"])
+def test_unrepresentable_identity_fields_degrade_instead_of_raising(bad: str) -> None:
+    payload = _tool_call_payload()
+    payload["litellm_call_id"] = bad
+    payload["response"]["id"] = "chatcmpl-fallback"
+    payload["model"] = bad
+    payload["response"]["model"] = "claude-ok"
+    payload["custom_llm_provider"] = bad
+    payload["response"]["choices"][0]["message"]["tool_calls"][0]["id"] = bad
+    fact = LiteLLMAdapter().normalize(
+        payload, session_id="s", user_id="u", org_id="acme"
+    )
+    assert fact.model_call_id == "chatcmpl-fallback"
+    assert fact.model == "claude-ok"
+    assert fact.model_provider is None
+    assert not any(
+        isinstance(part, ToolCallPart)
+        for message in fact.output_messages
+        for part in message.parts
+    )
